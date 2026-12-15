@@ -34,7 +34,9 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
 from kiro_crew.dashboard.handlers.mcp_config_entries import _kirocrew_switched_off_names
 from kiro_crew.dashboard.handlers.mcp_config_files import (
     _KIRO_GLOBAL_SURFACE,
+    AmbiguousServerKey,
     _config_entry_for,
+    _config_key_for,
     _global_mcp_json,
     _kirocrew_mcp_json,
     _load_json_or_empty,
@@ -49,6 +51,7 @@ from kiro_crew.mcp_discovery import (
     redact_mcp_error,
     redact_mcp_headers,
 )
+from kiro_crew.mcp_error_hint import hint_for
 from kiro_crew.mcp_gateway.rewriter import records_dir
 from kiro_crew.sel import sel
 from kiro_crew.session import process_shutdown_requested
@@ -227,6 +230,11 @@ def _recheck_routed(rows: list[dict[str, Any]], servers: list[McpServerInfo]) ->
 def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
     """Stamp ``probeFailures`` / ``probeFailing`` onto rows that have a record.
 
+    The same rows also get ``lastError`` and ``lastFailedAt`` from the record, and
+    ``lastErrorHint`` (a catalog key from ``mcp_error_hint``) when the saved error
+    has a known shape. A record exists only while the latest verdict is a failure,
+    so a row whose probe later passes carries none of the three.
+
     Applied at RESPONSE time rather than baked into the cached rows, so
     resetting a server's count shows up on the next poll instead of waiting for a
     re-probe (a reset the UI cannot see reads as a broken button).
@@ -240,6 +248,8 @@ def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
     """
     if not rows:
         return
+    from kiro_crew.security import redact
+
     try:
         snap = mcp_quarantine.snapshot()
     except Exception:
@@ -250,6 +260,13 @@ def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
         if state:
             row["probeFailures"] = state["fails"]
             row["probeFailing"] = state["failing"]
+            if state["lastError"]:
+                # The store keeps the probe's text as written; the list's own `error`
+                # goes through `redact` before it leaves, so this copy does too.
+                row["lastError"] = redact(state["lastError"])
+                row["lastErrorHint"] = hint_for(state["lastStatus"], state["lastError"])
+            if state["lastFailedAt"]:
+                row["lastFailedAt"] = state["lastFailedAt"]
 
 
 def _annotate_agent_drops(rows: list[dict[str, Any]]) -> None:
@@ -310,6 +327,30 @@ def _kirocrew_mcp_servers() -> dict[str, Any]:
     """
     servers = _load_json_or_empty(_kirocrew_mcp_json()).get("mcpServers", {})
     return servers if isinstance(servers, dict) else {}
+
+
+def _rows_for_config_key(servers: list[Any], name: str) -> list[Any]:
+    """The listed row that the config key *name* is shown as, or ``[]``.
+
+    The list shows a slash-named key under its alias (``rf-t4/slash`` as
+    ``rf-t4-slash``), while a caller may name the key the file holds, as
+    ``/api/mcp/toggle`` accepts. Only a key some scope file holds counts. The row
+    must stand for that key (:func:`_config_key_for`): a row that folds several
+    keys and holds none under its own name raises :class:`AmbiguousServerKey`, so
+    the probe never runs an entry other than the one named.
+
+    Blocking file I/O: the handler calls it through ``asyncio.to_thread``.
+    """
+    from kiro_crew.mcp_discovery import _load_mcp_json
+    from kiro_crew.mcp_utils import mcp_server_alias
+
+    keys = _load_mcp_json()
+    if name not in keys:
+        return []
+    alias = mcp_server_alias(name)
+    if _config_key_for(keys, alias) != name:
+        return []
+    return [s for s in servers if s.name == alias]
 
 
 def _read_global_mcps() -> Any:
@@ -714,9 +755,13 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
         await asyncio.to_thread(_annotate_quarantine, result)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
+        await asyncio.to_thread(_annotate_crew_sign_in_card, result)
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
+        from kiro_crew.dashboard.handlers.mcp_client_secret import annotate_client_secret
+
+        await asyncio.to_thread(annotate_client_secret, result, servers)
 
     # Decide AND arm the re-probe here, at the very end, all synchronously.
     #
@@ -903,9 +948,13 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
         await asyncio.to_thread(_annotate_quarantine, result)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
+        await asyncio.to_thread(_annotate_crew_sign_in_card, result)
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
+        from kiro_crew.dashboard.handlers.mcp_client_secret import annotate_client_secret
+
+        await asyncio.to_thread(annotate_client_secret, result, servers)
     return result
 
 
@@ -1100,9 +1149,13 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
         await asyncio.to_thread(_annotate_quarantine, result)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
+        await asyncio.to_thread(_annotate_crew_sign_in_card, result)
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
+        from kiro_crew.dashboard.handlers.mcp_client_secret import annotate_client_secret
+
+        await asyncio.to_thread(annotate_client_secret, result, servers)
     # Decided and armed after the last await -- same three constraints as the
     # servers endpoint.
     edited = _edited_since_probe(servers)
@@ -1171,11 +1224,18 @@ async def api_mcp_quarantine_clear(request: web.Request) -> web.Response:
             resources=f"{name} consecutive probe-failure count reset",
         )
         # The cached probe rows carry the old annotation; drop the row's keys so
-        # a poll that lands before the next probe does not re-render the badge.
+        # a poll that lands before the next probe does not re-render the badge or the
+        # failure line.
         for row in _mcp_probe_cache:
             if row.get("name") == name:
-                row.pop("probeFailing", None)
-                row.pop("probeFailures", None)
+                for key in (
+                    "probeFailing",
+                    "probeFailures",
+                    "lastError",
+                    "lastErrorHint",
+                    "lastFailedAt",
+                ):
+                    row.pop(key, None)
     return web.json_response({"ok": True, "name": name, "released": released})
 
 
@@ -1268,6 +1328,36 @@ def _annotate_unconfigured_connection(rows: list[dict]) -> None:
             slug in _crew_sign_in_off_slugs([provider])
         ):
             row["connectionNeedsCrewSignIn"] = True
+
+
+def _annotate_crew_sign_in_card(rows: list[dict]) -> None:
+    """Stamp ``connectionCrewSignIn`` on a card's row that Crew's own sign-in may hold.
+
+    ``crew_oauth.manages``: the ``crew_oauth`` preview is on, Crew's sign-in serves
+    the provider, and chats run on a bridged backend. It leaves out the configured
+    entry's routing test the status feed's ``crewHeld`` adds, so it can mark a row
+    that feed does not. The Connections page reads it only until that feed answers,
+    to keep such a card off Connected on a probe that needs no grant. The row is
+    matched the way the card matches it (slug and registry URL). Every other row
+    carries no key, so a row served from a cache never keeps a stale one.
+    """
+    from kiro_crew.connections import crew_oauth
+    from kiro_crew.connections.registry import get_provider
+    from kiro_crew.connections.status import card_url
+
+    managed: dict[str, bool] = {}
+    for row in rows:
+        row.pop("connectionCrewSignIn", None)
+        name, url = row.get("name"), row.get("url")
+        if not isinstance(name, str) or not isinstance(url, str):
+            continue
+        provider = get_provider(name)
+        if provider is None or card_url(url) != card_url(provider["mcp_url"]):
+            continue
+        if name not in managed:
+            managed[name] = crew_oauth.manages(name)
+        if managed[name]:
+            row["connectionCrewSignIn"] = True
 
 
 def _sign_in_rows(rows: list[dict]) -> list[dict]:
@@ -1418,7 +1508,15 @@ async def api_mcp_probe_one(request: web.Request) -> web.Response:
 
     name = request.match_info["name"]
     # list_servers reads every scope's config from disk: off the event loop.
-    matches = [s for s in await asyncio.to_thread(list_servers) if s.name == name]
+    servers = await asyncio.to_thread(list_servers)
+    matches = [s for s in servers if s.name == name]
+    if not matches:
+        try:
+            matches = await asyncio.to_thread(_rows_for_config_key, servers, name)
+        except AmbiguousServerKey as exc:
+            return web.json_response(
+                {"error": str(exc), "code": "mcp_server_name_ambiguous"}, status=409
+            )
     if not matches:
         return web.json_response(
             {"error": "unknown MCP server", "code": "unknown_mcp_server", "name": name}, status=404
@@ -1442,7 +1540,7 @@ async def api_mcp_probe_one(request: web.Request) -> web.Response:
         )
     row = rows[0]
     for i, cached in enumerate(_mcp_probe_cache):
-        if cached.get("name") == name:
+        if cached.get("name") == server.name:
             _mcp_probe_cache[i] = row
             break
     return web.json_response(row)

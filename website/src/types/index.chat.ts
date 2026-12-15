@@ -374,7 +374,7 @@ export interface ChatSlot extends TurnIdentityFields {
   code_channel_pending?: boolean
   /** The crew's work-ledger summary (see `WorkAggregate`); null with no workers. */
   work_aggregate?: WorkAggregate | null
-  key: string; title?: string; messages: number; running: boolean; stopping?: boolean; pending_approval?: boolean; created?: string; last_ts?: string; last_turn_ts?: string; last_message?: string; agent?: string; model?: string; reasoning_effort?: string; mode?: string; surface?: string; workspace?: string; trust?: boolean; trust_scope?: string; trust_reads?: boolean; folder_id?: string; pinned?: boolean; /** Place in the gateway's pinned order, or null when it has none. */ pin_rank?: number | null; /** Revision of the pinned order the rank belongs to. */ pin_rev?: number; /** Place in the gateway's manual order (sort "Manual"), or null when it has none. */ manual_rank?: number | null; /** Revision of the manual order the rank belongs to. */ manual_rev?: number; /** Newest read the gateway stores for this session (any device), or null when none is stored. */ last_read_ts?: string | null; /** The gateway read store's creation: no reply at or before it badges from a slot list, and it never clears a badge. Null until stored. */ read_epoch?: string | null; tags?: string[]; tags_revision?: string; links?: SessionLink[]; slack_linked?: boolean; slack_channel?: string; slack_thread_ts?: string; /** The Slack thread a Slack-born session lives in (not a mirror; slack_linked stays false). */ slack_origin_channel?: string; slack_origin_thread_ts?: string; color_index?: number | null; color_hex?: string | null; memory_mode?: 'persistent' | 'incognito' | 'temporary'; project?: string; forked_from?: string | null; /** Where in the parent the fork was cut: that row's `meta.mid` and `ts`, and the direction. Null on a non-fork and on forks made before they were recorded. */ fork_point_mid?: string | null; fork_point_ts?: string | null; fork_direction?: 'head' | 'tail' | null; source_links?: { provider: SourceProviderId; number: number; url: string; label?: string; repo?: string; ci?: 'running' | 'passed' | 'failed' | null; ciPending?: string; state?: 'open' | 'draft' | 'merged' | 'closed'; mergeable?: string; mergeStateStatus?: string; kind?: 'change' | 'issue'; identity?: string }[]; source_links_total?: number
+  key: string; title?: string; messages: number; running: boolean; stopping?: boolean; pending_approval?: boolean; created?: string; last_ts?: string; last_turn_ts?: string; last_message?: string; agent?: string; model?: string; reasoning_effort?: string; mode?: string; surface?: string; workspace?: string; trust?: boolean; trust_scope?: string; trust_reads?: boolean; folder_id?: string; pinned?: boolean; /** Place in the gateway's pinned order, or null when it has none. */ pin_rank?: number | null; /** Revision of the pinned order the rank belongs to. */ pin_rev?: number; /** Place in the gateway's manual order (sort "Manual"), or null when it has none. */ manual_rank?: number | null; /** Revision of the manual order the rank belongs to. */ manual_rev?: number; /** Newest read the gateway stores for this session (any device), or null when none is stored. */ last_read_ts?: string | null; /** The gateway read store's creation: no reply at or before it badges from a slot list, and it never clears a badge. Null until stored. */ read_epoch?: string | null; tags?: string[]; tags_revision?: string; links?: SessionLink[]; slack_linked?: boolean; slack_channel?: string; slack_thread_ts?: string; /** The Slack thread a Slack-born session lives in (not a mirror; slack_linked stays false). */ slack_origin_channel?: string; slack_origin_thread_ts?: string; color_index?: number | null; color_hex?: string | null; memory_mode?: 'persistent' | 'incognito' | 'temporary'; project?: string; forked_from?: string | null; /** Where in the parent the fork was cut: that row's `meta.mid` and `ts`, and the direction. Null on a non-fork and on forks made before they were recorded. */ fork_point_mid?: string | null; fork_point_ts?: string | null; fork_direction?: 'head' | 'tail' | null; source_links?: { provider: SourceProviderId; number: number; url: string; label?: string; repo?: string; /** A self-managed GitLab's relative URL root, as on PullRequestLink. */ urlRoot?: string; ci?: 'running' | 'passed' | 'failed' | null; ciPending?: string; state?: 'open' | 'draft' | 'merged' | 'closed'; mergeable?: string; mergeStateStatus?: string; kind?: 'change' | 'issue'; identity?: string }[]; source_links_total?: number
   /** Provenance bucket from the backend `SlotOrigin` ("user" | "app" | "cron"
    * | "system"; absent/"" for untagged background slots). The session-pulse
    * survey shows only on a "user" slot, so an imported Slack thread, a
@@ -475,6 +475,11 @@ export interface ChatSlot extends TurnIdentityFields {
   webapp_metadata?: WebAppMetadata
   // Board fields
   has_options?: boolean; options_ts?: string; options?: string[]; pending_approval_info?: PendingApproval | null; last_activity_ts?: string; last_agent_ts?: string; unread_ts?: string; unread_failed?: boolean; waiting_for_input?: boolean; prompt_preview?: string; subagents_running?: boolean
+  /** `subagents_running`, or a running child the Subagents panel draws on this
+   * tab (a cron run's, a nested one). Read only where the row SHOWS work: the
+   * Resume all count and every gate read `subagents_running`, the exact-key
+   * answer the server's gates give. */
+  subagents_running_routed?: boolean
   /** The sub-agent queued depth the gateway last published for this session —
    * the same value as its newest `subagent_queued` frame. Read only to
    * reconcile `chat.subagentQueued` on a `slots` push; absent from a
@@ -901,10 +906,17 @@ export interface Notification {
    *  drops every underscore-prefixed meta key, so no stored note carries it. */
   _local?: true
   slot?: string; session_key?: string; slack_link?: string
+  /** Set on a `send_message` bell note that offers the person choices: it waits
+   *  on them, so "Silence chats opened by Bots and scheduled jobs"
+   *  keeps it audible. */
+  asks_user?: boolean
   /** A Crew Mode crew member's approval: the key of the crew member that waits.
    *  `slot` then names its conductor, whose approval card is the only place it is
    *  decided, so the note offers no Approve or Reject of its own. Client-made. */
   crew_member?: string
+  /** A sub-agent's deny-rule override card: only the session's own override
+   *  choices answer it, so the note offers no Approve or Reject. Client-made. */
+  deny_override?: boolean
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
@@ -983,6 +995,9 @@ export interface PendingApproval {
    *  account and role the request resolved to), so a form shows it beside the
    *  approving choice or offers none. */
   aws_first_use?: string
+  /** A held irreversible cloud command's catalog row and reason (soft confirm). */
+  soft_confirm?: string
+  soft_confirm_why?: string
 }
 
 export interface SubagentInfo {
@@ -1024,6 +1039,9 @@ export interface CrewWorker {
   group: 'approval' | 'working' | 'with_conductor' | 'waiting' | 'done'
   /** ISO time of the worker's last turn or message; "" when it has none yet. */
   last_activity: string
+  /** When the session was created, in epoch milliseconds from the session tree;
+   *  larger is newer and 0 means unknown (a remote worker, or a session the tree has no record of). */
+  created_at?: number
   /** The work-ledger item the worker is bound to, or "" when it is not bound. */
   ledger_item: string
   /** One line on the task: its latest report or title on the ledger, else its

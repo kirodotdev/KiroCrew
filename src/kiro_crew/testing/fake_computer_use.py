@@ -40,8 +40,13 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from kiro_crew.computer_use import cursor_motion
-from kiro_crew.computer_use.backend import ComputerUseBackend
+from kiro_crew.computer_use.app_identity import (
+    REASON_DRIVER_CANNOT_CHECK,
+)
+from kiro_crew.computer_use.backend import ComputerUseBackend, running_refusal
 from kiro_crew.computer_use.types import (
+    ANCHOR_LAUNCH_TARGET,
+    ANCHOR_UNSET,
     AX_PRESS_ACTION,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -49,7 +54,6 @@ from kiro_crew.computer_use.types import (
     DRAG_SHAPE_NOTE,
     ERR_ACTION_FAILED,
     ERR_APP_NOT_FOUND,
-    ERR_LAUNCH_ALREADY_RUNNING,
     ERR_LAUNCH_NOT_INSTALLED,
     ERR_POINT_REQUIRED,
     ERR_UNKNOWN_CLICK_METHOD,
@@ -57,9 +61,10 @@ from kiro_crew.computer_use.types import (
     LAUNCH_RESULT_NO_WINDOW,
     PERMISSION_GRANTED,
     PLATFORM_FAKE,
+    READBACK_INCONCLUSIVE,
+    READBACK_MATCHED,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
     SECURE_SUBROLE,
-    TOOL_GET_STATE,
     TOOL_LIST_APPS,
     TRAIT_EDITABLE,
     AppRef,
@@ -67,6 +72,7 @@ from kiro_crew.computer_use.types import (
     ClickRequest,
     DragRequest,
     DriverResult,
+    EffectFact,
     ElementRec,
     LaunchIdentity,
     PermissionProbe,
@@ -307,6 +313,9 @@ class FakeComputerUseBackend(ComputerUseBackend):
     :attr:`force_error` makes the next driver call fail without needing a
     special app or element, which is how the "driver failure" branch (and its
     SEL ``failed`` outcome) is exercised.
+
+    The element verbs accept ``budget`` and leave it unused, because the fake acts
+    on the record it is handed and never re-walks to find it.
     """
 
     #: The fake stands in for a native driver that confines points itself; the
@@ -366,6 +375,18 @@ class FakeComputerUseBackend(ComputerUseBackend):
             responsible_hint="fake backend",
         )
 
+    def verify_anchor(self, app: AppRef) -> "str | None":
+        """The fake's refs and launch probes keep the plain name match.
+
+        Stated here rather than in a production table: the shipped default refuses a
+        platform it does not name, and ``fake`` is not one. Any anchor the fake does not
+        build refuses, like the default. Not journalled, because it is asked from the
+        policy check rather than as a driver call.
+        """
+        if app.anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET):
+            return None
+        return REASON_DRIVER_CANNOT_CHECK
+
     # ── observation ──
 
     def list_apps(self) -> DriverResult:
@@ -421,12 +442,7 @@ class FakeComputerUseBackend(ComputerUseBackend):
             )
         for app in self.apps:
             if needle in app.name.lower() or needle in app.bundle_id.lower():
-                return DriverResult(
-                    ok=False,
-                    text=ERR_LAUNCH_ALREADY_RUNNING.format(
-                        app=app.name, title=app.window_title, tool=TOOL_GET_STATE
-                    ),
-                )
+                return running_refusal(app.name, app)
         match = next((ref for ref in self.launchable if needle in ref.name.lower()), None)
         if match is not None and permit is not None:
             # The RESOLVED identity, mirroring ``backend.run_launch``: the fake exists so
@@ -526,6 +542,8 @@ class FakeComputerUseBackend(ComputerUseBackend):
         app: AppRef,
         rec: "ElementRec | None",
         req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         """Journal the click, then mirror the real driver's per-method branching.
 
@@ -614,7 +632,14 @@ class FakeComputerUseBackend(ComputerUseBackend):
             app=app,
         )
 
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         self._record(
             "type_text",
             app=app.key,
@@ -627,14 +652,28 @@ class FakeComputerUseBackend(ComputerUseBackend):
         target = "the focused element" if rec is None else f"element {rec.index}"
         return DriverResult(ok=True, text=f"typed {len(text)} character(s) into {target}", app=app)
 
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         self._record("press_key", app=app.key, key=key)
         forced = self._forced()
         if forced is not None:
             return forced
         return DriverResult(ok=True, text=f"sent {key}", app=app)
 
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         self._record("set_value", app=app.key, index=rec.index, value=value)
         forced = self._forced()
         if forced is not None:
@@ -643,9 +682,26 @@ class FakeComputerUseBackend(ComputerUseBackend):
         # the new value — the behavior a real AXValue write has, and what makes
         # a read-back assertion meaningful.
         self._restage_value(app, rec, value)
-        return DriverResult(ok=True, text=f"set element {rec.index}", app=app)
+        # Then read the element back from the model, as a native driver reads the
+        # control it wrote, so the confirmed path runs end to end. Every other verb
+        # here reads nothing back and so reports no fact.
+        root = self.trees.get(app.key)
+        read = None if root is None else _value_at(root, rec.index)
+        fact = None
+        if read is not None:
+            readback = READBACK_MATCHED if read == value else READBACK_INCONCLUSIVE
+            fact = EffectFact(readback=readback, same_handle=True)
+        return DriverResult(ok=True, text=f"set element {rec.index}", app=app, effect=fact)
 
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         self._record("scroll", app=app.key, index=rec.index, direction=direction, pages=pages)
         forced = self._forced()
         if forced is not None:
@@ -654,7 +710,14 @@ class FakeComputerUseBackend(ComputerUseBackend):
             ok=True, text=f"scrolled element {rec.index} {direction} {pages} page(s)", app=app
         )
 
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         self._record("perform_action", app=app.key, index=rec.index, action=action)
         forced = self._forced()
         if forced is not None:
@@ -776,6 +839,22 @@ def _walk(
     return tuple(records), truncated, depth_truncated
 
 
+def _value_at(root: FakeNode, target: int) -> "str | None":
+    """The value of the *target*-th node of *root*, numbered as :func:`_walk` numbers it.
+
+    ``None`` when the tree has no such node.
+    """
+    stack = [root]
+    position = 0
+    while stack:
+        node = stack.pop()
+        if position == target:
+            return node.value
+        position += 1
+        stack.extend(reversed(node.children))
+    return None
+
+
 def _rewrite_nth(root: FakeNode, target: int, fn: Any) -> FakeNode:
     """Return a copy of *root* with *fn* applied to the *target*-th node.
 
@@ -792,3 +871,21 @@ def _rewrite_nth(root: FakeNode, target: int, fn: Any) -> FakeNode:
         return fn(out) if mine == target else out
 
     return visit(root)
+
+
+class FakeSleepInhibitor:
+    """Records ``set_active`` calls in place of :class:`kiro_crew.power.SleepInhibitor`.
+
+    The suite gives Computer Use's display-awake hold this inhibitor, so a fake
+    call never holds the runner's real display or sleep.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[bool] = []
+
+    @property
+    def active(self) -> bool:
+        return bool(self.calls) and self.calls[-1]
+
+    def set_active(self, active: bool) -> None:
+        self.calls.append(active)

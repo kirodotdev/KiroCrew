@@ -14,7 +14,7 @@ import {
   AboutPanelGatewayUpdates, AboutPanelUpdateConfirm, offeredGatewayTarget, useAboutPanelGatewayUpdate, useInstalledAndWaiting,
 } from './AboutPanelGatewayUpdate'
 import { DesktopGatewayRestartRow, useDesktopGatewayRestart } from './DesktopGatewayRestartRow'
-import { AppAutoDownloadSwitch, GatewayAutoUpdateSwitch, UpdateRemindersSwitch } from './AboutPanelUpdateSwitches'
+import { GatewayAutoUpdateSwitch, UpdateRemindersSwitch } from './AboutPanelUpdateSwitches'
 import { AboutPanelUpcomingUpdate } from './AboutPanelUpcomingUpdate'
 import { AboutPanelUpdateChanges } from './AboutPanelUpdateChanges'
 import ReleasesPanel from './ReleasesPanel'
@@ -38,6 +38,7 @@ import { useInstallDispatch } from '../../hooks/useInstallDispatch'
 import { agentInstallDispatchQuery, agentInstallLatchQuery, armAgentInstall, releaseAgentInstall } from '../../hooks/useAgentInstallLatch'
 import { editionBuildVersion, foldStableStamp, sameBuildVersion } from '../../utils/displayVersion'
 import { bytesAreTheStableRelease as followedLanePublishesRunningBytes } from '../../utils/laneMembership'
+import { compareVersions } from '../../utils/releaseVersion'
 
 /** Transfer rate for the progress label, in the active locale (`fmtSpeed`). */
 function formatRate(bps: number): string {
@@ -176,7 +177,7 @@ export {
   resolveUnarmedPhase,
 } from './AboutPanelUpdateFlow'
 
-export { AppAutoDownloadSwitch, GatewayAutoUpdateSwitch } from './AboutPanelUpdateSwitches'
+export { GatewayAutoUpdateSwitch } from './AboutPanelUpdateSwitches'
 
 export function AboutPanel() {
   const { botName, avatar } = useBranding()
@@ -213,6 +214,9 @@ export function AboutPanel() {
   // rejection, since the version, channel and auto-download rows all need it.
   // The last settled read, so the notice holds through a retry.
   const infoError = failedWithNoData(infoQuery) || (isDesktop && info === null)
+  // Only while it is still newer than this app: a later update clears it.
+  const overnightFailed = isDesktop && info?.overnightFailed && info.version
+    && compareVersions(info.overnightFailed, info.version) === 1 ? info.overnightFailed : ''
   // A re-read rejected over cached info: the rows shown are the last ones read.
   const infoRefreshFailed = info !== undefined && infoQuery.isError
 
@@ -869,7 +873,7 @@ export function AboutPanel() {
                 // comment forbids. The counts come from the newest answer,
                 // this tab's check or the status push.
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
                     data-testid="hero-diverged">
                     <GitBranch size={11} className="lucide-inline" aria-hidden /> {i18nT('pages.settings.aboutPanel.diverged')}</span>
                 // The offered version is installed or armed and waits for a restart:
@@ -877,14 +881,14 @@ export function AboutPanel() {
                 // pill words each state.
                 : newestUpdateAvailable && gwOfferInstalled
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
                     data-testid={gwOfferInstalled === 'armed' ? 'hero-update-armed' : 'hero-update-ready'}>
                     <RefreshCw size={11} className="lucide-inline" aria-hidden /> {i18nT(gwOfferInstalled === 'armed'
                       ? 'components.updatePill.update_when_i_restart'
                       : 'components.updatePill.update_ready')}</span>
                 : newestUpdateAvailable
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
                     data-testid="hero-update-available">
                     <ArrowUp size={11} className="lucide-inline" /> {i18nT('pages.settings.aboutPanel.update_available')}</span>
                 // The followed lane has never published these bytes, so this
@@ -900,12 +904,12 @@ export function AboutPanel() {
                 // "not on stable" reads as an upgrade already under way. Same
                 // warn pill (it IS an attention state), non-directional icon.
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
                     data-testid="hero-channel-move-pending">
                     <AlertCircle size={11} className="lucide-inline" /> {i18nT('pages.settings.aboutPanel.not_on_channel_yet', { channel: effectiveGwChannel })}</span>
                 : newestCheckSucceeded
                   ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                      style={{ color: 'var(--ok)', background: 'color-mix(in oklab, var(--ok) 14%, transparent)' }}
+                      style={{ color: 'var(--ok-text)', background: 'color-mix(in oklab, var(--ok) 14%, transparent)' }}
                       data-testid="hero-up-to-date">
                     <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: 'var(--ok)' }} /> {i18nT('pages.settings.aboutPanel.up_to_date')}</span>
                   // No verdict yet. A green "Up to date" here is the same
@@ -1445,16 +1449,17 @@ export function AboutPanel() {
                 />
               )}
               {updateCard}
-              {/* The card's update-info notice already reports a failed read. */}
-              {updateSwitches.app && <AppAutoDownloadSwitch />}
+              {/* The one overnight switch: the app's own updater reads the same
+                  key, so where it owns this install the row is drawn here. With
+                  the gateway's row drawn below as well, that one is it. */}
+              {updateSwitches.app && !updateSwitches.gateway && <GatewayAutoUpdateSwitch desktopOwned />}
             </div>
           )}
           {/* Outside the app updater's branches on purpose: a gateway the app
               does not own (a reused cli.sh service, an SSH-forwarded one)
               installs on its own switch whatever this build's updater says.
-              On a policy-governed install the switch still controls whether
-              the provider's apply command runs unattended, as the existing
-              WhatsNewAutoUpdateToggle comment documents. */}
+              On a policy-governed install the switch is still drawn, so the
+              person sees what the overnight update does there. */}
           {updateSwitches.gateway && (
             <GatewayAutoUpdateSwitch
               sectionHeading={isDesktop && !isGatewayPolicyManaged
@@ -1463,6 +1468,16 @@ export function AboutPanel() {
               contextNote={isDesktop && !isGatewayPolicyManaged
                 ? i18nT('pages.settings.aboutPanel.gateway_auto_update_desktop_context')
                 : undefined}
+            />
+          )}
+          {/* The one notice of an overnight install that did not come in, so the
+              person learns why here; the next night tries it again. */}
+          {overnightFailed && (
+            <ErrorNotice
+              variant="inline"
+              message={i18nT('pages.settings.aboutPanel.overnight_update_did_not_come_in', { version: overnightFailed })}
+              askAgent
+              testId="overnight-update-failed"
             />
           )}
           {/* Last of the update switches, in every desktop window: the

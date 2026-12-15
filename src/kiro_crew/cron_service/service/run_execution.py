@@ -9,11 +9,10 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_fired_schedules``, ``_history``, ``_interrupt_alerts``,
-``_timeout_alerts``.
+Instance fields written: ``_history``, ``_interrupt_alerts``, ``_timeout_alerts``.
 
-Instance fields read: ``_dir``, ``_interrupt_alert``, ``_on_job``, ``_push_refresh``,
-``_run_ending_alert``, ``_running``, ``_runs``, ``_timeout_alert``.
+Instance fields read: ``_dir``, ``_interrupt_alert``, ``_load_failed``, ``_on_job``,
+``_push_refresh``, ``_run_ending_alert``, ``_running``, ``_runs``, ``_timeout_alert``.
 """
 
 from __future__ import annotations
@@ -31,6 +30,7 @@ from kiro_crew.cron_service.execution import (
     auto_pause_failed_one_shot,
     close_run,
     interruption_note,
+    one_shot_consume_owed,
     run_parks_one_shot,
 )
 from kiro_crew.cron_service.model import CronJob
@@ -92,6 +92,31 @@ def _run_status(job: CronJob, claim: _RunClaim | None, status: str) -> str:
     return status
 
 
+#: Why a run that waited out its jitter started nothing (_withdrawal).
+WITHDRAWN_PAUSED = "paused"
+WITHDRAWN_REMOVED = "removed"
+
+#: The history row's text for a run dropped because its job was paused meanwhile.
+WITHDRAWN_PAUSED_NOTE = "Not run: the job was paused while this run was waiting to start"
+
+
+def _withdrawal(live: CronJob | None, *, load_failed: bool) -> str:
+    """Why a run must not start after its wait, or ``""`` when it may.
+
+    *live* is the job as the live jobs list it now, None when they do not list it.
+    Not the run's own job object: a store reload replaces the registry's
+    objects, so a pause or a removal written during the wait (here, or by
+    another process and picked up by a timer tick) shows only on the live one.
+    A failed load empties the live jobs, so while *load_failed* a missing job
+    is unknown, not removed, and its run goes ahead (as in job_removal).
+    """
+    if live is None:
+        return "" if load_failed else WITHDRAWN_REMOVED
+    if not live.enabled:
+        return WITHDRAWN_PAUSED
+    return ""
+
+
 async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -> None:
     """Execute a single job and merge results back to disk.
 
@@ -118,6 +143,9 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
     prior_status, prior_error = job.last_status, job.last_error
     prior_error_kind = job.last_error_kind
     being_cancelled = False
+    # Set when the job was paused or removed during this run's jitter wait, so
+    # the run starts nothing (_withdrawal).
+    withdrawn = ""
     marker_write: "asyncio.Future[None] | None" = None
     # The phase of the marker last written, which a cut run's rewrite keeps.
     marker_phase = cron_inflight.JITTER_PHASE
@@ -161,6 +189,10 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # Read by the Schedule page, which shows this run as waiting until
             # then; the refresh shows it without a reload.
             claim.waiting_until = seams.time.time() + jitter
+            # Only what changes DURING the wait withdraws the run.
+            runnable_before_wait = not _withdrawal(
+                self.get_job(job.id), load_failed=self._load_failed
+            )
             try:
                 if self._push_refresh:
                     self._push_refresh("crons")
@@ -182,6 +214,19 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             await asyncio.shield(marker_write)
             await seams._sleep_out_jitter(jitter)
             claim.waiting_until = None
+            # The wait yielded the loop for up to 59 minutes: the job may have
+            # been paused or removed meanwhile, and either is the user saying
+            # "do not run this". The timer path re-reads the live jobs after
+            # its own await for the same reason (_on_timer).
+            if runnable_before_wait:
+                withdrawn = _withdrawal(self.get_job(job.id), load_failed=self._load_failed)
+            if withdrawn:
+                logger.info(
+                    "Cron: job '%s' was %s while its run waited to start; not running it",
+                    job.name,
+                    withdrawn,
+                )
+                return
         exec_started_at = seams.time.time()
         # The record a hard exit leaves behind: an os._exit from the loop-stall
         # watchdog skips the finally, so without it the job would look never
@@ -233,12 +278,17 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         terminal: CronJob | None = None
         status = ""
         run_result: str | None = None
-        if not reaped and not cancelled:
+        # A removed job has no row to carry a record and its history went with
+        # it, so its withdrawn run files nothing.
+        if not reaped and not cancelled and withdrawn != WITHDRAWN_REMOVED:
             terminal, status, run_result = close_run(
                 job,
                 started_at=started_at,
                 generation=claim.generation,
-                being_cancelled=being_cancelled,
+                # A withdrawn run ran nothing, like one stop() cancelled in its
+                # wait: its row is ``cancelled`` and the job keeps the last
+                # completed run's outcome.
+                being_cancelled=being_cancelled or bool(withdrawn),
                 prior_status=prior_status,
                 prior_error=prior_error,
                 prior_error_kind=prior_error_kind,
@@ -259,6 +309,15 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # it: the listed job is either claimed or carries the run (_hold_run_record).
         if terminal is not None:
             self._hold_run_record(job, terminal)
+            # A consumed delete_after_run at-job stays enabled on disk until the
+            # merge below deletes it, and that merge first waits for the store
+            # lock: a wake that locks first would find the job due and run it
+            # again. So its removal is queued before the release, under the
+            # merge's own rule; a merge that deletes the row first leaves the
+            # drain an absent id, which it drops. A FAILED run is parked
+            # instead, by the auto-pause in the held run record.
+            if one_shot_consume_owed(terminal, self.get_job(terminal.id)):
+                self.defer_removal(terminal.id, terminal.schedule)
         self._runs.release(job.id, claim)
         try:
             if self._push_refresh:
@@ -299,18 +358,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 await asyncio.to_thread(self._merge_job_result, terminal)
             except (CronStoreBusy, CronStoreMigrationError) as exc:
                 # Nothing merged (a busy store, or an old-location store that cannot
-                # move yet), so a delete_after_run at-job is still enabled
-                # and would be due on the next tick: defer its removal (same
-                # rule as _merge_job_result). A FAILED run is parked instead,
-                # by the auto-pause in the held run record.
+                # move yet): an owed one-shot removal was deferred before the release.
                 logger.warning("Result merge for job '%s' skipped: %s", job.name, exc)
-                if (
-                    terminal.delete_after_run
-                    and terminal.last_status != "error"
-                    and not (terminal.fire_time_denied or terminal.run_never_started)
-                ):
-                    self._fired_schedules[terminal.id] = terminal.schedule
-                    self.defer_removal(terminal.id)
             except Exception:
                 logger.exception("Failed to merge result for job '%s'", job.name)
             # A quiet run that ended as it should leaves no row, and so does a
@@ -327,12 +376,15 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             row_error = "" if terminal.run_skipped else terminal.last_error or ""
             if interrupted:
                 row_error = interruption_note(dispatched=claim.outcome_reset)
+            elif withdrawn:
+                row_error = WITHDRAWN_PAUSED_NOTE
             try:
                 record = CronRunRecord(
                     # The marker token: the clear above is best-effort, and a
                     # marker it left must not be filed again (``_file_cut_run``).
                     run_id=claim.marker_run,
                     job_id=job.id,
+                    job_name=job.name,
                     trigger=trigger,
                     started_at=started_at,
                     finished_at=finished_at,
@@ -345,7 +397,9 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     trace="\n\n".join(t for t in (terminal.run_output, run_result) if t),
                     error=row_error,
                     last_error_kind=(
-                        "" if interrupted or terminal.run_skipped else terminal.last_error_kind
+                        ""
+                        if interrupted or withdrawn or terminal.run_skipped
+                        else terminal.last_error_kind
                     ),
                     idle=terminal.idle_run and status == "success",
                 )

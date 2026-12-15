@@ -188,12 +188,14 @@ def _verify_file(
     Streamed line by line so a capped-but-large segment is never loaded whole.
     The handle comes from :meth:`_reader_handle`, so a symlink or FIFO
     planted under a segment name is refused here rather than followed; a
-    refused file is not audit history and counts as (0, 0).
+    refused file is not audit history and counts as (0, 0). Each line is
+    decoded inside its own entry's ``try``, so a byte that is not UTF-8 makes
+    that entry not valid instead of ending the whole verification.
     """
     total = 0
     valid = 0
     prev_hash = ""
-    handle = self._reader_handle(path, binary=False, pin=pin)
+    handle = self._reader_handle(path, binary=True, pin=pin)
     if handle is None:
         return 0, 0
     with handle:
@@ -203,7 +205,7 @@ def _verify_file(
                 continue
             total += 1
             try:
-                data = json.loads(line)
+                data = json.loads(line.decode("utf-8"))
                 stored_hash = data.pop("entry_hash", "")
                 if data.get("prev_hash", "") != prev_hash:
                     logger.warning("SEL chain break at entry %d of %s", total, path.name)
@@ -724,6 +726,15 @@ class SelVerification(NamedTuple):
     valid: int
     history_verifiable: bool
     reason: str
+
+    @property
+    def status(self) -> str:
+        """``unverifiable``, ``empty``, ``intact`` or ``tampered``: what a reader may say of the chain."""
+        if not self.history_verifiable:
+            return "unverifiable"
+        if not self.total:
+            return "empty"
+        return "intact" if self.total == self.valid else "tampered"
 
 
 # Named by the path callers import them from: a repr, a pickle or a traceback names a

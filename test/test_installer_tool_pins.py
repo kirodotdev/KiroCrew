@@ -32,7 +32,7 @@ MISE_LIB = REPO_ROOT / "scripts" / "lib" / "pinned-mise.sh"
 AWS_PINS = REPO_ROOT / "packaging" / "pins" / "aws-tools.env"
 CLOUD_INSTALL = REPO_ROOT / "cloud-install.sh"
 INSTALL_PS1 = REPO_ROOT / "install.ps1"
-DOCKERFILE = REPO_ROOT / "src/kiro_crew/apps/builtins/aws_control/crew/runtime/Dockerfile"
+DOCKERFILE = REPO_ROOT / "src/kiro_crew/crew_image/runtime/Dockerfile"
 SHELL_INSTALLERS = (
     "ensure-python.sh",
     "ensure-node.sh",
@@ -120,6 +120,28 @@ def test_install_ps1_downloads_only_through_the_verifier() -> None:
     joined = "\n".join(code)
     assert joined.count("Get-VerifiedFile $") == 2
     assert "Get-FileHash" in joined
+
+
+def test_install_ps1_reads_each_installer_exit_code() -> None:
+    # Start-Process -Wait without -PassThru returns nothing, so a failed silent
+    # install would print "installed".
+    code = _code_lines(INSTALL_PS1)
+    joined = "\n".join(code)
+    starts = [ln.strip() for ln in code if "Start-Process" in ln]
+    assert starts
+    for ln in starts:
+        assert "-Wait" in ln and "-PassThru" in ln
+        result = ln.split("=", 1)[0].strip()
+        assert result.startswith("$")
+        assert f"Test-InstallerSucceeded {result}.ExitCode" in joined
+    # A failed install must not end on the "restart your terminal" hint: every
+    # failure flag is collected before the first restart hint is printed.
+    restart = joined.index('if (-not (Have "aws"))')
+    for flag in ("$awsFailed", "$ssmFailed"):
+        assert f"{flag} = $true" in joined
+        collect = joined.index(f"if ({flag} -and")
+        assert collect < restart
+        assert "$failedInstalls +=" in joined[collect:restart]
 
 
 def test_aws_pins_are_complete_and_match_the_runtime_image() -> None:

@@ -179,7 +179,8 @@ def extract_evidence(
             {"added": [a for a in added if isinstance(a, str)]} if isinstance(added, list) else {}
         )
     if kind == KIND_CONNECTION_CONNECT:
-        return pick("state")
+        # ``reason`` is a code word: the mint's own, or a provider OAuth code cut to code characters.
+        return pick("state", "reason")
     if kind == KIND_SECRET_SAVE:
         return pick("name", "revision")
     if kind == KIND_DENIED_COMMAND and op == OP_APPLY:

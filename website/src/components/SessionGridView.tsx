@@ -15,6 +15,7 @@ import { i18nT } from '../i18n/t'
 import { forkFailureNoticeOffsite } from '../utils/forkFailure'
 import type { ForkFailureNotice } from '../utils/forkFailure'
 import { errMessage } from '../utils/thunkError'
+import { includesFolded } from '../utils/fuzzyMatch'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 import { useAppDispatch, useAppSelector } from '../store'
 import { requestSlotFolderOpen } from '../store/chatSlice'
@@ -354,7 +355,7 @@ function PlaceholderPane({
     .filter((s) => !occupied.includes(s.key))
     .filter(
       (s) =>
-        !search || ((s.title || '') + s.key + (s.agent || '')).toLowerCase().includes(search.toLowerCase()),
+        !search.trim() || includesFolded((s.title || '') + s.key + (s.agent || ''), search),
     )
     .sort((a, b) => {
       if (!!a.pending_approval !== !!b.pending_approval) return a.pending_approval ? -1 : 1

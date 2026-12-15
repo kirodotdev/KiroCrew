@@ -263,6 +263,7 @@
   "pages.sessionStorage.sweep_preview",
   "pages.sessionStorage.claude_code_kept",
   "pages.sessionsTab.hidden_rows",
+  "pages.sessionsTab.config_mcp_more",
   "pages.settings.aboutPanel.commits_ahead",
   "pages.settings.aboutPanel.commits_behind",
   "pages.settings.botChannelPanel.backfill_failed_all",
@@ -515,5 +516,16 @@
   "components.changeCards.send_undo_stopped_disk_full",
   "components.changeCards.send_undo_stopped_restored",
   "components.changeCards.send_undo_stopped_repeated_error",
-  "components.changeCards.send_undo_stopped_provider_active"
+  "components.changeCards.send_undo_stopped_provider_active",
+  "pages.wrapped.busy_unit",
+  "pages.wrapped.busy_value",
+  "pages.wrapped.hours_body",
+  "pages.wrapped.hours_body_plain",
+  "pages.wrapped.hours_unit",
+  "pages.wrapped.mode_all",
+  "pages.wrapped.save_all",
+  "pages.wrapped.share_text",
+  "pages.wrapped.solo_unit",
+  "pages.wrapped.toast_saved_all",
+  "pages.wrapped.toast_site_saved"
 ]

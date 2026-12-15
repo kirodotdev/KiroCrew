@@ -1,7 +1,8 @@
 {
   "antigravity": {
     "argv": [
-      "/opt/bin/agy_acp_server.par"
+      "/opt/bin/agy_acp_server.par",
+      "--uid="
     ],
     "env_added": {
       "ANTIGRAVITY_HARNESS_PATH": "/opt/bin/localharness_external",
@@ -42,6 +43,7 @@
     ],
     "env_added": {
       "CODEX_ACP_EXTERNAL_SANDBOX": "true",
+      "CODEX_CONFIG": "{\"tools\":{\"update_plan\":{\"enabled\":true}}}",
       "CODEX_SQLITE_HOME": "<scratch>",
       "DISABLE_MCP_CONFIG_FILTERING": "true",
       "KIROCREW_RUNTIME_AGENT": "kirocrew",

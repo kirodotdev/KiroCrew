@@ -22,7 +22,7 @@ import time
 from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
-from kiro_crew.sandbox_tiers import _IN_SANDBOX_MARKER
+from kiro_crew.sandbox_tiers import _IN_SANDBOX_LEVEL_VAR, _IN_SANDBOX_MARKER, _TIER_ORDINALS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1234,6 +1234,23 @@ def _macos_sandbox_state() -> bool | None:
     except Exception as exc:  # missing symbol, ABI change, restricted dyld, ...
         logger.debug("sandbox_check unavailable (%s); sandbox state unknown", exc)
         return None
+
+
+def enclosing_sandbox_tier() -> str | None:
+    """The tier of the Kiro Crew sandbox a spawn from this process runs in unwrapped.
+
+    ``None`` unless this process already runs inside a Kiro Crew sandbox that a spawn
+    passes through: the marker is set (:func:`_inside_kirocrew_sandbox`) and, on macOS,
+    the kernel does not answer "not sandboxed" (:func:`_macos_sandbox_state`). Then the
+    tier the outer launcher exported in ``_IN_SANDBOX_LEVEL_VAR`` (``standard``, ``cc``
+    or ``strict``), or ``"unknown"`` when it exported none this build knows, which
+    proves no tier. ``wrap_argv``'s nested passthrough, ``credential_mask_applies``,
+    ``applied_sandbox_state`` and the backend SDK's install tier read this one answer.
+    """
+    if not (_inside_kirocrew_sandbox() and _macos_sandbox_state() is not False):
+        return None
+    level = os.environ.get(_IN_SANDBOX_LEVEL_VAR) or "unknown"
+    return level if level in _TIER_ORDINALS else "unknown"
 
 
 def _inside_macos_sandbox() -> bool:

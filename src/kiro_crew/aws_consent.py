@@ -66,7 +66,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.config.loader import aws_consent_path
 from kiro_crew.constants import AWS_PROFILE_FIRST_CHARS
 
@@ -156,7 +156,7 @@ _STORE_LOCK = threading.Lock()
 #: the four sibling sites. ``-`` stays last so the class is a
 #: literal, never a range.
 _PROFILE_RE = re.compile(rf"^[A-Za-z0-9][{AWS_PROFILE_FIRST_CHARS}@=-]{{0,127}}\Z")
-_REGION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_REGION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 
 #: How long an identity probe result stays usable. The probe is only run by the
 #: confirmation surfaces (settings panel load, CLI ``show``, the grant POST),
@@ -350,7 +350,9 @@ def _write_all(data: dict[str, Any]) -> None:
     # post-write lockdown failed; that state is unreachable, and the unlink
     # would instead delete the previous, healthy, already-locked-down store on
     # any transient failure.
-    atomic_write(path, json.dumps(data, indent=2, sort_keys=True), restrict_to_owner=True)
+    text = json.dumps(data, indent=2, sort_keys=True)
+    atomic_write(path, text, restrict_to_owner=True, fsync=True)
+    fsync_dir(path.parent)
 
 
 def read_grant(service: str) -> Grant | None:
@@ -935,7 +937,7 @@ async def refuse_and_log(
     return granted
 
 
-def audit_decision(service: str, *, outcome: str, detail: str = "") -> None:
+def audit_decision(service: str, *, outcome: str, detail: str = "", app: str = "") -> None:
     """Record a consent state change or a denial in the Security Event Log.
 
     Grants, revocations and DENIALS are recorded; allows are not. An allow
@@ -943,6 +945,10 @@ def audit_decision(service: str, *, outcome: str, detail: str = "") -> None:
     while every entry here answers a question an operator or an incident review
     actually asks: who authorized spending in this account, when was it
     withdrawn, and what was refused.
+
+    ``app`` is the refused request's app claim (``request["app"]``), forwarded to
+    ``log_api_access(app=...)``, which writes it as ``metadata["app"]``, redacted and
+    clipped, and writes no key when it is empty.
 
     Never raises: an audit failure must not be what stops a refusal from being
     enforced.
@@ -978,6 +984,7 @@ def audit_decision(service: str, *, outcome: str, detail: str = "") -> None:
             outcome=outcome,
             source="aws-consent",
             resources=f"{service}: {redact_log_via_context(detail)[:200]}" if detail else service,
+            app=app,
         )
     except Exception:  # pragma: no cover - audit must never break the gate
         logger.debug("could not write the AWS consent audit event", exc_info=True)
@@ -994,7 +1001,7 @@ def target_is_well_formed(profile: str, region: str) -> bool:
     """
     if profile and not _PROFILE_RE.match(profile):
         return False
-    if region and not _REGION_RE.match(region):
+    if region and not _REGION_RE.fullmatch(region):
         return False
     return True
 
@@ -1011,7 +1018,7 @@ def _inputs_are_safe(profile: str, region: str) -> bool:
     if profile and not _PROFILE_RE.match(profile):
         logger.warning("refusing identity probe: AWS profile name has an unexpected shape")
         return False
-    if region and not _REGION_RE.match(region):
+    if region and not _REGION_RE.fullmatch(region):
         logger.warning("refusing identity probe: AWS region has an unexpected shape")
         return False
     return True

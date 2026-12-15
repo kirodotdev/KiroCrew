@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 import kiro_crew.sel as sel_mod
 from kiro_crew.acp import _dispatch as d
@@ -250,7 +251,7 @@ async def _resolve(event) -> bool:
             _Provider(),  # type: ignore[arg-type]
             event,
             ToolApprovalPolicy.AUTO_APPROVE,
-            None,
+            manager_with_builtins_on(),
         )
 
 

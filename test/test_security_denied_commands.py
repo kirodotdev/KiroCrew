@@ -923,11 +923,12 @@ def _refused_by(rule_id: str, command: str) -> bool:
 
 _EXPORT_RULE = "credential-exfil-aws-configure-export-credentials"
 _GET_SECRET_RULE = "credential-exfil-aws-configure-get-secret"
-_ADA_PRINT_RULE = "credential-exfil-ada-credentials-print"
 
 
 class TestAwsGuardsPrintRules:
-    """Three commands whose output is a credential are refused; a mention is not (RFC M10).
+    """Two commands whose output is a credential are refused; a mention is not (RFC M10).
+
+    ``ada credentials print`` is not refused: kiro-cli, run the normal way, runs it.
 
     Speed bumps: each rule refuses the plain command; ``NOT_MATCHED`` pins what it misses.
     """
@@ -948,14 +949,9 @@ class TestAwsGuardsPrintRules:
         (_GET_SECRET_RULE, "aws configure get --profile  dev aws_secret_access_key"),
         (_GET_SECRET_RULE, "aws configure get profile.dev.aws_secret_access_key"),
         (_GET_SECRET_RULE, "aws.exe configure get aws_security_token"),
-        (_ADA_PRINT_RULE, "ada credentials print"),
-        (_ADA_PRINT_RULE, "ada credentials print --account 123 --role Admin"),
-        (_ADA_PRINT_RULE, "ada --verbose credentials print --account 1"),
         (_GET_SECRET_RULE, "aws --region us-west-2 configure get aws_secret_access_key"),
-        (_ADA_PRINT_RULE, 'echo "$(ada credentials print)"'),
         # A shell that runs the command it is handed.
         (_EXPORT_RULE, "bash <<'EOF'\naws configure export-credentials\nEOF"),
-        (_ADA_PRINT_RULE, 'sh -c "ada credentials print"'),
     )
 
     # A search, a doc read, a commit message, a harmless key, help, a file written.
@@ -993,6 +989,13 @@ class TestAwsGuardsPrintRules:
         "ada credentials print -h",
         "ada profile list",
         "nevada credentials print",
+        # kiro-cli runs these, so they are not refused here either.
+        "ada credentials print",
+        "ada credentials print --account 123 --role Admin",
+        "ada --verbose credentials print --account 1",
+        'echo "$(ada credentials print)"',
+        'sh -c "ada credentials print"',
+        "ada credentials update --account 123 --role Admin --profile dev --once",
     )
 
     # What the speed bump does not reach: a substitution or variable, a launcher the
@@ -1002,8 +1005,6 @@ class TestAwsGuardsPrintRules:
         'v=aws_secret_access_key; aws configure get "$v"',
         "aws-vault exec dev -- aws configure export-credentials",
         "watch -n 1 aws configure export-credentials",
-        # ``ada``'s own valued options are not listed, so a value between its words hides it.
-        "ada credentials --account 1 print",
     )
 
     # The reader's over-block: single quotes and a quoted here-document body are read
@@ -1031,7 +1032,6 @@ class TestAwsGuardsPrintRules:
     ARGV_RULES = {
         _EXPORT_RULE: "aws configure export-credentials",
         _GET_SECRET_RULE: "aws configure get aws_secret_access_key",
-        _ADA_PRINT_RULE: "ada credentials print",
     }
     SHAPES = (
         "{}",

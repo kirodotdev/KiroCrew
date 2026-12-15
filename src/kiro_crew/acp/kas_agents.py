@@ -79,7 +79,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mcp_cleanup  # noqa: F401
-from kiro_crew import _facade_mirror, platform_compat
+from kiro_crew import _facade_mirror, platform_compat, verdict_log
 from kiro_crew.acp import kas_engine_features as engine  # noqa: F401
 from kiro_crew.acp import kas_env_launch, session_label  # noqa: F401
 from kiro_crew.acp.kas_agents_mcp_servers import (  # noqa: F401 - re-exported
@@ -292,6 +292,7 @@ def spec_keys_without_carrier(
     discards_mcp_oauth: bool = False,
     withholds_oauth_secret: bool = False,
     sends_oauth_secret: bool = False,
+    oauth_features: frozenset[str] = frozenset(),
     session_key: str = "",
     governance_app: str | None = None,
 ) -> list[str]:
@@ -318,6 +319,9 @@ def spec_keys_without_carrier(
     block is then named the same way, whatever the engine keeps. With
     *sends_oauth_secret* (an engine that takes a secret through ``setClientSecret``),
     a confidential block that keeps a ``clientId`` is sent and so not named.
+    *oauth_features* are the engine's ``oauth`` wire features
+    (``kas_engine_features.version_features``): a block that keeps only a ``mode``
+    the engine takes is sent, and so not named.
     """
     lost = [k for k in SPEC_KEYS_WITHOUT_CARRIER if spec.get(k)]
     lost.extend(projected_resources(spec.get("resources"))[1])
@@ -329,6 +333,7 @@ def spec_keys_without_carrier(
             _registry_governed,
             withheld_only=not discards_mcp_oauth,
             sends_secret=sends_oauth_secret,
+            features=oauth_features,
         )
         lost.extend(oauth_lost_keys(servers))
     raw = spec.get("toolsSettings")
@@ -690,7 +695,10 @@ def _ceiling_permitted(
     Each entry is asked of *permits* under Crew's name for it (``subagent`` as
     ``use_subagent``). It fails closed: what is dropped here keeps prompting.
     """
+    # Every start projects the agent again: say the verdict once, again on a change.
+    verdict = ("ceiling withholds", agent_id)
     if not isinstance(allowed_tools, list):
+        verdict_log.end(logger, verdict)
         return []
     permitted: list[str] = []
     withheld: list[str] = []
@@ -710,9 +718,13 @@ def _ceiling_permitted(
         if exact not in permitted
     ]
     permitted.extend(stand_ins)
-    if withheld:
+    if not withheld:
+        verdict_log.end(logger, verdict)
+    else:
         names = ", ".join(sorted(withheld))
-        logger.info(
+        verdict_log.say(
+            logger,
+            verdict,
             "agent %r: the governance ceiling withholds auto-approval for %s; "
             "projecting no rule for them, so they keep prompting%s",
             agent_id,
@@ -816,12 +828,13 @@ def to_client_custom_agent(
     governance_app: str | None = None,
     scope_muted: frozenset[str] | None = None,
     prereg_out: dict[str, str] | None = None,
+    dropped_out: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Project one Crew agent spec onto a KAS ``ClientCustomAgent`` descriptor.
 
     Pure: *prompt* is already-resolved content (see :func:`resolve_prompt`).
-    *withheld_out*, *forward_ssh_auth_sock* and *prereg_out* are handed to
-    :func:`_project_mcp_servers`.
+    *withheld_out*, *forward_ssh_auth_sock*, *prereg_out* and *dropped_out* are
+    handed to :func:`_project_mcp_servers`.
 
     *stub_server_names* are the servers that will arrive as the session-level
     ``mcpServers`` param and must not also be declared here — see
@@ -1216,6 +1229,7 @@ def to_client_custom_agent(
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         scope_muted=scope_muted,
         prereg_out=prereg_out,
+        dropped_out=dropped_out,
     )
     if mcp_servers:
         out["mcpServers"] = mcp_servers
@@ -1447,21 +1461,19 @@ def pre_tool_hook_matchers(
     auto-approval away from every other chat. With no *session_key* yet (a pooled
     runtime projected before any session claims it) every scoped hook counts:
     withholding costs a permission prompt, and the gate then decides from the
-    claiming session.
+    claiming session. So does a *session_key* whose bot or folder lookup failed
+    (:func:`kiro_crew.hook_scope.gating_scope_of`).
     """
-    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+    from kiro_crew.hook_scope import gating_scope_of, in_scope, is_scoped
 
     try:
         # A process that registers no store (``kirocrew run``) still has the
         # saved hooks on disk, and they still gate its calls; a saved file that
         # cannot be read raises, which withholds every auto-approval below.
         store = get_global_hook_store() or persisted_hook_store()
-        hooks = [
-            *spec_script_hooks(agent_id, spec),
-            *store.list_all(),
-            *user_hook_files(),
-            *project_hook_files_for_gating(checkout),
-        ]
+        hooks = [*spec_script_hooks(agent_id, spec), *store.list_all()]
+        file_hooks = [*user_hook_files(), *project_hook_files_for_gating(checkout)]
+        hooks += file_hooks
     except Exception:  # noqa: BLE001 - fail toward gating, see the docstring
         logger.warning(
             "PreToolUse hooks for %r could not be listed; no call is auto-approved",
@@ -1470,14 +1482,19 @@ def pre_tool_hook_matchers(
         )
         return ("*",)
     key = str(session_key or "")
-    scope = scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
+    scope = gating_scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
+    # A hook file's regex matcher (``matcher_mode == "regex"``) is not a glob the
+    # projection can read, so it counts as covering every call: withholding costs a
+    # permission request, and the gate then fires the hook with its regex. A
+    # Hooks-page hook's tool matcher is a glob whatever its mode, as the gate reads it.
+    regex_ids = {id(h) for h in file_hooks if h.matcher_mode == "regex"}
     return tuple(
-        h.matcher
+        "*" if id(h) in regex_ids else h.matcher
         for h in hooks
         if h.enabled
         and h.event == HOOK_EVENT_PRE_TOOL_USE
         and h.command.strip()
-        and (not key or not is_scoped(h) or in_scope(h, scope, key))
+        and (not key or not is_scoped(h) or scope is None or in_scope(h, scope, key))
     )
 
 
@@ -1499,6 +1516,7 @@ def build_kas_custom_agents(
     scope_muted: frozenset[str] | None = None,
     prereg_out: dict[str, str] | None = None,
     hook_checkout: str | None = None,
+    dropped_out: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build the ``_meta.kiro.customAgents`` batch that binds *agent_id* on KAS.
 
@@ -1506,8 +1524,8 @@ def build_kas_custom_agents(
     hooks (``kas_spec_projection.session_projects_folder_hooks``), so a PreToolUse
     hook in that folder's ``.kiro/hooks`` files withholds what it covers.
 
-    *withheld_out*, *engine_features*, *forward_ssh_auth_sock*, *scope_muted* and
-    *prereg_out* are handed to :func:`_project_mcp_servers`. Only this, the
+    *withheld_out*, *engine_features*, *forward_ssh_auth_sock*, *scope_muted*,
+    *prereg_out* and *dropped_out* are handed to :func:`_project_mcp_servers`. Only this, the
     session's own agent, collects secrets: ``setClientSecret`` names a server of
     the session, so a sub-agent target's confidential block stays withheld.
 
@@ -1565,6 +1583,7 @@ def build_kas_custom_agents(
             governance_app=governance_app,
             scope_muted=scope_muted,
             prereg_out=prereg_out,
+            dropped_out=dropped_out,
             # Any key turns the relay on (its reference is shared), so a session
             # with none yet (a background or pooled runtime) still relays env.
             launch_key=session_key or f"unkeyed-{secrets.token_hex(8)}",

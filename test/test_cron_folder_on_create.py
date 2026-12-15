@@ -17,6 +17,7 @@ onto its CronService.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 
 import pytest
@@ -28,6 +29,15 @@ from kiro_crew.cron import load_cron_folders, lookup_cron_folder_id
 
 def _write_folders(entries) -> None:
     (config_dir() / "cron_folders.json").write_text(json.dumps(entries), encoding="utf-8")
+
+
+#: What Notepad or PowerShell 5's ``Set-Content -Encoding UTF8`` puts first.
+_BOM = codecs.BOM_UTF8
+
+
+def _prefix_store(lead: bytes) -> None:
+    path = config_dir() / "cron_folders.json"
+    path.write_bytes(lead + path.read_bytes())
 
 
 @pytest.fixture()
@@ -64,7 +74,7 @@ class TestLookupCronFolderId:
         found = lookup_cron_folder_id("Nope")
         assert found.folder_id == ""
         assert found.error is not None and "not found" in found.error
-        # Read-only: the file is untouched.
+        # Nothing was created: the store still holds its two folders.
         assert len(load_cron_folders()) == 2
 
     def test_unknown_ref_is_flagged_missing_so_a_creator_can_act(self, folders_on_disk):
@@ -113,6 +123,30 @@ class TestLookupCronFolderId:
         (config_dir() / "cron_folders.json").write_text("not json at all", encoding="utf-8")
         assert lookup_cron_folder_id("Veille").missing is False
 
+    @pytest.mark.parametrize("lead", [_BOM, _BOM + b"\n  "], ids=["bom", "bom-then-space"])
+    def test_a_store_saved_with_a_bom_resolves_like_one_without(self, folders_on_disk, lead):
+        # The dashboard owns the file and accepts one leading BOM, so the resolver
+        # every other surface shares must not call the same bytes unreadable.
+        _prefix_store(lead)
+        assert lookup_cron_folder_id("veille") == ("aaaa1111", None, False)
+        assert lookup_cron_folder_id("bbbb2222") == ("bbbb2222", None, False)
+        assert lookup_cron_folder_id("Nope").missing is True
+        assert [f["id"] for f in load_cron_folders()] == ["aaaa1111", "bbbb2222"]
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            _BOM + b"not json at all",
+            json.dumps([{"id": "aaaa1111", "name": "Veille"}]).encode("utf-16"),
+        ],
+        ids=["bom-then-not-json", "utf-16"],
+    )
+    def test_a_store_no_reader_can_parse_stays_unreadable(self, folders_on_disk, raw):
+        (config_dir() / "cron_folders.json").write_bytes(raw)
+        found = lookup_cron_folder_id("Veille")
+        assert found.missing is False
+        assert found.error is not None and "unreadable" in found.error
+
     def test_absent_file_is_a_readable_empty_store_so_a_miss_is_creatable(
         self, tmp_path, monkeypatch
     ):
@@ -154,6 +188,17 @@ class TestMcpResolveCronFolder:
         assert mcp_cron._resolve_cron_folder("Veille", session_key="") == ("aaaa1111", None)
         assert mcp_cron._resolve_cron_folder("bbbb2222", session_key="") == ("bbbb2222", None)
         assert mcp_cron._resolve_cron_folder("", session_key="") == ("", None)
+
+    def test_a_bom_store_resolves_an_existing_name_without_http(self, folders_on_disk, monkeypatch):
+        # cron_create and cron_update both resolve through here.
+        from kiro_crew import mcp_cron
+
+        def _boom(*a, **k):
+            raise AssertionError("POST issued for a folder the store holds")
+
+        monkeypatch.setattr(mcp_cron, "_post", _boom)
+        _prefix_store(_BOM)
+        assert mcp_cron._resolve_cron_folder("Veille", session_key="") == ("aaaa1111", None)
 
     def test_missing_name_is_created_via_dashboard_endpoint(self, folders_on_disk, monkeypatch):
         from kiro_crew import mcp_cron

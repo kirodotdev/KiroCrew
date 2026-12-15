@@ -26,7 +26,7 @@ import type { ChatMessage, SessionInfo, ChatSlot } from '../../../types'
 import type { ResizeInfo } from '../../../utils/resizeImage'
 import type { SessionRef } from '../../../utils/sessionRefs'
 import type { SlotApprovalMode } from '../../../utils/slotApprovalMode'
-import { SETTINGS_DEFAULT_MODEL_ID } from '../../../hooks/useSettingHighlight'
+import { SETTINGS_DEFAULT_MODEL_ID } from '../../../hooks/settingHighlightIds'
 import { settingsPath } from '../../../components/settingsPath'
 import { useKiroCliCanRunHere, useKiroCliSignInInTerminal } from '../../../components/KiroCliSignInInTerminal'
 import { useModelsAuthRequired } from '../../../providers/modelListHealth'
@@ -57,9 +57,10 @@ import ProjectPicker from '../../../components/ProjectPicker'
 import { ProjectAwsProfileSection } from '../../../components/ProjectAwsProfile'
 import ModelEffortDropdown from '../../../components/ModelEffortDropdown'
 import ChatInput from '../../../components/ChatInput'
+import AppComposerSpots, { type ComposerSpotDraftState } from '../../../components/chat-input/AppComposerSpots'
 import { useStableCallbackProps } from '../useStableCallbackProps'
 import type { ComposerTypingLock } from '../shared-crew/useComposerTypingLock'
-import SessionControlHost from '../../../components/SessionControlHost'
+import SessionControlHost from '../../../components/LazySessionControlHost'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { Glass } from '../../../components/Glass'
 import { GUIDE_KEEP_CLEAR } from '../../../guide/trustRoot'
@@ -109,6 +110,12 @@ function StableChatInput(props: React.ComponentProps<typeof ChatInput>) {
   const value = useComposerDraftText() ?? props.value
   return <ChatInput {...useStableCallbackProps(props)} value={value} />
 }
+
+/** The composer's Crew Mode chips, one element each: `memo(ChatInput)` compares
+ *  `agentBadge` by reference, so a chip built inline would re-render the whole
+ *  composer on every page render. */
+const CREW_CHIP = <CrewModeComposerChip />
+const CREW_WORKER_CHIP = <CrewModeComposerChip worker />
 
 /** The `/` menu of a composer that refuses `/fork` leaves it out. */
 const FORK_HIDDEN: readonly string[] = ['/fork']
@@ -398,6 +405,8 @@ export default function ComposerDockView({
   // (followupStartSends.ts). The card renders its footer and its Start mode
   // from this one value.
   const [followupStartSends] = usePersistedBool(FOLLOWUP_START_SENDS_KEY, false)
+  // Startup apps' boxes beside send. An embedded or pop-out chat page has none.
+  const appSpots = (state: ComposerSpotDraftState) => <AppComposerSpots sessionKey={activeSlot} {...state} />
   // App composer actions: rows in "+" whose apps insert plain text.
   const composerActions = useComposerActionItems()
   // A queued turn opens without the composer going idle; the staged-pick badge
@@ -805,8 +814,8 @@ export default function ComposerDockView({
               // kept one. On a crew member that is not itself a conductor its tip
               // names the role, Worker, so it does not read as a conductor.
               agentBadge={crewChipPressed ? undefined
-                : agentPickerHidden || agentPickerKept ? <CrewModeComposerChip />
-                : steerWorker !== undefined ? <CrewModeComposerChip worker /> : undefined}
+                : agentPickerHidden || agentPickerKept ? CREW_CHIP
+                : steerWorker !== undefined ? CREW_WORKER_CHIP : undefined}
               onAgentClick={provider.capabilities.agentTemplates && !agentPickerHidden && !agentSwitchLocked && steerWorker === undefined ? (rect, trigger) => { anchorAgentBtn(rect, trigger); setAgentDropdown(!agentDropdown) } : undefined}
               onModelClick={(rect, trigger, composerHadFocus) => {
                 modelPickerReturnsFocusRef.current = !!composerHadFocus
@@ -817,6 +826,7 @@ export default function ComposerDockView({
                 setProjectPickerOpen(o => !o)
               }}
               sessionControls={composerSessionControls}
+              appSpots={embedded ? undefined : appSpots}
               composerActions={composerActions}
               onSessionControlClick={(key, rect, trigger) => {
                 anchorSessionControl(rect, trigger)

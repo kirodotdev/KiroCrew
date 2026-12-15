@@ -33,7 +33,7 @@ const TABS: [MemoryPageTab, string][] = [
   ['failures', 'memoryPage.tab_failures'], ['audit', 'memoryPage.tab_audit'], ['settings', 'memoryPage.tab_settings'],
 ]
 
-export default function MemoryPageShell({ id, label, botName, switcher, switcherLine, notices, embedded, initialTab = 'memories', mountAll = false, canCreate, canRecall, onCopy, copyDisabled, onCreated, onDraftChange, memories, panels }: {
+export default function MemoryPageShell({ id, label, botName, switcher, switcherLine, notices, embedded, initialTab = 'memories', onTabChange, mountAll = false, canCreate, canRecall, onCopy, copyDisabled, onCreated, onDraftChange, memories, panels }: {
   /** The store's id: Test recall reads it, and it keeps this store's tab underline apart from another store's as it slides. */
   id: string
   /** The store's name: the tab list's accessible name and the phone sheet's title. */
@@ -49,6 +49,8 @@ export default function MemoryPageShell({ id, label, botName, switcher, switcher
   /** The embedded count line, shown while vector memory is on. */
   embedded?: ReactNode
   initialTab?: MemoryPageTab
+  /** The tab on screen, each time it changes: the page keeps it for the next store's frame. Pass a stable callback. */
+  onTabChange?: (tab: MemoryPageTab) => void
   /** Mount every panel at once (the global page, whose Settings cards report
    *  state the other panels read); otherwise a panel mounts when first opened.
    *  The graph always waits for its first visit: it reads the whole store. */
@@ -108,6 +110,8 @@ export default function MemoryPageShell({ id, label, botName, switcher, switcher
   const hidden = (key: MemoryPageTab) => key === 'profile' && panels.profile === null
   // A hidden tab (a store switch can hide the open one) falls back to Memories.
   const shown = hidden(tab) ? 'memories' : tab
+  // The shown tab, not the clicked one: after a fallback the next store opens on Memories too.
+  useEffect(() => { onTabChange?.(shown) }, [shown, onTabChange])
   // A phone scrolls the tab row sideways: a fade marks each cut edge, and the open tab scrolls into view.
   const [attachTabs, tabEdges] = useScrollEdges<HTMLDivElement>()
   const tabRow = useRef<HTMLDivElement | null>(null)
@@ -146,12 +150,12 @@ export default function MemoryPageShell({ id, label, botName, switcher, switcher
       <div className="relative mb-4">
       <TabsList ref={tabRowRef} aria-label={t('memoryV2.title', { member: label })} className={phone ? 'overflow-x-auto overflow-y-hidden scrollbar-none' : undefined}>
         {TABS.filter(([key]) => !hidden(key)).map(([key, text]) => {
-          // A phone shows the text tabs and a gear for Settings at the end of the rule.
-          const gear = phone && key === 'settings'
           if (key === 'audit') return <TabsTrigger key={key} value={key} className={phone ? 'shrink-0' : undefined}><span {...uiLocation('memory.audit-tab')}>{t('memoryPage.tab_audit')}</span></TabsTrigger>
-          return <TabsTrigger key={key} value={key} aria-label={gear ? t(text) : undefined} className={gear ? 'ml-auto w-11 shrink-0' : phone ? 'shrink-0' : undefined}>
-            {gear ? <Settings className="lucide-inline" aria-hidden="true" /> : t(text)}
+          // A phone shows the text tabs and a gear for Settings at the end of the rule.
+          if (key === 'settings') return <TabsTrigger key={key} value={key} aria-label={phone ? t('memoryPage.tab_settings') : undefined} className={phone ? 'ml-auto w-11 shrink-0' : undefined}>
+            <span {...uiLocation('memory.settings-tab')}>{phone ? <Settings className="lucide-inline" aria-hidden="true" /> : t('memoryPage.tab_settings')}</span>
           </TabsTrigger>
+          return <TabsTrigger key={key} value={key} className={phone ? 'shrink-0' : undefined}>{t(text)}</TabsTrigger>
         })}
       </TabsList>
       {phone && tabEdges.left && <div aria-hidden="true" className="pointer-events-none absolute bottom-px left-0 top-0 w-8 bg-gradient-to-r from-bg to-transparent" />}

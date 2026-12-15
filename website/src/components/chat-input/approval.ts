@@ -204,6 +204,20 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   /** The refused command itself, redacted as the label is, shown on the card so
    *  the person reads what an allow would run. */
   const approvalDenyCommand = typeof approvalMeta?.deny_override_command === 'string' ? approvalMeta.deny_override_command : ''
+  /** Set on a soft-confirm card (`security.soft_confirm`): the catalog row this
+   *  cloud command that cannot be undone was held under, and its one-line reason.
+   *  `approvalSoftConfirmAlways` is the server's word that this chat is the
+   *  owner's own, so the card may offer Always allow. */
+  const approvalSoftConfirm = typeof approvalMeta?.soft_confirm === 'string' ? approvalMeta.soft_confirm : ''
+  const approvalSoftConfirmWhy = typeof approvalMeta?.soft_confirm_why === 'string' ? approvalMeta.soft_confirm_why : ''
+  const approvalSoftConfirmAlways = !!approvalSoftConfirm && approvalMeta?.soft_confirm_always === '1'
+  /** How Always allow's narrower tiers read on the owner's card: this exact
+   *  command, and its root with any arguments (`aws s3 rb`). Empty when the
+   *  server withheld them (a redacted command), so only the whole-rule tier shows. */
+  const approvalSoftConfirmExact = approvalSoftConfirmAlways && typeof approvalMeta?.soft_confirm_exact === 'string' ? approvalMeta.soft_confirm_exact : ''
+  const approvalSoftConfirmRoot = approvalSoftConfirmAlways && typeof approvalMeta?.soft_confirm_root === 'string' ? approvalMeta.soft_confirm_root : ''
+  /** Every command the whole-rule tier covers, as Settings lists them. */
+  const approvalSoftConfirmRule = approvalSoftConfirmAlways && typeof approvalMeta?.soft_confirm_rule === 'string' ? approvalMeta.soft_confirm_rule : ''
   /** Sources that run with no human attached to THIS conversation. Session
    *  trust means "auto-approve tools for this chat session", which is
    *  incoherent for an unattended job: the job is not this session, so the
@@ -407,9 +421,16 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       fail(noPendingApprovalError())
       return
     }
-    // A security-rule override is slot-scoped and owner-only on the server,
-    // bound to the card row it was clicked on (`request_mid`): there is no
-    // one-shot fallback for it, so with no slot or no native row it is not sent.
+    // A sub-agent's override card is a coordinator request: its decide route
+    // takes the override, from the owner alone, bound to the record's instance.
+    if (isDenyOverride && approvalTarget.origin === 'coordinator') {
+      if (decision === 'deny_override_once') api.decideApproval(approvalTarget, 'deny_override_once', responseId).then(finish).catch(fail)
+      else api.decideApproval(approvalTarget, 'deny_override_session', responseId).then(finish).catch(fail)
+      return
+    }
+    // A chat's own override is slot-scoped and owner-only on the server, bound
+    // to the card row it was clicked on (`request_mid`): there is no one-shot
+    // fallback for it, so with no slot it is not sent.
     if (isDenyOverride && (!activeSlot || approvalTarget.origin !== 'native')) {
       setApprovalSubmitting(false)
       return
@@ -464,6 +485,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
     approvalBrowserTrustClass, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand,
+    approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction,
     approvalActionsRef,
   }

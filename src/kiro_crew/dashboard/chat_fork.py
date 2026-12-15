@@ -36,7 +36,7 @@ from kiro_crew.dashboard.chat_utils import (
     history_corpus_unreadable,
     slot_history_key,
 )
-from kiro_crew.dashboard.handlers._shared import cron_slot_creator
+from kiro_crew.dashboard.handlers._shared import cron_slot_creator, is_cron_creator
 from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.mate_folders import inherited_folder
@@ -254,9 +254,13 @@ async def _withdraw_fork_child(
     pushed too, or other sidebars keep the row until the next frame. Never
     raises, so the caller's response and audit always run.
     """
+    from kiro_crew.members import note_session_backend_pick
+
     child_key = effective_session_key(new_slot)
     state._slots.pop(new_slot.key, None)
     state._restricted_keys.discard(child_key)
+    # The harness pick the shape published for the child goes with it.
+    note_session_backend_pick(new_slot.key, "")
     if announced:
         state.push_slots_update()
     try:
@@ -640,10 +644,11 @@ async def api_chat_slot_fork(
         if _sandboxed.rebound_refusal(request, effective_session_key(slot), slot) is not None:
             raise _sandboxed.SessionRebound
 
-    # A cron forking a slot it opened gets a cron's child, as ``slot_create`` makes it.
+    # A cron forking a slot it opened gets a cron's child, as ``slot_create`` makes it,
+    # recording the source's own creator.
     cron_creator = await cron_slot_creator(request)
-    if getattr(source.slot, "_created_by", "") != cron_creator:
-        cron_creator = ""
+    source_creator = str(getattr(source.slot, "_created_by", "") or "")
+    cron_creator = source_creator if is_cron_creator(source_creator, state, cron_creator) else ""
     to_template = await conductor_root_fork_template(source.slot, source.execution)
     try:
         result = await fork_slot(
@@ -748,6 +753,14 @@ def _shape_fork_child(
     # an alias mistakenly stored as a template id share one carrier shape on
     # disk. Saving the stamp on the child lets a later read tell them apart.
     new_slot.agent_kind = str(getattr(slot, "agent_kind", "") or "")
+    # The harness the parent was created on goes with the agent, model and effort
+    # that were judged against it: stored and published as ``session_create`` does,
+    # so the child's first allocation and its birth save carry it.
+    if slot.backend:
+        from kiro_crew.members import note_session_backend_pick
+
+        new_slot.backend = slot.backend
+        note_session_backend_pick(new_slot.key, slot.backend)
     new_slot.reasoning_effort = slot.reasoning_effort
     # Inherited beside the model it belongs to: the constructor takes `model` and
     # the routing choice is the other half of the same answer, so a fork of an

@@ -9,6 +9,7 @@ position in the paging corpus, so the dashboard can open the chat at that messag
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -34,6 +35,8 @@ from kiro_crew.history_search import search_candidate_cap, search_coverage
 from kiro_crew.search_shown_text import shown_text
 from kiro_crew.security import redact
 from kiro_crew.validation import sanitize_string
+
+logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
 
 #: Most sessions one reply lists.
 MAX_SESSIONS = 50
@@ -119,11 +122,9 @@ def message_query(q: str) -> MessageQuery:
     whose rest holds only ``-exclusions``: with no term to find, every message
     without the excluded word would pass the gate.
     """
-    scope = history_search.split_title_scope(q)
-    content_q = scope.rest if scope is not None else q
-    needles, _phrase, adjacency_floor = history_search.parse_search_query(content_q)
-    if all(n.excluded for n in needles):
-        needles = []
+    from kiro_crew.search_marks import content_query
+
+    content_q, needles, adjacency_floor = content_query(q)
     return MessageQuery(needles, adjacency_floor, history_search.snippet_needle_tiers(content_q))
 
 
@@ -215,6 +216,10 @@ def _read_chain(
                 return None
             return log.read_messages_chained_full(key)
     except (OSError, HistoryLockTimeout):
+        return None
+    except UnicodeDecodeError:
+        # A transcript that is not valid UTF-8 costs its own row, not the whole search.
+        logger.warning("message search: transcript %s is not valid UTF-8; skipped", key)
         return None
 
 

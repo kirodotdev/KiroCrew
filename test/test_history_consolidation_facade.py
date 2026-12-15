@@ -150,6 +150,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, slug: 'str', description: 'str', triggers: 'str') -> \"'tuple[str, str | None]'\"",
     ),
     "_dedupe_judge": ("function", True, False, "(self, prompt: 'str') -> 'str'"),
+    "_drain_history": (
+        "function",
+        True,
+        False,
+        "(self, key: 'str') -> '_ConsolidationRefusedSentinel | None'",
+    ),
     "_forget_key": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "_heartbeat_consolidation_lease": (
         "function",
@@ -162,6 +168,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         False,
         "(self, item: 'dict') -> 'tuple[str | None, bool]'",
+    ),
+    "_history_position": (
+        "function",
+        False,
+        False,
+        "(self, key: 'str', *, hold_writer_lock: 'bool' = True) -> 'tuple[int, int, tuple[int, int, int]]'",
     ),
     "_idle_pass": (
         "function",
@@ -378,8 +390,8 @@ def _member_table(cls: type) -> dict[str, tuple[str, bool, bool, str]]:
 def _bound_functions(cls: type) -> dict[str, object]:
     """Class members whose function lives in an owner, not in the class body.
 
-    Selected by the owner prefix, not by ``cls.__module__``: ``history.py`` sets the
-    class's ``__module__`` to ``kiro_crew.history``, which no member function carries.
+    Selected by the owner prefix, not by ``cls.__module__``: the class's ``__module__`` is
+    ``kiro_crew.history``, the path callers import it from, which no member function carries.
     """
     out = {}
     for name in vars(cls):
@@ -626,7 +638,7 @@ def test_no_bound_member_depends_on_the_class_body_it_left() -> None:
 
 # -- patch reach -----------------------------------------------------------------------
 
-_PATCH_TREES = (_ROOT / "test", _SRC / "apps" / "builtins")
+_PATCH_TREES = (_ROOT / "test", _SRC / "apps" / "builtins", _SRC / "crew_image")
 _STRING_TARGET = re.compile(r"""["']kiro_crew\.history_consolidation\.([A-Za-z_]\w*)""")
 _ALIASES = (
     re.compile(r"from kiro_crew import [^\n]*?\bhistory_consolidation\b(?: as (\w+))?"),

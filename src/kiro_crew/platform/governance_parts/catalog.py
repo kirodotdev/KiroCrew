@@ -249,7 +249,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     "capabilities.script_hooks": ScopeSpec(
         CAPABILITY,
         capability_default=False,
-        scope_matchers={"events": "identifier", "hooks": "identifier"},
+        # ``commands`` names a hook by its whole command string, compared exactly.
+        scope_matchers={"events": "identifier", "hooks": "identifier", "commands": "exact"},
     ),
     "capabilities.cron": ScopeSpec(CAPABILITY, capability_default=False),
     "capabilities.messaging": ScopeSpec(CAPABILITY, capability_default=False),
@@ -405,6 +406,13 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # a policy-layer ``enabled: false`` keeps the feature off. Default True so
     # naming the row without ``enabled`` keeps today's behaviour.
     "capabilities.computer_use": ScopeSpec(CAPABILITY, capability_default=True),
+    # Keeping the screen awake while Computer Use runs. ANDed with the owner's
+    # ``keep_screen_awake`` in ``computer_use.json`` (``enable_state``): the hold
+    # also keeps the screen saver and its lock from starting, including a lock a
+    # device-management profile sets, so a policy-layer ``enabled: false`` forbids
+    # it on its own while Computer Use itself stays allowed. Default True so naming
+    # the row without ``enabled`` keeps the owner's setting in charge.
+    "capabilities.keep_screen_awake": ScopeSpec(CAPABILITY, capability_default=True),
     # "Connect your phone": minting a live mobile session credential (tailnet QR
     # or one-time login link) is an auth-surface widening an enterprise POLICY
     # must be able to close wholesale or narrow per method. The ``methods``
@@ -436,10 +444,12 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # mobile_connect listing). Data row only — CONTRACT_VERSION and the
     # evaluator are untouched.
     #
-    # Inner ``sites`` ruleset (``identifier`` matcher): which share sites the
-    # dialog may offer, by id -- ``x``, ``linkedin`` (``social_share.SHARE_SITES``).
+    # Inner ``sites`` ruleset (``identifier`` matcher): which share destinations
+    # the dashboard may offer, by id -- ``x``, ``linkedin``, ``instagram`` (the
+    # Instagram link the Wrapped menu opens) and ``native`` (the device share
+    # panel, which can reach any app) (``social_share.SHARE_SITES``).
     # ``GET /api/dashboard/config`` reports the permitted ids as
-    # ``social_share_sites`` and the dialog draws only those buttons.
+    # ``social_share_sites`` and the dashboard offers only those destinations.
     "capabilities.social_share": ScopeSpec(
         CAPABILITY, capability_default=True, scope_matchers={"sites": "identifier"}
     ),
@@ -577,15 +587,10 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # ``extension_governance.developer_mode_permitted`` is the one reader. RFC
     # LTS edition, appendix row "App developer mode".
     "capabilities.app_dev_mode": ScopeSpec(CAPABILITY, capability_default=True),
-    # Kiro Cloud Sessions (``session_environments.kiro_cloud_profiles``): the session's
-    # agent and tools run in Kiro's cloud, where none of this ceiling is applied.
-    # Consulted at ONE chokepoint, the launch seam
-    # (``coder.session_launch.kiro_cloud_governance_refusal``), and only when the
-    # policy or the session's profile governs any other scope: then the start
-    # is refused unless the POLICY enables this row (a profile may withdraw it but
-    # not grant it). A ceiling that cannot be read refuses. Opt-in
-    # (capability_default=False), like messaging and publish. Data row only --
-    # CONTRACT_VERSION and the evaluator are untouched.
+    # Kiro Cloud Sessions, a session environment that has been removed. Nothing
+    # reads this row any more. It stays so a policy that names it still parses: an
+    # unknown governed key fails the whole policy closed (``parsing``), and the
+    # row has no successor for ``RETIRED_SCOPES``. Data row only.
     "capabilities.kiro_cloud_sessions": ScopeSpec(CAPABILITY, capability_default=False),
     # Opt-in: on a host whose policy governs any scope, credential redaction stays on
     # unless the top policy tier enables this row (``redaction_switch.owner_may_disable``,

@@ -30,6 +30,7 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import * as api from './devFleetApi'
 import { ApiError, api as gatewayApi } from '../../api/client'
 import { restartExhaustedNotice } from '../../utils/backendStatus'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 import { i18nT } from '../../i18n/t'
 import { compareText, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
@@ -65,12 +66,20 @@ const _actionErrorListeners = new Set<(msg: string) => void>()
 // is still on the page when they come back, not only in the notification bell.
 let _lastActionError: string | null = null
 
-/** Test seam: the latest-error slot and dismissal receipt are module/browser state. */
+let _toastSeq = 1
+
+/**
+ * Test seam: the latest-error slot, the toast counter, the bound dispatch and the
+ * dismissal receipt are module/browser state. The two listener sets are not: each
+ * mounted page removes its own listener when it unmounts.
+ */
 export function __resetDevFleetNoticesForTests(): void {
   _lastActionError = null
+  _toastSeq = 1
+  _dispatch = null
   persistDismissedUndoKey(null)
 }
-let _toastSeq = 1
+registerModuleStateReset(__resetDevFleetNoticesForTests)
 
 function notify(msg: string, opts?: { type?: 'success' | 'error' | 'info' }) {
   const t: Toast = { id: _toastSeq++, msg, type: opts?.type || 'info' }
@@ -597,9 +606,9 @@ export default function DevFleetPage() {
         if (r?.ok && r.url) { if (w) w.location.href = r.url; else window.open(r.url, '_blank', 'noopener') }
         else { w?.close(); notify(r?.error || i18nT('pages.devFleetPage.token_mint_failed'), { type: 'error' }) }
       }
-      else if (kind === 'up') { notify(i18nT('pages.devFleetPage.starting_pod_for_name_can_take_1_min', { name }), { type: 'info' }); const r = await api.post<{ ok?: boolean; error?: string }>('/pod/up', { name }); notify(r?.ok ? i18nT('pages.devFleetPage.pod_up_name', { name }) : (r?.error || i18nT('pages.devFleetPage.pod_start_failed')), { type: r?.ok ? 'success' : 'error' }); invalidateFleet() }
-      else if (kind === 'down') { const r = await api.post<{ ok?: boolean; error?: string }>('/pod/down', { name }); notify(r?.ok ? i18nT('pages.devFleetPage.stopped_name', { name }) : (r?.error || i18nT('pages.devFleetPage.failed')), { type: r?.ok ? 'success' : 'error' }); invalidateFleet() }
-      else if (kind === 'restart') { const r = await api.post<{ ok?: boolean; error?: string }>('/pod/restart', { name }); notify(r?.ok ? i18nT('pages.devFleetPage.restarted_name', { name }) : (r?.error || i18nT('pages.devFleetPage.failed')), { type: r?.ok ? 'success' : 'error' }); invalidateFleet() }
+      else if (kind === 'up') { notify(i18nT('pages.devFleetPage.starting_pod_for_name_can_take_1_min', { name }), { type: 'info' }); const r = await api.postGateway<{ ok?: boolean; error?: string }>('/pod-up', { name }); notify(r?.ok ? i18nT('pages.devFleetPage.pod_up_name', { name }) : (r?.error || i18nT('pages.devFleetPage.pod_start_failed')), { type: r?.ok ? 'success' : 'error' }); invalidateFleet() }
+      else if (kind === 'down') { const r = await api.postGateway<{ ok?: boolean; error?: string }>('/pod-down', { name }); notify(r?.ok ? i18nT('pages.devFleetPage.stopped_name', { name }) : (r?.error || i18nT('pages.devFleetPage.failed')), { type: r?.ok ? 'success' : 'error' }); invalidateFleet() }
+      else if (kind === 'restart') { const r = await api.postGateway<{ ok?: boolean; error?: string }>('/pod-restart', { name }); notify(r?.ok ? i18nT('pages.devFleetPage.restarted_name', { name }) : (r?.error || i18nT('pages.devFleetPage.failed')), { type: r?.ok ? 'success' : 'error' }); invalidateFleet() }
     } catch (e: unknown) { notify((e as Error)?.message || String(e), { type: 'error' }) }
     finally { setFlag(flag, false) }
   }

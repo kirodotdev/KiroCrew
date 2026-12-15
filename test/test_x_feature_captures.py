@@ -542,6 +542,23 @@ def test_session_eviction_captures_show_the_id_dying_on_teardown() -> None:
         assert "not found" in text.lower(), f"{rel}: {text}"
 
 
+def test_new_conversation_captures_keep_the_second_session_when_the_first_ends() -> None:
+    """Each ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION`` member: two sessions on one process,
+    and after the first is ended only the second still answers."""
+    # The id of each capture's first session/new: its initialize is id 1 or id 0.
+    for rel, first in (
+        ("claude/new-conversation-live.jsonl", 2),
+        ("kiro/new-conversation-live.jsonl", 1),
+    ):
+        r = _responses(rel)
+        new_1, new_2, live, teardown, gone, kept = range(first, first + 6)
+        assert r[new_1]["result"]["sessionId"] != r[new_2]["result"]["sessionId"], rel
+        assert "error" not in r[live], f"{rel}: the first session was not live before teardown"
+        assert "error" not in r[teardown], f"{rel}: the teardown verb was refused"
+        assert "not found" in json.dumps(r[gone].get("error")).lower(), f"{rel}: first id answered"
+        assert "error" not in r[kept], f"{rel}: the second session did not survive"
+
+
 def test_client_meta_settings_capture_shows_tool_origin_from_the_client() -> None:
     """KAS read settings.toolSearch.neverDefer: the probe tool_call is toolOrigin client."""
     rel = "kas/client-meta-settings-live.jsonl"

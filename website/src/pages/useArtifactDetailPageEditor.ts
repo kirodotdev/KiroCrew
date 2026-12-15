@@ -20,6 +20,7 @@ import { setArtifactEditing } from '../utils/artifactEditGuard'
 import { hasPendingArtifactWrite } from '../lib/artifactWrites'
 import type { Artifact } from '../types'
 import type { PierreEditorHandle } from '../pierre'
+import { topVisibleSourceLine } from '../components/MarkdownPanel'
 
 import { i18nT } from '../i18n/t'
 import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
@@ -56,7 +57,7 @@ export function useArtifactDetailPageEditor({
     setSaveError, editGenerationRef, editBaseTokenRef, overwriteTokenRef, tokenWriteInFlightRef,
     setSaveConflict, setAddingTag, setNewTag,
   } = stateRead
-  const { isCurrent, artifact, editable, renamable, tagsEditable, dirty } = documentRead
+  const { isCurrent, artifact, editable, renamable, tagsEditable, dirty, previewRef, scrollRef, previewScrollRef } = documentRead
   // ── Tag editing handlers ────────────────────────────
   const updateTagsMut = useCallback(async (newTags: string[]) => {
     if (!artifact || !tagsEditable) return
@@ -211,8 +212,20 @@ export function useArtifactDetailPageEditor({
   }, [artifact, closeRename, nameDraft, queryClient, slug, setSaveError])
 
   // ── Edit / save / cancel / revert handlers ────────────────────────────────
+  // Where the editor goes once its handle attaches: a just-created blank takes
+  // the caret at line 1, and Edit on a markdown preview opens at the block the
+  // reader was looking at, aligned to the top. A jump, not focus(): the handle
+  // holds a jump until Pierre binds, and places a caret.
+  const jumpOnAttachRef = useRef<{ line: number; align?: 'top' } | null>(null)
   const startEditing = useCallback(() => {
     if (!artifact || !editable) return
+    // Read while the preview is still mounted. Line 1 needs no jump: the editor opens there.
+    // The preview scrolls in its own box, and the page around it can clip that box's top.
+    const root = previewRef.current
+    const box = previewScrollRef.current
+    const page = scrollRef.current
+    const line = artifact.kind === 'markdown' && root && box && page ? topVisibleSourceLine(root, box, page) : undefined
+    jumpOnAttachRef.current = line !== undefined && line > 1 ? { line, align: 'top' } : null
     editGenerationRef.current += 1
     setEditedContent(artifact.content ?? '')
     editBaseTokenRef.current = artifact.content_token
@@ -220,29 +233,28 @@ export function useArtifactDetailPageEditor({
     setSaveConflict(false)
     setEditing(true)
     setSaveError(null)
-  }, [artifact, editable, editBaseTokenRef, editGenerationRef, overwriteTokenRef, setEditedContent, setEditing, setSaveConflict, setSaveError])
+  }, [artifact, editable, previewRef, previewScrollRef, scrollRef, editBaseTokenRef, editGenerationRef, overwriteTokenRef, setEditedContent, setEditing, setSaveConflict, setSaveError])
 
   // A freshly created blank document opens straight into the editor. Guarded on
   // emptiness rather than firing blind so a reload of an artifact the user has
   // since typed into does not yank them back into edit mode; guarded on
   // `!editing` so it never fights a manual Cancel.
   const autoOpenedRef = useRef(false)
-  // The editor it opens takes the caret once, when its handle attaches, so
-  // typing lands in it; the Edit button leaves focus where it is. A jump, not
-  // focus(): the handle holds a jump until Pierre binds, and places a caret.
-  const focusOnAttachRef = useRef(false)
   const editorRef = useCallback((handle: PierreEditorHandle | null) => {
-    if (handle === null || !focusOnAttachRef.current) return
-    focusOnAttachRef.current = false
-    handle.jumpToLine(1)
+    const jump = jumpOnAttachRef.current
+    if (handle === null || jump === null) return
+    jumpOnAttachRef.current = null
+    handle.jumpToLine(jump.line, undefined, jump.align)
   }, [])
   useEffect(() => {
     if (!justCreatedBlank || autoOpenedRef.current) return
     if (!artifact || !editable) return
     if ((artifact.content ?? '') !== '') return
     autoOpenedRef.current = true
-    focusOnAttachRef.current = true
     startEditing()
+    // The editor it opens takes the caret once, so typing lands in it; the Edit
+    // button leaves focus where it is.
+    jumpOnAttachRef.current = { line: 1 }
   }, [justCreatedBlank, artifact, editable, startEditing])
 
   // Discard an abandoned blank. Create-first naming buys a zero-click "start
@@ -327,7 +339,7 @@ export function useArtifactDetailPageEditor({
   // generation also stops a write still on the wire from re-arming the notice.
   const endEditing = useCallback(() => {
     editGenerationRef.current += 1
-    focusOnAttachRef.current = false
+    jumpOnAttachRef.current = null
     setEditing(false)
     setEditedContent('')
     setSaveError(null)

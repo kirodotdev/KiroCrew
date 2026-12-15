@@ -171,6 +171,24 @@ def run_parks_one_shot(job: CronJob) -> bool:
     return not job.run_never_started or job.refusal_cannot_clear
 
 
+def one_shot_consume_owed(record: CronJob, listed: CronJob | None) -> bool:
+    """Whether the run ``record`` closes deletes its ``delete_after_run`` one-shot.
+
+    The one copy of the rule, for the finalizer's early queue and the merge's
+    consume. No consume for a fire-time DENIED run (an at-job must resume when
+    policy loosens) or a run that never STARTED (the job stays enabled and
+    retries). A failed run is parked, not consumed: its auto-pause rides the held
+    run record. Nor for a ``listed`` row another writer gave a new schedule since
+    the fire: the consume was the fired schedule's, as its park is.
+    """
+    return (
+        record.delete_after_run
+        and record.last_status != "error"
+        and not (record.fire_time_denied or record.run_never_started)
+        and (listed is None or listed.schedule == record.schedule)
+    )
+
+
 def auto_pause_failed_one_shot(job: CronJob, last_status: str | None) -> None:
     """Auto-pause ``job`` when this run is a failed ``delete_after_run`` one-shot.
 
@@ -322,8 +340,9 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # reader sees the pause before a reload re-derives it. Not when the
     # store's pause changed while the run was in flight: that is a
     # resume (or another writer's pause), and the run, which started
-    # from the old state, must not write it back. The failure count
-    # goes with it, or the resume's fresh attempts are lost.
+    # from the old state, must not write it back. The failure count and
+    # its dedup anchor go with it, or the resume's fresh attempts are lost
+    # and the old streak's alert mutes the new one's.
     keep_pause = pause_changed_since_start(target, run.auto_paused_at_start)
     if not keep_pause:
         target.auto_paused = run.auto_paused
@@ -342,10 +361,10 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     target.last_posted_hash = run.last_posted_hash
     target.consecutive_dupes = run.consecutive_dupes
     target.last_posted_at = run.last_posted_at
-    target.last_failure_hash = run.last_failure_hash
-    target.last_failure_at = run.last_failure_at
     if not keep_pause:
         target.consecutive_failures = run.consecutive_failures
+        target.last_failure_hash = run.last_failure_hash
+        target.last_failure_at = run.last_failure_at
     # Same shape as the other runtime->disk copies on this call: a
     # field `_execute` sets on the in-memory `run` is invisible after
     # reload unless copied here explicitly. A cancelled run never

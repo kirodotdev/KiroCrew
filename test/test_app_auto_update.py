@@ -162,6 +162,8 @@ class TestWidenedPermissions:
             "members",
             "unattended",
             "slack",
+            "pods",
+            "pullRequests",
         ],
     )
     def test_a_trust_prompt_switch_turned_on_is_a_widening(self, grant):

@@ -251,7 +251,7 @@ async def _record_recall_outcome(
     from kiro_crew import memory_shadow_trace as trace
 
     try:
-        ids = trace.recall_ids(payload, lessons)
+        ids, lesson_count, fact_ranks = trace.recall_ranks(payload, lessons)
         if not ids or not trace.observing():
             return
         mode = await resolve_session_memory_mode(state, session)
@@ -262,7 +262,13 @@ async def _record_recall_outcome(
             return
         injection_receipts.schedule_write(
             injection_receipts.build_outcome_line(
-                injection_receipts.RECALL, session_key=session, store=store, ids=ids
+                injection_receipts.RECALL,
+                session_key=session,
+                store=store,
+                ids=ids,
+                # The lessons lead; the report ranks the lesson and fact blocks apart.
+                lessons=lesson_count,
+                fact_ranks=fact_ranks,
             )
         )
     except Exception:  # noqa: BLE001 -- an observation must never fail the recall
@@ -337,8 +343,11 @@ async def _stamp_mode_recall(
 ) -> None:
     """Stamp *name* for Dreaming after an agent's recall in a mode other than auto; never raises.
 
-    A lesson reaches a model by exactly two exits: the prompt build (which stamps or
-    receipts it in ``turn_message``) and a ``memory_recall`` result. Auto mode writes
+    A lesson reaches a model by four exits: the prompt build (which stamps or
+    receipts it in ``turn_message``), an agent's own ``learn_list`` page (which
+    stamps in ``api_lessons``), a pinned lesson sent whole after a compaction or
+    mid-turn (which stamps in ``pinned_memory._send``) and a ``memory_recall``
+    result. Auto mode writes
     its outcome line in :func:`_record_recall_outcome`; every other mode writes none,
     so its answer stamps the store instead and ``retire_unused`` holds the store's
     lessons rather than read them as unused. Only an agent's own recall counts, as on
@@ -429,7 +438,11 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                 return refusal
         key = request.headers.get("X-Session-Key", "")
         refusal = await _recognize_session(
-            state, key, "memory.recall", blocks_persisted_mode=_is_temporary_transcript
+            state,
+            key,
+            "memory.recall",
+            blocks_persisted_mode=_is_temporary_transcript,
+            memory_route=True,
         )
         if refusal is not None:
             return refusal

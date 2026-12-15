@@ -408,6 +408,24 @@ async def test_sweep_hands_nothing_up_from_an_archived_manager(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_sweep_keeps_an_archived_workers_own_worktrees(tmp_path, monkeypatch):
+    """An idle archive is revivable, so a worker's own worktrees stay for it."""
+    from kiro_crew.dashboard import crewmate_worktree_scope
+
+    released: list[str] = []
+    monkeypatch.setattr(
+        crewmate_worktree_scope,
+        "release_closed_worker",
+        lambda _s, slot, _key: released.append(slot.key),
+    )
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=slot_retention.SWEEP_HIGH_WATER)
+    archived = await slot_retention.sweep_idle_slots(state, 7, now=_NOW.timestamp())
+    never_done.cancel()
+    assert archived == ["idle"]
+    assert released == []
+
+
+@pytest.mark.asyncio
 async def test_sweep_does_nothing_below_high_water(tmp_path, monkeypatch):
     state, never_done = _sweep_state(
         tmp_path, monkeypatch, fill_to=slot_retention.SWEEP_HIGH_WATER - 1
@@ -681,6 +699,59 @@ async def test_attached_subagents_keep_the_slot_in_selection_and_recheck(
     never_done.cancel()
 
 
+class _FakeKasRouter:
+    """The router rows ``idle_held_sessions`` reads: one run of the ``idle`` chat."""
+
+    def __init__(self, status: str, attention: list[dict]) -> None:
+        self._row = {
+            "workflowId": "w1",
+            "status": status,
+            "attention": attention,
+            "driven": True,
+            "slotKey": "idle",
+        }
+
+    def rows(self) -> list[dict]:
+        return [dict(self._row)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,attention",
+    [("running", []), ("paused", [{"kind": "question", "nodeId": "ask"}])],
+    ids=["working", "waiting_on_a_person"],
+)
+async def test_a_live_kas_workflows_run_keeps_its_chat_in_selection_and_recheck(
+    tmp_path, monkeypatch, status, attention
+):
+    """The run lives in the chat's process: archiving the chat would end it for good."""
+    from kiro_crew.kas_workflows import router as kas_router
+
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    assert "idle" in _select(state, skip_busy=True)
+    monkeypatch.setattr(kas_router, "_ROUTER", _FakeKasRouter(status, attention))
+    assert "idle" in _select(state)
+    assert "idle" not in _select(state, skip_busy=True)
+    assert _recheck_keeps(state, "idle")
+    never_done.cancel()
+
+
+class _BrokenKasRouter:
+    def rows(self) -> list[dict]:
+        raise RuntimeError("rows gone")
+
+
+@pytest.mark.asyncio
+async def test_unreadable_kas_run_rows_keep_the_chat(tmp_path, monkeypatch):
+    from kiro_crew.kas_workflows import router as kas_router
+
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    monkeypatch.setattr(kas_router, "_ROUTER", _BrokenKasRouter())
+    assert "idle" not in _select(state, skip_busy=True)
+    assert _recheck_keeps(state, "idle")
+    never_done.cancel()
+
+
 @pytest.mark.asyncio
 async def test_a_result_still_delivering_keeps_the_slot(tmp_path, monkeypatch):
     state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
@@ -767,6 +838,35 @@ def test_crew_bound_tab_past_the_budget_is_built(tmp_path, monkeypatch, driver):
     assert {"chat-1-new", "chat-2-worker"} <= set(state._slots)
     assert "chat-3-old" not in state._slots
     _assert_one_history_notice(state, "moved_to_history_startup", count=1, limit=1)
+
+
+@pytest.mark.parametrize("driver", ["sync", "async"])
+def test_a_tab_a_restart_record_names_is_built_past_the_budget(tmp_path, monkeypatch, driver):
+    """The resume acts only on built tabs: a recorded chat left in History never resumes."""
+    from kiro_crew.dashboard import restart_resume
+
+    monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: None)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_persistence.RESTORE_SLOT_BUDGET", 1)
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    seed = _make_state(tmp_path / "sessions")
+    log = seed.conversation_log
+    keys = ["chat-1-new", "chat-2-cut", "chat-3-old"]
+    for i, key in enumerate(keys):
+        log.append(_history_key_for(key), "user", "hello")
+        mtime = 1_700_000_000 - i
+        os.utime(log._path(_history_key_for(key)), (mtime, mtime))
+    (tmp_path / "open_slots.json").write_text(json.dumps({"keys": keys, "ts": 0.0}))
+    restart_resume.write_intent(["chat-2-cut"])
+    state = _make_state(tmp_path / "sessions")
+    if driver == "sync":
+        restored = restore_open_slots(state)
+    else:
+        restored = asyncio.run(restore_open_slots_async(state))
+    assert restored == 2
+    assert {"chat-1-new", "chat-2-cut"} <= set(state._slots)
+    assert "chat-3-old" not in state._slots
+    # Read, not taken: the resume still finds its record.
+    assert restart_resume.take_intent() == {"chat-2-cut"}
 
 
 def test_crew_bound_reads_an_open_item_bound_to_the_worker(monkeypatch):

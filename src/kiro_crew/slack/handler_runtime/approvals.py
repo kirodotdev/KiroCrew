@@ -255,6 +255,7 @@ def _grant_linked_trust(linked_entry: _LinkedApproval, sessions: SessionManager 
         add_trusted_session(linked_entry.session_key, sessions, strict=True)
         for slot in slots:
             slot._trust = True
+            slot._trust_owner_set = False
             # A person chose this slot's mode: its creator's changes stop reaching it.
             slot._posture_inherited = False
     except Exception:
@@ -433,6 +434,7 @@ def _build_approval_blocks(
     *,
     channel_trust: bool = False,
     thread_trust: bool = False,
+    notice: str = "",
 ) -> list[dict]:
     """Build Block Kit blocks for tool approval prompt.
 
@@ -447,6 +449,8 @@ def _build_approval_blocks(
             stays the one primary button).
         thread_trust: With *channel_trust*, a Conductor thread's conductor: the
             button reads "Trust this thread" and its dialog names the thread.
+        notice: The host's warning line above the buttons (a held irreversible
+            cloud command's high-risk line, ``person_ask.soft_card_line``).
 
     Shows the full command text (from tool_input) in a code block so users
     can see exactly what will run before approving.  Falls back to the
@@ -592,6 +596,9 @@ def _build_approval_blocks(
                 # UNVERIFIED warning above all) stays.
                 footer = f":lock: {tag}{_esc(purpose)}" if event.tool_purpose else ""
 
+    from kiro_crew.slack.approval_card import approval_notice_blocks
+
+    blocks.extend(approval_notice_blocks(notice))
     blocks.append({"type": "actions", "elements": buttons})
     # A code channel's card drops an empty lock line; the identity line stays.
     footer_elements = [{"type": "mrkdwn", "text": footer}] if footer else []

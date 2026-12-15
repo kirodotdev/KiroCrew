@@ -17,10 +17,14 @@ around (``aws-control-staging``, ``quarantined-clones``), unlike a leaf nested u
 ``apps/``.
 
 The marker is written ONLY outside the sandbox, from actions no app token reaches: an
-enable (``enable_app``, from the owner's dashboard, the host CLI or a default install)
-and an owner registration (``register_external_app``; dashboard-token-auth, "Who can
-mint one"). A forged ``installed.json`` alone (for example on the boot re-registration
-of a builtin) never mints it. It is revoked on every write that disables the app and on
+enable (``enable_app``, from the owner's dashboard, the host CLI or a default install),
+an owner registration (``register_external_app``; dashboard-token-auth, "Who can
+mint one") and the owner's own yes on the grant card an app raises for an install
+enabled before the grant existed (``apps/host_exec_grant_card.py``, reached as
+``ctx.lifecycle.request_host_exec_grant`` for the app's own name, and the Dev Fleet
+copy's ``apps/builtins/dev_fleet/grant_card.py`` while it ships). A forged
+``installed.json`` alone (for example on the boot re-registration of a builtin) never
+mints it. It is revoked on every write that disables the app and on
 uninstall, so a disabled app can never keep one.
 
 These functions are generic -- they act on whatever app name they are handed and know
@@ -37,6 +41,7 @@ from __future__ import annotations
 import logging
 
 from kiro_crew.apps.manifest_names import KEBAB_RE
+from kiro_crew.atomic_write import fsync_dir
 from kiro_crew.config.paths import config_dir
 
 logger = logging.getLogger(__name__)
@@ -67,7 +72,8 @@ def _grant_path(name: str):
 
 def grant_host_exec(name: str) -> bool:
     """Record, from the unsandboxed gateway, that *name* is owner-enabled to run
-    outside the sandbox. Call ONLY from an enable or an owner registration (above).
+    outside the sandbox. Call ONLY from an enable, an owner registration or the owner's
+    yes on an app's grant card (above).
     A write failure is logged, never raised, and
     returns False so the caller can report it; every reader fails CLOSED on a
     missing grant. A name that is not an app name is refused the same way, logged and
@@ -93,17 +99,22 @@ def revoke_host_exec(name: str) -> bool:
     ``False`` when the marker is still there (it could not be removed), so a caller that
     reports an uninstall or a disable says so instead of reporting success. Never raises.
     A name that is not an app name holds no grant (``host_exec_granted`` answers False for
-    it), so it is the no-grant no-op: nothing is removed and the answer is True.
+    it), so it is the no-grant no-op: nothing is removed and the answer is True. A removal
+    is synced to disk before this returns; a sync the disk refuses is logged, and the
+    removal stands.
     """
     if not _is_app_name(name):
         return True
     try:
-        _grant_path(name).unlink()
+        path = _grant_path(name)
+        path.unlink()
     except FileNotFoundError:
         pass
     except OSError:
         logger.warning("could not revoke host-exec grant for %r", name, exc_info=True)
         return False
+    else:
+        fsync_dir(path.parent, best_effort=True)
     return True
 
 
@@ -112,8 +123,8 @@ def host_exec_granted(name: str) -> bool:
 
     The pod gate's authority. Unforgeable from the sandbox: the grant directory is
     sealed read-only and cannot be renamed around, and the marker is written only on an
-    enable or an owner registration. A forged ``installed.json`` alone never produces
-    one.
+    enable, an owner registration or the owner's yes on an app's grant card. A forged
+    ``installed.json`` alone never produces one.
 
     A name that is not an app name (``_is_app_name``) is never granted.
     """

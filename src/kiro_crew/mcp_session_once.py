@@ -8,8 +8,9 @@ client stopped waiting for its reply. Each call therefore carries one request id
 the post is repeated under that id while the reply is lost, and the gateway answers
 a repeat with the first post's reply (``dashboard.session_control_replay``).
 ``session_broadcast`` posts once: its one wait fills the MCP call, so its lost reply
-is reported without a resend. :mod:`kiro_crew.mcp_dashboard_session_runs` calls
-these helpers.
+is reported without a resend. ``session_close`` is not replayed and posts once, but
+its lost reply is reported the same way, because the close can still finish.
+:mod:`kiro_crew.mcp_dashboard_session_runs` calls these helpers.
 """
 
 from __future__ import annotations
@@ -70,6 +71,12 @@ class _OnceReply(NamedTuple):
 #: ``REPLY_TOO_LARGE_CODE``; a test pins them).
 _REPLAY_UNKNOWN_CODES = frozenset({"replay_outcome_unknown", "replay_reply_too_large"})
 
+#: The replay table's words for a route that raised (``_FIRST_ATTEMPT_FAILED``; test-pinned).
+_ROUTE_RAISED = (
+    "the first attempt of this request failed on the gateway, so whether it took effect "
+    "is unknown; it was not run again"
+)
+
 
 def _is_replay(reply: Any, request_id: str) -> bool:
     """Whether *reply* is the gateway answering a repeat from the first post."""
@@ -101,7 +108,8 @@ def _post_once(
 
     Raises the last :class:`DashboardError`: a refusal at once, a lost reply only
     after *attempts* posts. A resend's refusal that cannot show the first post's
-    outcome is raised as a lost reply too.
+    outcome is raised as a lost reply too, and so is a first post whose route raised
+    instead of answering (``server_fault``), at once: a resend could run it again.
     """
     request_id = uuid.uuid4().hex
     for attempt in range(attempts):
@@ -114,6 +122,9 @@ def _post_once(
                 # A refused resend says nothing about the first post, whose reply was
                 # lost: it may have done the work. Keep it an unknown outcome.
                 raise DashboardError({**refused.body, "transport_error": True}) from refused
+            if refused.body.get("server_fault"):
+                fault = {**refused.body, "error": _ROUTE_RAISED, "transport_error": True}
+                raise DashboardError(fault) from refused
             if not lost or attempt + 1 == attempts:
                 raise
             time.sleep(LOST_REPLY_PAUSE_SECS)
@@ -142,6 +153,22 @@ def lost_reply_error(
         f"({refused.error}). The {outcome}. Do NOT {again or verb} it again: "
         f"{check} first."
     )
+
+
+#: The outcome :func:`lost_reply_error` names for a ``session_close`` whose reply was
+#: lost. The close route is not replayed: its repeat answers ``target_not_found``
+#: once the first close lands, which reads as a failure of a close that worked.
+CLOSE_MAY_STILL_LAND = (
+    "close may still finish, and once it does a repeat answers that no open session matches"
+)
+
+#: The same outcome for a crew close. A landed crew close drops the hub's record of
+#: the dispatch (``remote_dispatch_routes._close``), so a repeat or a read of the
+#: target is refused by the hub's fence, or by the crew when an item still binds it.
+CREW_CLOSE_MAY_STILL_LAND = (
+    "close may still finish, and once it does a repeat or a read of the target answers "
+    "crew_target_not_dispatched or crew_slot_not_found"
+)
 
 
 def possible_double(what: str) -> str:

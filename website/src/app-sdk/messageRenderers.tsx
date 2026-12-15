@@ -31,12 +31,13 @@ import { type FileChangeEntry } from '../components/FileChangeChips'
 import { FileCard } from '../components/FileCard'
 import { parseFileRecord } from '../lib/fileRecord'
 import UserMessage from '../pages/chat/UserMessage'
+import ThinkingBlock from '../pages/chat/ThinkingBlock'
 import { continuesAuthorRun } from '../api/sharedCrewUi'
 import { renderMcpOAuthMessage } from '../pages/chat/McpOAuthBanner'
 import SubagentCompletionCard from '../pages/chat/SubagentCompletionCard'
 import NudgeCard from '../pages/chat/NudgeCard'
 import ElicitationCard from '../pages/chat/ElicitationCard'
-import NoticeCard from '../pages/chat/NoticeCard'
+import NoticeCard, { noticeCommands } from '../pages/chat/NoticeCard'
 import { isNewestProjectHooksRow, isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
 import SpecHooksRunNowhereNotice, {
   ProjectHookFilesNotice,
@@ -54,6 +55,7 @@ import { ErrorCard } from '../pages/chat/ErrorCard'
 import { decisionStripFieldOf } from '../pages/chat/decisionRecord'
 import { agentNoToolsAgent, resolveGatewayNotice } from '../pages/chat/gatewayNotice'
 import AgentNoToolsNotice from '../pages/chat/AgentNoToolsNotice'
+import McpClientSecretNeededNotice, { clientSecretNeededServer } from '../pages/chat/McpClientSecretNeededNotice'
 import StopEventCard from '../pages/chat/StopEventCard'
 import RecoveryCard, { resolveInjectCard } from '../pages/chat/RecoveryCard'
 import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
@@ -774,6 +776,14 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     ),
   },
   {
+    id: 'live_thinking',
+    roles: ['*'],
+    match: m => typeof m.meta?.liveThinking === 'string',
+    render: (m, ctx) => ctx.row(
+      <ThinkingBlock content={m.content} disclosureKey={String(m.meta?.liveThinking)} />,
+    ),
+  },
+  {
     id: 'user',
     roles: ['user'],
     // The user bubble's CONTENT is drawn by the same helper ChatPage uses
@@ -961,6 +971,19 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     },
   },
   {
+    // MCP servers that wait for a client secret, with a link to the first one's
+    // MCP Servers row, where the secret is entered.
+    id: 'mcp_client_secret_needed',
+    roles: ['notice'],
+    match: m => clientSecretNeededServer(m) !== null,
+    render: (m, ctx) => {
+      const notice = resolveGatewayNotice(m, ctx.messages, ctx.index)
+      return ctx.row(
+        <McpClientSecretNeededNotice content={notice?.text ?? m.content} server={clientSecretNeededServer(m) ?? ''} />,
+      )
+    },
+  },
+  {
     id: 'notice',
     roles: ['notice'],
     // A gateway notice row (empty response, model fallback) draws localized
@@ -968,7 +991,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     render: (m, ctx) => {
       const notice = resolveGatewayNotice(m, ctx.messages, ctx.index)
       if (notice?.card === 'notice') return ctx.row(<NoticeCard content={notice.text} tone={notice.tone} />)
-      return ctx.row(<NoticeCard content={m.content} />)
+      return ctx.row(<NoticeCard content={m.content} commands={noticeCommands(m.meta)} />)
     },
   },
   {
@@ -1030,6 +1053,13 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     id: 'nudge',
     roles: ['nudge'],
     render: (m, ctx) => ctx.row(<NudgeCard message={m} disclosureKey={ctx.key} />),
+  },
+  {
+    // Claimed so ChatPage does not fall back to the bubble: markers stay hidden
+    // until the off-by-default showSectionMarkers setting can turn them on.
+    id: 'section_marker',
+    roles: ['section_marker'],
+    render: () => null,
   },
 ]
 

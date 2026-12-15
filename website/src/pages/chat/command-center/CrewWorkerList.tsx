@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isPermissionRefusal } from '../../../api/apiError'
@@ -8,6 +8,8 @@ import type { ChatSlot, CrewWorker } from '../../../types'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { Btn } from '../../../components/ui'
 import { SearchFilterBar } from '../../../components/SearchFilterBar'
+import { RadioChipGroup, radioChip } from '../../../components/RadioChipGroup'
+import { usePersistedString } from '../../../hooks/usePersistedString'
 import { safeGetSessionItem, safeSetSessionItem } from '../../../utils/safeStorage'
 import { useAppDispatch, useAppSelector, type RootState } from '../../../store'
 import { closeActivityPanel, openActivityPanel, resumeFromHistory, selectSidebarAutomationRunningKeys, selectSidebarWorkflowActiveKeys, switchSlot } from '../../../store/chatSlice'
@@ -20,6 +22,7 @@ import { shallowEqual } from 'react-redux'
 import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorkers } from '../../../lib/crewWorkersPoll'
 import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
 import ConductorModeCrewPanel from './ConductorModeCrewPanel'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
 /** The status labels, keyed by the wire value `GET .../crew-workers` sends. */
 export const CREW_WORKER_STATUS_KEY: Record<CrewWorker['status'], string> = {
@@ -35,6 +38,44 @@ export const crewWorkersQueryKey = (root: string) => ['crew-workers', root] as c
 
 /** Where the Done group's open/closed choice is kept (closed by default). */
 export const CREW_FINISHED_OPEN_KEY = 'mc-crew-workers-finished-open'
+
+/** Where the Board's worker sort is kept: one choice for every crew, per browser. */
+export const CREW_WORKER_SORT_KEY = 'mc-crew-workers-sort'
+
+/** How the Board orders workers that share a lead: `default` keeps the list's own
+ *  order (unfinished members above the finished ones folded under Finished), then
+ *  newest created first, or oldest created first. `default` is also the stored
+ *  value, kept so an earlier choice still reads. */
+export type CrewWorkerSort = 'default' | 'newest' | 'oldest'
+
+const CREW_WORKER_SORTS: readonly CrewWorkerSort[] = ['default', 'newest', 'oldest']
+
+const CREW_WORKER_SORT_LABEL: Record<CrewWorkerSort, string> = {
+  default: 'commandCenter.workers_sort_default',
+  newest: 'commandCenter.workers_sort_newest',
+  oldest: 'commandCenter.workers_sort_oldest',
+}
+
+/** The stored sort; a missing or unknown value is `default`. */
+export function useCrewWorkerSort(): [CrewWorkerSort, (sort: CrewWorkerSort) => void] {
+  const [stored, setStored] = usePersistedString(CREW_WORKER_SORT_KEY, 'default')
+  const sort = CREW_WORKER_SORTS.find(s => s === stored) ?? 'default'
+  return [sort, setStored]
+}
+
+/** The Board's Unfinished first / Newest / Oldest choice. Shown with the search
+ *  box (`CREW_WORKER_SEARCH_MIN` members up), as a shorter list is read at a glance. */
+export function CrewWorkerSortSwitch({ sort, onChange }: { sort: CrewWorkerSort; onChange: (sort: CrewWorkerSort) => void }) {
+  const { t } = useTranslation()
+  return <RadioChipGroup ariaLabel={t('commandCenter.workers_sort_label')} className="flex gap-1 rounded-lg border border-border bg-bg-hover/40 p-0.5" data-testid="crew-worker-sort">
+    {CREW_WORKER_SORTS.map(s => (
+      <Btn key={s} type="button" {...radioChip(sort === s)} data-testid={`crew-worker-sort-${s}`} onClick={() => onChange(s)}
+        className={`rounded-md border-0 px-2 py-1 text-[12px] font-medium transition-colors active:scale-100 ${sort === s ? 'bg-bg-elevated text-text shadow-sm hover:bg-bg-elevated' : 'text-muted hover:bg-transparent hover:text-text'}`}>
+        {t(CREW_WORKER_SORT_LABEL[s])}
+      </Btn>
+    ))}
+  </RadioChipGroup>
+}
 
 /** The search box shows from this many workers up: a shorter list is read at a glance. */
 export const CREW_WORKER_SEARCH_MIN = 6
@@ -126,6 +167,12 @@ export function crewWorkersRuntimePushKey(state: RootState, root: string): strin
 }
 
 const pendingRefresh = new Map<string, ReturnType<typeof setTimeout>>()
+/** Test seam: no re-read waiting to run, as at load. */
+function __resetPendingRefreshForTests(): void {
+  for (const timer of pendingRefresh.values()) clearTimeout(timer)
+  pendingRefresh.clear()
+}
+registerModuleStateReset(__resetPendingRefreshForTests)
 
 /** Re-read *root*'s worker list and work board whenever its crew moves in the slot
  *  store: the session tree's lineage push, a conductor's `crew_work` push, a worker's
@@ -296,9 +343,10 @@ export function CrewShowOlder({ root, omitted }: { root: string; omitted: number
 }
 
 /** The List's search box (from `CREW_WORKER_SEARCH_MIN` crew members up). */
-export function CrewWorkerSearch({ query, onChange }: { query: string; onChange: (query: string) => void }) {
+export function CrewWorkerSearch({ query, onChange, trailing }: { query: string; onChange: (query: string) => void; trailing?: ReactNode }) {
   const { t } = useTranslation()
-  return <div className="shrink-0" role="search">
+  return <div className="shrink-0 flex flex-wrap items-end">
+    <div className="min-w-[10rem] flex-1" role="search">
     <SearchFilterBar
       value={query}
       onChange={onChange}
@@ -316,6 +364,8 @@ export function CrewWorkerSearch({ query, onChange }: { query: string; onChange:
         }
       }}
     />
+    </div>
+    {trailing && <div className="shrink-0 px-3 pb-px pt-3">{trailing}</div>}
   </div>
 }
 
@@ -338,7 +388,7 @@ export function CrewPanelBack({ root }: { root: string }) {
 
 /** The side panel's Crew tab for `slot`: its root's conductor mode panel when the slot
  *  is a conductor mode root or one of its crew members, and one line saying so otherwise. */
-export function CrewWorkersTab({ slot, active, onAct }: { slot: string | null; active: boolean; onAct?: (text: string) => void }) {
+export function CrewWorkersTab({ slot, active, onAct, onOpenSteering }: { slot: string | null; active: boolean; onAct?: (text: string) => void; onOpenSteering?: () => void }) {
   const { t } = useTranslation()
   const row = useAppSelector(s => (slot ? s.dashboard.slots.find(item => item.key === slot) : undefined))
   const root = crewModeRoot(row) && row ? row.key : crewRootOf(row)
@@ -347,7 +397,7 @@ export function CrewWorkersTab({ slot, active, onAct }: { slot: string | null; a
   // A chat with messages that was just switched on is in the same gap: it already
   // runs conductor mode while the root stamp has not reached the row.
   if (!root && row && !row.crew_root && (!row.messages
-    || (!row.created_by && !row.parent && runsCrewMode(row.agent, row.agent_kind, row.crew_mode_agent)))) return <ConductorModeCrewPanel root={row.key} viewing={slot} active={active} onAct={onAct} />
+    || (!row.created_by && !row.parent && runsCrewMode(row.agent, row.agent_kind, row.crew_mode_agent)))) return <ConductorModeCrewPanel root={row.key} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
   if (!root) return <p className="p-3 text-sm text-muted" data-testid="crew-workers-none">{t('commandCenter.workers_not_crew')}</p>
-  return <ConductorModeCrewPanel root={root} viewing={slot} active={active} onAct={onAct} />
+  return <ConductorModeCrewPanel root={root} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
 }

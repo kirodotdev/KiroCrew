@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 import pytest
 import subagent_continuable_helpers
-from test_crewmate_worktree import _commit_in, _init, git_here  # noqa: F401
+from crewmate_worktree_helpers import _commit_in, _init, git_here_fixture  # noqa: F401 - fixtures
 
 from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.testing.wait import await_until

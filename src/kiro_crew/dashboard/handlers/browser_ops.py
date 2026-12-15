@@ -124,8 +124,14 @@ from kiro_crew.browser_harness.live_hub import (
     get_live_hub,
 )
 from kiro_crew.browser_harness.relay import CdpError, RelayClosed
-from kiro_crew.browser_harness.supervisor import IPC_LEAF, BrowserRestarted, HelperError
+from kiro_crew.browser_harness.supervisor import (
+    IPC_LEAF,
+    LOOPBACK_MAP_ADDRESS,
+    BrowserRestarted,
+    HelperError,
+)
 from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard.handlers.browser_op_pin import pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
 from kiro_crew.dashboard.state import _normalize_slot_key
 from kiro_crew.loop_lock import LoopBoundLock
@@ -386,11 +392,13 @@ def build_context(
     *own_origins* are the gateway's own (:func:`committed_url_allowed`).
     """
     hub = hub if hub is not None else get_live_hub()
-    helper = (
+    call = (
         supervisor.call
         if caller_key is None
         else caller_checked_call(supervisor, caller_key, hub, session_key)
     )
+    # Pinned to the browser whose mapped hostnames the op's gate judged.
+    _names, helper = pin_to_judged_browser(supervisor, call)
 
     def _step(label: str) -> Any:
         return hub.step(session_key, label)
@@ -457,8 +465,8 @@ def build_context(
         sleep=asyncio.sleep,
         sites=tuple(sites),
         url_allowed=url_allowed,
-        check_host=host_vet.check_url,
-        landing_inward=lambda url: host_vet.landing_inward(url, _document_remote),
+        check_host=lambda url: check_listed_host(url, _names()),
+        landing_inward=lambda url: listed_landing_inward(url, _document_remote, _names()),
         loop=_loop,
         mark=_mark,
         record=_record,
@@ -531,6 +539,18 @@ def committed_url_allowed(url: str, own_origins: Iterable[str] = ()) -> bool:
     too. Fail-CLOSED: a config read failure admits only public targets, an unknown
     port admits no local one.
     """
+    allowed, port = _local_origins_and_port()
+    try:
+        return url_gate.url_allowed(url, allowed, port, own_origins)
+    except ValueError:  # an address the URL parser cannot read is no page to open
+        return False
+
+
+def _local_origins_and_port() -> tuple[frozenset[str], int | None]:
+    """The operator's ``dashboard.browser_local_origins``, read fresh, and the gateway's port.
+
+    Fail-CLOSED: a config read failure gives no origins, an unknown port ``None``.
+    """
     try:
         from kiro_crew.config import KiroCrewConfig
 
@@ -548,10 +568,60 @@ def committed_url_allowed(url: str, own_origins: Iterable[str] = ()) -> bool:
         port: int | None = mcp_core._api_port()
     except Exception:  # noqa: BLE001 - unknowable port -> no local target is provably safe
         port = None
+    return allowed, port
+
+
+def _is_listed_origin(url: str) -> bool:
+    allowed, port = _local_origins_and_port()
     try:
-        return url_gate.url_allowed(url, allowed, port, own_origins)
-    except ValueError:  # an address the URL parser cannot read is no page to open
+        return url_gate.target_is_allowed_local(url, allowed, port)
+    except ValueError:
         return False
+
+
+async def check_listed_host(url: str, mapped: frozenset[str] = frozenset()) -> Any:
+    """``host_vet.check_url``, except for an origin the operator listed (``None``: no name to judge).
+
+    A listed name (``myapp.test:80``) answers loopback by design, so resolving it
+    would refuse the very origin the operator added.
+
+    *mapped* are the names the running browser resolves to loopback itself
+    (``HarnessSupervisor.loopback_names``). Such a name is never looked up: its listed
+    origin is pinned to :data:`LOOPBACK_MAP_ADDRESS`, the address the browser dials
+    and ``http_get`` is pinned to, and any other port on it (the gateway's own
+    included), or a name taken off the list since the browser started, reaches this
+    computer and is refused.
+    """
+    name_is_mapped = _mapped_name(url, mapped)
+    if await _listed_name(url):
+        return host_vet.HostCheck(False, (LOOPBACK_MAP_ADDRESS,)) if name_is_mapped else None
+    if name_is_mapped:
+        return host_vet.HostCheck(True, ())
+    return await host_vet.check_url(url)
+
+
+async def listed_landing_inward(
+    url: str, remote_of: Callable[[str], Any], mapped: frozenset[str] = frozenset()
+) -> bool:
+    """``host_vet.landing_inward``, never inward for a listed origin, always for an unlisted
+    one on a name the browser maps (:func:`check_listed_host`)."""
+    if await _listed_name(url):
+        return False
+    if _mapped_name(url, mapped):
+        return True
+    return await host_vet.landing_inward(url, remote_of)
+
+
+def _mapped_name(url: str, mapped: frozenset[str]) -> bool:
+    name = url_gate.public_dns_name(url) if mapped else None
+    return name is not None and name in mapped
+
+
+async def _listed_name(url: str) -> bool:
+    # Only a URL host_vet would resolve needs the list; it is read off the loop.
+    if url_gate.public_dns_name(url) is None:
+        return False
+    return await asyncio.to_thread(_is_listed_origin, url)
 
 
 def _site_gate(sites: tuple[str, ...], own_origins: tuple[str, ...] = ()) -> Any:
@@ -1104,12 +1174,21 @@ async def follow_current_tab(
         await hub.stop_stream(key)
         return None
     if tab.get("url") != "about:blank":
-        refused = await harness_ops._refuse_committed_url(
-            build_context(
-                key, supervisor, hub, caller_key=caller_key, sites=sites, own_origins=own_origins
-            ),
-            url,
-        )
+        try:
+            refused = await harness_ops._refuse_committed_url(
+                build_context(
+                    key,
+                    supervisor,
+                    hub,
+                    caller_key=caller_key,
+                    sites=sites,
+                    own_origins=own_origins,
+                ),
+                url,
+            )
+        except BrowserRestarted:
+            # The browser stopped as the tab was read: its gate cannot judge the page.
+            return _restarted()
         if refused is not None:
             await hub.stop_stream(key)
             hub.page_changed(key, url="about:blank", title="")
@@ -1207,8 +1286,9 @@ def _request_state(request: web.Request) -> Any:
 #: one the navigate gate admits (:func:`committed_url_allowed`).
 URL_BLOCKED_TEXT = (
     "the browser only opens public http(s) pages other than this dashboard, plus the "
-    "loopback origins the user listed under Settings -> Browser -> Local preview "
-    "origins; this address is refused"
+    "local origins the user listed under Settings -> Browser -> Local preview "
+    "origins (exact host:port, such as localhost:5173 or myapp.test:80); this "
+    "address is refused"
 )
 
 
@@ -1263,7 +1343,7 @@ async def run_browser_op(
     # Off the loop: the gate reads the operator's local-origins setting from disk.
     if isinstance(wanted, str) and (
         not await asyncio.to_thread(committed_url_allowed, wanted.strip(), own)
-        or getattr(await host_vet.check_url(wanted.strip()), "inward", False)
+        or getattr(await check_listed_host(wanted.strip()), "inward", False)
     ):
         _audit(request, "denied", "url_blocked")
         return harness_ops.refusal("url_blocked", URL_BLOCKED_TEXT), 200
@@ -1329,7 +1409,8 @@ async def run_browser_op(
     # session key -- the identity the gate samples and governance binds on, not the
     # card's slot key. They ask the gate first and run the op exactly as written
     # whenever it answers no.
-    ctx.decisions = BrowserDecisions(session_key)
+    # The state resolves the chat's memory mode and store for the site notes.
+    ctx.decisions = BrowserDecisions(session_key, state)
     # Plus the decision hooks' and the change report's own ceilings, so neither ever
     # eats into the op's time.
     budget = _op_budget(op, ctx)

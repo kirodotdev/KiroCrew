@@ -261,7 +261,13 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # task has ended, so this reads a send's reservation.
                 ("chat_turn/queue_cycle.py", "_hand_off_unstarted_turn"),
                 ("chat_turn/eager_spawn.py", "_eager_spawn"),
+                # A start outside a turn stands down once a send reserves the
+                # slot while its bindings are read.
+                ("chat_turn/eager_spawn.py", "_slot_session_start"),
                 ("chat_turn/eager_spawn.py", "_prefetch_ttl"),
+                # The launch route lands an owed reset only while no turn holds
+                # or has reserved the chat, as the background start does.
+                ("handlers/kas_workflows.py", "_live_chat_provider"),
                 # An idle compaction never starts on a slot a send has reserved,
                 # even before its model turn begins.
                 ("chat_utils_completion.py", "idle_compaction_blocker"),
@@ -281,6 +287,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A peer's steer needs a running turn to cut into.
                 ("session_deliver.py", "_deliver_peer"),
                 ("session_control_parts/session_create.py", "create_session"),
+                # A ready worker is handed to a dispatch only while nothing has
+                # reserved it: a send that has begun makes it a used session.
+                ("ready_worker.py", "take"),
                 # The queue verb reports liveness beside the listing, for the
                 # same reason.
                 ("session_control_queue.py", "queue_target"),
@@ -410,5 +419,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         ("openai_compat.py", "api_completions"),
         # One request's turn, started as the dashboard send starts one.
         ("crew_api_responses.py", "_run"),
+        # One wake's turn, started as a grant's POST /v1/responses turn is.
+        ("crew_api_bot_wake.py", "_run_turn"),
         ("state_parts/slot_turns.py", "enqueue_or_run_prompt"),
     }

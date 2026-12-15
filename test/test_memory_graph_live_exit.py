@@ -161,12 +161,17 @@ async def test_the_overview_unnames_the_topic_of_a_memory_forgotten_while_names_
 
 
 def _name_late_topic(env) -> int:
-    """LATE's topic is named after its words: its id."""
+    """LATE's topic is named after its words, from LATE alone, as a build that took
+    the name from it records (``name_parts``, ``name_rows``): its id."""
     graph = memory_graph_service.graph_for(Path(_tier(env)._db_path))
     db = sqlite3.connect(graph.sidecar.path)
     try:
         (topic,) = db.execute("SELECT cluster FROM nodes WHERE id = ?", (LATE,)).fetchone()
         db.execute("UPDATE clusters SET label = 'Zebra notes' WHERE id = ?", (topic,))
+        db.execute("DELETE FROM name_rows WHERE cluster = ?", (topic,))
+        db.execute("DELETE FROM name_parts WHERE cluster = ?", (topic,))
+        db.execute("INSERT INTO name_parts VALUES (?, 0)", (topic,))
+        db.execute("INSERT INTO name_rows VALUES (?, 0, ?)", (topic, LATE))
         db.commit()
     finally:
         db.close()

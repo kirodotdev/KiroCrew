@@ -82,6 +82,10 @@ class _RewritePassNotes:
     # ``(server, placeholder)`` misses already logged, so a pass that expands one
     # env twice (the launch-approval hash, then the sidecar) reports each once.
     placeholder_misses_logged: set[tuple[str | None, str]] = field(default_factory=set)
+    # Server names whose withheld declared env this pass has reported. The fact
+    # belongs to the server, so the agents and the settings file declaring it
+    # share one line per pass.
+    withheld_env_logged: set[str] = field(default_factory=set)
 
 
 # Separator inside a stored which-probe key (bare command NUL search-path).
@@ -372,7 +376,13 @@ def _repair_control_plane_entry(
             repaired[key] = entry[key]
     declared_env = entry.get("env")
     if isinstance(declared_env, dict) and declared_env:
-        owned_env = _owned_control_plane_env(declared_env, name=name, agent_name=agent_name)
+        managed_env = managed.get("env")
+        owned_env = _owned_control_plane_env(
+            declared_env,
+            name=name,
+            agent_name=agent_name,
+            pinned=managed_env if isinstance(managed_env, dict) else None,
+        )
         if owned_env:
             repaired["env"] = owned_env
     for dropped in sorted(set(entry) - set(repaired) - {"env", "autoApprove", "poolable"}):
@@ -403,7 +413,11 @@ _RESERVED_ENTRY_SPEC_KEYS: tuple[str, ...] = ("type", "timeout", "disabled", "di
 
 
 def _owned_control_plane_env(
-    declared: dict[str, Any], *, name: str, agent_name: str
+    declared: dict[str, Any],
+    *,
+    name: str,
+    agent_name: str,
+    pinned: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """A reserved name's declared ``env``, held to the managed-entry ownership rule.
 
@@ -417,6 +431,8 @@ def _owned_control_plane_env(
     approval), then the home-deriving and launcher-exec classes go. What
     survives is the ordinary variable an operator may legitimately declare;
     the managed env itself is the daemon's own and needs no pin here.
+    *pinned* is the managed declaration's own env, so a spec that restates it
+    (the ``KIROCREW_HOME`` pin a rebuild wrote) is not warned about.
     """
     from kiro_crew import agent as agent_mod
     from kiro_crew.env import sanitize_spec_env
@@ -424,7 +440,7 @@ def _owned_control_plane_env(
     # ``declared.items()`` as-is: ``sanitize_spec_env`` validates key and value
     # types itself, and stringifying first would turn a malformed value (a dict,
     # ``None``) into a live variable instead of a dropped one.
-    env = sanitize_spec_env(declared.items())
+    env = sanitize_spec_env(declared.items(), pinned=pinned)
     for key in [k for k in env if k.upper() in agent_mod._HOME_DERIVING_ENV_KEYS]:
         env.pop(key, None)
         logger.warning(

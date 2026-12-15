@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         _cron_job_for,
         _deliver_channel_dm,
         _deliver_to_channel,
+        _displaying_slot,
         _is_slack_ts,
         _sel,
         _send_to_channel_target,
@@ -211,13 +212,14 @@ def _publishing_session_meta(state: DashboardState, session_key: str) -> dict[st
     ``history_key`` is the slot's transcript key, which is what resuming the session after
     its tab closes needs: the bare slot name names no transcript. A slot the dashboard
     does not hold yields ``None``: the note then carries no link rather than one to a
-    session the dashboard cannot show.
+    session the dashboard cannot show. The slot is the open tab showing the session
+    (``_displaying_slot``), never the key folded: a Task Runner result chat and a
+    workflow result tab are named apart from their key's fold.
     """
-    slot_key = dashboard_slot_key(session_key)
-    slot = state.get_slot(slot_key) if slot_key else None
+    slot = _displaying_slot(state, session_key)
     if slot is None:
         return None
-    return {"slot": slot_key, "history_key": slot_history_key(slot)}
+    return {"slot": slot.key, "history_key": slot_history_key(slot)}
 
 
 def _session_link_blocks(url: str) -> list[dict[str, Any]]:
@@ -996,17 +998,32 @@ async def _deliver_send_message_fallback(
     # channel session, never a dashboard slot), so this is the normal
     # path for one, not an edge case.
     channel_text = text
+    closed_note = ""
     if target_session and job_name:
         safe_name = redact(job_name)
         title = f"{safe_name}"
-        text += "\n\n_(session closed — delivered as notification)_"
+        closed_note = "\n\n_(session closed — delivered as notification)_"
+        text += closed_note
     # Only an attested, non-app caller's key names the publishing crewmate
     # (``attributable_session_key``); a bare TCP or app-token header does not.
     member = await asyncio.to_thread(member_identity_for_session, attribution_session)
-    # A message that offers [OPTIONS:] asks the user to choose, so it is not muted.
+    # A message that offers [OPTIONS:] asks the user to choose, so it is not muted
+    # and not held by Do Not Disturb.
     publisher = None if options else attribution_session or None
     # The link back to the sender stays even then: a question is where it is needed most.
-    session_meta = _publishing_session_meta(state, attribution_session)
+    session_meta: dict[str, Any] | None = _publishing_session_meta(state, attribution_session)
+    # Marked for the dashboard too, so its own quieting of worker chats keeps
+    # this note audible as the publisher mute above does.
+    if options:
+        session_meta = {**(session_meta or {}), "asks_user": True}
+    # No widget on the bell or either channel path, so a parsed [OPTIONS:]
+    # trailer is re-attached as a numbered list rather than dropped: the user
+    # still learns the choices exist and can answer by typing one. Built from
+    # the snapshot, so the notification-fallback sentence never rides along to
+    # a channel, and hoisted above every leg so none of them drops it. The
+    # bell's copy is that same text, the sentence after the choices.
+    if options:
+        channel_text = f"{channel_text}\n\n{format_overflow(options, 0)}"
     # Two grammars, one call: a Slack-bound ``text`` is written in Slack mrkdwn,
     # while the bell renders Markdown, so Slack links (``<url|label>``) and
     # emphasis arrive broken in the bell. Convert the BELL's copy only — the
@@ -1017,9 +1034,9 @@ async def _deliver_send_message_fallback(
     # client, where the body may already be Markdown — accepted, because the
     # converter leaves Markdown constructs and URL-shaped spans untouched and
     # only single-delimiter emphasis (``*x*``, mrkdwn bold) changes weight.
-    bell_text = text
+    bell_text = channel_text + closed_note
     if send_to_slack:
-        bell_text = mrkdwn_to_markdown(text)
+        bell_text = mrkdwn_to_markdown(bell_text)
         # Conversion is a rendering step AFTER the route's display scan: it
         # removes characters (the sentinel strip) and collapses sigils the
         # scan may have read as a split inside a secret, so the converted
@@ -1033,14 +1050,8 @@ async def _deliver_send_message_fallback(
         meta=session_meta,
         member=member,
         publisher_session=publisher,
+        dnd_exempt=bool(options),
     )
-    # No widget on either channel path, so a parsed [OPTIONS:] trailer is
-    # re-attached as a numbered list rather than dropped: the user still
-    # learns the choices exist and can answer by typing one. Built from the
-    # snapshot, so the notification-fallback sentence never rides along, and
-    # hoisted above both legs so neither mechanism drops it.
-    if options:
-        channel_text = f"{channel_text}\n\n{format_overflow(options, 0)}"
     # Many sessions and crons share one owner DM, so a proactive message there
     # says who sent it. The own-conversation leg below labels only a cron: a
     # chat sending into its own conversation is that conversation talking.

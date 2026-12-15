@@ -920,24 +920,17 @@ describe('ErrorCard — turn hit its time limit', () => {
   })
 })
 
-describe('a Kiro Cloud reopen that started a new sandbox', () => {
-  it('renders as an error card with the localized sentence, not the wire text', () => {
-    render(<ErrorCard content="channel fallback text" meta={{ kind: 'cloud_session_replayed' }} />)
-    const card = screen.getByTestId('error-card')
-    expect(card).toHaveTextContent(i18nT('sessionEnvironments.kiroCloud.replayed'))
-    expect(card).toHaveTextContent("Files and changes from the earlier session aren't in it.")
-    expect(card).toHaveTextContent("The earlier session wasn't deleted and is still listed in Kiro Web (app.kiro.dev).")
-    expect(screen.queryByText('channel fallback text')).toBeNull()
-  })
-
-  it('says a chat moved onto a new sandbox, and that the earlier one was not deleted', () => {
-    // Edit & Resend, a reset or compaction dropped the cloud session's resume id.
-    render(<ErrorCard content="channel fallback text" meta={{ kind: 'cloud_session_replaced' }} />)
-    const card = screen.getByTestId('error-card')
-    expect(card).toHaveTextContent('This chat now runs on a new Kiro Cloud Sessions sandbox.')
-    expect(card).toHaveTextContent("The earlier sandbox wasn't deleted and is still listed in Kiro Web (app.kiro.dev).")
-    expect(screen.queryByText('channel fallback text')).toBeNull()
-  })
+describe('session-start notice rows', () => {
+  it.each(['cloud_session_replayed', 'cloud_session_replaced'])(
+    'shows a %s row an old Kiro Cloud Sessions chat kept with its stored text',
+    (kind) => {
+      // Kiro Cloud Sessions was removed; its rows still render, as the generic card.
+      const stored = 'This chat now runs on a new Kiro Cloud Sessions sandbox.'
+      render(<ErrorCard content={stored} meta={{ kind }} />)
+      expect(screen.getByTestId('error-card')).toHaveTextContent(stored)
+      cleanup()
+    },
+  )
 
   it('says a chat left an earlier run scratch folder, in the catalog sentence', () => {
     render(<ErrorCard content="channel fallback text" meta={{ kind: 'hidden_scratch_cwd_skipped' }} />)

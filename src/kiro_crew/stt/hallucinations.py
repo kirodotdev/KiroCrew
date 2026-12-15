@@ -84,26 +84,30 @@ def _is_boilerplate_line(line: str) -> bool:
 
 
 #: Where a transcript's sentences meet: whitespace after a Latin or spaced mark, as on
-#: an English transcript, and right after a run of spaceless marks, with or without
-#: whitespace, so a Chinese or Japanese transcript splits too.
+#: an English transcript, right after a run of spaceless marks, with or without
+#: whitespace, so a Chinese or Japanese transcript splits too, and at a line break
+#: after any other text, as every other core text check splits there.
 _SENTENCE_GAP_RE = re.compile(
     rf"(?<=[{re.escape(LATIN_SENTENCE_ENDS)}{SPACED_SENTENCE_ENDS}])\s+"
     rf"|(?<=[{SPACELESS_SENTENCE_ENDS}])(?![{SPACELESS_SENTENCE_ENDS}])(?:\s+|(?=\S))"
+    r"|(?<=\S)[^\S\n]*\n\s*"
 )
+_SPACED_GAP_MARKS = LATIN_SENTENCE_ENDS + SPACED_SENTENCE_ENDS
 
 
 def _sentences(text: str) -> list[tuple[str, str]]:
     """*text*'s ``(sentence, gap)`` pairs; the gap rejoins it to the next sentence.
 
     After a Latin or spaced mark the gap is one space, as an English transcript is
-    rejoined. After a spaceless mark it is the transcript's own whitespace, so a
-    Chinese or Japanese transcript gains no space it did not have.
+    rejoined. After a spaceless mark or at a line break it is the transcript's own
+    whitespace, so a Chinese or Japanese transcript gains no space it did not have
+    and a line with no mark at its end stays a line.
     """
     pairs: list[tuple[str, str]] = []
     start = 0
     for match in _SENTENCE_GAP_RE.finditer(text):
-        spaceless = text[match.start() - 1] in SPACELESS_SENTENCE_ENDS
-        pairs.append((text[start : match.start()], match.group() if spaceless else " "))
+        spaced = text[match.start() - 1] in _SPACED_GAP_MARKS
+        pairs.append((text[start : match.start()], " " if spaced else match.group()))
         start = match.end()
     pairs.append((text[start:], ""))
     return pairs

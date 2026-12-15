@@ -70,6 +70,7 @@ from kiro_crew.messaging.display_safety import (
     redact_for_display,
     safe_split_offset,
     severs_a_credential,
+    telegram_fallback_fence_text,
     telegram_fallback_heading_text,
 )
 from kiro_crew.messaging.outbound_files import (
@@ -122,6 +123,7 @@ from kiro_crew.telegram.renderer_display import (
     _may_exceed_rendered,
     _neutralize_md,
     _shrunk_limit,
+    _stash_fences,
     _utf16_len,
 )
 from kiro_crew.telegram.renderer_tables import (
@@ -343,8 +345,16 @@ def _md_to_telegram_html(text: str) -> str:
         stash.append(fragment)
         return f"\x00{len(stash) - 1}\x00"
 
-    text = TELEGRAM_FALLBACK_FENCE.sub(
-        lambda m: _keep(f"<pre>{html.escape((m.group(1) or '').rstrip(chr(10)))}</pre>"), text
+    def _keep_fence(m: re.Match[str]) -> str:
+        inner = telegram_fallback_fence_text(m)
+        if m.group(1) is None:  # ```x``` on one line is a code span, not an empty block
+            return _keep(f"<code>{html.escape(inner)}</code>") if inner else ""
+        return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
+
+    text = _stash_fences(
+        text,
+        lambda _source, body: _keep(f"<pre>{html.escape(body.rstrip(chr(10)))}</pre>"),
+        _keep_fence,
     )
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(
         lambda m: _keep(f"<code>{html.escape(m.group(1))}</code>"), text
@@ -494,7 +504,7 @@ def _strip_md(text: str) -> str:
     display-safety screen's own objects and replacements, in the order its
     ``_plain_reading`` applies them. The bullet pass keeps a visible bullet
     between surrounding text and remains this renderer's own."""
-    text = TELEGRAM_FALLBACK_FENCE.sub(lambda m: m.group(1) or "", text)
+    text = TELEGRAM_FALLBACK_FENCE.sub(telegram_fallback_fence_text, text)
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(lambda m: m.group(1), text)
     text = TELEGRAM_FALLBACK_HEADING.sub(telegram_fallback_heading_text, text)
     text = TELEGRAM_FALLBACK_BOLD_STAR.sub(lambda m: m.group(1), text)
@@ -655,6 +665,13 @@ class TelegramRenderer(Renderer):
         self._buf = []
         if sealed:
             self._open_new_message()
+        else:
+            # Nothing was sealed, so a live bubble here carries only a transient
+            # frame (a "🔧 {tool}…" line). It was posted before the follow-up, so
+            # reusing it would put the answer above the follow-up, edited in
+            # silently. Delete it instead: the answer opens a new message below
+            # the follow-up and no tool-line message is left behind.
+            await self._retire_live_frame()
 
     async def _rotate_on_length(self) -> None:
         """Rotate when the segment exceeds one Telegram message. Uses
@@ -1036,10 +1053,9 @@ class TelegramRenderer(Renderer):
             # belonged to a turn in progress. Leaving it makes that footer the
             # turn's final message, sitting above the picture forever.
             #
-            # Gated on ``files`` deliberately: an empty segment with NOTHING to
-            # ship is the separate case where a tool-footer bubble must be KEPT,
-            # so a steered continuation replaces it in place rather than orphaning
-            # it (pinned by test_tool_only_message_not_orphaned_at_steer_boundary).
+            # Gated on ``files``: an empty segment with NOTHING to ship leaves the
+            # bubble to the caller. At a steer, ``on_steer_consumed`` retires it
+            # (pinned by test_tool_only_message_retired_at_steer_boundary).
             await self._retire_live_frame()
         await self._send_uploads(files)
 
@@ -1237,8 +1253,10 @@ class TelegramRenderer(Renderer):
         self._materialize_chip()  # chip lands only if real post-steer text exists
         # Extract the trailing [OPTIONS:] BEFORE length rotation: if the body
         # overflows, rotation would otherwise seal the options text into an
-        # earlier message and the keyboard would never attach.
-        body_raw, opts = _extract_options(strip_control_comments("".join(self._buf)))
+        # earlier message and the keyboard would never attach. The seal is sent
+        # once and no frame follows it, so this reads the buffered default: an
+        # unclosed [OPTIONS: tail is the assistant's own text and is kept.
+        body_raw, opts = split_options_trailer(strip_control_comments("".join(self._buf)))
         # Trailing control-tag lines are protocol on either side of the trailer;
         # complete tags only -- a partial tail at the seal is prose.
         body_raw = strip_control_comments(body_raw)

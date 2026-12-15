@@ -626,10 +626,11 @@ class CronService:
         # under the store lock (_drain_pending_removals_locked), so a completed
         # one-shot is eventually removed and never re-fires meanwhile.
         self._pending_removals: set[str] = set()
-        # The schedule that fired, for each queued ``delete_after_run`` consume:
-        # the drain keeps a row given a new schedule since. An entry lives until
-        # the drain resolves its id, independently of the held run records.
-        self._fired_schedules: dict[str, CronSchedule] = {}
+        # The schedule that fired, for each queued ``delete_after_run`` consume
+        # (the drain keeps a row given a new schedule since), and ``None`` for a
+        # queued Done(), which removes the job whatever its schedule. An entry lives
+        # until the drain resolves its id, independently of the held run records.
+        self._fired_schedules: dict[str, CronSchedule | None] = {}
         # Completed runs whose result merge has not been saved yet, the newest
         # run per job id (see _hold_run_record). The guard covers the dict and
         # every apply of a held record: the loop holds, worker threads re-apply
@@ -792,6 +793,7 @@ class CronService:
     active_session_keys = _run_registry.active_session_keys
     get_history = _run_registry.get_history
     is_running = _run_registry.is_running
+    claimed_run_count = _run_registry.claimed_run_count
     _claim_run = _run_registry._claim_run
     attach_run_task = _run_registry.attach_run_task
     discard_finished_run = _run_registry.discard_finished_run
@@ -1135,6 +1137,10 @@ class CronService:
                         # Reset the counter too, or the next failure would
                         # re-auto-pause at once (as record_success does).
                         job.consecutive_failures = 0
+                        # And the dedup anchor, or the alert the pausing run sent
+                        # would mute the first alert of the new streak.
+                        job.last_failure_hash = ""
+                        job.last_failure_at = 0.0
                         # A user resume that lifts an auto-pause restores execute
                         # permission — audit it like the auto-pause transition.
                         job._audit_pause_change("auto_pause_cleared")

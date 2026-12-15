@@ -688,15 +688,25 @@ def test_only_the_dashboard_turn_skips_the_check_and_it_runs_its_own() -> None:
 
     # Any other caller passing it would acquire with no check at all.
     assert skipping == [("dashboard/chat_turn/turn_admission.py", "_turn_admit/_claim_session")]
-    gates = [
-        call
-        for call in ast.walk(_function("dashboard/chat_turn/turn_admission.py", "_turn_admit"))
-        if isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Name)
-        and call.func.id == "_retire_sessions_on_identity_change"
-    ]
-    # The turn's own check is the attended one: it is why the claim may skip.
-    assert [ast.unparse(call) for call in gates] == ["_retire_sessions_on_identity_change(state)"]
+
+    def calls(path: str, function: str, callee: str) -> list[str]:
+        return [
+            ast.unparse(call)
+            for call in ast.walk(_function(path, function))
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == callee
+        ]
+
+    # The turn's own check is the attended one: it is why the claim may skip. The
+    # turn runs it in the live-session settle it awaits before the claim.
+    settle = calls("dashboard/chat_turn/turn_admission.py", "_turn_admit", "_settle_live_session")
+    assert len(settle) == 1
+    assert calls(
+        "dashboard/chat_turn/live_session_settle.py",
+        "_settle_live_session",
+        "_retire_sessions_on_identity_change",
+    ) == ["_retire_sessions_on_identity_change(state)"]
 
 
 @pytest.mark.parametrize(

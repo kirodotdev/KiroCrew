@@ -44,13 +44,12 @@ def schemas() -> list[dict[str, Any]]:
                 "Retrieve relevant facts, experiences and corrections from the memory "
                 "store this session is bound to: Global memory for a session with no bot or "
                 "a bot on the default store, otherwise its bot's store, never both. "
-                "Search is on demand, not run automatically for "
-                "every message. Ask a specific question when earlier decisions or "
-                "events are needed; skip it if the current conversation suffices. "
-                "Returns bounded context and sources. The caller cannot choose another "
-                "store. "
-                "It returns distilled facts, not transcript text: for a past "
-                "conversation's exact words, follow up with search_chat_history. "
+                "Search runs only when called. Ask a specific question when earlier "
+                "decisions or events are needed; skip it if the current conversation "
+                "suffices. Returns bounded context and sources. The caller cannot "
+                "choose another store. "
+                "It returns distilled facts, not transcript text; for exact words, "
+                "use search_chat_history. "
                 "Optional filters narrow the answer: kind (fact, episode or lesson); "
                 "since and until (ISO date or time; keeps what was written in that "
                 "half-open range, a fact by when its current value was set, so October "
@@ -58,7 +57,8 @@ def schemas() -> list[dict[str, Any]]:
                 "that moment, including facts whose validity window has since closed). "
                 "Time filters apply to facts and episodes, not lessons. "
                 "mode (omit=auto): words=all words; meaning=similar; exact=an id; "
-                "latest=newest; browse=key prefix; open=[memory:<id>] with its turns."
+                "latest=newest; browse=key prefix; open=[memory:<id>] with its turns. "
+                "To send some to another bot: propose_change kind memory.send."
             ),
             "inputSchema": {
                 "type": "object",
@@ -151,6 +151,21 @@ def schemas() -> list[dict[str, Any]]:
                         "type": "string",
                         "enum": ["always", "on_topic"],
                         "description": LESSON_APPLIES_INSTRUCTION,
+                    },
+                    "trigger": {
+                        "type": "object",
+                        "description": (
+                            "Optional: show this lesson again at the tool call it is "
+                            "about: {tool: 'shell', command} or {tool, arg, value}."
+                        ),
+                        "properties": {
+                            "tool": {"type": "string"},
+                            "command": {"type": "string"},
+                            "arg": {"type": "string"},
+                            "value": {"type": "string"},
+                            "match": {"type": "string", "enum": ["contains", "prefix"]},
+                        },
+                        "required": ["tool"],
                     },
                 },
                 "required": ["rule", "category"],

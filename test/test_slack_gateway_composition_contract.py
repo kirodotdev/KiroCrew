@@ -164,7 +164,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_badge_unready_channels",
             "method",
-            "(self, bootable: \"'tuple[ChannelDescriptor, ...]'\") -> 'None'",
+            "(self, bootable: \"'tuple[ChannelDescriptor, ...]'\") -> 'bool'",
         ),
     ),
     "cron_dispatch": (
@@ -206,7 +206,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_cron_stream_with_posttoken_resume",
             "async function",
-            "(client: 'Any', message: 'str', *, job_name: 'str', directive_refusals: 'list[str]', on_resume: 'Callable[[], None] | None' = None, **stream_kwargs: 'Any') -> 'tuple[str, float | None]'",
+            "(client: 'Any', message: 'str', *, job_name: 'str', directive_refusals: 'list[str]', directives_completed: 'set[str] | None' = None, on_resume: 'Callable[[], None] | None' = None, **stream_kwargs: 'Any') -> 'tuple[str, float | None]'",
         ),
     ),
     "cron_verdict": (
@@ -390,6 +390,12 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_settle_update_work",
             "async method",
             "(self, update_task: \"'asyncio.Task[None] | None'\") -> 'None'",
+        ),
+        ("_unresumable_work", "method", "(self) -> 'int'"),
+        (
+            "_look_again_tonight",
+            "async method",
+            "(self, outcome: 'str', window_end: 'float') -> 'float | None'",
         ),
         ("_run_update_checks", "async method", "(self) -> 'None'"),
         ("_check_for_updates", "async method", "(self) -> 'None'"),
@@ -673,7 +679,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_deliver_cron_agent_result",
             "async method",
-            "(self, job: 'CronJob', session_key: 'str', client: 'LLMProvider', result_text: 'str', rh: 'str', _ctx_reading: 'Any', _turn_stats: 'dict[str, Any] | None', *, mcp_report: 'dict[str, Any] | None' = None) -> 'str'",
+            "(self, job: 'CronJob', session_key: 'str', client: 'LLMProvider', result_text: 'str', rh: 'str', _ctx_reading: 'Any', _turn_stats: 'dict[str, Any] | None', *, mcp_report: 'dict[str, Any] | None' = None, quiet_end: 'bool' = False) -> 'str'",
         ),
         ("_deliver_cron_reminder", "async method", "(self, job: 'CronJob') -> 'str'"),
         ("_CRON_MSG_LIMIT", "value", "'int'"),
@@ -689,7 +695,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_failure_alert_is_duplicate",
             "method",
-            "(self, job: 'CronJob', failure_hash: 'str') -> 'bool'",
+            "(self, job: 'CronJob', failure_hash: 'str', *, slack: 'float' = 0.0) -> 'bool'",
         ),
         ("_slack_safe_fenced", "method", "(self, text: 'str') -> 'str'"),
         (

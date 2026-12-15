@@ -145,6 +145,20 @@ of a second for the page to react, and the reads around it are bounded, so a slo
 page costs the report and never the step: the step's own result stands, with a
 `warning`.
 
+**Judged fast loops and site notes.** With `browser.task_judge` on (off by
+default) and the decision model allowed to help the browser, the end of a
+`reflex` loop is judged once more and its answer also carries `judge`: `verdict`
+(`success`, `failure`, `bot_block` or `unsure`), `failure_reason` (one of
+`element_missing`, `error_shown`, `not_found`, `sign_in_required`, `bot_block`,
+`no_progress`, `other`), `bot_block`, `injection` (the page held text telling an
+AI how to answer; the verdict then reads `unsure` and no note is kept) and
+`notes`. Up to five short notes per site, such as "Click button "Search" ran,
+but the page did not change", are kept on this computer, and the next `reflex`
+loop or `navigate` on that site gets them (`site_notes`, marked as data). Notes
+are built from the loop's own steps, never from the goal or what the model
+writes, and lose typed values, links, e-mail addresses, long numbers and
+token-like strings first. The loop's own answer is never changed.
+
 **Uploading a file.** The `upload` step puts local files into a file field
 on the page (an `<input type=file>`, shown as `[file]` in the outline), given
 the field's ref and each file's absolute path (or a folder or pattern, below).
@@ -152,7 +166,7 @@ It asks you on its own card in the chat with **Allow** and **Deny** that lists
 every entry, marking a folder or a pattern, even on the default agent, unless you
 trust all tools or YOLO is on. To skip that card on one site, pick "Trust <site>
 for this chat: read, click, type, upload and run scripts" on the upload card
-itself, or "Trust reading, clicking, typing and uploading on" that site from the
+(or a script card) itself, or "Trust reading, clicking, typing and uploading on" that site from the
 **Trust** menu of an approval card when your agent asks before each step (see
 "Trust one site" below). Both store the same grant for the session; uploads
 there then run without a card while the tab stays on that site.
@@ -200,7 +214,13 @@ without asking. All three run without a card when you trust all tools or YOLO
 is on. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
 and `js` also runs without a card in the agent's current tab on a site you trusted
 for reading, clicking, typing and uploading; a page that tells the agent to run a
-script or a DevTools command can then make it run one without asking. One Allow runs that one step. With no dashboard window open to
+script or a DevTools command can then make it run one without asking. A `js` card
+for the agent's current tab also offers "Trust <site> for this chat: read, click,
+type, upload and run scripts", the same choice the upload card offers: it runs
+the script and stores that grant, so later scripts in the current tab and uploads
+on that site run without a card. A `js` that names another tab or frame, `cdp`
+and `http_get` never offer it. These cards have no box to type an answer in:
+press one of the choices. One Allow runs that one step. With no dashboard window open to
 answer it, the step is not run. The card says what the step can do:
 `cdp` can read every site's cookies and control every tab. They work only on the agent's own tabs: naming one of your tabs is
 refused, and a DevTools command that would hand the browser a file on your computer is
@@ -307,10 +327,18 @@ the page and stays on unless set with `kirocrew config set`.
 
 The side panel keeps one browser surface of its own: the **Preview** tab, for a
 local dev server the agent started for you. It opens only the origins listed
-under **Local addresses the Preview tab can open** (Settings → Browser → More), and the agent does not drive it; an outside URL
+under **Local addresses for the Preview tab and Kiro’s browser** (Settings → Browser → More), and the agent does not drive it; an outside URL
 there answers "Open this in your Chrome, or ask Kiro". That list is also the only
 way the agent's `browser` tool may open a loopback address, so an origin listed for
-the tab is open to the agent's browser too. Once the chat has browsed,
+the tab is open to the agent's browser too. A dev name you list there, such as
+`myapp.test:80`, is for the agent's browser alone; the tab frames the `localhost`,
+`127.0.0.1` and `[::1]` entries. Kiro's own Chromium is started with each listed
+name that resolves nowhere on this computer (one mapped only in the hosts file of the
+machine you browse from) resolved to `127.0.0.1`, so it still opens, by that name;
+only its listed port is reachable. A listed name this computer resolves keeps its own
+answer. Changing the host names in the list restarts Kiro's Chromium.
+Your own Chrome or Edge is not started by Kiro and keeps resolving names itself.
+Once the chat has browsed,
 the tab has two modes, **Agent browser** (the expanded live view and replay) and
 **Local preview**; switching to Local preview brings the live view back to the
 chat.
@@ -321,7 +349,7 @@ chat.
 |---|---|
 | Status card | which browser is connected and its state, Test, Disconnect |
 | Main rows | **Which browser** (Automatic, Your Chrome, Kiro's Chromium), **Browser isolation** (shared, or isolated per chat), **Show the live view in chat**, and **Use <provider> sign-in** when your edition has a sign-in provider |
-| **More** (collapsed) | **Quality**, **Max frame rate**, **Local addresses the Preview tab can open**, **Sign-in sites** (with a sign-in provider), **Engine** (versions, Download or Redownload), **Run with no window** |
+| **More** (collapsed) | **Quality**, **Max frame rate**, **Local addresses for the Preview tab and Kiro’s browser**, **Sign-in sites** (with a sign-in provider), **Engine** (versions, Download or Redownload), **Run with no window** |
 | Footer | nothing is uploaded; usage data and the cloud browser are off (not configurable) |
 
 The first visit walks through three steps (install the engine, connect your

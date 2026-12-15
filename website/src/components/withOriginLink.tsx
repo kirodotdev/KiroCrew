@@ -4,7 +4,6 @@ import {
   CONFIG_UNREADABLE_URL,
   configUnreadableAnswersMessage,
   configUnreadableMessage,
-  configUnreadableOutsideAppMessage,
   configUnreadableSetupMessage,
   FILE_PENDING_REVIEW_URL,
   filePendingReviewMessage,
@@ -53,14 +52,16 @@ export function withOriginLink(message: string): ReactNode {
 /**
  * An in-app recovery link and the sentence it follows. The link is offered only
  * inside the app (`useInAppLinks`): on a screen drawn before it, the new tab
- * opens that same screen again, so a config.json refusal there gets the plain
- * "fix the file, then try again" line and a pending change its sentence alone.
+ * opens that same screen again, so a config.json refusal there keeps its
+ * sentence alone (the screens before the app name the file and the line
+ * themselves, `outsideAppSaveFailureText`) and a pending change gets its
+ * outside-the-app sentence.
  */
 function RecoveryNotice({ kind, message }: { kind: 'pending' | 'config'; message: string }) {
   const inApp = useInAppLinks()
   const exit = useOutsideAppExit()
   if (!inApp) {
-    return <>{kind === 'config' ? configUnreadableOutsideAppMessage() : filePendingReviewOutsideAppMessage(exit)}</>
+    return <>{kind === 'config' ? message : filePendingReviewOutsideAppMessage(exit)}</>
   }
   return (
     <>

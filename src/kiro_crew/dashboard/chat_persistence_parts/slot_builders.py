@@ -44,9 +44,12 @@ if TYPE_CHECKING:
         _seed_session_tree,
         _takeover_ordering,
         _window_tail,
+        _write_guards,
         carry_provenance,
+        default_row_cls,
         durable_row_count,
         effective_session_key,
+        first_row_time,
         logger,
         redact_display_content,
         remember_unknown_row_fields,
@@ -185,6 +188,7 @@ def _apply_restored_open_slot(
     member_identity: tuple[str, str] | None = _IDENTITY_UNRESOLVED,
     agent: str | None = None,
     effort_marker: bool = False,
+    first_row_at: str | None = None,
     conv_log: ConversationLog | None = None,
     started: float | None = None,
     preserve_remote_only: bool = False,
@@ -298,6 +302,7 @@ def _apply_restored_open_slot(
         _prefetched_member_identity=member_identity,
         _prefetched_agent=agent,
         _prefetched_effort_marker=effort_marker,
+        _prefetched_first_row_at=first_row_at,
         _lazy_tail=tail if messages is None else None,
         pending_backfills=pending_backfills,
     )
@@ -402,7 +407,7 @@ def _load_rehydrated_window(
     slot._disk_older_durable_count = older_durable
     for m in messages[-_WINDOW_ROWS:]:
         role = m.get("role", "assistant")
-        cls = m.get("cls") or ("msg msg-u" if role == "user" else "msg msg-a")
+        cls = m.get("cls") or default_row_cls(role)
         content = m.get("content", "")
         # ``meta`` is redacted where it is EMITTED (chat_utils._prepare_messages,
         # _ChatSlot.to_dict, _build_history_prefix): it holds ~79% of the load
@@ -477,6 +482,7 @@ def _rehydrate_slot_from_history(
     _prefetched_member_identity: tuple[str, str] | None = _IDENTITY_UNRESOLVED,
     _prefetched_agent: str | None = None,
     _prefetched_effort_marker: bool = False,
+    _prefetched_first_row_at: str | None = None,
     _lazy_tail: list[dict] | None = None,
     pending_backfills: list[tuple[str, dict]] | None = None,
 ) -> _ChatSlot | None:
@@ -578,6 +584,7 @@ def _rehydrate_slot_from_history(
         cfg=_restore_cfg,
         model_map=kiro_model_map,
         effort_marker=_prefetched_effort_marker,
+        first_row_at=_prefetched_first_row_at,
     )
     try:
         slot = state.get_or_create_slot(slot_name, **_metadata_codec.slot_args(meta, purpose))
@@ -588,6 +595,8 @@ def _rehydrate_slot_from_history(
         # session file, once per restored slot -- a boot with many open tabs then
         # blocks the event loop long enough to trip the LoopStallWatchdog.
         applied = _metadata_codec.apply(state, slot, meta, purpose)
+        # The generation of the line read above, before the rows the count is taken from.
+        slot._disk_older_generation = _write_guards.rotation_generation(meta)
         # Use read_messages_chained (not read_messages) so the loaded window walks
         # the tab_id ancestry across forks, matching restore_recent_sessions.
         # read_messages alone caps visible history at 200 lines from THIS file and
@@ -854,6 +863,11 @@ async def _rehydrate_slot_from_history_noted(
     if messages is None:
         return None
     meta = _meta
+    first_row_at = (
+        await asyncio.to_thread(first_row_time, conv_log, history_key, meta)
+        if not meta.get("created_at")
+        else ""
+    )
     # Read the spool HERE, before the build: an await after it would let a
     # deletion land while the published slot is held. Filesystem work stays in
     # the prefetch phase, the apply stays synchronous.
@@ -908,6 +922,7 @@ async def _rehydrate_slot_from_history_noted(
         _prefetched_member_identity=_member_id,
         _prefetched_agent=agent,
         _prefetched_effort_marker=effort_marker,
+        _prefetched_first_row_at=first_row_at,
         pending_backfills=pending_backfills,
     )
     if _restored is not None:
@@ -1071,6 +1086,7 @@ def _apply_recent_session(
     member_identity: tuple[str, str] | None = _IDENTITY_UNRESOLVED,
     agent: str | None = None,
     effort_marker: bool = False,
+    first_row_at: str | None = None,
     pending_backfills: list[tuple[str, dict]] | None = None,
     lazy_tail: list[dict] | None = None,
 ) -> None:
@@ -1121,6 +1137,7 @@ def _apply_recent_session(
         cfg=_restore_cfg,
         model_map=kiro_model_map,
         effort_marker=effort_marker,
+        first_row_at=first_row_at,
         listing=session,
         history_key=key,
     )
@@ -1137,6 +1154,7 @@ def _apply_recent_session(
         # first message); every other field comes from the line, through the one
         # field table (``slot_persistence.metadata_codec``).
         applied = _metadata_codec.apply(state, slot, meta, purpose)
+        slot._disk_older_generation = _write_guards.rotation_generation(meta)
         if applied.minted_tab_id is not None:
             # restore_recent_sessions runs during on_startup (event loop live) — keep
             # the _locked flock/os.close off the loop via the off-loop backfill
@@ -1173,7 +1191,7 @@ def _apply_recent_session(
         slot._disk_older_durable_count = durable_row_count(islice(messages, older_cut))
         for m in messages[-500:]:
             role = m.get("role", "assistant")
-            cls = m.get("cls") or ("msg msg-u" if role == "user" else "msg msg-a")
+            cls = m.get("cls") or default_row_cls(role)
             content = m.get("content", "")
             # CONTENT is redacted on load; META is deferred to the emit sites.
             # See the equivalent loop in _rehydrate_slot_from_history for the

@@ -5,6 +5,7 @@ import {
   configUnreadableMessage,
   filePendingReviewMessage,
   friendlyErrText,
+  outsideAppSaveFailureText,
   saveFailureText,
 } from './apiError'
 import { withOriginLink } from '../components/withOriginLink'
@@ -15,7 +16,7 @@ const refusal = (code: string) =>
 describe('saveFailureText', () => {
   it('names a config.json that does not parse', () => {
     expect(saveFailureText(refusal('config_unreadable'), 'Failed')).toBe(configUnreadableMessage())
-    expect(configUnreadableMessage()).toBe("config.json can't be read, so nothing was saved.")
+    expect(configUnreadableMessage()).toBe("Failed to save. config.json can't be read.")
   })
 
   it('names a file with a change waiting for review', () => {
@@ -26,6 +27,40 @@ describe('saveFailureText', () => {
     expect(saveFailureText(refusal('dashboard_config_write_failed'), 'Failed')).toBe('Failed')
     expect(saveFailureText(new Error('boom'), 'Failed')).toBe('Failed')
     expect(saveFailureText(null, 'Failed')).toBe('Failed')
+  })
+})
+
+describe('outsideAppSaveFailureText', () => {
+  const body = (extra: Record<string, unknown>) =>
+    new ApiError(500, 'x', JSON.stringify({ error: 'x', code: 'config_unreadable', ...extra }))
+  const PATH = 'C:\\Users\\alex\\.kiro\\crew\\config.json'
+
+  it('names the file and where it stops parsing', () => {
+    expect(outsideAppSaveFailureText(body({ path: PATH, line: 2, column: 17, reason: 'Expecting value' }), 'Failed'))
+      .toBe(`Failed to save. ${PATH} has a JSON error at line 2, column 17 (Expecting value). Fix it, then try again.`)
+  })
+
+  it('names only the file when it parses but still can\u2019t be read', () => {
+    expect(outsideAppSaveFailureText(body({ path: PATH }), 'Failed'))
+      .toBe(`Failed to save. Kiro Crew can't read ${PATH}. Fix it, then try again.`)
+    // The gateway sends nulls when there is no position.
+    expect(outsideAppSaveFailureText(body({ path: PATH, line: null, column: null, reason: null }), 'Failed'))
+      .toBe(`Failed to save. Kiro Crew can't read ${PATH}. Fix it, then try again.`)
+    // A half position (no reason) is no position.
+    expect(outsideAppSaveFailureText(body({ path: PATH, line: 2, column: 17 }), 'Failed'))
+      .toBe(`Failed to save. Kiro Crew can't read ${PATH}. Fix it, then try again.`)
+  })
+
+  it('reads as saveFailureText for a refusal with no path and for every other failure', () => {
+    expect(outsideAppSaveFailureText(body({}), 'Failed')).toBe(configUnreadableMessage())
+    expect(outsideAppSaveFailureText(refusal('file_pending_review'), 'Failed')).toBe(filePendingReviewMessage())
+    expect(outsideAppSaveFailureText(new Error('boom'), 'Failed')).toBe('Failed')
+    expect(outsideAppSaveFailureText(null, 'Failed')).toBe('Failed')
+  })
+
+  it('never turns the path into a link', () => {
+    const text = outsideAppSaveFailureText(body({ path: 'https://evil.example/config.json' }), 'Failed')
+    expect(withOriginLink(text)).toBe(text)
   })
 })
 

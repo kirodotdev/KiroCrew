@@ -58,13 +58,13 @@ def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
 # Matches absolute POSIX paths to a file with an extension (artifacts a workflow
 # may have written, e.g. "/home/u/report.md"). Conservative: absolute only, must
 # have a dotted file extension, so prose rarely false-matches. `+` reads like `-`:
-# a temp dir or a `C++` folder holds it. A path right after `~`, `}` or `)` is
-# relative to a home or a variable (`~/r.md`, `${HOME}/r.md`, `$(pwd)/r.md`): the
-# first branch takes it with no group up to a space, quote, bracket, `,`, `;` or
-# `|`, so the caller skips it and the scan never starts again inside it
-# (`~/C++/notes/q3.md` and `~/a@b/q3.md` are not `/notes/q3.md` or `/q3.md`).
+# a temp dir or a `C++` folder holds it. A path right after `~`, `}`, `)` or `%` is
+# relative to a home or a variable (`~/r.md`, `${HOME}/r.md`, `$(pwd)/r.md`,
+# `%USERPROFILE%/r.md`): the first branch takes it with no group up to a space,
+# quote, bracket, `,`, `;` or `|`, so the caller skips it and the scan never starts
+# again inside it (`~/C++/notes/q3.md` and `~/a@b/q3.md` are not `/notes/q3.md` or `/q3.md`).
 _PATH_RE = re.compile(
-    r"(?:[~})]/[^\s'\"`()\[\]{}<>,;|]*"
+    r"(?:[~})%]/[^\s'\"`()\[\]{}<>,;|]*"
     r"|(?<![\w./])(/[\w.+\-]+(?:/[\w.+\-]+)+\.[A-Za-z0-9]{1,8})\b)"
 )
 # The Windows spelling, read on a Windows gateway only: a drive-letter path
@@ -490,6 +490,7 @@ def _mint_result_tab(
         agent_holders,
         joined_agent_holder,
         live_model_outranks_disk,
+        seed_project_line,
     )
 
     held = agent_holders(state)
@@ -503,10 +504,12 @@ def _mint_result_tab(
         slot.memory_store = execution.store.legacy_name
         _seed_line_binding(slot, line or {}, agent_kind)
     # The chips-off switch comes from the same read, or stays on disk; the pin,
-    # tags and colour are the line's, which a new tab starts from.
+    # tags, colour and project directory are the line's, which a new tab starts
+    # from and its saves write back.
     if line is not None:
         _restore_source_links_off(slot, line)
         seed_tab_marks(state, slot, line)
+        seed_project_line(state, slot, line)
     else:
         _mark_source_links_off_unread(slot)
     return slot

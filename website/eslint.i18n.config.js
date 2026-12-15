@@ -63,6 +63,13 @@ export default [
       // the module may contain ONLY paint data, so the filename IS the
       // boundary and its consumer (FolderGlyph.tsx) stays fully covered.
       'src/components/folderColorPaint.ts',
+      // The memory graph's topic-name glow: one CSS `text-shadow` template of
+      // lengths, `rgba()` and `var(--bg-elevated)`, never read as words. Same
+      // named-boundary idiom as `folderColorPaint.ts` above. Stated as a
+      // false-negative class: copy added here would not be reported. Verified
+      // copy-free -- no imports, no render path; its consumer `graphColors.ts`
+      // stays fully covered.
+      'src/utils/graphLabelGlowPaint.ts',
       // The MCP App (SEP-1865) host theme token map: every string is a CSS custom
       // property name (`--bg`), a protocol variable key (`--color-text-primary`), a
       // CSS value (`400`, `9999px`) or the `color-mix()` wash template that derives
@@ -94,6 +101,24 @@ export default [
       // copy-free -- the module has no imports and no render path, and its
       // consumer `InstancesViewport.tsx` stays fully covered.
       'src/utils/panePortProbe.ts',
+      // The "How approvals work" drawing: isometric geometry that returns SVG
+      // markup (path data, class and data-* hooks). Every word engraved on the
+      // figure is passed in by its caller, `SecurityPanelApprovalFlow.tsx`, from
+      // the catalog; the only fixed strings left are identifiers the figure
+      // shows as written -- the `request_permission` protocol method and the
+      // rule effects (none, evaluate, allow, ask, deny) a permission file uses.
+      // Stated as a false-negative class: copy added here would not be
+      // reported. Its consumer and the section around it stay fully covered.
+      'src/pages/settings/approvalFlow/isoKit.ts',
+      'src/pages/settings/approvalFlow/machine.ts',
+      // The language registry: BCP-47 codes and each language's own endonym
+      // (`Türkçe`, `日本語`), which the picker shows the same in every UI
+      // language and which therefore never enters a catalog (`languages.ts` says
+      // why). Every string here is either a code or a deliberately untranslated
+      // name, so none is copy a catalog could hold. Stated as a false-negative
+      // class: copy added to this module will not be reported. Keep it
+      // registry-only; a sentence about languages belongs in the catalogs.
+      'src/i18n/languages.ts',
       // Pierre's shared render configuration: injected stylesheet text
       // (`unsafeCSS` templates of selectors, lengths and `var(--…)` references),
       // theme ids the library matches on, and an extension→grammar map. None of
@@ -136,6 +161,13 @@ export default [
       // Stated as a false-negative class, per this file's convention: any copy
       // added to this module will not be reported. Keep it effect-only.
       'src/components/ui/liquid-glass.tsx',
+      // The opaque-origin stand-ins of a relayed remote pane: every string is a
+      // Web API name it installs (`'Worker'`, `'BroadcastChannel'`), a worker
+      // loader's JavaScript source, or a DOMException message a caller's own
+      // error path handles, never copy put on screen. Stated as a false-negative
+      // class, per this file's convention: copy added here will not be reported,
+      // so keep the module effect-only.
+      'src/lib/opaqueOriginShim.ts',
       // Synthesizes the `diff --git` / `---` / `+++` headers Pierre needs to
       // identify a file in a bare patch body: git wire format handed to Pierre's
       // parser, never read as words. Extracted from `PullRequestPanel.tsx` so that

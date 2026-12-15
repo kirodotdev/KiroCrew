@@ -105,7 +105,6 @@ src/kiro_crew/sel.py
 src/kiro_crew/service/apparmor.py
 src/kiro_crew/service/common.py
 src/kiro_crew/service/macos.py
-src/kiro_crew/skill_usage.py
 src/kiro_crew/skills_dedupe.py
 src/kiro_crew/skills_script_validator.py
 src/kiro_crew/testing/channel_fixtures.py
@@ -180,7 +179,6 @@ test/test_bench_round5.py
 test/test_bench_round6.py
 test/test_bench_scorers.py
 test/test_bench_windows_symlink.py
-test/test_bootstrap.py
 test/test_brand_name_gate.py
 test/test_browser_recording_skill.py
 test/test_bug_validation_send_message_schema.py
@@ -210,9 +208,6 @@ test/test_chat_title.py
 test/test_cli_desktop.py
 test/test_cli_lazy_imports.py
 test/test_cloud_ec2.py
-test/test_computer_use_apps.py
-test/test_computer_use_overlay.py
-test/test_computer_use_skylight.py
 test/test_config_meta_stamp.py
 test/test_connections_kiro_spec_fields.py
 test/test_connections_l0_probe.py
@@ -220,7 +215,6 @@ test/test_connections_tool_aliases.py
 test/test_consolidate_cmd.py
 test/test_continuable_followups.py
 test/test_crash_dump_store.py
-test/test_crash_guard.py
 test/test_cron.py
 test/test_cron_acp_retry.py
 test/test_cron_approval_mode.py
@@ -242,13 +236,9 @@ test/test_dashboard_file_io.py
 test/test_dashboard_files_coverage.py
 test/test_dashboard_no_legacy.py
 test/test_dashboard_sessions_memory.py
-test/test_dashboard_sessions_search.py
 test/test_dashboard_themes_coverage.py
 test/test_dashboard_ws_offloop_fanout.py
-test/test_dashboard_yolo_startup.py
 test/test_delete_message.py
-test/test_denied_commands_api.py
-test/test_denied_commands_hooks.py
 test/test_dependencies.py
 test/test_dependency_ledger.py
 test/test_deploy_apigw_logging.py

@@ -209,11 +209,31 @@ class PlaceItem:
     tags: object = None
 
 
+def _unname(db: sqlite3.Connection, topics_sql: str, args: tuple, sources: bool) -> None:
+    """Clear the names of the topics *topics_sql* selects whose name may carry a
+    gone row's words. With *sources* (a file that records them, :data:`gl.NAME_ROWS`),
+    only a name with a part no row is left of, or with no parts recorded; without,
+    every one. A band's name (id < 0) is fixed text and stays."""
+    keep = (
+        " AND EXISTS (SELECT 1 FROM name_parts p WHERE p.cluster = clusters.id)"
+        " AND NOT EXISTS (SELECT 1 FROM name_parts p WHERE p.cluster = clusters.id AND NOT EXISTS"
+        " (SELECT 1 FROM name_rows r WHERE r.cluster = p.cluster AND r.part = p.part))"
+    )
+    db.execute(
+        f"UPDATE clusters SET label = NULL WHERE id >= 0 AND label IS NOT NULL "
+        f"AND id IN ({topics_sql}){' AND NOT (1' + keep + ')' if sources else ''}",
+        args,
+    )
+
+
 class LayoutSidecar:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self._lock = threading.Lock()
         self._model: _Model | None = None
+        #: The files (:meth:`_file_id`) :meth:`find_damage` last found sound and damaged.
+        self._sound: tuple[int, int] | None = None
+        self._damaged: tuple[int, int] | None = None
 
     def _connect(self) -> sqlite3.Connection:
         # ``mode=rw``: only a build creates the file, never a read or a placement.
@@ -249,6 +269,8 @@ class LayoutSidecar:
     def meta(self) -> dict | None:
         """The file's meta row, or None when it is missing, corrupt or stale."""
         if not self.path.exists():
+            return None
+        if self._damaged is not None and self._file_id() == self._damaged:
             return None
         try:
             with self._lock:
@@ -374,11 +396,48 @@ class LayoutSidecar:
             return True
         return not hold_drift and self.drift() > gl.REBUILD_DRIFT
 
+    def _file_id(self) -> tuple[int, int] | None:
+        """The file's device and inode: kept by the pass's writes, new after an adoption."""
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
+
+    def find_damage(self, again: bool = False) -> bool:
+        """True when SQLite's own check (``PRAGMA integrity_check``) finds this file
+        damaged, which then reads as unusable (:meth:`meta`) until :meth:`adopt`
+        replaces it. Each file is checked once, or *again*; one with no usable meta
+        never. A check that cannot answer (a busy lock, an I/O error) finds nothing.
+        Not under this file's lock, like :meth:`_with_store`: only the pass calls it."""
+        ident = self._file_id()
+        if ident is None or (ident == self._sound and not again) or self.meta() is None:
+            return False
+        try:
+            db = self._connect()
+            try:
+                verdict = db.execute("PRAGMA integrity_check(1)").fetchone()[0]
+            finally:
+                db.close()
+        except sqlite3.DatabaseError as exc:
+            # A damaged page can stop the check itself (SQLite's CORRUPT and NOTADB
+            # codes); a subclass (a busy lock, an I/O error) says nothing of the pages.
+            if type(exc) is not sqlite3.DatabaseError:
+                return False
+            verdict = str(exc)
+        if verdict == "ok":
+            self._sound = ident
+            return False
+        self._damaged = ident
+        return True
+
     def adopt(self, built: Path) -> None:
         """Replace the served file with the finished build at *built*."""
         with self._lock:
             replace_with_retry(built, self.path)
             self._model = None
+            # A new file: checked by its own first pass (find_damage).
+            self._sound = self._damaged = None
 
     # --- reads ----------------------------------------------------------
 
@@ -685,6 +744,51 @@ class LayoutSidecar:
             return bare, sorted(str(i) for i in gone), sorted((str(i), k) for i, k in todo)
 
         return self._with_store(db_path, work)
+
+    def drop_edited_name_sources(self, db_path: Path, built_at: object = None) -> None:
+        """A row edited since it was placed (its vector went away, or changed)
+        gives a name none of its old words: it leaves every name's sources, and
+        a name left with a part no row gives is cleared (_unname). A file that
+        records no sources (no :data:`gl.NAME_ROWS`) is left as it is."""
+        meta = self.meta()
+        if meta is None or not meta.get(gl.NAME_ROWS):
+            return
+
+        def work(db: sqlite3.Connection) -> list[str]:
+            return json.loads(
+                _one(
+                    db,
+                    _LIVE_CTE + "SELECT json_group_array(l.id) FROM live AS l "
+                    "JOIN main.nodes AS n ON n.id = l.id "
+                    "WHERE n.fp != '' AND l.fp != n.fp AND l.id IN (SELECT id FROM main.name_rows)",
+                )
+            )
+
+        edited = self._with_store(db_path, work)
+        if not edited:
+            return
+        ids = json.dumps(sorted(str(i) for i in edited))
+        with self._lock:
+            db = self._connect()
+            try:
+                begin_write(db, meta["built_at"] if built_at is None else built_at)
+                topics = json.dumps(
+                    [
+                        c
+                        for (c,) in db.execute(
+                            "SELECT DISTINCT cluster FROM name_rows WHERE id IN "
+                            "(SELECT value FROM json_each(?))",
+                            (ids,),
+                        )
+                    ]
+                )
+                db.execute(
+                    "DELETE FROM name_rows WHERE id IN (SELECT value FROM json_each(?))", (ids,)
+                )
+                _unname(db, "SELECT value FROM json_each(?)", (topics,), True)
+                db.commit()
+            finally:
+                db.close()
 
     @staticmethod
     def items_for(db_path: Path, rows: Sequence[tuple[str, str]]) -> list[PlaceItem]:
@@ -998,9 +1102,10 @@ class LayoutSidecar:
             try:
                 begin_write(db, meta["built_at"] if built_at is None else built_at)
                 # Each topic loses its rows. A topic's name can be a forgotten
-                # memory's own title, or words of its text: the topic goes unnamed
-                # until the next build names it from the rows that are left. A
-                # band's name (id < 0) is fixed text.
+                # memory's own title, or words of its text: the name goes when no
+                # row is left of one of the parts it came from (_unname), and the
+                # next build names the topic from the rows that are left. A band's
+                # name (id < 0) is fixed text.
                 db.execute("CREATE TEMP TABLE d (k INTEGER PRIMARY KEY, c INTEGER NOT NULL)")
                 db.execute(
                     f"INSERT INTO temp.d SELECT cluster, COUNT(*) FROM nodes WHERE id {in_gone} "
@@ -1008,10 +1113,12 @@ class LayoutSidecar:
                     (gone,),
                 )
                 db.execute(
-                    "UPDATE clusters SET count = MAX(count - (SELECT c FROM temp.d WHERE k = clusters.id), 0), "
-                    "label = CASE WHEN id >= 0 THEN NULL ELSE label END "
+                    "UPDATE clusters SET count = MAX(count - (SELECT c FROM temp.d WHERE k = clusters.id), 0) "
                     "WHERE id IN (SELECT k FROM temp.d)"
                 )
+                if meta.get(gl.NAME_ROWS):
+                    db.execute(f"DELETE FROM name_rows WHERE id {in_gone}", (gone,))
+                _unname(db, "SELECT k FROM temp.d", (), bool(meta.get(gl.NAME_ROWS)))
                 db.execute(f"DELETE FROM links WHERE a {in_gone} OR b {in_gone}", (gone, gone))
                 # A forgotten memory's redacted id and label leave with it.
                 db.execute(f"DELETE FROM redacted WHERE node {in_gone}", (gone,))
@@ -1182,6 +1289,7 @@ class LayoutSidecar:
             rows: list[list] = []
             delta: dict[int, int] = {}
             unname: set[int] = set()
+            left_from: list[list] = []
             touched: set[str] = set()
             # Every row placed again leaves its place before any row takes a slot:
             # the slot it leaves is free from now on, for it too, and a later row
@@ -1209,6 +1317,7 @@ class LayoutSidecar:
                         # The topic it left may be named after it: a later forget only
                         # reaches the topic it moved to (remove clears that one).
                         unname.add(was[0])
+                        left_from.append([was[0], item.id])
                 delta[cid] = delta.get(cid, 0) + 1
                 # Any vector, placed by it or not: the reconcile compares it with the live one.
                 fp = gl.vector_fingerprint(item.embedding) if item.embedding else ""
@@ -1259,10 +1368,17 @@ class LayoutSidecar:
                     "WHERE id IN (SELECT k FROM temp.d)"
                 )
                 if unname:
-                    db.execute(
-                        "UPDATE clusters SET label = NULL WHERE id >= 0 AND id IN "
-                        "(SELECT value FROM json_each(?))",
-                        (json.dumps(sorted(unname)),),
+                    sources = bool(meta.get(gl.NAME_ROWS))
+                    if sources:
+                        # A row a topic's name came from leaves with the row.
+                        db.execute(
+                            "DELETE FROM name_rows WHERE (cluster, id) IN "
+                            "(SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') "
+                            "FROM json_each(?))",
+                            (json.dumps(left_from),),
+                        )
+                    _unname(
+                        db, "SELECT value FROM json_each(?)", (json.dumps(sorted(unname)),), sources
                     )
                 # Token sums are kept as bound doubles would be: Python's own
                 # sums, handed over through json_each (a sum is never compared

@@ -114,6 +114,10 @@ class _Session:
     # (``session_idle_clock.turn_was_automated``), so the idle sweep applies
     # ``session.automated_idle_timeout_secs``. A person's turn clears it.
     last_turn_automated: bool = False
+    # When an explicit ``/new`` moved this session's chat onto a newer generation
+    # (``SessionManager.reserve_generation``); ``None`` otherwise. Unused since,
+    # the session gets no idle grace (``session_idle_clock.idle_limit``).
+    superseded_at: float | None = None
     prompt_count: int = 0
     consecutive_failures: int = 0
     # Bounded rather than plain: a release() call that lands on this object
@@ -134,6 +138,10 @@ class _Session:
     # and that take, and ``try_acquire`` refuses the permit while this task runs:
     # the session belongs to the turn starting it, not to whoever asks first.
     registering_task: Any = None
+    # A weak reference to that same task, kept after the take: the allocation that
+    # registered this session, so a closed respawn ends only the successor its own
+    # start registered and never one a concurrent start won with (``_respawn_as``).
+    registered_by: Any = None
     # Set by the allocation layer when a claim or registration adopted entries a
     # forced stop parked (``session_lifecycle.adopt_parked_queue``); ``release``
     # reads and clears it to wake those entries' channel drains once the lease
@@ -210,6 +218,10 @@ class _Session:
     # session's first turn so a turn after a compaction can send it again
     # without running the hooks a second time.
     agent_spawn_context: tuple[str, ...] = ()
+    # Set when that first turn sent no prompt (a fresh session's first claim by a
+    # workflow's observe turn): the session's next prompt sends the kept output,
+    # and the mark stays until the provider keeps a prompt that sent it.
+    agent_spawn_context_owed: bool = False
     # Set when this session's cold start consumed a replay suppression, so it
     # started with NO conversation. Cleared by the compaction coordinator once
     # the first confirmed reading is recorded below. Lives on the session so it
@@ -244,6 +256,7 @@ class _Session:
         self.compaction_mark_taken = False
         # The fresh provider's first turn runs the agentSpawn hooks again.
         self.agent_spawn_context = ()
+        self.agent_spawn_context_owed = False
         # A recycled provider replays history on its first turn, so its first
         # reading is not a floor; the measurement belongs to the old provider.
         self.floor_pending = False

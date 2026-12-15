@@ -248,11 +248,44 @@ export const configUnreadableAnswersMessage = (): string => i18nT('api.client.co
 export const configUnreadableSetupMessage = (): string => i18nT('api.client.config_unreadable_setup')
 
 /**
- * The same refusal on a screen drawn before the app (the Kiro prerequisite gate,
- * Harness setup), where the note's link would only reopen that screen: the way
- * forward is in the sentence, and the screen's own button retries.
+ * Where config.json stops parsing, as a `config_unreadable` refusal of
+ * `PATCH /api/config/kirocrew` names it: always the file's path, plus the line,
+ * column and the parser's own (English) reason when the file does not parse.
+ * Null for any other failure, or a refusal that names no path (an older gateway).
  */
-export const configUnreadableOutsideAppMessage = (): string => i18nT('api.client.config_unreadable_outside_app')
+export const configUnreadableWhere = (e: unknown): {
+  path: string
+  at: { line: number; column: number; reason: string } | null
+} | null => {
+  if (!(e instanceof ApiError) || errorBodyCode(e.body) !== CONFIG_UNREADABLE_CODE) return null
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(e.body) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  const { path, line, column, reason } = parsed
+  if (typeof path !== 'string' || !path) return null
+  const at = Number.isInteger(line) && Number.isInteger(column) && typeof reason === 'string'
+    ? { line: line as number, column: column as number, reason }
+    : null
+  return { path, at }
+}
+
+/**
+ * The reason a save failed, on a screen drawn before the app (the Kiro
+ * prerequisite gate, Harness setup). A config.json refusal there can't link the
+ * bell note that names the line, so the sentence names the file and, when it
+ * does not parse, the line and column. Every other failure reads as
+ * {@link saveFailureText} does.
+ */
+export const outsideAppSaveFailureText = (err: unknown, fallback: string): string => {
+  const where = configUnreadableWhere(err)
+  if (!where) return saveFailureText(err, fallback)
+  return where.at
+    ? i18nT('api.client.config_unreadable_outside_app', { path: where.path, ...where.at })
+    : i18nT('api.client.config_unreadable_outside_app_path', { path: where.path })
+}
 
 /**
  * A pending-review refusal on a screen drawn before the app. Settings -> Security
@@ -288,8 +321,9 @@ const jsonMessage = (trimmed: string, keys: readonly string[]): string => {
 }
 
 /**
- * True when a 429 came from the EDGE rather than from the gateway: exactly the
- * 429s `friendlyErrText` labels as a tunnel-edge throttle.
+ * True when a 429 came from in front of the gateway (the tunnel edge, the Kiro
+ * relay, another proxy) rather than from the gateway: exactly the 429s
+ * `friendlyErrText` reads as a wait-and-retry.
  *
  * The edge rejects a burst before the request reaches the gateway, so nothing
  * was applied and re-sending is safe. A 429 the gateway sends is a decision (a
@@ -336,9 +370,18 @@ export const friendlyErrText = (status: number, body: string): string => {
   // saves, turns it into the config.json sentence.
   if (status === 429) {
     // Any other 429 the gateway sent names its reason in `error`; one with no
-    // reason, like the tunnel edge's burst throttle, is a wait-and-retry.
-    return jsonMessage(trimmed, ['error', 'detail'])
-      || i18nT('api.client.rate_limited_by_the_tunnel_edge_http_429_too_man')
+    // reason was sent by something in front of it and is a wait-and-retry. Name
+    // the sender only when its body says who it is: the Kiro relay answers
+    // `{"reason": "rate_limited"}`, the tunnel edge (API Gateway) answers
+    // `{"message": "Rate exceeded"}`. Anything else stays neutral.
+    const gatewayReason = jsonMessage(trimmed, ['error', 'detail'])
+    if (gatewayReason) return gatewayReason
+    const sender = jsonMessage(trimmed, ['reason'])
+    if (sender === 'rate_limited') return i18nT('api.client.relay_rate_limited_http_429')
+    if (jsonMessage(trimmed, ['message']) === 'Rate exceeded') {
+      return i18nT('api.client.rate_limited_by_the_tunnel_edge_http_429_too_man')
+    }
+    return i18nT('api.client.rate_limited_http_429')
   }
   // Backends return errors as {"error": "…"} (or detail/message). Unwrap the
   // field so the UI shows the human message with its real newlines, not the
@@ -362,6 +405,21 @@ export const statusErrText = (status: number, body: string): string =>
   (status === 502 || status === 503) && looksLikeHtmlDocument(body)
     ? i18nT('api.client.server_temporarily_unavailable_http_status', { status })
     : `HTTP ${status}`
+
+/** The reads `api/transportHealth` recorded as the outage, shared by both error factories. */
+const outageReads = new WeakSet<Response>()
+
+/** Mark a read refused in front of the gateway whose message the outage recorded. */
+export const markOutageRead = (r: Response): void => { outageReads.add(r) }
+
+/**
+ * A marked read's message: its own cause, then the waiting sentence. That is the
+ * exact text the outage recorded for it, so only such a read's notice turns into
+ * the wait line (`isOutageMessage` matches by suffix). Every other message, any
+ * write's included, is unchanged and keeps its card.
+ */
+export const withOutageRead = (r: Response, message: string): string =>
+  outageReads.has(r) ? `${message.trimEnd()} ${i18nT('components.errorNotice.waiting_for_crew')}` : message
 
 /**
  * Read a failed `Response` and build the {@link ApiError} for it.
@@ -397,9 +455,9 @@ export async function toApiError(r: Response): Promise<ApiError> {
   const edge = gatewayAuth
     ? null
     : noteEdgeAuthChallenge(r.status, r.headers?.get?.('content-type') ?? null, body)
-  const message = edgeChallengeMessage(edge)
+  const message = withOutageRead(r, edgeChallengeMessage(edge)
     || friendlyErrText(r.status, body)
-    || statusErrText(r.status, body)
+    || statusErrText(r.status, body))
   // Every one of these needs a person: the gateway never saw the request, so a silent
   // retry a second later reproduces it whether a session lapsed or a firewall refused.
   const edgeChallenge = edge !== null

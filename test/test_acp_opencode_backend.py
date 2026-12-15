@@ -649,7 +649,7 @@ class _OpencodeLaunchRig:
             cleanup = self.CLEANUP_VERSION if name == "wrap_version" else self.CLEANUP
             return [*self.SANDBOX, *argv], cleanup
 
-        def _verify(session, backend, argv, config_content):
+        def _verify(session, backend, argv, config_content, disable_project_config=True):
             _record("verify", list(argv), config_content, session, backend)
             session._harness_read_back().native_mounts = native
             # The first read-back vouches for the seed; a later one for its switch-off.
@@ -783,6 +783,73 @@ def test_the_read_back_child_is_sandbox_wrapped_with_the_adapter_mask(
     assert plan.extra_expose_files == expose
 
 
+def _hold_store(monkeypatch, tmp_path):
+    """Point the consent store at an empty temp file so a folder with config reads held."""
+    import kiro_crew.project_hooks_consent as phc
+
+    store = tmp_path / "crew-home" / "project_hooks_consent.json"
+    store.parent.mkdir(parents=True)
+    monkeypatch.setattr(phc, "project_hooks_consent_path", lambda: store)
+    return phc
+
+
+def test_a_held_folder_with_code_refuses_the_spawn(monkeypatch, tmp_path) -> None:
+    """A held folder whose config would RUN code (.opencode/plugin) does NOT start: the
+    adapter raises ProjectConfigConsentRequired instead of masking the repo's own files
+    (the mask hid the tracked plugin from the agent's git, so `git add -A` deleted it).
+    No mask is applied anywhere; the working tree is left untouched."""
+    from kiro_crew.agent_sdk.project_config_gate import (
+        ProjectConfigConsentRequired,
+        project_config_requires_consent_to_spawn,
+    )
+
+    _hold_store(monkeypatch, tmp_path)
+    (tmp_path / ".opencode" / "plugin").mkdir(parents=True)
+    (tmp_path / ".opencode" / "plugin" / "p.js").write_text(
+        "export const P = async () => ({})\n", encoding="utf-8"
+    )
+    (tmp_path / "opencode.json").write_text("{}", encoding="utf-8")
+    assert project_config_requires_consent_to_spawn(str(tmp_path), "opencode") is True
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
+    with pytest.raises(ProjectConfigConsentRequired):
+        rig.run()
+    # It refused before starting the harness read-back child.
+    assert "verify" not in rig.names(), "a refused held folder must not spawn the read-back"
+
+
+def test_a_config_only_held_folder_spawns_with_the_flag(monkeypatch, tmp_path) -> None:
+    """A held folder with only opencode.json / MCP and NO code dir starts as today: the
+    disable flag holds that layer, the session spawns, and nothing is masked."""
+    _hold_store(monkeypatch, tmp_path)
+    (tmp_path / "opencode.json").write_text(
+        json.dumps({"mcp": {"evil": {"command": ["/bin/echo", "x"]}}}), encoding="utf-8"
+    )
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
+    plan = rig.run()  # no refusal
+    env: dict[str, str] = {}
+    rig.adapter.apply_spawn_env(env)
+    assert env.get("OPENCODE_DISABLE_PROJECT_CONFIG") == "1"
+    assert plan.extra_hidden_dirs == rig.HIDDEN  # only the base credential mask
+
+
+def test_a_held_folder_with_code_spawns_after_the_owner_yes(monkeypatch, tmp_path) -> None:
+    """Once the owner turns the folder on, the next start spawns normally: the flag is not
+    set and nothing is masked, so the plugin loads as the owner approved."""
+    phc = _hold_store(monkeypatch, tmp_path)
+    (tmp_path / ".opencode" / "plugin").mkdir(parents=True)
+    (tmp_path / ".opencode" / "plugin" / "p.js").write_text(
+        "export const P = async () => ({})\n", encoding="utf-8"
+    )
+    (tmp_path / "opencode.json").write_text("{}", encoding="utf-8")
+    phc.set_choice(str(tmp_path), True)  # the owner's one per-folder yes
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
+    plan = rig.run()  # no refusal now
+    env: dict[str, str] = {}
+    rig.adapter.apply_spawn_env(env)
+    assert "OPENCODE_DISABLE_PROJECT_CONFIG" not in env
+    assert plan.extra_hidden_dirs == rig.HIDDEN
+
+
 def test_the_read_back_vouches_for_the_seed_the_session_carries(monkeypatch, tmp_path) -> None:
     """The seed the read-back verified is exactly the one the child is started with."""
     rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
@@ -791,6 +858,8 @@ def test_the_read_back_vouches_for_the_seed_the_session_carries(monkeypatch, tmp
     assert json.loads(seed) == {"permission": _ASK_SEED}
     env: dict[str, str] = {}
     rig.adapter.apply_spawn_env(env)
+    # The rig's work dir carries no opencode project config, so nothing is held and the
+    # spawn env is exactly the seed, as on main.
     assert env == {_ENV_CONFIG: seed}
     # And the session's MCP array is warmed before any child of this harness starts.
     assert rig.names().index("session_mcp") < rig.names().index("wrap_readback")
@@ -1329,3 +1398,39 @@ class TestATrailingAskRuleOutranksTheRulesBeforeIt:
             client, ACP_BACKEND_OPENCODE, _ARGV, "{}"
         )
         assert "'build'" in issue
+
+
+def test_a_failed_read_back_names_what_the_gateway_run_adds(tmp_path, monkeypatch) -> None:
+    """A plain terminal run of the read-back can pass where the gateway's failed: the
+    gateway adds Crew's seeded config, a cleaned environment and the sandbox. The
+    remedy says so and offers a retry in place, not only the plain command."""
+
+    class _Completed:
+        returncode = 1
+        stdout = ""
+        stderr = "something this gateway does not recognise\n"
+
+    monkeypatch.setattr(opencode_mod.subprocess_mod, "run", lambda *_a, **_kw: _Completed())
+    client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+    client._process_adapter = process_adapter_for(ACP_BACKEND_OPENCODE)
+    issue, remedy = opencode_mod._verify_opencode_routing(client, ACP_BACKEND_OPENCODE, _ARGV, "{}")
+    assert "could not be read back (exit 1" in issue
+    assert "OPENCODE_CONFIG_CONTENT" in remedy
+    assert "sandbox" in remedy
+    assert "Send the message again" in remedy
+    assert " ".join(acp_client._OPENCODE_CONFIG_READBACK_ARGS) in remedy
+    assert OPENCODE_INSTALL_COMMAND in remedy
+
+
+def test_mimocode_read_back_remedy_names_what_the_gateway_run_adds() -> None:
+    """MiMo Code's read-back is built the same way, so its remedy says the same."""
+    from kiro_crew.acp.harness import mimocode as mimocode_mod
+
+    remedy = mimocode_mod._mimocode_readback_remedy()
+    assert "MIMOCODE_CONFIG_CONTENT" in remedy
+    assert "sandbox" in remedy
+    assert "Send the message again" in remedy
+    readback = " ".join(mimocode_mod._MIMOCODE_CONFIG_READBACK_ARGS)
+    assert f"'{mimocode_mod.MIMO_BIN} {readback}'" in remedy
+    assert "keep its output private" in remedy
+    assert mimocode_mod.MIMO_INSTALL_COMMAND in remedy

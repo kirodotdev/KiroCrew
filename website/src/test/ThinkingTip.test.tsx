@@ -4,9 +4,11 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import '../i18n/all'
 import ChatFooter from '../pages/chat/ChatFooter'
-import { pickExploratoryTip, ThinkingTipController, TIP_DELAY_MS, uniformIndex, useThinkingTip, useThinkingTipEnv, type ExploratoryTip, type ThinkingTipRowFn } from '../pages/chat/ThinkingTip'
+import { pickExploratoryTip, pickMomentTip, ThinkingTipController, TIP_DELAY_MS, uniformIndex, useThinkingTip, useThinkingTipEnv, type ExploratoryTip, type ThinkingTipRowFn } from '../pages/chat/ThinkingTip'
 import { ThinkingTipRow, tipRuns } from '../pages/chat/ThinkingTipView'
 import { api } from '../api/client'
+import { __resetForTests as resetDrafts, saveDrafts } from '../utils/chatDrafts'
+import { noteComposerDraftPresence } from '../utils/composerDraftPresence'
 
 // The phone breakpoint, switched per test.
 const viewport = vi.hoisted(() => ({ phone: false }))
@@ -66,6 +68,18 @@ describe('pickExploratoryTip', () => {
     expect(pickExploratoryTip([SIDE, VOICE], env, new Set([SIDE.id]))).toBeNull()
     expect(pickExploratoryTip([SIDE, VOICE], new Set(['microphone']), new Set(), n => n - 1)).toBe(VOICE)
     expect(pickExploratoryTip([{ ...SIDE, requires: ['unknown-key'] }], new Set(['desktop']), new Set())).toBeNull()
+  })
+})
+
+const STEER: ExploratoryTip = { id: 'e03-steer-or-queue', body: '**Typing while it works?** Use Steer or Queue.', requires: [], when: ['turn_draft'] }
+
+describe('pickMomentTip', () => {
+  it('picks only a tip marked for the moment, still honouring requirements and dismissals', () => {
+    const env = new Set<string>()
+    expect(pickMomentTip([SIDE, STEER], env, new Set(), n => n - 1)).toBe(STEER)
+    expect(pickMomentTip([SIDE, STEER], env, new Set([STEER.id]))).toBeNull()
+    expect(pickMomentTip([SIDE, { ...STEER, requires: ['split_send'] }], env, new Set())).toBeNull()
+    expect(pickMomentTip([SIDE], env, new Set())).toBeNull()
   })
 })
 
@@ -133,10 +147,10 @@ describe('ChatFooter thinking tip', () => {
   })
 })
 
-function mockApi(opts: { optedOut?: boolean; tips?: ExploratoryTip[] } = {}) {
+function mockApi(opts: { optedOut?: boolean; tips?: ExploratoryTip[]; contextual?: boolean; bank?: Promise<{ tips: ExploratoryTip[]; contextual?: boolean }> } = {}) {
   const feedback = vi.spyOn(api, 'tipsFeedback').mockResolvedValue({ ok: true })
   vi.spyOn(api, 'tipsStatus').mockResolvedValue({ enabled_config: true, opted_out: !!opts.optedOut, cadence_hours: 6 })
-  vi.spyOn(api, 'tipsExploratory').mockResolvedValue({ tips: opts.tips ?? [SIDE] })
+  vi.spyOn(api, 'tipsExploratory').mockImplementation(() => opts.bank ?? Promise.resolve({ tips: opts.tips ?? [SIDE], ...(opts.contextual ? { contextual: true } : {}) }))
   vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ dashboard: {} } as Awaited<ReturnType<typeof api.kirocrewConfig>>)
   const next = vi.spyOn(api, 'tipsNext')
   return { feedback, next }
@@ -182,6 +196,128 @@ describe('useThinkingTip', () => {
     expect(result.current.tip).toBeNull()
     // The card above the composer has its own fetch; this row never asks for it.
     expect(next).not.toHaveBeenCalled()
+  })
+
+  describe('with contextual tips on (the gateway marks a tip with `when`)', () => {
+    afterEach(() => { resetDrafts() })
+
+    it('shows the typing tip, and reports it as context, when the composer holds a draft', async () => {
+      const { feedback } = mockApi({ tips: [SIDE, STEER], contextual: true })
+      saveDrafts({ s1: 'steer it this way' })
+      // Draw 0 would pick SIDE without the draft; the draft is what swaps it.
+      vi.spyOn(crypto, 'getRandomValues').mockImplementation(<T extends ArrayBufferView | null>(a: T): T => {
+        ;(a as unknown as Uint32Array)[0] = 0
+        return a
+      })
+      const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+      await pastDelay()
+      await waitFor(() => expect(result.current.tip?.id).toBe(STEER.id), CHAIN_TIMEOUT)
+      act(() => { result.current.onShown() })
+      expect(feedback).toHaveBeenCalledWith(STEER.id, 'shown', 'context')
+    })
+
+    it('sees typing the composer has not saved yet', async () => {
+      const { feedback } = mockApi({ tips: [SIDE, STEER], contextual: true })
+      vi.spyOn(crypto, 'getRandomValues').mockImplementation(<T extends ArrayBufferView | null>(a: T): T => {
+        ;(a as unknown as Uint32Array)[0] = 0
+        return a
+      })
+      // Nothing saved: the 300 ms save has not run, but the composer reports text.
+      noteComposerDraftPresence('s1', 'typing right now')
+      const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+      await pastDelay()
+      await waitFor(() => expect(result.current.tip?.id).toBe(STEER.id), CHAIN_TIMEOUT)
+      act(() => { result.current.onShown() })
+      expect(feedback).toHaveBeenCalledWith(STEER.id, 'shown', 'context')
+    })
+
+    it('trusts an emptied composer over a draft still waiting to be saved away', async () => {
+      mockApi({ tips: [SIDE, STEER], contextual: true })
+      vi.spyOn(crypto, 'getRandomValues').mockImplementation(<T extends ArrayBufferView | null>(a: T): T => {
+        ;(a as unknown as Uint32Array)[0] = 0
+        return a
+      })
+      saveDrafts({ s1: 'old text' })
+      noteComposerDraftPresence('s1', '')
+      const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+      await pastDelay()
+      await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
+    })
+
+    it('keeps the random pick, reported as rotation, when the composer is empty', async () => {
+      const { feedback } = mockApi({ tips: [SIDE, { ...STEER, requires: ['split_send'] }], contextual: true })
+      const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+      await pastDelay()
+      await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
+      act(() => { result.current.onShown() })
+      expect(feedback).toHaveBeenCalledWith(SIDE.id, 'shown', 'rotation')
+    })
+
+    it('keeps the random pick when the draft is in another chat', async () => {
+      mockApi({ tips: [SIDE, STEER], contextual: true })
+      saveDrafts({ other: 'typing elsewhere' })
+      vi.spyOn(crypto, 'getRandomValues').mockImplementation(<T extends ArrayBufferView | null>(a: T): T => {
+        ;(a as unknown as Uint32Array)[0] = 0
+        return a
+      })
+      const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+      await pastDelay()
+      await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
+    })
+  })
+
+  describe('contextual accounting and timing', () => {
+    afterEach(() => { resetDrafts() })
+
+    it('still reports the pick as rotation once the typing tip is gone from the bank', async () => {
+      // The gateway says contextual: true although no tip carries `when` any more.
+      const { feedback } = mockApi({ tips: [SIDE], contextual: true })
+      const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+      await pastDelay()
+      await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
+      act(() => { result.current.onShown() })
+      expect(feedback).toHaveBeenCalledWith(SIDE.id, 'shown', 'rotation')
+    })
+
+    it('keeps contextual selection after another tip is dismissed from the cached bank', async () => {
+      const { feedback } = mockApi({ tips: [SIDE, STEER], contextual: true })
+      vi.spyOn(crypto, 'getRandomValues').mockImplementation(<T extends ArrayBufferView | null>(a: T): T => {
+        ;(a as unknown as Uint32Array)[0] = 0
+        return a
+      })
+      const { result, rerender } = renderHook(({ running }) => useThinkingTip(running, 's1', false, ENV), {
+        initialProps: { running: true }, wrapper: wrapper(),
+      })
+      await pastDelay()
+      await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
+      await act(async () => { result.current.dismiss() })
+      rerender({ running: false })
+      // The next turn starts with a draft in the composer.
+      saveDrafts({ s1: 'steer it this way' })
+      rerender({ running: true })
+      await pastDelay()
+      await waitFor(() => expect(result.current.tip?.id).toBe(STEER.id), CHAIN_TIMEOUT)
+      act(() => { result.current.onShown() })
+      expect(feedback).toHaveBeenLastCalledWith(STEER.id, 'shown', 'context')
+    })
+
+    it('shows the typing tip when the bank arrives after the delay and the composer holds a draft', async () => {
+      let arrive: (v: { tips: ExploratoryTip[]; contextual: boolean }) => void = () => {}
+      const bank = new Promise<{ tips: ExploratoryTip[]; contextual: boolean }>(res => { arrive = res })
+      const { feedback } = mockApi({ bank })
+      saveDrafts({ s1: 'steer it this way' })
+      vi.spyOn(crypto, 'getRandomValues').mockImplementation(<T extends ArrayBufferView | null>(a: T): T => {
+        ;(a as unknown as Uint32Array)[0] = 0
+        return a
+      })
+      const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+      await pastDelay()
+      expect(result.current.tip).toBeNull()
+      await act(async () => { arrive({ tips: [SIDE, STEER], contextual: true }) })
+      await waitFor(() => expect(result.current.tip?.id).toBe(STEER.id), CHAIN_TIMEOUT)
+      act(() => { result.current.onShown() })
+      expect(feedback).toHaveBeenCalledWith(STEER.id, 'shown', 'context')
+    })
   })
 
   it('does not show a dismissed tip again', async () => {

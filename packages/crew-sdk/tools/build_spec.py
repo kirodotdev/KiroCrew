@@ -36,7 +36,7 @@ METHODS = ("get", "post", "put", "patch", "delete")
 DROP_EXTENSIONS = ("x-crew-reuses", "x-crew-coverage", "x-crew-depends-on", "x-crew-reused-routes")
 # The short name each operation gets in the clients: verb + noun.
 NAMES_FILE = Path(__file__).resolve().parent / "operation_names.json"
-VERBS = ("list", "get", "create", "update", "delete", "decide", "revoke", "cancel", "resume")
+VERBS = ("list", "get", "create", "update", "delete", "decide", "revoke", "cancel", "resume", "run", "search")
 NAME_RULE = re.compile(rf"^({'|'.join(VERBS)})[A-Z][A-Za-z]+$")
 
 
@@ -57,6 +57,9 @@ def _rename_operations(paths: dict) -> None:
             used[new] = old
             op["x-crew-spec-operation-id"] = old
             op["operationId"] = new
+    unused = sorted(set(names) - set(used.values()))
+    if unused:
+        raise SystemExit(f"{NAMES_FILE.name} names operations the bundle does not hold: {unused}")
 
 
 def _load(spec_dir: Path, name: str) -> dict:

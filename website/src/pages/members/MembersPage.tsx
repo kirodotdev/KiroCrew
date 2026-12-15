@@ -79,6 +79,7 @@ import { AnimatePresence, animate, motion } from 'framer-motion'
 import OverlayDrawer from '../../components/OverlayDrawer'
 import { isTrapEntry } from '../../lib/routeHistoryPosition'
 import { RunInTerminalScope } from '../../components/runInTerminalScope'
+import { FilePopoutHost } from '../../components/FilePopoutHost'
 import TeamDialog from './TeamDialog'
 import { TEAM_PARAM } from './teamGroups'
 import { SidePanelDockHost } from '../../components/SidePanelGlyph'
@@ -829,6 +830,8 @@ export default function MembersPage() {
     // in its transcripts draws the right-dock pane.
     <SidePanelDockHost value={false}>
     <RunInTerminalScope.Provider value={runInTerminalScope}>
+    {/* A file link's menu pops the file out for the chat this page's side panel opens it for. */}
+    <FilePopoutHost slot={thread.confirmedSlot || null}>
     <div
       className="flex h-full min-h-0"
       data-testid="members-page"
@@ -1019,6 +1022,7 @@ export default function MembersPage() {
         <CrewEditorModal ctl={crewEditor} initialSection={crewEditing.crewLandingSection} onOpenProfile={() => { crewEditing.closeCrewEditor(); openProfile('profile') }} />
       </Suspense>
     </div>
+    </FilePopoutHost>
     </RunInTerminalScope.Provider>
     </SidePanelDockHost>
   )

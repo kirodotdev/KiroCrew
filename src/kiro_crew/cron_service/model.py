@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from kiro_crew.cron_service.schedule import _job_tz
+from kiro_crew.cron_service.schedule import _ahead_of_clock, _job_tz
 
 # The cron subsystem logs on one channel whichever owner emits the record, so an
 # operator's logger filter and the tests' caplog targets keep matching.
@@ -396,6 +396,10 @@ class CronJob:
     # be treated as "not filed"; the run still delivers and the skip is recorded
     # once (``cron_inject.chat_folder_for_minted_tab``).
     chat_folder_id: str = ""
+    # The dashboard chat (``dashboard:<slot>``) a result is ALSO posted into,
+    # named on ``POST /api/crons``. Delivery only: the job keeps its own tab,
+    # session and identity. ``""`` posts into no other chat.
+    target_session_key: str = ""
     # Optional project directory an agent job's session runs in.
     # ``""`` (and a record written before the field existed) keeps
     # today's cwd: the bound agent's workspace, else the per-session scratch
@@ -595,7 +599,7 @@ class CronJob:
             return _ALERT_AFTER_DEFAULT
         return limit
 
-    def failure_backoff_until(self) -> float | None:
+    def failure_backoff_until(self, now: float | None = None) -> float | None:
         """Epoch before which a failing job must not fire, or ``None``.
 
         Every job still enabled once its streak reaches the default limit backs
@@ -608,7 +612,10 @@ class CronJob:
 
         The delay counts from ``last_run_ts``. For an ``every`` job that is the
         start of the last run, because ``close_run`` restores the start time;
-        for a cron-expression job it is the last run's completion.
+        for a cron-expression job it is the last run's completion. Given *now*,
+        a ``last_run_ts`` more than one timer poll after it and after the clock
+        counts no backoff: the host clock stepped back since the run, and the delay
+        would add the step.
         """
         limit = self.auto_pause_limit()
         if limit is not None and limit <= _AUTO_PAUSE_THRESHOLD and not self.enabled:
@@ -619,6 +626,8 @@ class CronJob:
         excess = failures - _AUTO_PAUSE_THRESHOLD
         last = self.last_run_ts
         if excess < 0 or not isinstance(last, (int, float)) or isinstance(last, bool) or not last:
+            return None
+        if now is not None and _ahead_of_clock(last, now):
             return None
         # min() on the exponent first, so a huge streak cannot build a huge int.
         delay = min(
@@ -729,9 +738,10 @@ class CronJob:
         silently resumed it. A user pause stays: ``user_paused`` is never changed
         by execution; lifting it is ``enable_job``'s job.
 
-        This is the ONE place that resets the failure-alert dedup fields: every
-        success path routes here, so a relapse after recovery alerts fresh instead
-        of being suppressed for up to ``_FAILURE_REMINDER_SECS``.
+        Every success path resets the failure-alert dedup fields here, so a
+        relapse after recovery alerts fresh instead of being suppressed for up to
+        ``_FAILURE_REMINDER_SECS``. A resume that lifts an auto-pause resets them
+        too (``CronService._enable_job_locked``), and so does a timeout.
 
         Drops ``auto_paused_at_start``: a pause this run lifts itself is not an
         outside resume, so a later failure of the same run still counts.

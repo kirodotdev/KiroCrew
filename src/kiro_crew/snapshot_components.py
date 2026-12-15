@@ -27,6 +27,7 @@ from kiro_crew.memory_stores import (
     is_host_local_store_state,
     named_store_product_file,
 )
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME
 
 #: The cron store's name inside a bundle or export archive. It is the file's name from
 #: before the store got its own directory, and stays the archive's name so a bundle
@@ -97,6 +98,11 @@ SECURITY_SENSITIVE_FILES: frozenset = frozenset({"sel_hmac.key", "telemetry_salt
 NEVER_SNAPSHOT_FILES: frozenset = frozenset({"sel_hmac.key"})
 
 
+#: The component carrying each app's ``apps/<name>/data/`` (`manager_records.apps_dir`).
+APP_DATA = "app-data"
+APPS_DIR = "apps"
+
+
 #: Data-home-relative paths, besides the host-local half of ``memory_stores/``, that no
 #: bundle carries in either direction. ``crew-teams/.lock`` is the advisory lock file
 #: `crew_teams.document_lock` opens around every write: empty, this host's runtime state,
@@ -121,6 +127,13 @@ def _is_host_local(rel_parts: tuple[str, ...]) -> bool:
     there. Matching more spellings only keeps more out, which is the safe direction.
     """
     parts = tuple(p.split(":", 1)[0].rstrip(". ").casefold() for p in rel_parts)
+    # App dependencies are provisioned from the installed app's requirements on this host.
+    if len(parts) >= 4 and parts[0] == APPS_DIR and parts[2] == "data":
+        # Function-local, so loading this module does not load the app manager.
+        from kiro_crew.apps.manager import _is_generated_deps_artifact_name
+
+        if _is_generated_deps_artifact_name(parts[3]):
+            return True
     if (
         len(parts) == 3
         and parts[0] == "members"
@@ -146,6 +159,8 @@ def _may_hold_host_local(rel_parts: tuple[str, ...]) -> bool:
     parts = tuple(p.split(":", 1)[0].rstrip(". ").casefold() for p in rel_parts)
     if not parts or parts[0] == MEMORY_STORES_DIR_NAME:
         return True
+    if parts[0] == APPS_DIR:
+        return len(parts) <= 2 or (len(parts) == 3 and parts[2] == "data")
     if parts[0] == "members":
         return len(parts) <= 2
     return any(path[: len(parts)] == parts and len(path) > len(parts) for path in _HOST_LOCAL_PATHS)
@@ -175,7 +190,9 @@ def _tree_roots_replace_clears() -> frozenset[str]:
     filter (``snapshot_archive._rejection_recording_filter``) blind to exactly the tree
     that was added last.
     """
-    return frozenset(PurePosixPath(t).parts[0] for s in COMPONENTS.values() for t in s.trees)
+    static = {PurePosixPath(t).parts[0] for s in COMPONENTS.values() for t in s.trees}
+    # `app-data` names its trees per run (`component_trees`), all under `apps/`.
+    return frozenset(static | {APPS_DIR})
 
 
 class Purpose(str, Enum):
@@ -296,7 +313,8 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "skills": ComponentSpec(
         policy=SecretPolicy.UNRESOLVED,
-        help="skills/ directory",
+        help="skills/ directory, skill-usage.json (when each skill was last used)",
+        files=(SKILL_USAGE_FILENAME,),
         trees=("skills",),
     ),
     # The crewmate team list: `crew_teams.TEAMS_DIR_NAME` / `TEAMS_FILE_NAME`, one JSON
@@ -387,6 +405,20 @@ COMPONENTS: dict[str, ComponentSpec] = {
             "(opt-in: only staged when --components names it)"
         ),
     ),
+    # Each installed app's own `apps/<name>/data/` folder (`manager_records.app_data_dir`):
+    # its tracked items, settings and records. The app itself is installed on the target,
+    # which keeps a `data/` it finds there. Like `named-workspaces` its trees are not
+    # static: staging lists the data home's `apps/*/data` and restore the bundle's, both
+    # through :func:`component_trees`. A folder holding files the sandbox hides from
+    # agents stays out (:func:`app_data_trees`).
+    APP_DATA: ComponentSpec(
+        # UNRESOLVED: an app keeps whatever it was given there, a pasted token included.
+        policy=SecretPolicy.UNRESOLVED,
+        help=(
+            "apps/<name>/data/ (each app's own data folder; not the app's code, nor a "
+            "folder holding files Kiro Crew hides from its agents)"
+        ),
+    ),
 }
 
 #: The component whose trees come from config.json at staging and from the bundle at restore.
@@ -423,11 +455,85 @@ _NAMED_WORKSPACE_TREES: ContextVar[tuple[str, ...]] = ContextVar(
 )
 
 
+#: The ``app-data`` trees of the current run, ``apps/<name>/data``; set and cleared with
+#: the named workspace trees, and empty outside a run the same way.
+_APP_DATA_TREES: ContextVar[tuple[str, ...]] = ContextVar("app_data_trees", default=())
+
+
 def component_trees(name: str) -> tuple[str, ...]:
     """The trees component *name* carries in the current run."""
     if name == NAMED_WORKSPACES:
         return _NAMED_WORKSPACE_TREES.get()
+    if name == APP_DATA:
+        return _APP_DATA_TREES.get()
     return COMPONENTS[name].trees
+
+
+def _hidden_app_leaves() -> tuple[tuple[str, ...], ...] | None:
+    """Every leaf under ``apps/`` that Kiro Crew hides from its agents, folded.
+
+    The core ``HIDDEN`` table and this host's installed apps' ``credentialMasks``, as
+    ``sandbox_aliases._hidden_leaves`` combines them, plus each folder the agent tool gate
+    fences whole because its declaration does not read cleanly (as
+    ``credential_masks.tool_gate_home_rows`` reads them), read on each call and folded as
+    :func:`_is_host_local` folds a name. ``None`` when the declarations cannot be read.
+    """
+    # Function-local, and read through the modules, so loading this one loads neither.
+    from kiro_crew import sandbox_leaves
+    from kiro_crew.apps import credential_masks as masks
+
+    try:
+        declared = masks.declared_crew_leaves()
+        shipped = masks._gate_declarations(masks._builtin_manifests(), masks.CREDENTIAL_MASKS)
+        unreadable = (*masks.tool_gate_crew_leaves().unreadable, *shipped[0].unreadable)
+    except Exception:  # noqa: BLE001 - judged below as "cannot tell", never fatal here
+        return None
+    folded = (
+        tuple(p.split(":", 1)[0].rstrip(". ").casefold() for p in PurePosixPath(leaf).parts)
+        for leaf in (*sandbox_leaves._CREW_HIDDEN_LEAVES, *declared, *unreadable)
+    )
+    return tuple(parts for parts in folded if parts[:1] == (APPS_DIR,))
+
+
+def app_data_trees(
+    root: Path, *, left_out: list[tuple[str, bool]] | None = None
+) -> tuple[str, ...]:
+    """The ``apps/<name>/data`` trees under *root* (a data home or a bundle), sorted.
+
+    Names only: each tree is judged where it is copied, by :func:`safe_tree_root`, so a
+    ``data`` that is a link is recorded as skipped there (``snapshot_build``), and one
+    that is absent is nothing to copy. An app folder that is a link is not listed, nor
+    is one of the gateway's ``.``-prefixed sidecars beside the app folders.
+
+    A folder Kiro Crew hides from its agents, or hides a file inside, is not listed either
+    (:func:`_hidden_app_leaves`), so neither staging nor a restore touches it: carried
+    without its hidden files, a replace would delete the target's own. When the hidden
+    leaves cannot be read, no folder is listed. Each tree kept out is appended to
+    *left_out* as ``(tree, whether the leaves were read)``.
+    """
+    try:
+        entries = list(os.scandir(root / APPS_DIR))
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
+    trees = sorted(
+        f"{APPS_DIR}/{entry.name}/data"
+        for entry in entries
+        if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False)
+    )
+    if not trees:
+        return ()
+    hidden = _hidden_app_leaves()
+    carried: list[str] = []
+    for tree in trees:
+        parts = tuple(p.split(":", 1)[0].rstrip(". ").casefold() for p in PurePosixPath(tree).parts)
+        # The leaf is the folder, lies under it, or (the safe direction) above it.
+        if hidden is not None and not any(
+            leaf[: len(parts)] == parts[: len(leaf)] for leaf in hidden
+        ):
+            carried.append(tree)
+        elif left_out is not None:
+            left_out.append((tree, hidden is not None))
+    return tuple(carried)
 
 
 @contextmanager
@@ -438,10 +544,17 @@ def named_workspace_scope(trees: tuple[str, ...] = ()) -> Iterator[None]:
     restores what was there before the block.
     """
     token = _NAMED_WORKSPACE_TREES.set(tuple(trees))
+    app_token = _APP_DATA_TREES.set(())
     try:
         yield
     finally:
+        _APP_DATA_TREES.reset(app_token)
         _NAMED_WORKSPACE_TREES.reset(token)
+
+
+def set_app_data_trees(trees: tuple[str, ...]) -> None:
+    """Replace this run's ``app-data`` trees (inside :func:`named_workspace_scope`)."""
+    _APP_DATA_TREES.set(tuple(trees))
 
 
 def set_named_workspace_trees(trees: tuple[str, ...]) -> None:
@@ -538,6 +651,7 @@ COMPONENT_JSON_OBJECTS: frozenset[str] = frozenset(
         "hooks.json",
         "ui-prefs.json",
         "notification_settings.json",
+        SKILL_USAGE_FILENAME,
     }
 )
 
@@ -552,12 +666,15 @@ _STRICT_JSON_LISTS: frozenset[str] = frozenset({"recent_projects.json"})
 
 #: Those files whose stores read them through a helper that drops one leading UTF-8
 #: byte-order mark (`read_config_text`, `loads_user_json`), so a restore accepts the mark
-#: there too. `crons.json` and `ui-prefs.json` keep it refused: their file readers read such
-#: a file as empty. `hooks.json` is not listed: the restore parses it from its bytes, as the
-#: hook store does.
+#: there too. `ui-prefs.json` keeps it refused: its file reader reads such a file as empty.
 _BOM_TOLERANT_JSON_OBJECTS: frozenset[str] = frozenset(
     {"config.json", "config.local.json", "notification_settings.json"}
 )
+
+#: Those files whose stores parse their bytes with `json.loads` (the hook store, and the
+#: scheduler's `decode_store`), so a restore parses them the same way: UTF-8 with or
+#: without a byte-order mark, UTF-16 and UTF-32.
+_BYTES_PARSED_JSON_OBJECTS: frozenset[str] = frozenset({"hooks.json", "crons.json"})
 
 
 # Keys inside those files whose value must be a LIST OF OBJECTS, because a reader iterates
@@ -639,6 +756,7 @@ COMPONENT_TREES: dict[str, tuple[str, ...]] = {
 #: `workspace` and carry their own clear-then-refill ordering.
 _CORE_FILE_COMPONENTS: tuple[str, ...] = (
     "memory",
+    "skills",
     "crons",
     "config",
     "notifications",
@@ -650,6 +768,7 @@ _CORE_FILE_COMPONENTS: tuple[str, ...] = (
 #: Components restored as whole trees: replace removes the live tree and writes the
 #: archive's, merge copies in without overwriting. Every member declares trees ONLY -- a
 #: component with a flat file belongs above, where a file is moved aside and replaced.
+#: The one exception is `skills`: its tree is restored here, its `skill-usage.json` above.
 _WHOLE_TREE_COMPONENTS: tuple[str, ...] = (
     "workspace",
     "skills",
@@ -658,6 +777,7 @@ _WHOLE_TREE_COMPONENTS: tuple[str, ...] = (
     "uploads",
     "members",
     NAMED_WORKSPACES,
+    APP_DATA,
 )
 
 

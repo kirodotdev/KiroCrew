@@ -45,17 +45,7 @@ from test_docker_wheel_layer_contract import _instructions
 
 ROOT = Path(__file__).resolve().parents[1]
 
-CREW_DOCKERFILE = (
-    ROOT
-    / "src"
-    / "kiro_crew"
-    / "apps"
-    / "builtins"
-    / "aws_control"
-    / "crew"
-    / "runtime"
-    / "Dockerfile"
-)
+CREW_DOCKERFILE = ROOT / "src" / "kiro_crew" / "crew_image" / "runtime" / "Dockerfile"
 
 #: ``apt package -> the executable a crew actually calls``.
 #:

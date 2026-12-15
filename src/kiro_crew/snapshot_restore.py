@@ -38,6 +38,7 @@ from kiro_crew.memory_stores import (
     is_host_local_store_state,
     memory_store_namespace_lock,
 )
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME
 from kiro_crew.snapshot_archive import (
     _bundle_carries_named_stores,
     _recorded_skips,
@@ -46,6 +47,7 @@ from kiro_crew.snapshot_archive import (
 )
 from kiro_crew.snapshot_components import (
     _BOM_TOLERANT_JSON_OBJECTS,
+    _BYTES_PARSED_JSON_OBJECTS,
     _CORE_FILE_COMPONENTS,
     _DERIVED_INDEXES,
     _FLAT_DOCUMENT_VALIDATORS,
@@ -621,7 +623,7 @@ def _refuse_corrupt_source_databases(
         assert mc_for_merge is not None
         if rel in _MERGE_NEVER_INSTALLS_FILES:
             return False  # merge never installs it, so its bundle copy cannot refuse
-        if rel == CRONS_HOME_FILE:
+        if rel in (CRONS_HOME_FILE, SKILL_USAGE_FILENAME):  # the ledger: parsed, never copied
             return True
         if rel == "memory_index.db":
             return not (mc_for_merge / "memory.db").exists()
@@ -663,6 +665,8 @@ def _refuse_corrupt_source_databases(
                 # the bundle's file verbatim when the destination is ABSENT (the fresh
                 # machine case), and a JSON array there makes the cron loader read zero jobs.
                 will_install = mc_for_merge is None or not (mc_for_merge / name).is_file()
+                if mc_for_merge is not None and name == SKILL_USAGE_FILENAME:
+                    will_install = False  # merged per skill, never copied
                 _refuse_unless_json_object(src, name, installed=will_install)
                 if will_install and name in _FLAT_DOCUMENT_VALIDATORS:
                     _refuse_unless_valid_tree_document(src, name, _FLAT_DOCUMENT_VALIDATORS[name])
@@ -758,11 +762,11 @@ def _refuse_unless_json_object(src: Path, label: str, *, installed: bool) -> Non
     Only structure is checked, not schema: field-level checks would duplicate each
     consumer's validation and refuse bundles those consumers accept. For the same reason
     a leading byte-order mark is accepted where the file's readers accept one, and
-    `hooks.json` is parsed from its bytes as the hook store parses it, so UTF-16 and
-    UTF-32 pass there too.
+    `hooks.json` and `crons.json` are parsed from their bytes as the hook store and the
+    scheduler parse them, so UTF-16 and UTF-32 pass there too.
     """
     try:
-        if src.name == "hooks.json":
+        if src.name in _BYTES_PARSED_JSON_OBJECTS:
             parsed = json.loads(src.read_bytes())
         else:
             text = src.read_text(encoding="utf-8")
@@ -1075,6 +1079,8 @@ def _do_replace(
                 # Saved only when phase two will REPLACE it (the archive carries the tree);
                 # otherwise a rollback could overwrite a dashboard write to an unopened tree.
                 if d.is_dir() and (snap / dirname).is_dir():
+                    # `app-data` trees are NESTED (`apps/<name>/data`).
+                    (backup / dirname).parent.mkdir(parents=True, exist_ok=True)
                     _backup_tree_or_refuse(d, backup / dirname, allow_unpinned=allow_unpinned)
         phase_one_done = True
 
@@ -1329,6 +1335,9 @@ def _do_replace_mutations(
                 installed.add(dirname)
                 if d.is_dir():
                     _rmtree_or_raise(d)
+                # An app the target has not installed yet keeps its data folder there
+                # until it is: its install keeps a `data/` it finds.
+                d.parent.mkdir(parents=True, exist_ok=True)
                 # Skips are fatal: the live tree is gone. `must_create` refuses a root
                 # recreated between the rmtree and the copy.
                 facade._copytree_safe(

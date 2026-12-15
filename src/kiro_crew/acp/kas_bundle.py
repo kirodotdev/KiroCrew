@@ -99,6 +99,7 @@ from kiro_crew.acp.kas_pin import (  # noqa: F401 - the default pin is re-export
     host_pin_version,
     pinned_version,
 )
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import data_home
 from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
 
@@ -357,9 +358,9 @@ def _artifact(section: Any, *, what: str) -> ArtifactRef:
     file = section.get("file")
     sha256 = section.get("sha256")
     size = section.get("size")
-    if not isinstance(file, str) or not _FILE_NAME_RE.match(file):
+    if not isinstance(file, str) or not _FILE_NAME_RE.fullmatch(file):
         raise KasBundleError(f"manifest {what}: 'file' must be a bare object name, got {file!r}")
-    if not isinstance(sha256, str) or not _SHA256_RE.match(sha256.lower()):
+    if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256.lower()):
         raise KasBundleError(f"manifest {what}: 'sha256' must be 64 hex digits")
     if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
         raise KasBundleError(f"manifest {what}: 'size' must be a positive byte count")
@@ -371,7 +372,7 @@ def _artifact_map(section: Any, *, what: str) -> dict[str, ArtifactRef]:
         raise KasBundleError(f"manifest {what}: expected a non-empty object")
     out: dict[str, ArtifactRef] = {}
     for key, value in section.items():
-        if not isinstance(key, str) or not _FILE_NAME_RE.match(key):
+        if not isinstance(key, str) or not _FILE_NAME_RE.fullmatch(key):
             raise KasBundleError(f"manifest {what}: bad platform key {key!r}")
         out[key] = _artifact(value, what=f"{what}[{key}]")
     return out
@@ -382,7 +383,7 @@ def parse_manifest(data: Any) -> KasBundleManifest:
     if not isinstance(data, Mapping):
         raise KasBundleError("manifest: expected a JSON object at the top level")
     version = data.get("version")
-    if not isinstance(version, str) or not _VERSION_RE.match(version):
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
         raise KasBundleError(f"manifest: bad 'version' {version!r}")
     package = data.get("package", "@kiro/agent")
     if not isinstance(package, str) or not package or ".." in package or package.startswith("/"):
@@ -399,7 +400,7 @@ def parse_manifest(data: Any) -> KasBundleManifest:
     if not isinstance(node, Mapping):
         raise KasBundleError("manifest: 'node' must be an object with 'version' and 'builds'")
     node_version = node.get("version")
-    if not isinstance(node_version, str) or not _VERSION_RE.match(node_version):
+    if not isinstance(node_version, str) or not _VERSION_RE.fullmatch(node_version):
         raise KasBundleError(f"manifest: bad node 'version' {node_version!r}")
     node_builds = _artifact_map(node.get("builds"), what="node.builds")
     return KasBundleManifest(
@@ -422,7 +423,7 @@ def manifest_url_for(base_url: str, version: str) -> str:
     """``<base>/kas/<version>/manifest.json``. Every caller names a version: the
     harness runs the release's pin, so there is no "current" pointer to follow."""
     base = base_url.rstrip("/")
-    if not _VERSION_RE.match(version):
+    if not _VERSION_RE.fullmatch(version):
         raise KasBundleError(f"bad version {version!r}")
     return f"{base}/kas/{version}/{KAS_BUNDLE_MANIFEST_NAME}"
 
@@ -664,6 +665,70 @@ def _locate_acp_server(bundle_dir: Path, package: str) -> Path:
     return server
 
 
+#: A character V8 cannot hold in a one-byte (Latin-1) string.
+_WIDE_CHAR_RE = re.compile(r"[^\x00-\xff]")
+
+#: sha256 of a shipped ``acp-server.js`` -> sha256 of the same file with every character
+#: above U+00FF written as ``\uXXXX``. A pair is added only after a full JavaScript parse
+#: (acorn) of both files shows every such character inside a regex literal and the two
+#: token streams equal, so the rewrite cannot change what the engine does.
+_ONE_BYTE_SOURCES: dict[str, str] = {
+    # KAS 0.66.157: 42 characters, all in 10 regex literals.
+    "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec": (
+        "62da5fa948489a8a435f67989588e0eab41d47d09786d89d1df225d23cb1ed09"
+    ),
+}
+
+#: ``node --check`` of the 18 M-character 0.66.157 source takes about 1 s.
+_NODE_CHECK_TIMEOUT_SECS = 120
+
+
+def _store_source_one_byte(server: Path, node_bin: Path) -> bool:
+    """Rewrite a known engine source so V8 can hold it one byte per character.
+
+    V8 keeps a script's source as one string, and one character above U+00FF makes
+    the whole of it two bytes per character: about 18 MB more per engine for
+    0.66.157's 18.4 M-character ``acp-server.js``. Only a file whose sha256 is in
+    :data:`_ONE_BYTE_SOURCES` is rewritten, only when the result has the paired
+    sha256 and passes ``node --check``, and only through a temp file and a rename.
+    Any other file, and any failure, leaves the file exactly as shipped and the
+    install goes on. Returns whether the file was rewritten.
+    """
+    try:
+        shipped = server.read_bytes()
+    except OSError as exc:
+        logger.warning("KAS engine %s left as shipped: %s", server, exc)
+        return False
+    want = _ONE_BYTE_SOURCES.get(hashlib.sha256(shipped).hexdigest())
+    if want is None:
+        return False
+    text = shipped.decode("utf-8")
+    rewritten = _WIDE_CHAR_RE.sub(lambda m: f"\\u{ord(m.group()):04x}", text).encode("utf-8")
+    if hashlib.sha256(rewritten).hexdigest() != want:
+        logger.warning("KAS engine %s left as shipped: the rewrite is not the known one", server)
+        return False
+    tmp: str | None = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".one-byte-", suffix=server.suffix, dir=server.parent)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(rewritten)
+        shutil.copymode(server, tmp)
+        subprocess.run(
+            [str(node_bin), "--check", tmp],
+            capture_output=True,
+            timeout=_NODE_CHECK_TIMEOUT_SECS,
+            check=True,
+        )
+        replace_with_retry(tmp, server)
+    except (OSError, subprocess.SubprocessError) as exc:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        logger.warning("KAS engine %s left as shipped: %s", server, exc)
+        return False
+    return True
+
+
 def _locate_node(node_dir: Path) -> Path:
     want = "node.exe" if platform_compat.IS_WINDOWS else "node"
     found: list[Path] = []
@@ -862,6 +927,7 @@ def install_bundle(
         acp_server = _locate_acp_server(bundle_dir, manifest.package)
         node_bin = _locate_node(node_dir)
         _probe_node(node_bin, manifest.node_version)
+        _store_source_one_byte(acp_server, node_bin)
         _write_json(
             staging / KAS_BUNDLE_INSTALL_RECORD_NAME,
             {
@@ -928,7 +994,7 @@ def installed_versions(*, root: Path | None = None) -> list[str]:
         names = [p.name for p in root.iterdir() if p.is_dir()]
     except FileNotFoundError:
         return []
-    return sorted(n for n in names if _VERSION_RE.match(n) and not n.startswith("."))
+    return sorted(n for n in names if _VERSION_RE.fullmatch(n) and not n.startswith("."))
 
 
 def remove_version(version: str, *, root: Path | None = None) -> None:
@@ -1215,7 +1281,7 @@ def installed_bundle(
     spawn path can ask without a try/except.
     """
     version = version or pinned_version()
-    if not _VERSION_RE.match(version):
+    if not _VERSION_RE.fullmatch(version):
         logger.warning("KAS engine version %r is not a version name; ignoring it", version)
         return None
     if root is not None:

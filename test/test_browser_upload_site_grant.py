@@ -519,7 +519,8 @@ async def test_a_trust_answer_for_another_host_grants_nothing(
     ran, _ = await mod.run_browser_op(
         _SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"]
     )
-    assert ran["code"] == "not_allowed"
+    # Not a choice this card offered: refused as typed words, so nothing runs.
+    assert ran["ok"] is False and ran["code"] == "typed_answer"
     assert state._slots["chat-1"]._trusted_patterns == set()
 
 
@@ -529,8 +530,8 @@ async def test_a_trust_answer_for_another_host_grants_nothing(
     [
         ("cdp", {"method": "Page.reload"}),
         ("http_get", {"url": "https://app.yodeck.com/"}),
+        # A js naming a tab or frame may reach another site: no grant lifts it.
         ("js", {"expression": "1", "target_id": "T2"}),
-        ("js", {"expression": "1"}),
     ],
 )
 async def test_no_site_grant_is_offered_where_one_would_not_apply(

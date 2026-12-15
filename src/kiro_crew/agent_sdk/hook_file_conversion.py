@@ -6,17 +6,100 @@ Both readers of standalone ``*.json`` hook files use it: the user's own
 overflow is recorded beside it, and a cap that cut hooks is warned about and
 SEL-audited once per changed snapshot, so neither reader can drop hooks silently.
 The caches stay in :mod:`kiro_crew.agent_sdk.spec_hooks`, bounded there.
+
+Only these files may hold a tool matcher written as a regular expression, as the
+engine reads one (:func:`_regex_matcher_ok`); such hooks come after their file's
+other hooks in numbering, names, the cap and fire order.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import logging
+import re
+from collections.abc import Iterable, Sequence
 from typing import Any, Callable
 
+from kiro_crew.hook_event_governance import with_stable_names
 from kiro_crew.hooks import ScriptHook
+from kiro_crew.validation import _PATTERN_MAX_LEN
 
 logger = logging.getLogger("kiro_crew.agent_sdk.spec_hooks")
+
+#: Characters that only a regular expression uses. A matcher with none of them that
+#: the name/glob rule refuses (``sh;rm``, ``@github/create;issue``) is a malformed
+#: name, not a regex, and stays dropped.
+_REGEX_SYNTAX = frozenset("^$()[]{}|+\\")
+
+#: The hook-document triggers whose matcher may be read as a regex.
+_TOOL_TRIGGERS = ("PreToolUse", "PostToolUse")
+
+
+def _regex_matcher_ok(matcher: object) -> bool:
+    """Whether a hook file's tool *matcher* is written as a regular expression.
+
+    The engine reads a hook file's ``matcher`` as a regex (AWS AI-DLC's guard is
+    ``^(?!(?:read|fs_read|...)$)``, "every tool but the reads"). One that uses regex
+    syntax, compiles, is a single line and is within the cap of the bounded match that
+    runs it at fire time (``_PATTERN_MAX_LEN``) is kept in regex mode; a longer one
+    could never match there, so it is dropped here, where the drop is reported.
+    """
+    if not isinstance(matcher, str) or not matcher or len(matcher) > _PATTERN_MAX_LEN:
+        return False
+    if any(ch in matcher for ch in "\n\r\x00") or not _REGEX_SYNTAX.intersection(matcher):
+        return False
+    try:
+        re.compile(matcher)
+    except (re.error, RecursionError, OverflowError):
+        return False
+    return True
+
+
+def _regex_only(doc: dict) -> bool:
+    """Whether a normalized hook document loads only because its matcher reads as a regex."""
+    # circular import: spec_hooks imports this module at load time.
+    from kiro_crew.agent_sdk.spec_hooks import _matcher_ok
+
+    return (
+        doc.get("trigger") in _TOOL_TRIGGERS
+        and "matcher" in doc
+        and not _matcher_ok(doc["matcher"])
+    )
+
+
+def numbered_documents(
+    docs: Sequence[dict], unfired: Iterable[str]
+) -> tuple[list[dict], list[tuple[dict, str]]]:
+    """*docs* in numbering order, and the stable name of each that takes a number.
+
+    Every document that loads without a regex matcher comes first, numbered and named
+    among themselves exactly as before regex matchers were read, so a ``hooks`` policy
+    naming one keeps meaning it; regex-only ones follow, and one keeps its own name
+    only when no other numbered document of the file has it. *unfired* triggers take neither.
+    """
+    skipped = frozenset(unfired)
+    earlier = [d for d in docs if not _regex_only(d)]
+    later = [d for d in docs if _regex_only(d)]
+    named = [d for d in earlier if d.get("trigger") not in skipped]
+    taken = {str(d.get("name") or "").strip().casefold() for d in named}
+    return [*earlier, *later], [
+        *with_stable_names(named),
+        *((d, "" if name.casefold() in taken else name) for d, name in with_stable_names(later)),
+    ]
+
+
+def capped_in_file_order(
+    files: Iterable[Sequence[ScriptHook]], cap: int
+) -> tuple[list[ScriptHook], bool]:
+    """A directory's hooks, file by file, at most *cap*, and whether the cap cut any.
+
+    Every file's hooks that load without a regex matcher take the slots first, so a
+    regex hook never takes the place of one that ran before; the kept hooks stay in
+    file order, each file's regex hooks last within it.
+    """
+    flat = [hook for hooks in files for hook in hooks]
+    first = sorted(range(len(flat)), key=lambda i: flat[i].matcher_mode == "regex")
+    return [flat[i] for i in sorted(first[:cap])], len(flat) > cap
 
 
 def convert_hook_file(
@@ -42,7 +125,7 @@ def convert_hook_file(
         cached = (
             tuple(
                 dataclasses.replace(h, spec_origin=origin)
-                for h in spec_hooks._from_documents(agent_id, docs, [], overflow)
+                for h in spec_hooks._from_documents(agent_id, docs, [], overflow, hook_file=True)
             )
             if docs
             else ()
@@ -81,7 +164,7 @@ def audit_cap_truncation(
     if dropped_files:
         parts.append(f"more than {files_cap} files (only the first {files_cap} are read)")
     if hooks_truncated:
-        parts.append(f"more than {hooks_cap} hooks (only the first {hooks_cap} run)")
+        parts.append(f"more than {hooks_cap} hooks (only {hooks_cap} run)")
     reason = (
         f"{label} exceed the caps: "
         + " and ".join(parts)

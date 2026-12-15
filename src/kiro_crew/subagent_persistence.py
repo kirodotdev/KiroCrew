@@ -88,6 +88,7 @@ from kiro_crew.subagent_persistence_layout import (
 from kiro_crew.subagent_persistence_state import (
     RetentionPromotionResult,
     _acquire_retention_locks,
+    _read_state_at,
     _read_tombstone_at,
     _release_retention_locks,
     bind_session_memory_mode,
@@ -312,6 +313,23 @@ def _result_written_at(agent_dir: Path) -> float:
         return 0.0
 
 
+def resumed_as_of(tombstone: dict | None) -> str:
+    """The run id a restart's resume continues this run under, or ``""``.
+
+    ``resume_and_settle`` writes ``recovery_action: "resumed"`` and ``resumed_as``
+    on the old run's tombstone. Only an id-shaped value is returned, so a read that
+    echoes it never carries a path or free text.
+    """
+    resumed_as = (tombstone or {}).get("resumed_as")
+    if (
+        (tombstone or {}).get("recovery_action") == "resumed"
+        and isinstance(resumed_as, str)
+        and resumed_as.isalnum()
+    ):
+        return resumed_as
+    return ""
+
+
 def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict | None:
     """One panel record, or ``None`` when the folder supplies no usable one."""
     state = read_state(agent_id)
@@ -376,6 +394,10 @@ def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict
         "error": _redact_then_clamp(error, _PANEL_ERROR_CAP),
         "stopped": stopped,
     }
+    # The run a restart's resume carries this work on under, as the single-card
+    # read reports it, so a listing does not show resumed work as a failure.
+    if resumed_as := resumed_as_of(tombstone):
+        record["resumed_as"] = resumed_as
     if include_result:
         record["result"] = _panel_result_text(agent_dir)
     return record
@@ -623,6 +645,13 @@ _UNRECLAIMABLE_MEMO: dict[str, tuple[tuple[object, ...], float]] = {}
 #: Not-yet-due runs: agent id -> (tombstone identity, death time, delivered).
 _NOT_DUE_MEMO: dict[str, tuple[tuple[int, int, int], int | float, bool]] = {}
 
+#: Sessions each run folder records: agent id -> (its evidence, ``_run_sessions``).
+_RUN_SESSIONS: dict[str, tuple[tuple[object, ...], list[tuple[str, bool | None]]]] = {}
+
+#: Runs whose folder a prune kept because their scratch binding's parent could not
+#: be recorded; each is warned about once.
+_BACKFILL_HELD: set[str] = set()
+
 
 def _file_identity(path: str) -> tuple[int, int, int] | None:
     """Inode, size and modification time of *path*, or None when absent.
@@ -709,6 +738,38 @@ def _identity_cleanup_has_route(provider: str, codex_home: str = "") -> bool:
     return _provider_cleanup_has_route(provider)
 
 
+def _run_sessions(run: Path, reader: _CleanupIdentitySweepReader) -> list[tuple[str, bool | None]]:
+    """(session id, trusted) for each KAS session run folder *run* records. Blocking.
+
+    Trusted: one its protected record names; None: one only this process published, or any while
+    that record cannot be read (read again next sweep, a read one once its sample changes). An
+    ended run, which gains no session, is sampled once a sweep (``reader.ended``) and counts,
+    untrusted, by a session only its ``state.json`` names (a live run publishes first): the run
+    can write that file, even in place, so it only delays a cleanup."""
+    if (known := reader.ended.get(run.name)) is not None:
+        return known
+    evidence = _unreclaimable_evidence(run, reader)
+    ended = evidence[0] is not None  # its tombstone was there
+    by_state = (_read_state_at(run) or {}).get("session_id") if ended else None
+    state_sid = by_state if isinstance(by_state, str) else ""
+    sampled = (*evidence, state_sid)
+    if (memo := _RUN_SESSIONS.get(run.name)) is not None and memo[0] == sampled:
+        return reader.ended.setdefault(run.name, memo[1]) if ended else memo[1]
+    durable: list[dict[str, object]] | None
+    try:
+        durable = reader.read_once(run.name, evidence) if evidence[2] is not None else []
+    except (OSError, ValueError, RecursionError):
+        durable = None
+    named = _tombstone_cleanup_identities(run.name, durable or [])
+    recorded = dict.fromkeys((r.get("session_id") for r in durable or []), True)
+    found = [(s, recorded.get(s)) for s, p, *_ in named if p == ACP_BACKEND_KAS]
+    if state_sid and all(s != state_sid for s, *_ in named):
+        found.append((state_sid, None if durable is None else False))
+    if durable is not None:
+        _RUN_SESSIONS[run.name] = (sampled, found)
+    return reader.ended.setdefault(run.name, found) if ended else found
+
+
 def prune_stale_tombstones(
     max_age_days: int = 7,
     delivered_ttl_secs: int = 3600,
@@ -742,6 +803,13 @@ def prune_stale_tombstones(
         identity_reader = _CleanupIdentitySweepReader(subagents_root)
     except (FileNotFoundError, OSError):
         return 0
+
+    def held_elsewhere(session_id: str, run_dir: Path) -> set[bool | None]:
+        # How other folders, listed afresh per decision, hold *session_id* if still there once read.
+        others = (o for o in subagents_root.iterdir() if o != run_dir)
+        sessions = ((o, s, t) for o in others for s, t in _run_sessions(o, identity_reader))
+        return {t for o, s, t in sessions if s == session_id and o.is_dir()}
+
     seen: set[str] = set()
     for d in dirs:
         if not d.is_dir():
@@ -786,7 +854,7 @@ def prune_stale_tombstones(
                 retry_until = died + _UNRECLAIMABLE_LOOKUP_MAX_AGE_SECS
                 tombstone_session_id = ts.get("session_id", "")
                 # One read serves every decision below; an invalid record raises.
-                durable = identity_reader.read(d.name)
+                durable = identity_reader.read_once(d.name, evidence)
                 state_hint = read_state(d.name)
                 claim_hint = d.name
                 hinted_key = ""
@@ -931,6 +999,14 @@ def prune_stale_tombstones(
                             # as a record or a publication, which the evidence sees.
                             _UNRECLAIMABLE_MEMO[d.name] = (evidence, retry_until)
                         continue
+                    # Any folder recording a KAS session can be continued: the last one cleans it.
+                    kas = [i[0] for i in cleanup_identities if i[1] == ACP_BACKEND_KAS]
+                    holders = {sid: held_elsewhere(sid, d) for sid in kas}
+                    # It waits only if its record names all it has: a restart forgets the rest.
+                    own = {r.get("session_id") for r in durable}
+                    waits = [*holders.values()] if own >= {i[0] for i in cleanup_identities} else []
+                    if within_retry_window and any(None in h or h == {False} for h in waits):
+                        continue  # held by state alone, or by a record unread or unwritten
                     cleanup_succeeded = True
                     for (
                         cleanup_sid,
@@ -938,6 +1014,8 @@ def prune_stale_tombstones(
                         cleanup_cwd,
                         cleanup_codex_home,
                     ) in cleanup_identities:
+                        if True in holders.get(cleanup_sid, set()):
+                            continue
                         # Only a Codex generation records a store. Other calls keep their shape.
                         store = {"codex_home": cleanup_codex_home} if cleanup_codex_home else {}
                         try:
@@ -978,6 +1056,35 @@ def prune_stale_tombstones(
                     remove_recorded_worktree(
                         d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE)
                     )
+                    # The record is the last place a scratch binding's spawn parent
+                    # is read from; carry it into the parent row before it goes.
+                    parent = state.get("parent_session") if isinstance(state, dict) else None
+                    if isinstance(parent, str) and parent:
+                        from kiro_crew import agent_scratch_trees
+
+                        # A continuation binds its scratch under its record's key.
+                        bound_key = str(conversation_key or "")
+                        if subagent_id_from_conversation_key(bound_key) is None:
+                            bound_key = SUBAGENT_CONVERSATION_PREFIX + d.name
+                        if not agent_scratch_trees.backfill_parent(bound_key, parent):
+                            if within_retry_window:
+                                # The record is the only place the binding's parent is
+                                # read from: keep the folder until a sweep records it,
+                                # for at most the retry window.
+                                if d.name not in _BACKFILL_HELD:
+                                    _BACKFILL_HELD.add(d.name)
+                                    logger.warning(
+                                        "prune: kept subagent %s's run folder: its scratch "
+                                        "binding's parent could not be recorded",
+                                        d.name,
+                                    )
+                                continue
+                            logger.warning(
+                                "prune: removing subagent %s's run folder past its retry "
+                                "window; its scratch binding keeps no recorded parent",
+                                d.name,
+                            )
+                    _BACKFILL_HELD.discard(d.name)
                     shutil.rmtree(d, ignore_errors=True)
                     if not d.exists():
                         with _CLEANUP_IDENTITY_LOCK:
@@ -994,6 +1101,8 @@ def prune_stale_tombstones(
         del _UNRECLAIMABLE_MEMO[gone]
     for gone in _NOT_DUE_MEMO.keys() - seen:
         del _NOT_DUE_MEMO[gone]
+    for gone in _RUN_SESSIONS.keys() - seen:
+        del _RUN_SESSIONS[gone]
     return pruned
 
 
@@ -1148,7 +1257,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _lock_for_agent,
         _lock_for_registry,
         _on_event_loop,
-        _read_state_at,
         _replace_in_run_folder,
         _retention_lock_for_agent,
         _try_acquire_registry_lock,

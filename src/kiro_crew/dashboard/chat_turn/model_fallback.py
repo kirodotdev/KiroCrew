@@ -27,6 +27,7 @@ from kiro_crew.llm_helpers import (
     provider_model_pin_refused,
     provider_raw_model,
     resolve_substitute_set_model,
+    swap_landed_before_cancel,
 )
 from kiro_crew.platform import redact_log_via_context
 from kiro_crew.security import redact
@@ -286,36 +287,54 @@ async def _fallback_swap_for_turn(slot: Any, client: Any) -> str | None:
             pos=max(0, int(slot._fallback_candidate_idx or 0)),
             primary=slot._fallback_primary_model or "",
         )
-        candidate = await advance_fallback_candidate(
-            client, fb_state, surface="dashboard", log_suffix=f", slot={slot.key}"
-        )
+        try:
+            candidate = await advance_fallback_candidate(
+                client, fb_state, surface="dashboard", log_suffix=f", slot={slot.key}"
+            )
+        except asyncio.CancelledError:
+            # The walk records a swap that landed before the cancel in
+            # ``fb_state.active``; the slot keeps it so the next turn restores.
+            if fb_state.active:
+                _record_sticky_fallback(slot, client, fb_state.primary, fb_state.active)
+                slot._fallback_walked.append(fb_state.active)
+            raise
         slot._fallback_candidate_idx = fb_state.pos
         if candidate is None:
             return None
-        # The swap moved the LIVE session onto `candidate`; the chip must
-        # follow it, or an inheriting slot keeps naming the primary.
-        _sync_served_model(slot, client)
-        if not slot._fallback_primary_model:
-            slot._fallback_primary_model = fb_state.primary
-            # Snapshot slot.model and the explicit-pick generation at activation.
-            # The generation is what tells a LATER genuine user pick (drop sticky
-            # state, never override) apart from the automatic provider backfill
-            # writing the served fallback into an unpinned slot (heal and
-            # restore); the slot-model snapshot is what the heal restores.
-            slot._fallback_slot_model = slot.model or ""
-            slot._fallback_pick_gen = slot._model_pick_gen
-            # The shared CLIENT pick epoch, same as the model-access path: the
-            # restore probe compares it so an alias's explicit pick on the shared
-            # wire session is honored. It MUST be snapshotted here too, or the
-            # probe's epoch term reads a default 0 against a client epoch a prior
-            # pick already bumped, making every throttle restore falsely stale and
-            # stranding the session on the fallback.
-            slot._fallback_client_pick_epoch = getattr(
-                pick_epoch_host(client), "_explicit_pick_epoch", 0
-            )
-        slot._active_fallback_model = candidate
+        _record_sticky_fallback(slot, client, fb_state.primary, candidate)
         slot._fallback_walked.append(candidate)
         return candidate
+
+
+def _record_sticky_fallback(slot: Any, client: Any, primary: str, candidate: str) -> None:
+    """Record that the slot's live session now runs *candidate* in place of *primary*.
+
+    The sticky record the start-of-turn restore probe reads
+    (:func:`_probe_fallback_restore_for_slot`), written by the throttle walk and
+    the model-access swap alike. An existing record keeps its primary: only the
+    first swap knows the model to go back to.
+    """
+    # The swap moved the LIVE session onto `candidate`; the chip must
+    # follow it, or an inheriting slot keeps naming the primary.
+    _sync_served_model(slot, client)
+    if not slot._fallback_primary_model:
+        slot._fallback_primary_model = primary
+        # Snapshot slot.model and the explicit-pick generation at activation.
+        # The generation is what tells a LATER genuine user pick (drop sticky
+        # state, never override) apart from the automatic provider backfill
+        # writing the served fallback into an unpinned slot (heal and
+        # restore); the slot-model snapshot is what the heal restores.
+        slot._fallback_slot_model = slot.model or ""
+        slot._fallback_pick_gen = slot._model_pick_gen
+        # The shared CLIENT pick epoch: the restore probe compares it so an
+        # alias's explicit pick on the shared wire session is honored. Without
+        # it the probe's epoch term reads a default 0 against a client epoch a
+        # prior pick already bumped, making every restore falsely stale and
+        # stranding the session on the fallback.
+        slot._fallback_client_pick_epoch = getattr(
+            pick_epoch_host(client), "_explicit_pick_epoch", 0
+        )
+    slot._active_fallback_model = candidate
 
 
 async def _probe_fallback_restore_for_slot(slot: Any, client: Any) -> None:
@@ -462,20 +481,26 @@ def _configured_refusal_fallback() -> str:
         return ""
 
 
-def _resolve_refusal_fallback_target(refusal: "RefusalInfo | None") -> str:
+def _resolve_refusal_fallback_target(refusal: "RefusalInfo | None", client: Any) -> str:
     """The model one refusal retry should run on, or ``""`` (no retry).
 
     ``"auto"`` defers to the provider's own suggestion — the refusal
     envelope's ``recommended_model`` — and resolves to ``""`` when the
     envelope names none: with no configured id and no recommendation there
     is nothing sensible to retry on. A concrete configured id wins outright;
-    the user chose it knowing their own refusal patterns.
+    the user chose it knowing their own refusal patterns. A Claude Code
+    family alias is sent as written only where *client*'s model list holds
+    it; elsewhere its kiro id is sent (KAS lists no models).
     """
     cfg = _configured_refusal_fallback()
     if not cfg:
         return ""
     if cfg == "auto":
         return (refusal.recommended_model or "").strip() if refusal else ""
+    if cfg in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES and cfg not in {
+        a.strip().lower() for a in provider_advertised_ids(client)
+    }:
+        return model_registry.to_provider_id(cfg, "acp")
     return cfg
 
 
@@ -495,7 +520,7 @@ def _refusal_fallback_is_same_model(client: Any, refusal: "RefusalInfo | None") 
     case — those are handled by the ``fallback_off`` hint or by the swap's
     own unprovable-primary branch.
     """
-    cand = _resolve_refusal_fallback_target(refusal)
+    cand = _resolve_refusal_fallback_target(refusal, client)
     if not cand:
         return False
     primary = provider_active_model(client)
@@ -566,6 +591,12 @@ async def _refusal_fallback_swap(
         _raw_before = provider_raw_model(client)
         try:
             await set_model_fn(candidate)
+        except asyncio.CancelledError:
+            # A cancel after the swap landed leaves the session on the candidate,
+            # so the record still has to exist for the next turn's restore.
+            if swap_landed_before_cancel(client, _raw_before):
+                _record_refusal_swap(slot, client, primary, candidate, _skey)
+            raise
         except Exception:
             logger.warning(
                 "refusal fallback: set_model(%r) failed; surfacing the refusal",
@@ -590,45 +621,50 @@ async def _refusal_fallback_swap(
                 _raw_after,
             )
             return None
-        # Preserve an existing record across CHAINED swaps: when the prior
-        # turn's restore failed (or silently no-oped) the record still names
-        # the TRUE primary, and the "primary" read above is actually the
-        # stale fallback the session is stranded on. Overwriting would lose
-        # the user's real model permanently (restore would return to fallback
-        # A, never to P). First swap: field is empty, records normally.
-        _prior_primary = getattr(slot, "_refusal_fallback_primary", "")
-        # Same hazard through the THROTTLE walk: while a throttle fallback is
-        # actively serving, the wire model is the throttle candidate, not the
-        # user's model — the walk's own record names the true primary. The
-        # replay turn's throttle probe clears the walk's sticky state via its
-        # moved-off branch (the refusal swap moved the wire model), so a
-        # record naming the throttle candidate would be the only restore
-        # target left, pinning the session to a model the user never chose.
-        _throttle_primary = (
-            getattr(slot, "_fallback_primary_model", "")
-            if getattr(slot, "_active_fallback_model", "")
-            else ""
-        )
-        slot._refusal_fallback_primary = _prior_primary or _throttle_primary or primary
-        slot._refusal_fallback_candidate = candidate
-        # The binding this swap ran under. The restore locks on THIS key and
-        # the drain purges the replay when the live binding differs from it.
-        slot._refusal_fallback_session_key = _skey
-        # Snapshot the pick generation: an explicit pick landing between now
-        # and the restore moves it, and the restore then drops its record
-        # instead of overwriting the user's choice (throttle-path rule).
-        slot._refusal_pick_gen = getattr(slot, "_model_pick_gen", 0)
-        # And the CLIENT-scoped pick epoch: the slot generation is invisible
-        # to a pick made through a session alias (a channel-born slot and its
-        # dashboard twin share one wire session), but every alias holds this
-        # same client object, so the live-switch path stamps it there. Both
-        # ends resolve the host through pick_epoch_host — the pick handler
-        # and this runner can hold different LAYERS of the same session.
-        slot._refusal_client_pick_epoch = getattr(
-            pick_epoch_host(client), "_explicit_pick_epoch", 0
-        )
-        _sync_served_model(slot, client)
+        _record_refusal_swap(slot, client, primary, candidate, _skey)
         return primary
+
+
+def _record_refusal_swap(
+    slot: Any, client: Any, primary: str, candidate: str, session_key: str
+) -> None:
+    """Record the refusal swap the next genuine turn's :func:`_restore_refusal_fallback` undoes."""
+    # Preserve an existing record across CHAINED swaps: when the prior
+    # turn's restore failed (or silently no-oped) the record still names
+    # the TRUE primary, and the *primary* the swap read is actually the
+    # stale fallback the session is stranded on. Overwriting would lose
+    # the user's real model permanently (restore would return to fallback
+    # A, never to P). First swap: field is empty, records normally.
+    _prior_primary = getattr(slot, "_refusal_fallback_primary", "")
+    # Same hazard through the THROTTLE walk: while a throttle fallback is
+    # actively serving, the wire model is the throttle candidate, not the
+    # user's model — the walk's own record names the true primary. The
+    # replay turn's throttle probe clears the walk's sticky state via its
+    # moved-off branch (the refusal swap moved the wire model), so a
+    # record naming the throttle candidate would be the only restore
+    # target left, pinning the session to a model the user never chose.
+    _throttle_primary = (
+        getattr(slot, "_fallback_primary_model", "")
+        if getattr(slot, "_active_fallback_model", "")
+        else ""
+    )
+    slot._refusal_fallback_primary = _prior_primary or _throttle_primary or primary
+    slot._refusal_fallback_candidate = candidate
+    # The binding this swap ran under. The restore locks on THIS key and
+    # the drain purges the replay when the live binding differs from it.
+    slot._refusal_fallback_session_key = session_key
+    # Snapshot the pick generation: an explicit pick landing between now
+    # and the restore moves it, and the restore then drops its record
+    # instead of overwriting the user's choice (throttle-path rule).
+    slot._refusal_pick_gen = getattr(slot, "_model_pick_gen", 0)
+    # And the CLIENT-scoped pick epoch: the slot generation is invisible
+    # to a pick made through a session alias (a channel-born slot and its
+    # dashboard twin share one wire session), but every alias holds this
+    # same client object, so the live-switch path stamps it there. Both
+    # ends resolve the host through pick_epoch_host — the pick handler
+    # and this runner can hold different LAYERS of the same session.
+    slot._refusal_client_pick_epoch = getattr(pick_epoch_host(client), "_explicit_pick_epoch", 0)
+    _sync_served_model(slot, client)
 
 
 async def _restore_refusal_fallback(slot: Any, client: Any) -> None:
@@ -1177,7 +1213,7 @@ async def _refusal_fallback_retry(turn) -> bool:
         # exists to prevent. Surface the refusal instead; the queued
         # message drains normally.
         return False
-    _cand = _resolve_refusal_fallback_target(turn._turn_refusal)
+    _cand = _resolve_refusal_fallback_target(turn._turn_refusal, turn.client)
     if not _cand:
         return False
     _primary = await _refusal_fallback_swap(slot, turn.client, _cand, session_key=session_key)
@@ -1407,6 +1443,13 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
             try:
                 _raw_before = provider_raw_model(client)
                 await _set_model_fn(_access_fb_candidate)
+            except asyncio.CancelledError:
+                # A cancel after the swap landed ends the turn with the session
+                # on the substitute: keep the record the next turn restores from.
+                if swap_landed_before_cancel(client, _raw_before):
+                    slot._model_access_fallback_used = True
+                    _record_sticky_fallback(slot, client, _rejected_id, _access_fb_candidate)
+                raise
             except Exception:
                 # The swap RPC itself failed. Same rule as the no-seam
                 # corner: surface the ORIGINAL entitlement error through
@@ -1462,7 +1505,6 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                     )
                 else:
                     slot._model_access_fallback_used = True
-                    _sync_served_model(slot, client)
                     _swap_ok = True
                 if _swap_ok:
                     # Register the SAME sticky fallback record the throttle
@@ -1490,23 +1532,7 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                     # LATER genuine user pick (which bumps it) is told apart
                     # from the automatic backfill and clears the sticky state
                     # instead of being overridden by a restore.
-                    if not slot._fallback_primary_model:
-                        slot._fallback_primary_model = _rejected_id
-                        slot._fallback_slot_model = slot.model or ""
-                        slot._fallback_pick_gen = slot._model_pick_gen
-                        # And the shared CLIENT pick epoch: the slot-local
-                        # generation is invisible to a pick made through a
-                        # session alias (a channel-born slot and its
-                        # dashboard twin share one wire session and one
-                        # client), so an alias re-picking the substitute
-                        # would be undone by this slot's restore unless the
-                        # probe also compares the shared epoch. Stamped here,
-                        # compared in _probe_fallback_restore_for_slot_locked — mirroring
-                        # _refusal_client_pick_epoch on the refusal path.
-                        slot._fallback_client_pick_epoch = getattr(
-                            pick_epoch_host(client), "_explicit_pick_epoch", 0
-                        )
-                    slot._active_fallback_model = _access_fb_candidate
+                    _record_sticky_fallback(slot, client, _rejected_id, _access_fb_candidate)
                     # Persisted notice card (never silent: the account, not the
                     # user, forced the model change, so it must be said out
                     # loud and survive a reload the way the throttle notice

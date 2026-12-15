@@ -126,6 +126,22 @@ GATEWAY_NOTICE_MEMBER_HARNESS_ELSEWHERE = "member_harness_elsewhere"
 # A new KAS chat whose agent, the user's own file, lists no tools
 # (``agent_no_tools_notice``). ``notice_args``: ``agent``.
 GATEWAY_NOTICE_AGENT_NO_TOOLS = "agent_no_tools"
+# MCP servers that wait for a client secret or the organization sign-in
+# (``chat_turn/mcp_auth_blocked_notice``), one server or several: a refused OAuth
+# client that may need a secret, a ``client-credentials`` server that does, and
+# the organization sign-in. ``notice_args``:
+# ``servers`` (a JSON list of the names shown), ``more`` (how many more) and, on
+# the organization rows, ``idp`` (the identity provider's display name, or "").
+GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SINGLE = "mcp_client_secret_needed_single"
+GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SEVERAL = "mcp_client_secret_needed_several"
+GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SINGLE = (
+    "mcp_client_credentials_secret_needed_single"
+)
+GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SEVERAL = (
+    "mcp_client_credentials_secret_needed_several"
+)
+GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SINGLE = "mcp_organization_sign_in_needed_single"
+GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SEVERAL = "mcp_organization_sign_in_needed_several"
 
 # Rows whose text is COMPOSED outside the dashboard: the token localizes only
 # the fixed frame, and the variable part the gateway interpolated (a reason, a
@@ -175,8 +191,9 @@ GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED = "windows_spawn_blocked"
 
 # An agent start refused because an update removed the folder this gateway runs
 # from (``AcpInstallRemoved``). Its English is
-# ``install_removed.install_removed_message``; the interpreter it names rides in
-# ``notice_args["path"]``.
+# ``install_removed.install_removed_message``; ``notice_args["restart"]`` is 1
+# when a restart from this process can run (the card then offers its restart
+# button), 0 when only quitting and opening Kiro Crew again is left.
 GATEWAY_NOTICE_INSTALL_REMOVED = "install_removed"
 
 # A session start whose managed MCP servers missed the KAS readiness deadline
@@ -214,6 +231,10 @@ GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
 # A turn whose stream sent no event for the first minute after the prompt went
 # out (``chat_turn/first_event_wait``). ``notice_args`` holds ``seconds`` (int).
 GATEWAY_NOTICE_FIRST_EVENT_WAIT = "first_event_wait"
+
+# A Kiro Workflows run's chat whose turn showing Kiro Agent's end-of-run reply
+# read nothing (``chat_turn/segment_flush``, the observe turn). Fixed text; no args.
+GATEWAY_NOTICE_WORKFLOW_NO_REPLY = "workflow_no_reply"
 
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"

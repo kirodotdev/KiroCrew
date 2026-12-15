@@ -294,8 +294,8 @@ chokepoint and audit; the Mac never trusts it back.
 
 **The element is an address, not a fact.** The gateway's `ElementRec` tells
 the executor which index to act on, nothing more. The driver's own identity
-check (`_same_identity` in `macos_driver.py`) compares role, subrole and title
-only, and `policy.check_input_target` reads `rec.secure` from whatever record
+check (`render.fingerprint`, compared in `macos_driver._addressed`) covers role,
+subrole and title only, and `policy.check_input_target` reads `rec.secure` from whatever record
 it is handed. So before every verb that takes an element, the executor walks
 to the index itself (`snapshot_macos.resolve_element`), refuses when its
 record disagrees with the gateway's on role, subrole or title, and runs its

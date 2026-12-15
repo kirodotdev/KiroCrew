@@ -86,3 +86,13 @@ def test_a_bounded_match_straddling_the_windows_edge_sees_the_digit_after_it():
     shown, spans = excerpt(text, 0, 12, cap=240, needles=_needles("#4411"))
     assert shown.startswith("see pull/441")
     assert spans == []
+
+
+@pytest.mark.parametrize(
+    "query", ["plum -skip-me", "title:deploy plum", "title:deploy -vinod", "-vinod", "title:deploy"]
+)
+def test_the_message_gate_and_the_marks_read_a_query_through_one_rule(query):
+    from kiro_crew.dashboard.handlers.sessions import message_query
+    from kiro_crew.search_marks import query_needles
+
+    assert message_query(query).needles == query_needles(query)

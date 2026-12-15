@@ -66,6 +66,13 @@ TRANSIENT_NOTICE_GIVE_UP = "transient_give_up"
 #: The terminal row of a throttle ladder that ends without a re-send.
 TRANSIENT_NOTICE_THROTTLE_GIVE_UP = "transient_throttle_give_up"
 
+#: ``meta[...]`` on a turn's plain terminal error card naming what ended the turn, so
+#: a reader of the slot read need not match the card's prose. Not ``kind``: that
+#: picks the card the dashboard draws, and these cards stay plain.
+ERROR_KIND_META_KEY = "error_kind"
+#: A throttle the transport tagged (``AcpError.throttle``) ended the turn.
+THROTTLE_ERROR_KIND = "throttle"
+
 #: ``meta[...]`` on the row that tells the person the host declined a tool
 #: approval on their behalf; the value is that decline's ``DENY_CAUSE_APPROVAL_*``.
 #: The host's notice to the agent about the decline is folded into the turn the
@@ -752,9 +759,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         AUTOMATION_NOTICE_KIND,
         AUTOMATION_STEER_META,
         AUTOMATION_STEER_WIRE_KEY,
+        CARRIED_USER_SEGMENT_META_KEY,
         COMPOSER_SEND_META,
         CONTEXT_OVERFLOW_KIND,
         CRON_NOTIFICATION_KIND,
+        DRAINS_ALONE_META,
         EMPTY_TURN_NOTICE_KIND,
         FALSE_TOOL_BLOCKER_REPLAY_KIND,
         GATEWAY_PROMPT_INJECT_KINDS,
@@ -846,6 +855,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _owe_listing_refresh,
         _pay_listing_refresh,
         _published_keys_of,
+        _published_tab_names,
         _resettle_restricted_key,
         _sync_dashboard_slots,
         apply_pending_slot_memory_mode,
@@ -918,7 +928,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _UNFINISHED_PROGRESS_RE,
         DEFERRED_FOLLOWUP_NOTICE,
         WAKE_ARMING_TOOLS,
+        _ascii_digits,
         _bare_tool_name,
+        _has_lead_in_colon,
         _strip_quoted_code,
         _terminal_sentence,
         has_deferred_followup_promise,

@@ -102,10 +102,12 @@ def read_instance(slug: str, member: str) -> dashboard_agentic.Instance | None:
     except Exception:
         logger.warning("the dashboard instance for %s could not be read", slug, exc_info=True)
         return None
-    if getattr(record, "package_slug", ""):
+    if getattr(record, "package_slug", "") or dashboard_agentic.package_on_screen(slug):
         # THE CREWMATE'S OWN PACKAGE IS IN FORCE, so its fields are the ones listed:
         # the same Model the write is checked against (`read_package_model`). Asked
-        # only when the record pins a package, so a template page costs no library scan.
+        # when the record pins a package, or when an OLDER record's bound package a
+        # person cut is on screen (the rule the write and the page keep for it); a
+        # record that released packages costs no library scan.
         try:
             package = dashboard_package.read_package_model(slug)
         except dashboard_package.PackageReadError:
@@ -269,6 +271,7 @@ async def api_dashboard_fields(request: web.Request) -> web.Response:
         return refusal
     assert resolved is not None
     slug, crew_name, slot = resolved
+    state = request.app.get("state")
 
     def _read() -> dict[str, Any]:
         instance = read_instance(slug, crew_name)
@@ -278,7 +281,9 @@ async def api_dashboard_fields(request: web.Request) -> web.Response:
         # know its fields, the rows are capped at ten, and a second round trip for ten
         # rows is a cycle spent on a payload that fits in this one.
         rows, retained = _instance_history(slug, slot)
-        values, written_at = _current_values(slug, crew_name, instance, "" if crew_name else slot)
+        values, written_at = _current_values(
+            slug, crew_name, instance, "" if crew_name else slot, state=state
+        )
         # The upkeep rows read the shipped catalog (every built-in directory).
         return dashboard_agentic.fields_for_agent(
             instance,
@@ -370,11 +375,13 @@ def _current_values(
     crew_name: str,
     instance: dashboard_agentic.Instance | None,
     session_slot: str = "",
+    state: Any = None,
 ) -> tuple[dict[str, Any] | None, dict[str, str]]:
     """The page's current field values, read the way the page reads them.
 
     *session_slot* is set for a root session's own page, whose folds are read from that
     slot rather than from a crewmate's DM slot.
+    *state* is the gateway's, so the session folds are the live session's, as on the page.
 
     ``(None, {})`` when there is no instance or the read fails, so the listing still
     answers with the fields and their shapes rather than failing the whole read.
@@ -384,10 +391,9 @@ def _current_values(
     try:
         from kiro_crew.dashboard.handlers.member_dashboard import read_fields
 
-        if session_slot:
-            read = read_fields(slug, crew_name, instance.manifest, slot=session_slot)
-        else:
-            read = read_fields(slug, crew_name, instance.manifest)
+        read = read_fields(
+            slug, crew_name, instance.manifest, slot=session_slot or None, state=state
+        )
     except Exception:
         logger.warning("dashboard values for %s are unreadable", slug, exc_info=True)
         return None, {}
@@ -1099,6 +1105,28 @@ def _template_matches(listing: Mapping[str, Any], query: str) -> bool:
     return all(word in haystack for word in query.casefold().split())
 
 
+def _template_on_screen(slug: str) -> str:
+    """The template the crewmate's tab draws, or ``""`` when no template is on screen.
+
+    The read route's rule (``member_dashboard.package_for_reader``): a pinned package (or
+    an older record's person-cut bound package) is the crewmate's own page, so no template
+    is on; an unadopted record draws the page ``default_instance`` picks.
+    """
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    record = instance_store.read(slug)
+    pinned_of = getattr(instance_store, "pinned_package", None)
+    if getattr(record, "package_slug", "") and pinned_of is not None:
+        if pinned_of(record) is not None:
+            return ""
+    elif dashboard_agentic.package_on_screen(slug):
+        return ""
+    if getattr(record, "state", None) == getattr(instance_store, "STATE_EMPTY", "empty"):
+        fallback = instance_store.default_instance(slug)
+        return str(fallback.template_id) if fallback is not None else ""
+    return str(getattr(record, "template_id", "") or "")
+
+
 def _templates_for_agent(slug: str, query: str) -> dict[str, Any]:
     """The catalog as a chooser reads it, with this crewmate's current template marked.
 
@@ -1111,10 +1139,9 @@ def _templates_for_agent(slug: str, query: str) -> dict[str, Any]:
     it is how a template somebody saved stays invisible with nothing anywhere to read.
     """
     from kiro_crew.dashboard_templates import catalog
-    from kiro_crew.dashboard_templates import instance as instance_store
 
     try:
-        current = instance_store.read(slug).template_id
+        current = _template_on_screen(slug)
     except Exception:
         logger.warning("could not read %s's current template", slug, exc_info=True)
         current = ""

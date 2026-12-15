@@ -247,7 +247,9 @@ def build_session_context(
         parts.append("\n")
         # Minimal runs still render tool-call pills in the dashboard, so the
         # UI-language contract (chrome, not style) is kept; empty on "auto".
-        _min_cfg = ctx.KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        _min_cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
         parts.append(
             ctx._build_ui_language_section(
                 _min_cfg,
@@ -346,10 +348,11 @@ def build_session_context(
     # Crew-member operating mode: only for a member's pinned DM session, and
     # only where the backend can mount the session_* tools the block teaches.
     # circular import: this file sits below kiro_crew.members in the layering.
+    from kiro_crew.config import load_memo
     from kiro_crew.members import DM_SLOT_MODE as _member_mode
 
     # One config read per build, shared by every gate below.
-    _cfg = ctx.KiroCrewConfig.load()
+    _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
 
     # Config toggles (memory.inject_memory / memory.inject_lessons, under
     # memory.persistence_enabled) are applied here, the one method every

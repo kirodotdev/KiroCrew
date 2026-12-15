@@ -1084,4 +1084,10 @@ class TestPeerRequestSharedDance:
             "params",
             "data",
             "content_type",
+            # The pane relay forwards the browser's Range through this allowlisted
+            # extra-header seam and opts out of the credential re-mint; both are
+            # keyword-only with defaults that leave every other caller unchanged
+            # (RFC rfc-remote-crew-pane-relay, Phase 1a).
+            "extra_request_headers",
+            "remint_on_auth_failure",
         }

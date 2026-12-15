@@ -10,7 +10,7 @@
  * from overwriting a later pick.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, createEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { api } from '../api/client'
 import CrewAvatarBuilder from '../components/CrewAvatarBuilder'
@@ -436,25 +436,43 @@ describe('CrewAvatarBuilder — picture tier', () => {
   })
 
   it('a file dropped OUTSIDE the drop zone is swallowed while the Picture pane is open, and not otherwise', async () => {
-    const dropOnBody = () => {
-      const ev = new Event('drop', { bubbles: true, cancelable: true })
-      document.body.dispatchEvent(ev)
+    const dragOnBody = (type: 'dragEnter' | 'dragOver' | 'drop', types = ['Files']) => {
+      const ev = createEvent[type](document.body, { dataTransfer: { types, files: [] } })
+      fireEvent(document.body, ev)
+      return ev.defaultPrevented
+    }
+    mount()
+    // Icon pane (the default): nothing intercepts, the browser default stands.
+    expect(dragOnBody('dragEnter')).toBe(false)
+    expect(dragOnBody('drop')).toBe(false)
+    await switchToPicture()
+    // Picture tab: a stray drop must not navigate the SPA to the file. The
+    // dragenter counts too: Blink sends a drop released in the same update
+    // that crossed onto a new element to the page only when it was cancelled.
+    for (const types of [['Files'], ['text/uri-list', 'text/plain']]) {
+      expect(dragOnBody('dragEnter', types)).toBe(true)
+      expect(dragOnBody('dragOver', types)).toBe(true)
+      expect(dragOnBody('drop', types)).toBe(true)
+    }
+    // Back on the Icon pane the listeners are gone again.
+    fireEvent.click(screen.getByRole('radio', { name: 'Icon' }))
+    await waitFor(() => expect(dragOnBody('drop')).toBe(false))
+    expect(dragOnBody('dragEnter')).toBe(false)
+  })
+
+  it('stops swallowing drags once the builder unmounts on the Picture pane', async () => {
+    const dragOnBody = (type: 'dragEnter' | 'dragOver' | 'drop') => {
+      const ev = createEvent[type](document.body, { dataTransfer: { types: ['Files'], files: [] } })
+      fireEvent(document.body, ev)
       return ev.defaultPrevented
     }
     const { unmount } = mount()
-    // Icon pane (the default): nothing intercepts, the browser default stands.
-    expect(dropOnBody()).toBe(false)
     await switchToPicture()
-    // Picture tab: a stray drop must not navigate the SPA to the file.
-    expect(dropOnBody()).toBe(true)
-    const over = new Event('dragover', { bubbles: true, cancelable: true })
-    document.body.dispatchEvent(over)
-    expect(over.defaultPrevented).toBe(true)
-    // Back on the Icon pane the listeners are gone again.
-    fireEvent.click(screen.getByRole('radio', { name: 'Icon' }))
-    await waitFor(() => expect(dropOnBody()).toBe(false))
+    expect(dragOnBody('dragEnter')).toBe(true)
     unmount()
-    expect(dropOnBody()).toBe(false)
+    expect(dragOnBody('dragEnter')).toBe(false)
+    expect(dragOnBody('dragOver')).toBe(false)
+    expect(dragOnBody('drop')).toBe(false)
   })
 
   it('reopening over a saved picture with no new pick keeps the stored value verbatim', async () => {

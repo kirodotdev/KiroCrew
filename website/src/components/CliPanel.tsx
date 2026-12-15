@@ -22,6 +22,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import { attachOsc52Copy, type Osc52CopyHandle } from '../lib/terminalOsc52'
 
 import { i18nT } from '../i18n/t'
+import { isRelayedPane } from '../lib/basePath'
 import { searchOpeners, outputCopiers, registerDestroyTerm } from './terminalSessions'
 import { useStandInKeys } from '../utils/terminalStandInKeys'
 import { apiTransport } from '../api/apiTransport'
@@ -326,6 +327,22 @@ export function remeasureAndFit(term: Terminal, fit: FitAddon): void {
   fit.fit()
 }
 
+/**
+ * A browser resets the scrollTop of a detached or display:none element to 0,
+ * but xterm keeps its own line position (ydisp). After a hide and show the view
+ * still shows line N while the scroll bar sits at 0, so the first native scroll
+ * makes xterm jump about N lines up, to the top. Scroll to the top and back so
+ * xterm writes its line position into the viewport again. Does nothing when
+ * the DOM and xterm already agree (scrollTop above 0, or viewport at line 0).
+ */
+export function resyncViewportScroll(term: Terminal): void {
+  const viewport = term.element?.querySelector('.xterm-viewport')
+  const line = term.buffer?.active.viewportY
+  if (!viewport || !line || viewport.scrollTop !== 0) return
+  term.scrollToTop()
+  term.scrollToLine(line)
+}
+
 /** What each terminal's cell metrics were last measured against. */
 const measuredWith = new WeakMap<Terminal, string>()
 
@@ -531,7 +548,10 @@ function TerminalView({ sessionId, cwd, remoteSlot, chatSlot, visible, onSendToC
     const active = document.activeElement
     const movedDuringLoad = focusMovedDuringLoad()
     const movedAway = movedDuringLoad || (fromHold && !!active && active !== document.body && !wrapperRef.current?.contains(active))
-    const raf = requestAnimationFrame(doRefit)
+    const raf = requestAnimationFrame(() => {
+      doRefit()
+      resyncViewportScroll(term)
+    })
     const input = term.textarea
     if (input && !input.style.left) {
       input.style.left = '0px'
@@ -986,7 +1006,16 @@ export default function CliPanel({ sessionId, cwd, remoteSlot, chatSlot, visible
       className="flex flex-col w-full h-full overflow-hidden px-3 pt-2"
       style={{ background: 'var(--term-bg, var(--bg))' }}
     >
-      <TerminalView sessionId={sessionId} cwd={cwd} remoteSlot={remoteSlot} chatSlot={chatSlot} visible={visible} onSendToChat={onSendToChat} deferOpen={deferOpen} onToggleFullscreen={onToggleFullscreen} focusBeforeLoad={focusBeforeLoad} />
+      {/* A crew pane opened through the relay has no terminal (the relay refuses
+          its socket, since a shell could mint an owner credential), so it says
+          so instead of dialling a connection that can never open. */}
+      {isRelayedPane() ? (
+        <div role="status" data-testid="cli-panel-relayed-pane" className="text-[12px] text-muted" style={{ display: visible ? undefined : 'none' }}>
+          {i18nT('components.cliPanel.unavailable_in_relayed_pane')}
+        </div>
+      ) : (
+        <TerminalView sessionId={sessionId} cwd={cwd} remoteSlot={remoteSlot} chatSlot={chatSlot} visible={visible} onSendToChat={onSendToChat} deferOpen={deferOpen} onToggleFullscreen={onToggleFullscreen} focusBeforeLoad={focusBeforeLoad} />
+      )}
     </div>
   )
 }

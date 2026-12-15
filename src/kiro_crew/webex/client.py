@@ -734,7 +734,10 @@ class WebexClient:
                 reason = "server closed connection immediately"
 
             attempt += 1
-            delay = min(1.0 * (2 ** (attempt - 1)), 60.0)
+            # The exponent is capped before the power is taken: past 1,024 failures
+            # ``2 ** (attempt - 1)`` does not fit a float, and the OverflowError
+            # would end this loop.
+            delay = min(1.0 * (2 ** min(attempt - 1, 16)), 60.0)
             self.last_error = str(reason)[:120]
             self._notify_state(False, self.last_error)
             logger.warning("Webex WS disconnected (%s), reconnect in %.1fs", reason, delay)
@@ -1044,8 +1047,6 @@ class WebexClient:
         dispatched and a redelivery would fold into it as a steer.
         """
         msg = await self._fetch_for_dispatch(message_id)
-        if msg is None:
-            return
         # Before the message is read: its @mention strip and self filter need it.
         await self._ensure_identity()
         try:
@@ -1071,23 +1072,22 @@ class WebexClient:
         except Exception:
             logger.exception("Webex on_message handler raised")
 
-    async def _fetch_for_dispatch(self, message_id: str) -> dict | None:
-        """The message record, or ``None`` when it is genuinely not ours to answer.
+    async def _fetch_for_dispatch(self, message_id: str) -> dict:
+        """The message record; raises :class:`_HydrationFailed` when there is none.
 
-        Separates the two failure kinds the dedup/ack pair depends on: a fetch
-        that ERRORED is retryable and raises, while a fetch that succeeded and
-        returned nothing is a message that does not exist — retrying that forever
-        would be a redelivery loop over a permanent condition.
+        A fetch that errored and one that answered with nothing both raise, so
+        :meth:`_ack_after` leaves either for the service to redeliver.
         """
         try:
             msg = await self.fetch_message(message_id)
         except Exception as exc:
-            raise _HydrationFailed(str(type(exc).__name__)) from exc
+            raise _HydrationFailed(type(exc).__name__) from exc
         if not msg:
             # ``fetch_message`` maps a transport/HTTP error onto None as well, so
             # this is retried too: an empty answer is far more likely a 5xx or a
             # dropped connection than a message id Webex just announced and then
-            # denied. The dedup window bounds how often one id can come back.
+            # denied. Each redelivery of this id fetches again: ``_ack_after``
+            # releases its dedup mark on this failure.
             raise _HydrationFailed("empty message record")
         return msg
 

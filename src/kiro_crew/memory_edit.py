@@ -19,9 +19,10 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from kiro_crew import memory_decay, memory_record_facets, memory_record_meaning, memory_schema
+from kiro_crew.memory_copy_source import snapshot as _reading
 
 MAX_BATCH_ROWS = 10000
 MAX_BATCH_BYTES = 32 * 1024 * 1024
@@ -119,10 +120,13 @@ def _query(raw: Any) -> dict:
     """
     if not isinstance(raw, dict) or set(raw) - {"q", "kind", "filters", "meaning"}:
         raise MemoryEditError("Invalid memory filter.")
+    filters = raw.get("filters", {})
+    if not isinstance(filters, dict) or set(filters) - _FILTER_KEYS:
+        raise MemoryEditError("Invalid memory filter.")
     # A box over a search by meaning (the graph's box): only a copy of the box takes it,
     # resolved once to the ids the graph lights (memory_copy_source.plan).
     if "meaning" in raw and (
-        raw["meaning"] is not True or not raw.get("q") or "box" not in (raw.get("filters") or {})
+        raw["meaning"] is not True or not raw.get("q") or "box" not in filters
     ):
         raise MemoryEditError("Invalid memory filter.")
     query, kind = raw.get("q", ""), raw.get("kind", "all")
@@ -133,9 +137,6 @@ def _query(raw: Any) -> dict:
         or kind not in _KINDS
     ):
         raise MemoryEditError("Use a valid kind and a query up to 2000 characters.")
-    filters = raw.get("filters", {})
-    if not isinstance(filters, dict) or set(filters) - _FILTER_KEYS:
-        raise MemoryEditError("Invalid memory filter.")
     try:
         filters = memory_record_facets.parse_filters(filters)
     except memory_record_facets.FacetError as exc:
@@ -166,11 +167,12 @@ def _with_box(store: Any, filters: dict, q: str = "", *, meaning: bool = False) 
     kinds = filters.get("box_kinds") or None
     # Read before the layout lock: a reader that holds the store's lock takes this
     # one, so the store's lock is never taken under it.
-    scores = (
-        (matching_scores(store, {"q": q}, meaning=True)[0] if meaning else _word_matches(store, q))
-        if q
-        else None
-    )
+    if not q:
+        scores = None
+    elif meaning:
+        scores = matching_scores(store, {"q": q}, meaning=True)[0]
+    else:
+        scores = _word_matches(store, q)
     shown = memory_graph_selection.lit(graph, scores, kinds) if scores is not None else None
 
     def ids(boxes: Any, kinds: Any) -> list[str]:
@@ -207,10 +209,10 @@ def _with_box(store: Any, filters: dict, q: str = "", *, meaning: bool = False) 
 def _word_matches(store: Any, q: str) -> dict[str, float]:
     """Every row search words *q* match, of any kind, as the graph search scores
     them (each 1.0); the same set :func:`matching_scores` returns with no filter."""
-    with store._db_lock, _read_snapshot(store):
+    with _page_pass(store) as reader:
         return {
             summary["id"]: 1.0
-            for summary in _cached_summaries(store, {"q": q, "kind": "all"})
+            for summary in _cached_summaries(store, reader, {"q": q, "kind": "all"})
             if isinstance(summary["id"], str) and summary["id"]
         }
 
@@ -487,11 +489,7 @@ def _rows(
             }
             record["source"] = record.pop("_source", record["source"] or meta.get("source_ref", ""))
             record["updated_at"] = record.pop("_updated", record["updated_at"])
-            if (
-                store._lineage != memory_schema.LINEAGE_CREW
-                and row["kind"] == "episode"
-                and meta.get("revision", 0) > 1
-            ):
+            if not crew and row["kind"] == "episode" and meta.get("revision", 0) > 1:
                 record["updated_at"] = meta.get("updated_at", record["updated_at"])
             record["metadata"] = meta
             record["email_addresses"] = meta.get("email_addresses", [])
@@ -686,9 +684,28 @@ _SUMMARY_CACHE_SIZE = 4
 # Characters kept across those entries, every field counted: a larger store is
 # summarized on every read instead.
 _SUMMARY_CACHE_CHARS = 32_000_000
-# Requests for different stores run at once on worker threads, each under its own
-# store lock only; this one guards the two module caches they share.
+# Requests for different stores run at once on worker threads, one page pass per
+# store at a time (_page_pass); this one guards the module caches they share.
 _CACHE_LOCK = threading.Lock()
+# One Memory page pass per store file at a time: two side by side only slow each
+# other down, as they share the interpreter. Writes and recalls wait for neither.
+_PASS_LOCKS: dict[str, threading.RLock] = {}  # process-cache-ok: unheld locks, no state
+
+
+@contextlib.contextmanager
+def _page_pass(store: Any) -> Iterator[Any]:
+    """:func:`_reading` of *store*, once any other page pass on its file has finished.
+
+    Under the store lock it does not wait: a pass waiting there for one that waits
+    for the lock would never finish."""
+    if store._db_lock.held_by_current_thread():
+        with _reading(store) as reader:
+            yield reader
+        return
+    with _CACHE_LOCK:
+        turn = _PASS_LOCKS.setdefault(str(getattr(store, "_db_path", "")), threading.RLock())
+    with turn, _reading(store) as reader:
+        yield reader
 
 
 # Facet counts per store snapshot, kind and filter set. Each entry holds the summary
@@ -726,12 +743,18 @@ def _cached_facets(everything: list[dict], filters: dict, kind: str, bands: int 
     return counts
 
 
-def _cached_summaries(store: Any, base: dict) -> list[dict]:
+def _changes(store: Any) -> tuple[int, int]:
+    """The store connection's change count and ``data_version``: either moves on a commit."""
+    return store.db.total_changes, store.db.execute("PRAGMA data_version").fetchone()[0]
+
+
+def _cached_summaries(store: Any, reader: Any, base: dict) -> list[dict]:
     """Every search match as a summary, numbered by its position in the match order.
 
-    Called inside the read snapshot. The fingerprint is this connection's change
-    count plus SQLite's ``data_version``, which moves when another connection
-    commits, so any write to the store is a miss.
+    Read on *reader*, a snapshot of *store* from :func:`_reading` that has not read
+    yet. The fingerprint is the store connection's :func:`_changes`, so any write
+    to the store is a miss. It is read before and after the snapshot starts; a
+    commit between the two leaves this pass uncached.
     """
     path = str(getattr(store, "_db_path", ""))
     key = (id(store.db), path, base["q"])
@@ -743,20 +766,23 @@ def _cached_summaries(store: Any, base: dict) -> list[dict]:
             files.append((stat.st_ino, stat.st_mtime_ns, stat.st_size))
         except OSError:
             files.append(None)
+    with store._db_lock:
+        changes = _changes(store)
+        reader.db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchall()
+        settled = _changes(store) == changes
     fingerprint = (
         # The fade rates a summary's strength terms were read with: a rate
         # reloaded from config is a miss. (Age is not: list_records refreshes it.)
         getattr(store, "_decay_default", None),
         tuple(sorted(getattr(store, "_decay_by_tag", {}).items())),
-        store.db.total_changes,
-        store.db.execute("PRAGMA data_version").fetchone()[0],
+        *changes,
         *files,
     )
     with _CACHE_LOCK:
         hit = _SUMMARY_CACHE.get(key)
-    if hit is not None and hit[0] == fingerprint:
+    if settled and hit is not None and hit[0] == fingerprint:
         return hit[1]
-    everything = list(_rows(store, base, summaries=True))
+    everything = list(_rows(reader, base, summaries=True))
     # A summary's position in the match order addresses it for assembly, so a
     # legacy row with a NULL id, which no id lookup can find, still comes back.
     for position, summary in enumerate(everything):
@@ -764,7 +790,7 @@ def _cached_summaries(store: Any, base: dict) -> list[dict]:
     size = sum(map(len, map(repr, everything)))
     with _CACHE_LOCK:
         _SUMMARY_CACHE.pop(key, None)
-        if size > _SUMMARY_CACHE_CHARS:
+        if not settled or size > _SUMMARY_CACHE_CHARS:
             return everything
         while (
             len(_SUMMARY_CACHE) >= _SUMMARY_CACHE_SIZE
@@ -791,11 +817,12 @@ def matching_scores(
         raise MemoryEditError("Search needs search words.")
     vector = _meaning_vector(store, query["q"]) if meaning else None
     filters = _with_box(store, query.get("filters", {}), query["q"], meaning=meaning)
-    with store._db_lock, _read_snapshot(store):
-        everything = _cached_summaries(store, {"q": "" if meaning else query["q"], "kind": "all"})
+    with _page_pass(store) as reader:
+        base = {"q": "" if meaning else query["q"], "kind": "all"}
+        everything = _cached_summaries(store, reader, base)
         # The strength filter reads today's band, as the list does.
         memory_decay.refresh(everything, datetime.now(timezone.utc))
-        _strong, listed, _hidden = _listed(store, everything, vector, query, filters, weak=False)
+        _strong, listed, _hidden = _listed(reader, everything, vector, query, filters, weak=False)
     ids = [s for s in listed if isinstance(s["id"], str) and s["id"]]
     if not meaning:
         return {s["id"]: 1.0 for s in ids}, False
@@ -895,24 +922,24 @@ def list_records(
     if sort is None and not facets:
         entries, total = [], 0
         # One snapshot, so a scan that switches to packed reads sees the rows it started on.
-        with store._db_lock, _read_snapshot(store):
-            for row in _rows(store, query, page=range(offset, offset + limit)):
+        with _page_pass(store) as reader:
+            for row in _rows(reader, query, page=range(offset, offset + limit)):
                 if row is not None:
-                    _conflict_count(store, row)
+                    _conflict_count(reader, row)
                     entries.append(row)
                 total += 1
         return {"entries": entries, "total": total, "has_more": total > offset + limit}
     filters = _with_box(store, query.get("filters", {}), query.get("q") or "", meaning=meaning)
-    with store._db_lock, _read_snapshot(store):
+    with _page_pass(store) as reader:
         # One light pass over every search match, then only the page is assembled.
         # Both passes read one snapshot, so a position names the same row in each.
         base = {"q": "" if meaning else query["q"], "kind": "all"}
         # Numbered before the meaning cut-off drops rows, so a position still names the row.
-        everything = _cached_summaries(store, base)
+        everything = _cached_summaries(store, reader, base)
         # A cached row ages without a write: its strength and band are read for now.
         now = datetime.now(timezone.utc)
         bands = memory_decay.refresh(everything, now)
-        everything, listed, hidden = _listed(store, everything, vector, query, filters, weak=weak)
+        everything, listed, hidden = _listed(reader, everything, vector, query, filters, weak=weak)
         if sort is not None:
             memory_record_facets.order(listed, sort, descending)
         window = listed[offset : offset + limit]
@@ -921,14 +948,14 @@ def list_records(
         if window and all(isinstance(s["id"], str) and s["id"] for s in window):
             # Every row has an id, so the page is read by id, not by a pass over the store.
             at = {(s["kind"], s["id"]): s["position"] for s in window}
-            for row in _rows(store, base, list(at), now=now):
-                _conflict_count(store, row)
+            for row in _rows(reader, base, list(at), now=now):
+                _conflict_count(reader, row)
                 assembled[at[(row["kind"], row["id"])]] = row
         elif positions:
-            rows = _rows(store, base, page=positions, now=now)
+            rows = _rows(reader, base, page=positions, now=now)
             for position, row in enumerate(rows):
                 if row is not None:
-                    _conflict_count(store, row)
+                    _conflict_count(reader, row)
                     assembled[position] = row
         entries = []
         for listed_summary in window:

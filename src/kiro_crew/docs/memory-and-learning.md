@@ -185,6 +185,7 @@ Switches that change what is written or injected:
 | `memory.writes_enabled: false` | No automatic writes | Unchanged |
 | `memory.lesson_extraction_enabled: false` | No extracted lessons; other writes and `learn_add` unchanged | Unchanged |
 | `memory.kind_routing: "enforce"` (default) | Consolidation skips a `state` fact; facts and events are written as before (`"off"` writes every fact) | Unchanged |
+| `memory.pref_kind_routing: "enforce"` | Consolidation is told `pref.*` and `user.*` are only for your own preferences and who you are, and skips a `pref.*` or `user.*` item that is the status of tracked work (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
 | `memory.extraction_instructions: "<text>"` | Consolidation is asked to follow your text about what to keep and what never to store; an empty value (default) changes nothing | Unchanged |
 | `memory.lesson_origin_gate: "enforce"` (default) | A lesson from turns no person sent is saved as an `on_topic` finding, never a standing rule; a span with a message from you keeps its tiers, and judging each lesson by your own words is `memory.lesson_tier_policy` (`"off"` lets such a lesson keep the tier it was given) | Unchanged |
 | `memory.fact_origin_gate: "enforce"` | Consolidation of turns no person sent writes no `pref.*` or `user.*` fact and leaves the preferences file alone; `project.*` facts and episodes are written as before (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
@@ -419,6 +420,14 @@ model's context instead of failing it.
   `memory.embedding_dim`, so switching provider or model regenerates every
   stored embedding in the background, the same as a model change in Settings.
   Moving the server to another URL does not.
+- **A server behind IAM.** For Ollama behind API Gateway (or another endpoint
+  that wants AWS Signature Version 4), set `memory.ollama_auth` to
+  `aws_sigv4` and `memory.ollama_aws_region`. Every request, the readiness
+  check included, is then signed. Credentials come from the AWS default chain,
+  or from the profile named in `memory.ollama_aws_profile`; config stores only
+  names. `memory.ollama_aws_service` defaults to `execute-api` (API Gateway).
+  A request that cannot be signed is not sent. Signing needs botocore
+  (`pip install "boto3>=1.34,<2"` in a source install).
 - **When the server is down, memory falls back to keyword search**, and picks
   vectors up again once the server answers. The log warns once per outage.
 - **The width must match.** If the model returns vectors of another width,

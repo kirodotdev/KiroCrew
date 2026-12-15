@@ -182,6 +182,17 @@ ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL: FrozenSet[str] = frozenset({ACP_BAC
 # reads as a built-in and would get the built-in's five-minute bound.
 ACP_BACKENDS_TOOL_SILENCE_TIMER: FrozenSet[str] = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 
+# Backends whose ACP stream reports a stubbed ``kirocrew-core`` ``spawn_sub_agents``
+# call the way a relayed mark is confirmed (``kiro_crew.spawn_call_receipts``): the
+# ``tool_call`` frame names the server and tool in ``_meta.kiro.mcpServerName`` and
+# ``_meta.kiro.toolName``, and the terminal ``tool_call_update`` under the same
+# ``toolCallId`` carries the MCP result text in ``rawOutput``
+# (``acp_frames/kiro/spec-servers-off-wire-live.jsonl``). Only a member's parent holds
+# a brokered reply's relayed mark. KAS is not a member: it names the server in
+# ``_meta.kiro.serverName`` and its result frames were not checked. On any other
+# harness a brokered reply's completions are delivered, as before.
+ACP_BACKENDS_SPAWN_CALL_RECEIPTS: FrozenSet[str] = frozenset({ACP_BACKEND_KIRO})
+
 # Backends whose sub-agent calls the direct ``AcpClient`` tells apart from the
 # parent's (``acp.client_permissions._is_child_permission_frame``): a frame under a
 # foreign ``sessionId`` (kiro-cli's sub-agents run in their own session), or a
@@ -190,10 +201,10 @@ ACP_BACKENDS_TOOL_SILENCE_TIMER: FrozenSet[str] = frozenset({ACP_BACKEND_KIRO, A
 # stamp on ``session/update`` frames only; no ``session/request_permission`` frame
 # carrying it has been recorded. For Claude, what keeps a child's call out today is
 # the dashboard's ``_native_child_tc`` set, filled from those update frames and read
-# by ``dashboard.chat_turn.tool_approval`` before any override is offered. Only a member
-# is offered a deny-rule override card or a session waiver
+# by ``dashboard.chat_turn.tool_approval`` before any override is answered. Only on a
+# member does "Trust all tools" answer a deny-rule override card with no card
 # (``security.deny_waiver.child_calls_marked``): on any other backend a child's call
-# would look like the parent's, so it fails closed to today's refusal. KAS is not a
+# would look like the parent's, so the card goes to a person. KAS is not a
 # member because the direct client does not serve it; the shared runtime's set
 # below covers KAS.
 ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED: FrozenSet[str] = frozenset(
@@ -582,9 +593,12 @@ ACP_BACKEND_PERMISSION_CONFIG: dict = {
 #: leave that sandbox and Crew's gate approves the ask, still inside Crew's wrap.
 #: ``external-sandbox`` (offered only when the harness sets
 #: ``CODEX_ACP_EXTERNAL_SANDBOX=true``) runs commands inside Crew's wrap with
-#: Codex's ``untrusted`` approvals, so commands and edits still ask.
+#: Codex's ``untrusted`` approvals, so unsafe commands and edits still ask, while a
+#: command Codex counts as safe (a plain read) runs without reaching Crew's gate.
 #: ``resolve_spawn_masks`` refuses every unwrapped tier, so the host sandbox this
-#: mode relies on is always there.
+#: mode relies on is always there. Crew writes it only while the operator turned
+#: ``agent.codex_external_sandbox`` on (:func:`codex_external_sandbox_enabled`); the
+#: spawn env always lets the adapter offer it, and an offer alone changes nothing.
 ACP_BACKEND_PREFERRED_PERMISSION_CONFIG: dict = {
     ACP_BACKEND_CODEX: ("mode", "external-sandbox"),
 }
@@ -731,7 +745,10 @@ ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST: dict = {
 #: session there if the HARNESS moves itself, which is why a member here is watched
 #: for the whole session (``AcpClient._tripwire_session_config``): a
 #: ``config_option_update`` reporting the permission option off its required value,
-#: or a ``current_mode_update`` naming one of these modes, stops the harness. Copilot
+#: or a ``current_mode_update`` naming one of these modes, stops the harness. For a
+#: member whose permission option IS ``mode`` (Antigravity), a ``current_mode_update``
+#: naming any mode other than the required one stops it, so this row is not what
+#: decides there. Copilot
 #: CLI 1.0.100's ``autopilot`` mode is described by the harness as one that "enables
 #: allow-all and runs until task completion without user interaction", and a
 #: ``mode`` write of it was measured turning ``allow_all`` on. Crew never writes a
@@ -754,14 +771,25 @@ def session_config_drift_issue(backend: str, update: object) -> str:
     if forbidden is None or not isinstance(update, dict):
         return ""
     kind = update.get("sessionUpdate")
+    option_id, required = ACP_BACKEND_PERMISSION_CONFIG.get(backend, ("", ""))
     if kind == "current_mode_update":
         mode = update.get("currentModeId")
+        if option_id == "mode":
+            # The routed value IS a session mode, so every other mode id is drift: an
+            # allowlist of one. A list of the modes known to approve tools would pass a
+            # mode a later release adds or renames (the agy CLI calls its auto-approve
+            # modes ``accept-edits`` and ``auto``).
+            if mode != required:
+                return (
+                    f"the harness switched itself to mode {mode!r}; "
+                    f"Kiro Crew requires {required!r}"
+                )
+            return ""
         if isinstance(mode, str) and mode in forbidden:
             return f"the harness switched itself to mode {mode!r}, which approves tools on its own"
         return ""
     if kind != "config_option_update":
         return ""
-    option_id, required = ACP_BACKEND_PERMISSION_CONFIG.get(backend, ("", ""))
     options = update.get("configOptions")
     if not option_id or not isinstance(options, list):
         return ""
@@ -869,13 +897,36 @@ def permission_config_for(backend: str) -> tuple:
 def permission_value_for(backend: str, config_options: object) -> str:
     """The value to write for *backend*'s permission option, given ``session/new``'s options.
 
-    The preferred value when the adapter advertises it, otherwise the required one.
+    The preferred value when the adapter advertises it (and, for codex, the operator
+    turned ``agent.codex_external_sandbox`` on), otherwise the required one.
     """
     option_id, required = permission_config_for(backend)
     preferred_id, preferred = ACP_BACKEND_PREFERRED_PERMISSION_CONFIG.get(backend, ("", ""))
     if not preferred or preferred_id != option_id:
         return required
-    return preferred if offers_config_value(config_options, option_id, preferred) else required
+    if not offers_config_value(config_options, option_id, preferred):
+        return required
+    if backend == ACP_BACKEND_CODEX and not codex_external_sandbox_enabled():
+        return required
+    return preferred
+
+
+def codex_external_sandbox_enabled() -> bool:
+    """Whether ``agent.codex_external_sandbox`` is a JSON ``true``.
+
+    Off by default and when absent. Read from the gateway's last applied config when
+    there is one, else from disk. Off when the config cannot be read: ``read-only``
+    is the value every codex session wrote before this setting existed.
+    """
+    try:
+        # Call-time: the config loader pulls in the config plane this leaf stays off.
+        from kiro_crew.config import live
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = live.snapshot() or KiroCrewConfig.load()
+        return cfg.agent.codex_external_sandbox is True
+    except Exception:  # noqa: BLE001 - an unreadable config keeps read-only
+        return False
 
 
 def offers_config_value(config_options: object, option_id: str, value: str) -> bool:
@@ -908,8 +959,8 @@ class KnownLimitation:
     id: str
     #: The ``agent.acp_backend`` id this applies to.
     harness: str
-    #: The condition: the session is affected while ``session/new`` does NOT offer
-    #: this ``(option_id, value)`` (:func:`offers_config_value`).
+    #: The condition: the session is affected while Kiro Crew does NOT write this
+    #: ``(option_id, value)`` (:func:`permission_value_for`).
     missing_config_value: tuple[str, str]
     #: What the user reads, in English like every other new-chat notice.
     message: str
@@ -921,14 +972,14 @@ class KnownLimitation:
 
 #: Every known limitation, in the order a chat shows them.
 #:
-#: codex: Crew writes ``mode=external-sandbox`` only when the adapter offers it
-#: (:data:`ACP_BACKEND_PREFERRED_PERMISSION_CONFIG`); without it the session keeps
-#: ``read-only``, whose own OS sandbox Crew's sandbox refuses, so no command runs
-#: inside Codex's own sandbox; one runs only when Codex asks to leave that sandbox
-#: and Crew's gate approves the ask, still inside Crew's wrap. The condition is
-#: that same offer, so the notice cannot disagree with what the session writes. No
-#: codex-acp release offers it yet (agentclientprotocol/codex-acp#732 is
-#: unmerged), so ``fixed_in`` is empty.
+#: codex: Crew writes ``mode=external-sandbox`` only when the adapter offers it and
+#: ``agent.codex_external_sandbox`` is on (:func:`permission_value_for`); otherwise
+#: the session keeps ``read-only``, whose own OS sandbox Crew's sandbox refuses, so
+#: no command runs inside Codex's own sandbox; one runs only when Codex asks to
+#: leave that sandbox and Crew's gate approves the ask, still inside Crew's wrap.
+#: The condition is that same write, so the notice cannot disagree with what the
+#: session writes. No codex-acp release offers the mode yet
+#: (agentclientprotocol/codex-acp#732 is unmerged), so ``fixed_in`` is empty.
 KNOWN_LIMITATIONS: tuple[KnownLimitation, ...] = (
     KnownLimitation(
         id="codex_shell_in_crew_sandbox",
@@ -936,14 +987,16 @@ KNOWN_LIMITATIONS: tuple[KnownLimitation, ...] = (
         missing_config_value=ACP_BACKEND_PREFERRED_PERMISSION_CONFIG[ACP_BACKEND_CODEX],
         message=(
             "Shell commands, git included, cannot run inside Codex's own sandbox in "
-            "this codex chat: this codex-acp does not offer the external-sandbox "
-            "mode Kiro Crew's sandbox needs. Codex may then ask to run a command "
-            "outside its own sandbox. Kiro Crew answers that request as it answers "
-            "any other command: it asks you unless this chat already lets the "
-            "command run, and the command still runs inside Kiro Crew's sandbox. "
-            "No codex-acp release adds the mode yet "
-            "(agentclientprotocol/codex-acp#732). "
-            "Once one does, a Kiro Crew update will name the release to install."
+            "this codex chat: Kiro Crew keeps Codex in its read-only mode, whose own "
+            "sandbox cannot start inside Kiro Crew's sandbox. Codex may then ask to "
+            "run a command outside its own sandbox. Kiro Crew answers that request "
+            "as it answers any other command: it asks you unless this chat already "
+            "lets the command run, and the command still runs inside Kiro Crew's "
+            "sandbox. A command that runs can read every file Codex reads, "
+            "including ~/.codex/auth.json, so avoid Trust mode in codex chats. "
+            "codex-acp's external-sandbox mode avoids the failed first try; no "
+            "release adds it yet (agentclientprotocol/codex-acp#732), and Kiro Crew "
+            "uses it only when agent.codex_external_sandbox is on."
         ),
         # ``ACP_BACKEND_NODE_ADAPTER_PACKAGES[codex]``, spelled out: this leaf may not
         # import ``backends_launch``; a test holds the two equal.
@@ -962,12 +1015,11 @@ def known_limitation_issue(backend: str, config_options: object) -> str:
     """
     if not isinstance(config_options, list) or not config_options:
         return ""
-    return " ".join(
-        entry.message
-        for entry in KNOWN_LIMITATIONS
-        if entry.harness == backend
-        and not offers_config_value(config_options, *entry.missing_config_value)
-    )
+    entries = [entry for entry in KNOWN_LIMITATIONS if entry.harness == backend]
+    if not entries:
+        return ""
+    written = (permission_config_for(backend)[0], permission_value_for(backend, config_options))
+    return " ".join(entry.message for entry in entries if entry.missing_config_value != written)
 
 
 def permission_setting_for(backend: str) -> tuple:
