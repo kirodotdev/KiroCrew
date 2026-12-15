@@ -600,6 +600,7 @@ export function FeaturePreviewsSection() {
             windows show on a limit's error card and in the usage readout. */}
         {!previewsOff && (
           <SettingsToggle
+            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
             label={i18nT('pages.developer.featurePreviewsTab.usage_limit_windows')}
             hint={i18nT('pages.developer.featurePreviewsTab.usage_limit_windows_desc')}
             checked={usageLimitWindows}
