@@ -1,12 +1,11 @@
 """A Bot's thread is not sent its session-start blocks again when nothing removed them.
 
-Three triggers re-sent them whole. An idle-expiry resume built a new provider whose
-delivery had acknowledged nothing, so the member's essentials went out again although
-the restored history held them. A steer whose grace ran out cancelled the running
-turn, and the cancel re-armed the re-injection, so the steer's own turn carried the
-full post-compaction set (the 133K prompt of 2026-12-14 18:58:51). A turn that failed
-before its first token voided every receipt. Each case, and the compaction case that
-must still re-send, is pinned here.
+Three turns each hold a conversation that still has them. A resume after idle expiry
+runs on a new provider, which adopts the receipts its native session earned. A turn
+that a steer's grace cancels on a harness that keeps cancelled turns is landed, so
+the steer's own turn is warm. A turn that fails before its first token leaves the
+earlier receipts standing. Each case, and the compaction case that must still
+re-send, is pinned here.
 """
 
 from __future__ import annotations

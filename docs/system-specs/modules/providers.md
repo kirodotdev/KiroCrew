@@ -1694,7 +1694,7 @@ output stays unacknowledged. That is the cancel a Bot's responsive steer sends
 when its grace runs out. KAS evidence: in a 41-hour Bot
 conductor session (601 turns, 30 cancels) no cancel was followed by a history
 revert, and on 2026-12-14 a steer's cancel of a slim resume left that prompt and
-its partial answer in place (`session_pause` `aborted`, no tombstone). The
+its partial answer in place (its pause event read `aborted`, with no tombstone). The
 `checkpoint_revert` tombstones in such logs follow `error` turns that never
 answered: Crew rewinds that one prompt before it re-sends
 (`discard_unanswered_prompt`), and everything before it stays. A turn that fails
