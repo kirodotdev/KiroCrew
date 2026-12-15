@@ -1007,6 +1007,9 @@ class AcpSessionHandle:
         # this set to hand it back promptly (vs. dropping / holding to turn end).
         self._awaited_responses: set[int] = set()
         self.last_prompt_stats = AcpPromptStats()
+        # The tool_call ids ``last_prompt_stats.tool_calls`` already counts this
+        # turn; cleared with that list at the turn's start.
+        self._counted_tool_call_ids: set[str] = set()
         # State tracking (populated from session/new response via store_session_config)
         self._model: str = ""
         self.active_agent: str = ""
