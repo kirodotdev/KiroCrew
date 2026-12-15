@@ -910,9 +910,23 @@ take the hold in `cli.main` after argument parsing.
   sets `commit`: the handler then runs `restart_admission.admit_restart(force=False)`,
   the same pause, drain, census and fence as the dashboard restart below, so a turn
   that starts after the answer is spooled instead of cut. A refused commit answers
-  `idle: false` (with the counts, or the refusal `reason`). A granted one arms a
+  `idle: false` (with the counts, or the refusal `reason`). Every commit answer
+  also carries `cron_claims` (`restart_admission.cron_claims`, wired as
+  `DashboardState._cron_claims`): claimed cron runs, one waiting out its jitter
+  included, plus unfinished cron fires, which the census and so `idle` leave out
+  and which a stop cuts with nothing to rerun them. The desktop app stops an
+  idle older gateway with no dialog only when it is 0. A granted commit arms a
   `COMMIT_HOLD_SECS` (120s) timer that reopens admission if the caller never restarts
-  or releases; the CLI sends `{"release": true}` when its restart fails, which reopens
+  or releases. While that hold stands the cron service claims no new run
+  (`CronService.hold_claims`, wired as `DashboardState._hold_cron_claims`, set
+  before `cron_claims` is counted): the timer claims nothing and keeps its last
+  tick time, a manual run (the Run button, "Allow once and rerun now", an app's
+  `run_job_async`, which returns `False`) is refused, the two routes with 409
+  `code: restarting`, and a due job stays due until
+  the release or the expiry ends the hold. A hand-over to an in-place restart
+  (`restart_gate._hand_over_commit_hold`) ends the timer but keeps claims held
+  until that restart's task ends: one that execs stops cron first, and one
+  that stops short lets claims through again. The CLI sends `{"release": true}` when its restart fails, which reopens
   only a hold this route armed. The Remote Crew Update and Restart
   actions run that command on the remote ([instances](instances.md)).
 - **The idle check route also restarts in place, for the CLI.** `kirocrew restart`

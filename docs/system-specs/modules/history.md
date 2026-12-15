@@ -1905,10 +1905,12 @@ no longer destroy older turns.
   Pre-id transcript rows retain the index path, which the frontend enables only after
   loading the full visible history. Restore paths preserve a missing legacy `mid`
   rather than minting an in-memory-only identity that full-history operations cannot
-  resolve.
+  resolve. The index and the cut count only user and assistant rows; an ordinary fork also copies, in place with its stored `cls`,
+  each row `chat_regenerate.opens_turn_without_person` names (a sub-agent report, a wake, a turn-opening `inject` row; past the
+  slot's row cap the oldest give way, counted as the fork's `openers_omitted`). The child's first cold start replays the copied `inject` rows, as the source's does; neither replays a `subagent` or `nudge` row.
 - **Fork point record**: the child keeps where it was cut on its own metadata line:
   `fork_point_mid` and `fork_point_ts` (the `meta.mid` and `ts` of the parent row the
-  cut sits after — the selected row, or the last row of a whole-transcript fork that is
+  cut sits after — the selected row, or the last user or assistant row of a whole-transcript fork that is
   not a hidden reply; if every visible row is one, the last row is kept) and
   `fork_direction` (`head` | `tail`). They are slot-owned keys read back on every
   hydration purpose. `slot_persistence/metadata_values.py` holds the one bound both the fork and
@@ -1927,8 +1929,8 @@ no longer destroy older turns.
   the pane's title row (`max-two-buttons-per-row`).
   A promotion ("Keep this chat") records none: a kept copy is not a branch.
   A fork made before these were recorded carries neither and marks nothing.
-- **Tail-only fork** (`direction="tail"`): copies only `visible[at_index+1:]`
-  into the new slot instead of the head `visible[:at_index+1]`. The head is
+- **Tail-only fork** (`direction="tail"`): copies only the rows after the cut (`visible[at_index+1:]`
+  and the turn openers between and after those) into the new slot instead of the head `visible[:at_index+1]`. The head is
   always dropped -- there is no summarize option. Gated server-side by
   `dashboard.tail_fork_enabled`; if the gate is off, a `direction="tail"`
   request falls back to a normal head-fork instead of erroring. The source

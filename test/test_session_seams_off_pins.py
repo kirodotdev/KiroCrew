@@ -225,7 +225,7 @@ def test_off_the_fork_route_judges_mains_live_cap(tmp_path, monkeypatch):
             return resp.status, sorted(await resp.json())
 
     status, keys = asyncio.run(_fork())
-    # B=41b3bb88f3c value: [status, sorted reply keys] of this fork
+    # main bfb5429fcc3 value: [status, sorted reply keys] of this fork
     assert [status, keys] == [
         200,
         [
@@ -235,6 +235,7 @@ def test_off_the_fork_route_judges_mains_live_cap(tmp_path, monkeypatch):
             "memory_mode",
             "messages",
             "ok",
+            "openers_omitted",
             "pinned",
             "prompt",
             "title",

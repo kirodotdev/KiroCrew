@@ -1144,9 +1144,11 @@ the tree holds a link or a folder it cannot read, or when KAS might read those
 paths otherwise or with less of its resource budget (a `*` or `?` in a name,
 another `file://` entry before it or another steering entry, more than 32 files or
 99,000 bytes), so no file is lost. The tree is checked when the session
-starts: such a file added during a session loads from the next one. When
-`chat.disableInheritingDefaultResources` is on, a KAS session says at start that
-AGENTS.md and steering still load: KAS has no switch for its native load. Session start and the first turn
+starts: such a file added during a session loads from the next one. When the
+user turned `chat.disableInheritingDefaultResources` on, a KAS session says at
+start which `cli.json` holds it and that AGENTS.md and steering still load: KAS has
+no switch for its native load. Crew's own overlay on that key, which a session in
+the home folder writes into the global `cli.json`, does not count. Session start and the first turn
 after a compaction share one gate, `steering_resources_part` in
 `src/kiro_crew/context_assembly/inclusion.py`, so the block comes back after a
 compaction on exactly the sessions that got it at start.

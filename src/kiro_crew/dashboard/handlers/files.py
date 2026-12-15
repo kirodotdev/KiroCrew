@@ -224,6 +224,7 @@ from kiro_crew.dashboard.file_api.path_probe import (  # noqa: F401
     _PathProbeBusy,
     _probe_busy_response,
     _probe_request_path,
+    _refuse_if_unverified,
     _run_path_probe,
     _tracked_path_probe,
     _unc_path_refused,

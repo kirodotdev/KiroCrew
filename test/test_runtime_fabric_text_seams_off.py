@@ -85,14 +85,19 @@ def test_off_no_fabric_schema_is_offered():
     assert fabric_fields.schema_of("work_grant_mcp") is None
 
 
-def test_off_the_ledger_conductor_rules_are_mains_block(monkeypatch):
+def test_off_the_ledger_conductor_rules_are_mains_block(monkeypatch, tmp_path):
+    from runtime_fabric_main_parent import main_value
+
     from kiro_crew import agent, fabric_texts
 
     monkeypatch.setattr(fabric_texts, "text", _refuse)
     block = fabric_texts.rules_block(
         agent._SHARED_CONDUCTOR_RULES_BLOCK, agent._LEDGER_CONDUCTOR_RULES
     )
-    # main ff2251e2cd2 value: sha256(agent._SHARED_CONDUCTOR_RULES_BLOCK)
-    assert hashlib.sha256(block.encode()).hexdigest() == (
-        "c2c8d613c92e04061e106a392f6bb82e02793ffbc756a3bbc5ca599f9b56663e"
+    # main a0c32180523 value: sha256(agent._SHARED_CONDUCTOR_RULES_BLOCK)
+    pin = "c2c8d613c92e04061e106a392f6bb82e02793ffbc756a3bbc5ca599f9b56663e"
+    script = (
+        "import hashlib\nfrom kiro_crew import agent\n"
+        "print(hashlib.sha256(agent._SHARED_CONDUCTOR_RULES_BLOCK.encode()).hexdigest())"
     )
+    assert hashlib.sha256(block.encode()).hexdigest() == main_value(tmp_path, script, pin)

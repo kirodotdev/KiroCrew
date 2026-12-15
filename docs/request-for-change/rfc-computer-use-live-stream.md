@@ -205,7 +205,7 @@ least once a second.
 | d | `policy.check_app` passes on a window title read in the last second | `denied_app` |
 | e | the session drives the target (below) | `not_driving` |
 | f | a host-owner panel for that session is open and visible, with a heartbeat every 10 s; 25 s of silence fails it | `not_watched` |
-| g | macOS only: a model capture returned an image in this gateway run, or the macOS desktop check (a setup fix not yet on main) has a passed record for this install | `consent_pending` |
+| g | macOS only: a model capture returned an image in this gateway run, or the macOS desktop check (`computer_use/desktop_check.py`, recorded per install by `check_record.py`) has a passed record for this install | `consent_pending` |
 | h | no walk or capture of this stream took longer than `LIVE_SLOW_CALL_SECS = 1.5` s | `stalled` |
 | i | the backend's desktop-session check and the macOS screen-lock check pass | `no_desktop_session`, `screen_locked` |
 

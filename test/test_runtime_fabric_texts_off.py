@@ -17,6 +17,7 @@ rule, carried as written into the on text too).
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
 from typing import Any
@@ -32,7 +33,9 @@ from kiro_crew import (
     fabric_texts_on,
 )
 
-#: consumer -> (main's sha256, the trunk's sha256).
+#: consumer -> (main's sha256, the trunk's sha256). Every main column equals main
+#: a0c32180523's; in CI's merge into main the off side is compared with main's rendering
+#: at that first parent instead (``_mains_rendering_shas``).
 HASHES = {
     "conductor_spec": (
         "9ee9a019577842b61dff7f7521dbff53b43ccfeca71ff431b3a21aad4b006403",
@@ -164,10 +167,77 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def test_each_consumer_renders_mains_text_off_and_the_trunks_on(fabric, tmp_path, monkeypatch):
+#: Main's renderings of ``_renderings``' consumers, by sha256, run as a fresh process on a
+#: fresh home (main has no ``fabric_texts``: its patrol message is the constant itself).
+_MAINS_RENDERINGS_SCRIPT = """
+import hashlib, json, sys
+from pathlib import Path
+from kiro_crew import agent, conductor_patrol, crewmate_prompts, ledger_wake
+from kiro_crew.agent_files import CONDUCTOR_AGENT_FILENAME, TEAM_LEAD_AGENT_FILENAME
+from kiro_crew.agent_materialization import service_agents
+from kiro_crew.agent_materialization.worker_agent import worker_prompt
+from kiro_crew.context_assembly import member
+specs = Path(sys.argv[1])
+specs.mkdir(parents=True)
+agent.kiro_agents_dir_path = lambda: specs
+agent._install_conductor_agent()
+service_agents._install_team_lead_agent()
+def prompt(name):
+    return json.loads((specs / name).read_text(encoding="utf-8"))["prompt"]
+out = {
+    "conductor_spec": prompt(CONDUCTOR_AGENT_FILENAME),
+    "team_lead_spec": prompt(TEAM_LEAD_AGENT_FILENAME),
+    "worker_spec": worker_prompt(),
+    "member:conductor.patrol": member.ledger_rules_block("conductor.patrol"),
+    "patrol_message": conductor_patrol.PATROL_MESSAGE,
+    "wake_line": ledger_wake.wake_turn_text("brief"),
+}
+for key in crewmate_prompts.keys():
+    out[f"crewmate:{key}"] = crewmate_prompts.text(key)
+for k, v in sorted(out.items()):
+    print(k, hashlib.sha256(v.encode("utf-8")).hexdigest())
+"""
+
+
+@pytest.fixture(scope="module")
+def mains_at_parent(tmp_path_factory) -> tuple[str | None, dict[str, str], dict[str, str]]:
+    """``(rev, renderings, texts)``: in CI's merge into main, main's sha and, by sha256,
+    its renderings of the consumers and its text of each wrapped name, run once at that
+    first parent; ``(None, {}, {})`` elsewhere, where the pins hold."""
+    from runtime_fabric_main_parent import main_parent, main_src, run_python
+
+    rev = main_parent()
+    if rev is None:
+        return None, {}, {}
+    tmp = tmp_path_factory.mktemp("mains_at_parent")
+    src = main_src(rev, tmp / "main_tree")
+    out = run_python(src, tmp / "r", _MAINS_RENDERINGS_SCRIPT, str(tmp / "specs"))
+    texts = run_python(src, tmp / "t", _MAINS_TEXTS_SRC + _MAINS_TEXTS_PRINT)
+    return rev, dict(line.split() for line in out.splitlines()), json.loads(texts)
+
+
+def _skip_where_main_moved(rev: str | None, what: str, at_parent: list[str], pins: list[str]):
+    """An on pin carries main's text as pinned: where main's text at the parent differs,
+    the pin is carried at our next merge with main, so CI skips it (never on the branch)."""
+    if rev is not None and at_parent != pins:
+        pytest.skip(
+            f"main {rev} moved the text of {what}: carried into the fabric's text at our "
+            "next merge with main"
+        )
+
+
+@pytest.mark.parametrize("name", sorted(HASHES))
+def test_each_consumer_renders_mains_text_off_and_the_trunks_on(
+    fabric, name, tmp_path, monkeypatch, mains_at_parent
+):
+    rev, renderings, _texts = mains_at_parent
+    main, trunk = HASHES[name]
     out = _renderings(tmp_path, monkeypatch)
-    for name, (main, trunk) in HASHES.items():
-        assert _sha(out[name]) == (trunk if fabric else main), name
+    if not fabric:
+        assert _sha(out[name]) == (renderings[name] if rev else main), name
+        return
+    _skip_where_main_moved(rev, name, [renderings.get(name, "")], [main])
+    assert _sha(out[name]) == trunk, name
 
 
 def test_only_the_recorded_names_differ_between_the_two_texts(tmp_path, monkeypatch):
@@ -227,7 +297,9 @@ def test_no_off_text_tells_the_model_to_send_a_gated_name(tmp_path, monkeypatch)
     assert {name: found for name, found in hits.items() if found} == {}
 
 
-def test_an_off_install_replaces_the_prompt_an_on_install_wrote(tmp_path, monkeypatch):
+def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
+    tmp_path, monkeypatch, mains_at_parent
+):
     """A gateway that ran on wrote the trunk's text; the install an off start runs
     (``service_boot`` rebuilds every spec at start) writes main's over it."""
     from kiro_crew.agent_files import CONDUCTOR_AGENT_FILENAME
@@ -239,36 +311,39 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(tmp_path, monkey
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     agent._install_conductor_agent()
     written = json.loads((specs / CONDUCTOR_AGENT_FILENAME).read_text(encoding="utf-8"))
-    assert _sha(written["prompt"]) == HASHES["conductor_spec"][1]
     monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC")
     agent._install_conductor_agent()
     rewritten = json.loads((specs / CONDUCTOR_AGENT_FILENAME).read_text(encoding="utf-8"))
-    assert _sha(rewritten["prompt"]) == HASHES["conductor_spec"][0]
-    assert _sha(worker_prompt()) == HASHES["worker_spec"][0]
+    rev, renderings, _texts = mains_at_parent
+    mains = renderings if rev else {name: pins[0] for name, pins in HASHES.items()}
+    assert _sha(rewritten["prompt"]) == mains["conductor_spec"]
+    assert _sha(worker_prompt()) == mains["worker_spec"]
+    _skip_where_main_moved(
+        rev, "conductor_spec", [renderings.get("conductor_spec", "")], [HASHES["conductor_spec"][0]]
+    )
+    assert _sha(written["prompt"]) == HASHES["conductor_spec"][1]
 
 
 #: The model-read files a person or the Guide reads in either state, by sha256 of
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
-# B=fea283d6d34 value: sha256 of `git show fea283d6d34:src/kiro_crew/<path>`;
-# docs/session-control.md is d4fa08b4e84's; docs/memory-and-learning.md and
-# docs/subagents.md are f5378967686's; docs/agent-spec-fields.md is a0c32180523's;
-# config/prompt.md, builtin_skills/goal-conductor/SKILL.md,
-# references/patrol-statuses.md and docs/configuration.md are ff2251e2cd2's;
-# docs/work-ledger.md is 3597e7e9c98's.
+# main a0c32180523 value: sha256 of `git show a0c32180523:src/kiro_crew/<path>`;
+# config/prompt.md and docs/session-control.md are 6a53730cb95's;
+# docs/agent-spec-fields.md and docs/configuration.md are bfb5429fcc3's.
+# In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "9e61ad30d689e78b326ae9e00a01056df32ba494e80c58504ec31288f2133c64",
+    "config/prompt.md": "e49d66936bd5da87915278ff31445b6b3ce9c41d584f72a947b0cb7a1b4fae43",
     "builtin_skills/goal-conductor/SKILL.md": "8e0b16aaf09d23e6ec7208f65dfbd2a36f04799f21e912261861e46668161a4c",
     "builtin_skills/goal-conductor/references/dispatch.md": "1caa4945b1bf196509e567198f2073824c3d829a299ddb91a9dd3d8e62ee368a",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "f8c13a5b3bec12e8b665ba6136311eabb34f79533d0d43eee0e896dd83d9947c",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
-    "docs/agent-spec-fields.md": "82ebe9db3575d17466141779a45e3d842eaf61cce102abbe141337e5a5552949",
-    "docs/configuration.md": "1874fcca4eeca5f2d3acde053b5b419238ce3abf627a3c3770b9da15c1690175",
+    "docs/agent-spec-fields.md": "208f5c5dd803b0dae4f50e57db9e534afad7e23a873d7b8f30a5a1a0991e61c3",
+    "docs/configuration.md": "7b55e15983af597874d4fa8bab1de36648479a0c3d8a2492139820237520280c",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "693d153af4f2f1e7121f7c72ff9b0001e844f965fc8104168af296fc8d9f6e51",
-    "docs/session-control.md": "4ea003355ee8ab6a7b6729ee6769899ec743edfe8f3cee3580925e79b2b71722",
+    "docs/session-control.md": "ad13d260f09662ae3378be190d3aeec3e5d1456d16a9843ded6f4b8dd0fb7fd2",
     "docs/subagents.md": "e83378314620bbf4a70113c118fcef897824c471fbdd744adfe32d7525515878",
     "docs/work-ledger.md": "c72cd10fa575f84250ca939a39efdb4ef5f7867136dcef3ecfc517dd2a410b3d",
 }
@@ -282,7 +357,13 @@ def test_the_prompt_skills_and_docs_are_mains_byte_for_byte(rel):
     # A Windows checkout writes these with CRLF (no ``.gitattributes`` row keeps them LF);
     # the digest is of git's LF bytes, which every other byte must still match.
     data = path.read_bytes().replace(b"\r\n", b"\n")
-    assert hashlib.sha256(data).hexdigest() == MAINS_STATIC_FILE_SHAS[rel]
+    from runtime_fabric_main_parent import main_file, main_parent
+
+    rev = main_parent()
+    if rev is None:
+        assert hashlib.sha256(data).hexdigest() == MAINS_STATIC_FILE_SHAS[rel]
+    else:
+        assert data == main_file(rev, f"src/kiro_crew/{rel}"), rev
 
 
 @pytest.mark.asyncio
@@ -355,11 +436,15 @@ def test_the_floor_forgets_the_worker_prompt_a_test_cached(monkeypatch):
     assert off != on
 
 
+#: Main's own text of each name, read where main keeps it. The same function runs here
+#: and, in CI's merge into main, on main's ``src`` at the first parent, sent there as its
+#: own source (``_MAINS_TEXTS_SRC``).
 def _mains_text_by_name() -> dict[str, str]:
     """Main's own text of each name the fabric wraps, read where main keeps it (the
     fabric off): a section or rule by its name, the two constants, a crewmate piece, a
     tool description or one of its argument descriptions."""
     from kiro_crew import (
+        agent,
         conductor_patrol,
         crewmate_prompts,
         ledger_wake,
@@ -390,6 +475,14 @@ def _mains_text_by_name() -> dict[str, str]:
     return texts
 
 
+_MAINS_TEXTS_SRC = inspect.getsource(_mains_text_by_name)
+_MAINS_TEXTS_PRINT = """
+import hashlib, json
+print(json.dumps({k: hashlib.sha256(v.encode("utf-8")).hexdigest()
+                  for k, v in _mains_text_by_name().items()}))
+"""
+
+
 def _main_keys(name: str, texts: dict[str, str]) -> list[str]:
     """The keys of *texts* that hold main's text of fabric name *name*."""
     if name.startswith(("crewmate:", "desc:")) or name in ("patrol_message", "wake_read_pointer"):
@@ -399,23 +492,33 @@ def _main_keys(name: str, texts: dict[str, str]) -> list[str]:
     )
 
 
-def test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against(monkeypatch):
+def test_the_wrapped_names_pinned_are_the_recorded_ones(monkeypatch):
+    monkeypatch.delenv(edition_locks.RUNTIME_FABRIC_ENV, raising=False)
+    texts = _mains_text_by_name()
+    keys = {key for name in RECORDED for key in _main_keys(name, texts)}
+    assert all(_main_keys(name, texts) for name in RECORDED)
+    assert keys == set(MAINS_TEXT_SHAS)
+
+
+@pytest.mark.parametrize("name", sorted(RECORDED))
+def test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against(
+    name, monkeypatch, mains_at_parent
+):
     """Main's own text of every name the fabric replaces, by sha256, beside the fabric's
     text. A change on main to one of these texts turns this red until someone has
     carried main's change into the fabric's text (``fabric_texts_on.ON_TEXTS``,
     ``crewmate_prompts_fabric.json``) and recorded main's new sha here."""
     monkeypatch.delenv(edition_locks.RUNTIME_FABRIC_ENV, raising=False)
+    rev, _renderings_at_parent, at_parent = mains_at_parent
     texts = _mains_text_by_name()
-    found = {}
-    for name in sorted(RECORDED):
-        keys = _main_keys(name, texts)
-        assert keys, f"{name}: main keeps no text by that name"
-        for key in keys:
-            found[key] = _sha(texts[key])
-    stale = {k: v for k, v in found.items() if MAINS_TEXT_SHAS.get(k) != v}
-    assert not stale and set(found) == set(MAINS_TEXT_SHAS), (
-        "main's text changed under these names; carry the change into the fabric's "
-        f"text, then record the new sha: {stale}"
+    keys = _main_keys(name, texts)
+    assert keys, f"{name}: main keeps no text by that name"
+    pins = [MAINS_TEXT_SHAS.get(k, "") for k in keys]
+    _skip_where_main_moved(rev, name, [at_parent.get(k, "") for k in keys], pins)
+    found = [_sha(texts[k]) for k in keys]
+    assert found == pins, (
+        "main's text changed under this name; carry the change into the fabric's "
+        f"text, then record the new sha: {dict(zip(keys, found))}"
     )
 
 

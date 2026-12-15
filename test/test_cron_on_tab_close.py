@@ -245,6 +245,30 @@ class TestHiddenRowsInHistory:
         assert [m["content"] for m in copied] == ["m4", "m5"]
 
     @pytest.mark.asyncio
+    async def test_the_copy_keeps_the_tabs_turn_openers(self, state: Any, tmp_path: Any) -> None:
+        """Cron notifications and a report stay in order, as in a fork; a system row does not."""
+        rows = [
+            ("inject", "[Cron notification: queue report] run"),
+            ("assistant", "Queued 3 reports."),
+            ("user", "Check the archive too"),
+            ("system", "Stopped"),
+            ("subagent", "[Subagent completion event] w1 finished: archive is clean"),
+            ("assistant", "The archive is clean."),
+        ]
+        _write_transcript(tmp_path, 0, closed=True, closed_id="c1", person_close_id="c1")
+        with (tmp_path / f"{_safe_key(KEY)}.jsonl").open("a", encoding="utf-8") as f:
+            for i, (role, content) in enumerate(rows):
+                meta = {"injectKind": "cron"} if role == "inject" else {}
+                entry = {"role": role, "content": content, "ts": _ts(i), "meta": meta}
+                f.write(json.dumps(entry) + "\n")
+
+        await cron_inject.ensure_cron_slot(state, _job("fresh"))
+
+        (row,) = await _history_rows(state)
+        copied = state.conversation_log.read_messages(row["key"])
+        assert [(m["role"], m["content"]) for m in copied] == [r for r in rows if r[0] != "system"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("pictures", [1, 5])
     async def test_the_copy_keeps_its_pictures_once_the_jobs_chat_is_deleted(
         self, state: Any, tmp_path: Any, pictures: int

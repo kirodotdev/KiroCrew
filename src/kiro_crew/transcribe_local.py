@@ -59,9 +59,9 @@ _WAV_SUFFIXES = (".wav", ".wave")
 #: forever), not to limit a real voice memo, which is seconds to minutes long.
 _MAX_AUDIO_SECS = 3600
 
-#: Raw int16 bytes read per slice when :func:`_pcm_from_wav` folds a
-#: multichannel WAV to mono. A module constant so a test can cross the slice
-#: boundary with kilobytes of audio instead of tens of MiB per worker.
+#: Raw int16 bytes :func:`_pcm_from_wav` reads per slice, whatever the channel
+#: count. A module constant so a test can cross the slice boundary with
+#: kilobytes of audio instead of tens of MiB per worker.
 _WAV_SLICE_BYTES = 8 * 1024 * 1024
 
 
@@ -109,25 +109,43 @@ def _pcm_from_wav(audio_path: str, max_audio_secs: int = _MAX_AUDIO_SECS) -> np.
             channels = wav.getnchannels()
             if wav.getframerate() != stt.SAMPLE_RATE_HZ or wav.getsampwidth() != 2 or channels < 1:
                 return None
-            frames_total = min(wav.getnframes(), max_audio_secs * stt.SAMPLE_RATE_HZ)
-            if channels == 1:
-                return stt.pcm_from_int16(wav.readframes(frames_total))
-            # Fold to mono in BYTE-bounded slices. A whole-file read would hold
-            # the interleaved int16 buffer AND its float32 conversion at once —
-            # around 1.5 GiB for a four-channel hour, enough to OOM the
-            # gateway on an input the 512 MiB import cap admits. And the bound
-            # must be BYTES, not seconds: a frame is ``channels * 2`` bytes,
-            # so a fixed frame count lets the channel
-            # count scale the transient without limit — a valid 256-channel
-            # minute under the same cap would make a "60-second" slice
-            # allocate ~0.5 GiB raw plus its float32 conversion.
-            # 8 MiB of raw int16 per slice keeps the transient under a
-            # few tens of MiB for ANY channel count, while the result stays
-            # the same: the per-frame mean is local to each frame, and
-            # ``readframes`` counts whole frames, so no frame is ever split
-            # across slices.
-            chunk_frames = max(1, _WAV_SLICE_BYTES // (channels * 2))
-            folded = []
+            frame_bytes = channels * 2
+            # A header can promise more frames than the file holds, and `wave`
+            # ends the data where the RIFF chunk ends, so the bytes from the data
+            # chunk's start (where `wave.open` stops reading) to the end of both
+            # the file and the RIFF chunk also bound the buffer.
+            data_start = clip.tell()
+            clip.seek(4)
+            riff_end = 8 + int.from_bytes(clip.read(4), "little")
+            clip.seek(data_start)
+            frames_total = max(
+                0,
+                min(
+                    wav.getnframes(),
+                    max_audio_secs * stt.SAMPLE_RATE_HZ,
+                    (min(os.fstat(clip.fileno()).st_size, riff_end) - data_start) // frame_bytes,
+                ),
+            )
+            # Read in BYTE-bounded slices into one float32 buffer of the
+            # result's length, whatever the channel count. A whole-file read
+            # would hold the int16 buffer AND its float32 conversion beside the
+            # result — about 550 MiB for a mono hour and 1.5 GiB for a
+            # four-channel one, enough to OOM the gateway on an input the
+            # 512 MiB import cap admits. And the bound must be BYTES, not
+            # seconds: a frame is ``channels * 2`` bytes, so a fixed frame
+            # count lets the channel count scale the transient without limit —
+            # a valid 256-channel minute under the same cap would make a
+            # "60-second" slice allocate ~0.5 GiB raw plus its float32
+            # conversion. 8 MiB of raw int16 per slice keeps the transient
+            # under a few tens of MiB for ANY channel count, while the result
+            # stays the same: a sample's scale and a frame's mean are local to
+            # it, and ``readframes`` counts whole frames, so no frame is ever
+            # split across slices.
+            import numpy as np  # runtime import: module-level numpy is typing-only here
+
+            out = np.empty(frames_total, dtype=np.float32)
+            filled = 0
+            chunk_frames = max(1, _WAV_SLICE_BYTES // frame_bytes)
             remaining = frames_total
             while remaining > 0:
                 take = min(chunk_frames, remaining)
@@ -136,25 +154,29 @@ def _pcm_from_wav(audio_path: str, max_audio_secs: int = _MAX_AUDIO_SECS) -> np.
                     break
                 remaining -= take
                 pcm = stt.pcm_from_int16(raw)
-                # Drop a final frame the file cut in half before folding
-                # channels, so the reshape cannot fail on a truncated
-                # recording.
-                usable = pcm.size - (pcm.size % channels)
-                if usable <= 0:
-                    continue
-                folded.append(pcm[:usable].reshape(-1, channels).mean(axis=1, dtype=pcm.dtype))
+                if channels > 1:
+                    # Drop a final frame the file cut in half before folding
+                    # channels, so the reshape cannot fail on a truncated
+                    # recording.
+                    usable = pcm.size - (pcm.size % channels)
+                    pcm = pcm[:usable].reshape(-1, channels).mean(axis=1, dtype=pcm.dtype)
+                out[filled : filled + pcm.size] = pcm
+                filled += pcm.size
+                # Released before the next slice converts, so only one slice's
+                # conversion is live beside the result.
+                del pcm
     except (OSError, EOFError, wave.Error):
         # Not a readable PCM WAV (a compressed payload, a truncated header, a
         # mislabelled suffix). ffmpeg reads far more than the stdlib does, so this
         # is a "try the other route", not a failure.
         return None
-    if not folded:
+    # An empty mono file is an empty result, which the caller reports as no
+    # audio; a multichannel one with no whole frame goes to the transcode.
+    if channels > 1 and not filled:
         return None
-    if len(folded) == 1:
-        return folded[0]
-    import numpy as np  # runtime import: module-level numpy is typing-only here
-
-    return np.concatenate(folded)
+    # Fewer frames arrive only from a file that shrank while it was read: keep
+    # what arrived.
+    return out if filled == out.size else out[:filled].copy()
 
 
 async def _pcm_via_ffmpeg(

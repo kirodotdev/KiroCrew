@@ -644,11 +644,16 @@ A server name over 256 characters gets no card either; the chat names the file a
 the start of the name, and asks the person to shorten it there.
 Gateway boot creates the record once,
 from only the folders in `recent_projects.json` when the gateway starts
-(`begin_boot_migration`): it checks the record's presence and reads that list off
+(`begin_boot_migration`): it checks the record's presence, writes the record
+holding no server and reads that list off
 the event loop, then scans those folders on
 a tracked background task, so readiness does not wait for the scan. A session
 check waits up to 5 s (`MIGRATION_WAIT_SECS`) for that scan; if it has not
-finished or it failed, nothing counts as approved. This trusts, once and without
+finished or it failed, nothing counts as approved. Once that record is written, a
+later boot finds it and runs no scan, so a first scan that failed, was stopped or
+could not write records nothing later either: the servers it did not record ask.
+The scan skips a known folder it cannot read, so that folder's servers ask. This
+trusts, once and without
 a card, every server those known folders already name at the upgrade, so
 existing setups keep starting as before; a server added or changed after that
 asks. Session checks only read the
@@ -4122,6 +4127,22 @@ Cancellation does not transfer an open descriptor to the coroutine: the worker
 closes it even if its waiter has left. A wedged syscall can occupy that worker
 until the kernel returns, but cannot occupy the event loop or the default pool.
 Other path-resolution and read failures retain their existing refusal contracts.
+
+A sensitive-path refusal the gate could not verify within the resolver budget
+(the stall wording `is_unverifiable_path_refusal` recognises) gets the same
+`503 path_probe_busy` at the dashboard file routes, not their `400 invalid or
+forbidden path` or `403`. After the validator or the open prefix's sensitive
+recheck refuses, `_refuse_if_unverified` asks `screen_file_path` to classify the
+refusal and raises `_PathProbeBusy` when it is `UNCHECKED`; the refusal itself
+stands and nothing is read or written. This covers every route behind
+`_probe_request_path`, `_open_checked_file` and the outbox reader: file read
+(GET and HEAD), file raw, download, stream, watch, write, sheet, office preview,
+deck and slides; plus the file-grep search root's fence and the directory
+upload's directory and destination checks. `/api/file-kinds` answers a stalled
+path in its batch as `missing` and still classifies the rest. While the
+resolver is saturated the gate cannot judge any path, a credential file
+included, so the 503 is the same for every path and says nothing about the one
+asked for.
 
 This alias repair covers the shared readers and pinned replacement only.
 Cron script vetting, workflow inventory, private-memory reads and feature-video

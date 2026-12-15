@@ -4724,7 +4724,15 @@ authorization: it carries the template's `name`, `description`, `model` and
 is bounded whatever a spec spells) rather than listing them, so a template
 declaring hundreds of `skill://` paths keeps a core that fits; the skills reach
 the agent through the skill index and the `file://` guides are documents of
-their own. An over-budget envelope drops whole guides from the
+their own. The one core part outside the 65,000 characters is a persona prompt
+Kiro Crew writes itself: the inline prompt of the spec file its installer writes
+for one of its own agents (`member_essential_context._crew_writes_spec`; a
+conductor's charter, for one) is carried on top of the cap at its own rendered
+length, because the user cannot trim it and it would otherwise take the room their
+guides share. The same prompt in a project override, a fork or any other file that
+declares the name keeps counting. The guide fit, the folder-steering fit,
+`render_essentials`'s refusal and the profile-save validation below all use that
+one cap. An over-budget envelope drops whole guides from the
 tail of declaration order, gives back (in declaration order) each one that still
 fits, and names each one left out, with its size, in one in-band
 `essential-context#omitted` notice whose cost is reserved (a count-only notice
@@ -10903,11 +10911,21 @@ they only mask more, so the hook can see less than the card, never more. When th
 redacted text parses to an object, a last `redact_via_context` pass scans every string
 value and key in its nested dicts and lists. It catches credentials inside JSON file
 content whose quotes the dump escapes, without breaking the parsed object. The
-result is `tool_input`. When the text does not parse to an object (a
-mask replaced a number, or an unterminated private-key block's mask ran to the end of
-the text), the payload carries no `tool_input` key, and the display text is not parsed
-in its place. The caller's dict is not rewritten, and keys stay as they are unless a
-key is itself a credential. Hook scripts therefore see redacted input
+result is `tool_input`. A Tool Search deferred call's params are the
+`{tool_id, arguments}` envelope KAS's `tool_call` meta-tool takes
+(`session_directive.deferred_call_arguments`); its `tool_input` is the inner `arguments`,
+the object the server receives, taken out of the redacted text, only when `tool_id`
+names the call the event's harness-written `mcp_server_name` and `tool_name` resolved to
+(`server::tool`, or resource-v2 `tool::server::tool`). The permission-request fires pass
+that identity. The informational tool-call fires pass none: KAS names no tool on a
+tool-call frame, so a hook fired there for a deferred call keeps the envelope (that fire
+cannot refuse the call). Any other envelope is passed as it is, and
+`raw_tool_params` stays the envelope for every gate that reads it. When the text does
+not parse to an object (a mask replaced a number, or an unterminated private-key
+block's mask ran to the end of the text), the payload carries no `tool_input` key, and
+the display text is not parsed in its place. The caller's dict is not rewritten, and
+keys stay as they are unless a key is itself a credential. Hook scripts therefore see
+redacted input
 (`test_acp_client_tool_hooks.py::test_pre_fire_redacts_credential_in_tool_input` pins
 it): a credential in a command arrives as `[REDACTED: credential]`, and a URL keeps its
 shape with only the secret value inside it masked. This scrub is not one of the owner's

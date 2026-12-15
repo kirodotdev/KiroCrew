@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         _is_path_too_long_error,
         _PathProbeBusy,
         _probe_busy_response,
+        _refuse_if_unverified,
         _run_path_probe,
         _sel,
         _validate_dashboard_path,
@@ -818,8 +819,18 @@ async def api_directory_upload(request: web.Request) -> web.Response:
         refusal surfaces as a 503 rather than a silent stall.
         """
         validated = _validate_dashboard_path(raw)
-        if not validated or not os.path.isdir(validated):
+        if not validated:
+            _refuse_if_unverified(raw)
             return ""
+        if not os.path.isdir(validated):
+            return ""
+        return validated
+
+    def _validate_destination(dest: str) -> str | None:
+        """``_validate_dashboard_path`` on *dest*, a stall raised as busy, off the loop."""
+        validated = _validate_dashboard_path(dest)
+        if not validated:
+            _refuse_if_unverified(dest)
         return validated
 
     try:
@@ -880,7 +891,7 @@ async def api_directory_upload(request: web.Request) -> web.Response:
     # above -- never the shared default executor.
     candidate_dest = os.path.join(target_dir, safe_name)
     try:
-        dest_ok = await _run_path_probe(_validate_dashboard_path, candidate_dest)
+        dest_ok = await _run_path_probe(_validate_destination, candidate_dest)
     except _PathProbeBusy:
         return _probe_busy_response(
             resource=candidate_dest,

@@ -1296,8 +1296,9 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # intentionally identical semantics — same activity predicate,
     # same one-shot post-activity rule. A fix to either copy's
     # predicate or budget rules must be mirrored in the other. One deliberate
-    # divergence: the subagent copy sends again, after a wait on the dependency
-    # scope, a continue a throttle or capacity error refused before any event
+    # divergence: the subagent copy sends a continue again, after a wait on the
+    # dependency scope, when a throttle or capacity error ends its continue, whether
+    # that continue streamed first or not, since its whole run is one turn
     # (docs/system-specs/modules/subagent.md, the in-turn ladder).
     #
     # ACCEPTED TRADEOFF (owner decision — do NOT re-add a
