@@ -141,6 +141,22 @@ _HOST_VERDICT_WAIT_SECS = 0.5
 _HOST_VERDICT_WAIT_KEY = ("host_verdict_wait_deadline",)
 
 
+# Hosts whose resolver worker got "no such name" and is now running the ssh
+# config route proof (``ssh_config_route.route_is_not_self``).  That proof runs
+# ``ssh -G`` and the config reads in the sandbox, which takes longer than the DNS
+# wait, so a check off the event loop waits for it from a budget of its own.
+_HOST_VERDICT_PROVING: "set[str]" = set()
+
+
+# How long, in total and on top of the DNS wait, one check off the event loop
+# waits for route proofs once the lookup said "no such name".  It guards a tool
+# call against a stalled sandbox spawn; a proof still running after it is refused.
+_HOST_ROUTE_PROOF_WAIT_SECS = 5.0
+
+
+_HOST_ROUTE_PROOF_WAIT_KEY = ("host_route_proof_wait_deadline",)
+
+
 # ponytail: unbounded per-host growth is capped by evicting the oldest entry;
 # an LRU adds bookkeeping the floor does not need.
 _HOST_VERDICT_CACHE_CAP = 4096
@@ -197,7 +213,12 @@ def _resolve_host_verdict_into_cache(host: str) -> None:
         # name here, so ssh's own effective config must clear every hop too.
         from . import ssh_config_route
 
-        resolved_ok = exc.errno in _NO_SUCH_NAME_ERRNOS and ssh_config_route.route_is_not_self(host)
+        resolved_ok = exc.errno in _NO_SUCH_NAME_ERRNOS
+        if resolved_ok:
+            with _HOST_VERDICT_LOCK:
+                _HOST_VERDICT_PROVING.add(host)
+                _HOST_VERDICT_SETTLED.notify_all()
+            resolved_ok = ssh_config_route.route_is_not_self(host)
         verdict = "route"
     except Exception:
         resolved_ok = False
@@ -214,6 +235,7 @@ def _resolve_host_verdict_into_cache(host: str) -> None:
             _HOST_VERDICT_CACHE.pop(host, None)
             _HOST_VERDICT_STAMP.pop(host, None)
         _HOST_VERDICT_PENDING.discard(host)
+        _HOST_VERDICT_PROVING.discard(host)
         _HOST_VERDICT_SETTLED.notify_all()
 
 
@@ -627,28 +649,39 @@ def _resolved_host_verdict(host: str, *, fail_closed: bool = True) -> bool:
     remaining = _host_verdict_wait_left()
     if remaining <= 0:
         return fail_closed
+    proof_left = _host_verdict_wait_left(_HOST_ROUTE_PROOF_WAIT_KEY, _HOST_ROUTE_PROOF_WAIT_SECS)
     with _HOST_VERDICT_SETTLED:
-        _HOST_VERDICT_SETTLED.wait_for(lambda: host not in _HOST_VERDICT_PENDING, remaining)
+        _HOST_VERDICT_SETTLED.wait_for(
+            lambda: host not in _HOST_VERDICT_PENDING or host in _HOST_VERDICT_PROVING,
+            remaining,
+        )
+        if host in _HOST_VERDICT_PROVING and proof_left > 0:
+            # "No such name": the route proof decides, so wait for it instead.
+            _HOST_VERDICT_SETTLED.wait_for(lambda: host not in _HOST_VERDICT_PENDING, proof_left)
         if host in _HOST_VERDICT_PENDING or host not in _HOST_VERDICT_CACHE:
             return fail_closed
         verdict = _HOST_VERDICT_CACHE[host]
     return False if verdict == "route" else bool(verdict)
 
 
-def _host_verdict_wait_left() -> float:
+def _host_verdict_wait_left(
+    key: "tuple[str]" = _HOST_VERDICT_WAIT_KEY, budget: "float | None" = None
+) -> float:
     """Seconds this check may still wait for a lookup; starts its clock on first use.
 
-    One gate call shares one deadline through its ``_CALL_VIEWS`` memo, so a
-    line naming many new hosts waits ``_HOST_VERDICT_WAIT_SECS`` at most in
-    all.  A call outside a gate call gets the whole budget.
+    One gate call shares one deadline per *key* through its ``_CALL_VIEWS`` memo, so
+    a line naming many new hosts waits *budget* (``_HOST_VERDICT_WAIT_SECS`` by
+    default) at most in all.  A call outside a gate call gets the whole budget.
     """
     from .call_views import _CALL_VIEWS  # local: a leaf, kept off this module's import line
 
+    if budget is None:
+        budget = _HOST_VERDICT_WAIT_SECS
     now = time.monotonic()
     memo = _CALL_VIEWS.get()
     if memo is None:
-        return _HOST_VERDICT_WAIT_SECS
-    deadline = memo.setdefault(_HOST_VERDICT_WAIT_KEY, now + _HOST_VERDICT_WAIT_SECS)
+        return budget
+    deadline = memo.setdefault(key, now + budget)
     return float(deadline) - now
 
 
