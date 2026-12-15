@@ -266,6 +266,7 @@
       "close-hide-notice.js",
       "tray-icon.js",
       "minimize-to-tray.js",
+      "pet-content-protection.js",
       "wsl-detection.js",
       "mochi-session-token.js",
       "link-token-age.js",

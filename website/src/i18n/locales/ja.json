@@ -17138,6 +17138,8 @@
         "minimize_to_tray": "トレイに最小化",
         "minimize_to_tray_desc": "ウィンドウを最小化すると、タスクバーではなくシステムトレイに隠れます。トレイアイコンをクリックすると再び開きます。",
         "minimize_to_tray_locked": "使うには先に「トレイアイコンを表示」をオンにしてください。トレイアイコンがウィンドウを再び開く手段になるためです。",
+        "hide_pets_from_screen_capture": "画面キャプチャでペットを隠す",
+        "hide_pets_from_screen_capture_desc": "Crew Companion と Mochi をスクリーンショット、録画、画面共有に映らないようにします。ディスプレイにペットが表示されない場合はオフにしてください。",
         "choose_zip_file": ".zip ファイルを選択",
         "theme_experience": "エクスペリエンス",
         "theme_experience_sounds": "サウンド",

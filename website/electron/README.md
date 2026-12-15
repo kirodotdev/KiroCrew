@@ -476,6 +476,15 @@ left as the user set it.
   has none without an extension). It stays off while
   **Show tray icon** is off. The choice is the `minimizeToTray` key; only
   `true` turns it on (`minimize-to-tray.js`).
+- **Hide pets from screen capture** (on by default, macOS and Windows) keeps
+  the Crew Companion and Mochi pet overlays, and every app's `overlay` window
+  (`app-window-host.js`, which draws an adopted Crew Companion's avatar), out of
+  screenshots, recordings and screen sharing. Some macOS display setups do not
+  draw such a window at all; turning the switch off shows the pet there, on the
+  overlays already open and on every later one. Windows that are never shown
+  (the companion's hidden notification window, an app's `background` page)
+  stay protected either way. The choice is the `petContentProtection` key; only
+  `false` turns it off (`pet-content-protection.js`).
 - **GPU rendering.** Hardware acceleration is on by default, except in a
   Windows RDP session (`SESSIONNAME` starting with `RDP-`), where it starts
   off. The decision, first match wins (`disable-gpu.js`):

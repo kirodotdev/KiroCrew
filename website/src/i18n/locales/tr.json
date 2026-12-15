@@ -19096,6 +19096,8 @@
         "minimize_to_tray": "Sistem tepsisine küçült",
         "minimize_to_tray_desc": "Pencere simge durumuna küçültüldüğünde görev çubuğu yerine sistem tepsisinde gizlenir. Yeniden açmak için tepsi simgesine tıklayın.",
         "minimize_to_tray_locked": "Bunu kullanmak için Tepsi simgesini göster ayarını açın; çünkü pencereyi yeniden tepsi simgesiyle açarsınız.",
+        "hide_pets_from_screen_capture": "Ekran yakalamada evcil hayvanları gizle",
+        "hide_pets_from_screen_capture_desc": "Crew Companion ve Mochi'yi ekran görüntülerinin, kayıtların ve ekran paylaşımının dışında tutar. Ekranınızda bir evcil hayvan görünmüyorsa bunu kapatın.",
         "mode": "Mod",
         "native_window_zoom_tip": "Yerel pencere yakınlaştırması; {{mod}}+ / {{mod}}− ile aynı ayar (%50–%300). Açılışlar arasında hatırlanır.",
         "new_theme": "+ Yeni Tema",

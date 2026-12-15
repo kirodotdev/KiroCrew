@@ -898,6 +898,14 @@ function registerShell(deps) {
       assertMainWindowDashboard(event, "minimize-to-tray:set");
       return deps.windows.minimizeToTray.set(on);
     });
+    deps.ipcMain.handle("pet-content-protection:get", async (event) => {
+      assertMainWindowDashboard(event, "pet-content-protection:get");
+      return deps.petContentProtection.get();
+    });
+    deps.ipcMain.handle("pet-content-protection:set", async (event, on) => {
+      assertMainWindowDashboard(event, "pet-content-protection:set");
+      return deps.petContentProtection.set(on);
+    });
 
     // Open a file the chat referenced in the user's own editor, by handing its
     // path to the OS default handler on the machine in front of them.

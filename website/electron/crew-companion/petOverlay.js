@@ -106,6 +106,13 @@ let dragSafetyTimer = null;
 let dragOffsetX = 0;
 let dragOffsetY = 0;
 
+/**
+ * Whether the display overlays are hidden from screen capture: the desktop
+ * app's pet content-protection setting (pet-content-protection.js), on by
+ * default. The hidden brain window draws nothing and stays protected either way.
+ */
+let overlayContentProtection = true;
+
 let baseUrl = "";
 let credential = "";
 // True when the accepted credential rides the shared session cookie rather than
@@ -594,8 +601,9 @@ function createOverlayFor(display) {
   // the overlay instead of the app the user is pointing at, and a region capture
   // or recording bakes the companion into the result. A decoration must not
   // appear in the user's screenshots, screen recordings, or screen shares — the
-  // same reason computer use's cursor overlay sets NSWindowSharingNone.
-  win.setContentProtection(true);
+  // same reason computer use's cursor overlay sets NSWindowSharingNone. The user
+  // can turn it off: some macOS display setups do not draw such a window at all.
+  win.setContentProtection(overlayContentProtection);
   // Follow the user across spaces and over full-screen apps — a companion that
   // vanished when you switched desktops would not be company.
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -791,6 +799,14 @@ function petWindowCount() {
   let n = 0;
   for (const win of overlays.values()) if (win && !win.isDestroyed()) n += 1;
   return n;
+}
+
+/** Apply the content-protection setting to the open overlays and every later one. */
+function setOverlayContentProtection(on) {
+  overlayContentProtection = on !== false;
+  for (const win of overlays.values()) {
+    if (win && !win.isDestroyed()) win.setContentProtection(overlayContentProtection);
+  }
 }
 
 /**
@@ -1070,6 +1086,7 @@ module.exports = {
   closePetWindow,
   petWindowCount,
   rearmBlankedCompanionWindows,
+  setOverlayContentProtection,
   setOverlayLogger,
   setOverlayTarget,
   registerOverlayIpc,

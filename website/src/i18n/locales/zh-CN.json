@@ -17138,6 +17138,8 @@
         "minimize_to_tray": "最小化到托盘",
         "minimize_to_tray_desc": "最小化窗口时，将其隐藏到系统托盘而不是任务栏。点击托盘图标即可重新打开。",
         "minimize_to_tray_locked": "需先打开“显示托盘图标”，因为托盘图标是重新打开窗口的入口。",
+        "hide_pets_from_screen_capture": "在截图和录屏中隐藏宠物",
+        "hide_pets_from_screen_capture_desc": "Crew Companion 和 Mochi 不会出现在截图、录屏和屏幕共享中。如果宠物没有出现在你的屏幕上，请关闭此项。",
         "choose_zip_file": "选择 .zip 文件",
         "theme_experience": "体验",
         "theme_experience_sounds": "音效",

@@ -3631,6 +3631,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.milestones_enabled"
   },
   {
+    "id": "general.hide-pets-from-screen-capture",
+    "label": "Hide pets from screen capture",
+    "labelKey": "pages.settings.displayPanel.hide_pets_from_screen_capture",
+    "hint": "Keeps Crew Companion and Mochi out of screenshots, recordings and screen sharing. Turn this off if a pet does not appear on your display.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "settingId": "general.hide-pets-from-screen-capture"
+  },
+  {
     "id": "general.keep-running-in-the-background-after-closing-the-window",
     "label": "Keep running in the background after closing the window",
     "labelKey": "pages.settings.displayPanel.keep_running_when_window_closed",

@@ -2442,6 +2442,14 @@
       "guidable": true
     },
     {
+      "id": "general.hide-pets-from-screen-capture",
+      "label": "Hide pets from screen capture",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.hide-pets-from-screen-capture",
+      "hint": "Keeps Crew Companion and Mochi out of screenshots, recordings and screen sharing. Turn this off if a pet does not appear on your display.",
+      "guidable": true
+    },
+    {
       "id": "general.keep-running-in-the-background-after-closing-the-window",
       "label": "Keep running in the background after closing the window",
       "tab": "general",

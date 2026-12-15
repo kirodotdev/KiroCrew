@@ -70,7 +70,7 @@ const { isRelaunching, watchRelaunch } = require("./relaunch-intent");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
 const { exitImmersiveModes } = require("./blocking-prompt");
 const { createMetricsRecorder } = require("./perf-metrics");
-const { initMochi, shutdownMochi } = require("./mochi/index");
+const { initMochi, shutdownMochi, setMochiContentProtection } = require("./mochi/index");
 const { borrowSessionToken, sessionCookieHeader } = require("./mochi-session-token");
 const { createAppWindowHost } = require("./app-window-host");
 const { clearCacheOnUpgrade } = require("./upgrade-cache");
@@ -79,6 +79,7 @@ const {
   shutdownCrewCompanion,
   suspendCrewCompanion,
   resumeCrewCompanion,
+  setCrewCompanionContentProtection,
 } = require("./crew-companion/index");
 const { hostsDashboard, openDashboardSession } = require("./dashboard-session");
 // A session opened from outside the dashboard (a Crew Companion notification, an
@@ -119,6 +120,7 @@ const {
 } = require("./shell-bundle-watch");
 const { createWindowLifecycle } = require("./window-lifecycle");
 const { createIpcRegistrar } = require("./ipc-registrar");
+const { createPetContentProtection } = require("./pet-content-protection");
 const { registerSignInAgain } = require("./sign-in-again");
 const { registerComputerUseGrant } = require("./computer-use-grant");
 const { createDownloadExpectations } = require("./download-expectations");
@@ -178,6 +180,8 @@ const store = new Store({
     // Only true hides a minimized window, and only while a tray icon can bring
     // it back. See minimize-to-tray.js.
     minimizeToTray: false,
+    // Only false lets screen capture see the desktop pets. See pet-content-protection.js.
+    petContentProtection: true,
     linuxFrameless: null,
     // Written by gpu-crash-fallback.js when the GPU process dies at startup;
     // read before Chromium initializes on the next launch.
@@ -691,6 +695,17 @@ windows = createWindowLifecycle({
   desktopSharing,
 });
 
+// Read before any pet overlay opens, so the first ones already follow the setting.
+const petContentProtection = createPetContentProtection({
+  store,
+  apply: (on) => {
+    setCrewCompanionContentProtection(on);
+    setMochiContentProtection(on);
+    appWindowHost?.setOverlayContentProtection(on);
+  },
+  log: glog,
+});
+
 const ipcRegistrar = createIpcRegistrar({
   electron,
   store,
@@ -707,6 +722,7 @@ const ipcRegistrar = createIpcRegistrar({
   readInternalSecret,
   fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
   cookieHeader: sessionCookieHeader,
+  petContentProtection,
   isOsSessionEnding: () => osSessionEnding,
 });
 
@@ -1095,6 +1111,7 @@ app.whenReady().then(async () => {
       gatewayStore: store,
       prefsStore: appWindowPrefsStore,
       userActive: shellWindowFocused,
+      overlayContentProtection: petContentProtection.get(),
     });
     appWindowHost.start();
   } catch (error) {

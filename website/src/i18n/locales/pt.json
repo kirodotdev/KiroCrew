@@ -18030,6 +18030,8 @@
         "minimize_to_tray": "Minimizar para a bandeja do sistema",
         "minimize_to_tray_desc": "Ao minimizar, a janela fica oculta na bandeja do sistema em vez da barra de tarefas. Clique no ícone da bandeja para abri-la de novo.",
         "minimize_to_tray_locked": "Ative primeiro \"Mostrar ícone na bandeja do sistema\", pois é pelo ícone que você reabre a janela.",
+        "hide_pets_from_screen_capture": "Ocultar os pets das capturas de tela",
+        "hide_pets_from_screen_capture_desc": "Mantém o Crew Companion e o Mochi fora de capturas de tela, gravações e compartilhamento de tela. Desative se um pet não aparecer na sua tela.",
         "choose_zip_file": "Escolher um arquivo .zip",
         "theme_experience": "Experiência",
         "theme_experience_sounds": "Sons",
