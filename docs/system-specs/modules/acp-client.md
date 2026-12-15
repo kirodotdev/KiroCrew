@@ -2236,8 +2236,8 @@ future (a refused value is a 400 the card shows inline, the ask stays open) and 
 the validated answer onto the row, which the runner reads back and sends; its body cap
 (`ELICITATION_BODY_MAX_BYTES`) is sized from `PROPERTIES_MAX` × `STRING_VALUE_MAX_CHARS`,
 so every form the card can draw is answerable. The card (`pages/chat/ElicitationCard.tsx`)
-puts all three MCP answers in the person's hands: Submit / I've finished is `accept`,
-Decline is `decline`, and Close without answering is `cancel` — the person putting the
+puts all three MCP answers in the person's hands: Submit / I've finished, or a plain Enter
+in a one-line text field, is `accept`, Decline is `decline`, and Close without answering is `cancel` — the person putting the
 question away without choosing, which the server reads apart from an explicit no.
 Close without answering is a muted text button on its own line under the Submit / Decline
 row, so its words are on the card before anyone clicks it rather than only in an
