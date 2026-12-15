@@ -41,8 +41,8 @@ from kiro_crew.transcribe import availability_detail, find_brew, is_available, t
 #: A GitHub token with a valid checksum; a bare 40-character run stays visible.
 _TOKEN = github_classic(seed=321)
 
-#: The multichannel slice budget the fold tests run under, small enough that
-#: crossing a slice boundary costs kilobytes rather than tens of MiB.
+#: The slice budget the WAV read tests run under, small enough that crossing a
+#: slice boundary costs kilobytes rather than tens of MiB.
 _SLICE_BYTES = 4096
 
 
@@ -453,6 +453,68 @@ class TestPcmFromWav:
         assert pcm is not None and pcm.size == frames
         expected = (interleaved.astype(np.float32) / 32768.0).reshape(-1, channels).mean(axis=1)
         np.testing.assert_allclose(pcm, expected, rtol=0, atol=1e-7)
+
+    @pytest.mark.parametrize(
+        ("frames", "cut_bytes", "cap_secs"),
+        [
+            pytest.param(_SLICE_BYTES // 2 - 1, 0, 60, id="under-one-slice"),
+            pytest.param(_SLICE_BYTES // 2 * 3 + 1, 0, 60, id="ends-mid-slice"),
+            pytest.param(_SLICE_BYTES // 2 * 3, _SLICE_BYTES + 1, 60, id="cut-mid-sample"),
+            pytest.param(stt.SAMPLE_RATE_HZ, 0, 1, id="at-the-cap"),
+            pytest.param(stt.SAMPLE_RATE_HZ + 4_001, 0, 1, id="over-the-cap"),
+        ],
+    )
+    def test_a_mono_read_in_slices_is_the_whole_file_conversion(
+        self, tmp_path, monkeypatch, frames, cut_bytes, cap_secs
+    ):
+        """Each slice is converted on its own, so the samples must equal one
+        conversion of everything the header, the file and the cap admit, bit for
+        bit: a file cut off mid-sample keeps every whole sample, and a file over
+        the cap keeps exactly the cap."""
+        monkeypatch.setattr(transcribe_local, "_WAV_SLICE_BYTES", _SLICE_BYTES)
+        samples = np.random.default_rng(frames).integers(-32_768, 32_768, frames, dtype=np.int16)
+        audio = tmp_path / "mono.wav"
+        _write_wav(audio, samples)
+        if cut_bytes:
+            audio.write_bytes(audio.read_bytes()[:-cut_bytes])
+        kept = min(frames - (cut_bytes + 1) // 2, cap_secs * stt.SAMPLE_RATE_HZ)
+
+        pcm = transcribe._pcm_from_wav(str(audio), max_audio_secs=cap_secs)
+
+        assert pcm is not None and pcm.dtype == np.float32
+        assert pcm.tobytes() == (samples[:kept].astype(np.float32) / 32768.0).tobytes()
+
+    def test_a_riff_size_ending_mid_sample_keeps_the_samples_before_it(self, tmp_path, monkeypatch):
+        """`wave` ends the data where the RIFF chunk ends, even when the data size
+        and the file run on, so the result is every whole sample before that end."""
+        monkeypatch.setattr(transcribe_local, "_WAV_SLICE_BYTES", _SLICE_BYTES)
+        frames = _SLICE_BYTES // 2 * 3
+        samples = np.random.default_rng(3).integers(-32_768, 32_768, frames, dtype=np.int16)
+        audio = tmp_path / "mono.wav"
+        _write_wav(audio, samples)
+        wav = bytearray(audio.read_bytes())
+        data_start = wav.index(b"data") + 8
+        wav[4:8] = (data_start + _SLICE_BYTES + 3 - 8).to_bytes(4, "little")
+        audio.write_bytes(bytes(wav))
+
+        pcm = transcribe._pcm_from_wav(str(audio))
+
+        assert pcm is not None and pcm.dtype == np.float32
+        kept = (_SLICE_BYTES + 3) // 2
+        assert pcm.tobytes() == (samples[:kept].astype(np.float32) / 32768.0).tobytes()
+
+    def test_an_empty_data_chunk_is_empty_for_mono_and_none_for_multichannel(self, tmp_path):
+        """An empty mono file is an empty result, which the caller reports as no
+        audio. A multichannel file with no whole frame returns None, so the caller
+        tries the transcode."""
+        mono, stereo = tmp_path / "mono.wav", tmp_path / "stereo.wav"
+        _write_wav(mono, np.zeros(0, dtype=np.int16))
+        _write_wav(stereo, np.zeros(0, dtype=np.int16), channels=2)
+
+        pcm = transcribe._pcm_from_wav(str(mono))
+
+        assert pcm is not None and pcm.dtype == np.float32 and pcm.size == 0
+        assert transcribe._pcm_from_wav(str(stereo)) is None
 
     @pytest.mark.parametrize("rate", [8_000, 44_100, 48_000])
     def test_other_sample_rates_defer_to_ffmpeg(self, tmp_path, rate):

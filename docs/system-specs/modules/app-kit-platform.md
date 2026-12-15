@@ -578,7 +578,8 @@ and runtime execution checks remain required.
 
 `CronSDK.run_job_async(job_id)` starts a manual run of an owned job now and leaves
 its schedule as it is. It shares `CronService.trigger_run` with the dashboard Run
-route: `False` when a run of the job is already in flight, `True` once the run is
+route: `False` when a run of the job is already in flight or the gateway is
+restarting (a restart's claim hold), `True` once the run is
 dispatched, which does not promise that it executes. Ownership is checked against
 the cache first (`PermissionError`, SEL-audited), then, as `set_enabled` does,
 against the store: the run does not start for a job gone or owned by another app
@@ -15025,7 +15026,8 @@ call, and a pending synthesis), because `_run_chat`'s end-of-turn block runs on 
 and would start the next prompt: `_hand_off_queue` runs `deferred_steer.requeue_all`
 before it drains. Held steers go through `deferred_steer.discard_all`, whose notice
 tells each sender with the hard stop's cause, as `turn_stop` does; a `discard_queued`
-called with no dashboard state to hand drops them without a notice. `stop_turn` asks `sessions.stop_turn(force=False)` unless
+called with no dashboard state to hand drops them without a notice. A sub-agent report it drops, queued or held, has its delivery
+settled (`settle_drained_subagent_notices`), so a restart does not announce it again; with no running loop or manager the next start does. `stop_turn` asks `sessions.stop_turn(force=False)` unless
 `compaction_in_flight` says a compaction holds the session (it would decline), then
 cancels the task it read before that await, never a successor that took `slot.task`
 meanwhile, and waits `TURN_CANCEL_WAIT_SECS` (2s). `archive` acts only while the

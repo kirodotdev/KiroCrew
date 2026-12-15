@@ -231,8 +231,14 @@ def settle_drained_subagent_notices(state: Any, slot: Any, notices: list[str]) -
     the next start's orphan reconciliation. The parent's turn that took the list
     calls this once the model has consumed its prompt (``_turn_settle_debts``
     in ``chat_turn/prompt_assembly.py``). The manager writes the tombstones on a
-    tracked task, behind the same teardown gate as a queued announce.
+    tracked task, behind the same teardown gate as a queued announce. With no running
+    loop (an app's synchronous ``discard_queued``) it claims nothing: the next start announces.
     """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        logger.debug("No running loop to settle drained notices on; leaving them owed")
+        return
     try:
         owed = slot.take_pending_subagent_deliveries(notices)
     except Exception:

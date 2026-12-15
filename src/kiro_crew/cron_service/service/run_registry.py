@@ -149,6 +149,26 @@ def claimed_run_count(self: CronService) -> int:
     return len(self._claims)
 
 
+def hold_claims(self: CronService, held: bool) -> None:
+    """Hold back, or let through again, every new run claim. Loop-only.
+
+    The restart gate holds them for as long as its committed hold stands
+    (``restart_gate._arm_commit_hold``), so a stop that follows a committed
+    ``cron_claims: 0`` cuts no run. While held the due-scan claims nothing and
+    keeps its previous tick time, so a job that falls due stays due and a cron
+    minute it passes is caught up once the hold ends (``_skipped_cron_minute``);
+    a manual run is refused. The end of the hold re-arms the timer at once.
+    """
+    was, self._claims_held = self._claims_held, held
+    if was and not held:
+        self._arm_timer()
+
+
+def claims_held(self: CronService) -> bool:
+    """Whether new run claims are held back for a restart (:meth:`hold_claims`)."""
+    return self._claims_held
+
+
 def _claim_run(self: CronService, job_id: str, trigger: str) -> _RunClaim:
     """Claim ``job_id`` for a new run and return the claim (:meth:`RunClaims.claim`).
 
@@ -263,7 +283,9 @@ def trigger_run(
     expected_owner: str | None = None,
     on_done: Callable[[], None] | None = None,
 ) -> bool:
-    """Start a manual run of ``job_id`` now; False when one is already in flight.
+    """Start a manual run of ``job_id`` now; False when one is in flight or claims are held.
+
+    Claims are held while a restart's committed hold stands (:meth:`hold_claims`).
 
     *on_done*, when given, is called once that run's task ends, however it ends
     (finished, refused before dispatch, cancelled).
@@ -274,7 +296,7 @@ def trigger_run(
     would orphan the first one's task handle.
     """
     self.discard_finished_run(job_id)
-    if self.is_running(job_id):
+    if self.is_running(job_id) or self._claims_held is True:
         return False
     task = asyncio.create_task(self.run_job(job_id, expected_owner=expected_owner))
     self.attach_run_task(job_id, task)
@@ -309,7 +331,7 @@ def run_job(
     the refreshed store resolves, or the claim is released and nothing runs:
     the app SDK's own ownership check read the cache, not the store.
     """
-    if job_id in self._claims:
+    if job_id in self._claims or self._claims_held:
         return _manual_run_refused()
     claim = self._claim_run(job_id, "manual")
     return self._run_claimed_manual(job_id, claim, expected_owner)
