@@ -35,7 +35,9 @@ For one variant it:
    and `is_custom_agent` (false: the probe stands in for an app's registered agent).
 4. Starts the bundle engine the way Crew does (`installed_bundle` and
    `build_kas_bundle_argv`: `node acp-server.js --transport=stdio --auth=acp-callback`),
-   sends `initialize`, `session/new` carrying `_meta.kiro.customAgents`, and
+   sends `initialize` with Crew's own `clientInfo` (the engine names a model
+   request's origin from it, and an organization's profile may refuse a request with
+   no origin it serves), `session/new` carrying `_meta.kiro.customAgents`, and
    `session/set_mode` to `tools-probe`, then keeps reading for `--settle` seconds.
 5. Unless `--no-run`, sends one prompt: list every tool by id, call `probe_note`, then
    one step outside the bound. That step is the variant's own (`tool-search`: search
@@ -205,11 +207,13 @@ KAS on the bundle route, engine 0.66.117 (`KAS_PIN_AL2_VERSION`
 re-captured 2026-12-05 on engine 0.66.127 (`KAS_PIN_VERSION` `0.66.127-node22.23.4`,
 linux-arm64) and 2026-12-07 on engine 0.66.157 (`KAS_PIN_VERSION`
 `0.66.157-node22.23.4`, linux-arm64), each with the same verdict, sent entry, offered
-tools and calls on every row. The eight "no run" rows were re-captured 2026-12-15 on
-engine 0.66.173 (`KAS_PIN_VERSION` `0.66.173-node22.23.4`, linux-x64) with the same
-verdict, sent entry and offered tools; their committed fixtures are the 0.66.173
-captures. The four "prompt" rows' committed fixtures are still the 0.66.157 captures
-until they are re-run on 0.66.173 with a sign-in.
+tools and calls on every row, and 2026-12-15 on engine 0.66.173 (`KAS_PIN_VERSION`
+`0.66.173-node22.23.4`, linux-x64, an Identity Center sign-in) with the same verdict,
+sent entry, offered tools and calls on every row; the committed fixtures are the
+0.66.173 captures. On 0.66.173 the `subagent` row's `semantic_reviewer` lists
+`file_search`, `grep_search` and `user_input` as deferred tools, and the
+`kas-subagents-chat` row's `kirocrew-helper` lists `user_input` and the probe as
+deferred.
 "No run" rows sent no prompt; their verdict rests on the sent entry and both offered
 sources only. A sub-agent's own calls are judged against the same bound: the run is
 the parent's.

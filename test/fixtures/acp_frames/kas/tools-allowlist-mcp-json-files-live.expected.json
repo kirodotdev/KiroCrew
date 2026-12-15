@@ -78,19 +78,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261215T184112061-3794064/kiro.log",
+                "filePath": "<kiro-home>/logs/20261215T220340513-330809/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261215T184112061-3794064/mcp.log",
+                "filePath": "<kiro-home>/logs/20261215T220340513-330809/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261215T184112061-3794064/powers.log",
+                "filePath": "<kiro-home>/logs/20261215T220340513-330809/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261215T184112061-3794064"
+            "logDir": "<kiro-home>/logs/20261215T220340513-330809"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
