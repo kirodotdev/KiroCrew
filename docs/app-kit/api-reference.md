@@ -2122,7 +2122,8 @@ applies to both HTTP requests and WebSocket handshakes created by `create_ws()`.
 
 `get_slot_history` returns the slot read (`GET /api/chat/slots/{slot}`). Its
 `running` is `true` while a turn of the session is in flight, a turn still waiting
-to start (`admission_queued`) and a linked channel's turn included. A turn can end
+to start (`admission_queued` in Shared Crew fair admission, `background_queued` for
+a background-turn permit) and a linked channel's turn included. A turn can end
 while the sub-agents it started keep working, so the read also carries `activity`,
 the list of work the session still owns that the `session_status` agent tool
 returns for it (its kinds are in `docs/system-specs/modules/session-control.md`;

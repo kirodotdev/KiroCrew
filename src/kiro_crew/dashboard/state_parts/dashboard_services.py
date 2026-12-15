@@ -352,6 +352,18 @@ def background_turn_stats(self: DashboardState) -> dict[str, int]:
     }
 
 
+def _push_background_wait(state: DashboardState) -> None:
+    """Push the slot list for a change of a row's ``background_queued``.
+
+    Runs inside the permit accounting of :func:`run_background_turn`, so a failed
+    push only logs: the slots broadcast raises on any slot's unserializable value.
+    """
+    try:
+        state.push_slots_update()
+    except Exception:  # noqa: BLE001 - a broadcast fault must not cost the turn its permit
+        state._log.error("slot list push at a background-turn wait failed", exc_info=True)
+
+
 async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any) -> Any:
     """Await *coro* under the unattended-turn cap.
 
@@ -359,7 +371,10 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     issue it was mid-way through, while a queued one only starts late. An
     attended slot is passed straight through, so this wrapper is inert for
     every human session and adds no semaphore traffic to the interactive
-    path.
+    path. While a turn waits, its slot's row reads ``background_queued``. The slot
+    list is pushed when the wait begins and when the turn takes its permit; a turn
+    that gives up or is cancelled leaves that push to its teardown, which ends
+    ``running`` in the same frame.
     """
     if not slot.unattended:
         return await coro
@@ -390,6 +405,9 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
             self._bg_turns_waiting,
         )
     try:
+        if queued:
+            slot._background_waits += 1
+            _push_background_wait(self)
         await asyncio.wait_for(sema.acquire(), timeout=self._BACKGROUND_QUEUE_WAIT_SECS)
     except asyncio.TimeoutError:
         coro.close()
@@ -412,9 +430,12 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     finally:
         if queued:
             self._bg_turns_waiting -= 1
+            slot._background_waits -= 1
     self._bg_turns_running += 1
     try:
         if start_limit is not None:
+            # Here, in the try whose finally releases the permit, so a push fault cannot keep it.
+            _push_background_wait(self)
             try:
                 start_limit()
             except BaseException:
