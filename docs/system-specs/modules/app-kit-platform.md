@@ -10957,7 +10957,11 @@ in the same attempt to the codeload archive (redirects refused, 60 s, 64 MiB cap
 `archiveSha256` checked) when git is absent or the network fails. The verified
 archive is renamed into place through `replace_with_retry`; a rename that still
 fails is the transient `stage_io_failed` (`disk_full` for ENOSPC), never a network
-code, since the download itself succeeded. Both locations
+code, since the download itself succeeded. A process that ends mid-download never
+removes its `.<archive>.part-<8 random>`, so each archive fetch first runs
+`asset_downloader.sweep_stale_staging` over that name shape for every pin (a regular
+file six hours without a write whose lock it can take; the download holds that lock on
+its own file). Both locations
 come from the pin (`builtin_adoption_fetch.staged_location`), and the clone's
 moved-aside checkouts are deleted off the event loop. The staged
 artifact is copied into a throwaway owner-only directory, its `treeSha256` checked
@@ -13508,8 +13512,10 @@ destination, and each guarantee below follows from it.
   a lock keyed on one spelling would let two spellings of one destination run at once.
   The lock file is opened with no truncation and never through a link
   (`open_create_or_existing` with `O_NOFOLLOW` relative to the folder on POSIX,
-  `open_create_no_reparse` on Windows), is never written and is never removed:
-  removing a lock file another fetch holds splits the lock in two.
+  `open_create_no_reparse` on Windows) and is never removed: removing a lock file
+  another fetch holds splits the lock in two. While a fetch holds it, it names that
+  fetch's staging file, and the fetch empties it when it ends, after its own cleanup. A
+  lock file with a second name (a hard link) is never written.
 - *Verified before visible.* The bytes stream into `.<32 hex>.kc-dl`, created
   `O_CREAT | O_EXCL` in the destination's own folder, so the install is one
   same-filesystem rename, and `download_to` (`size` and `min_bytes` both the declared
@@ -13524,9 +13530,16 @@ destination, and each guarantee below follows from it.
   freed inode number to the next file anyone makes in the folder. That
   covers the engine's own refusal cleanup (a stale staging name, an overflow, a digest
   or size mismatch, the post-rename identity check of `install_verified`), and a final
-  `discard_own` of the staging name runs on every exit while the lock is held. A
+  `discard_own` of the staging name runs on every exit while the lock is held, and then
+  `forget_staging` empties the record. A fetch whose process ended mid-transfer never ran
+  that cleanup, and the lock file still names its staging file. So under the lock,
+  before it stages, a fetch removes a regular file at the name the lock file records, and
+  no other name, then records its own (`_OwnFiles.remove_ended_staging`, through the
+  locking handle, since Windows locks byte 0 for that handle alone). A removal that
+  fails, an ended fetch's or this fetch's own, leaves the record for the next fetch. A
   destination whose post-rename identity is not the verified file is reported and left,
-  never unlinked. The residual is the two steps of a removal, an identity read and an
+  never unlinked.
+  The residual is the two steps of a removal, an identity read and an
   `unlink`: a process outside the SDK that swaps a file in at the fetch's random staging
   name between them loses it; no other fetch can, because none runs in the folder.
 - *Contained.* `dest` is a relative path of plain names, parsed once: an anchor, a

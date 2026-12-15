@@ -1615,9 +1615,10 @@ streamer (`stream_pinned_payload`) and so the same policy.
 
 A transfer's own cleanup removes its staging file, and a process that ends mid-transfer
 (killed, stopped past its budget, restarted) never runs it. So
-`models.remove_stale_staging` deletes a staging name only where it finds a regular file,
-named as `mkstemp` names one, six hours without a write (`_STALE_STAGING_SECS`), whose lock
-it can take. Each transfer holds its file's lock (`platform_compat.try_acquire_lock`),
+`models.remove_stale_staging` (the shared `asset_downloader.sweep_stale_staging` for the
+names `mkstemp` gives) deletes a staging name only where it finds a regular file, named as
+`mkstemp` names one, six hours without a write (`asset_downloader._STALE_STAGING_SECS`),
+whose lock it can take. Each transfer holds its file's lock (`platform_compat.try_acquire_lock`),
 where it can take one, from just after its create until its close, and the age covers the
 two moments outside it, unless a suspend or a clock jump of six hours lands inside one. A
 filesystem that cannot lock keeps every file; over NFS on Linux a lock is the process's, so
