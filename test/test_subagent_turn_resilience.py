@@ -973,6 +973,11 @@ def test_no_raw_cancel_outside_chokepoint():
         # Shielded terminal-report tasks drained at shutdown — also not managed
         # runs; cancelling them cannot trigger a respawn.
         "report_task.cancel()",
+        # A session-sharing run's provider shutdown, cancelled by the reaper once its
+        # bounded wait runs out. It is a teardown step, not a managed run: cancelling
+        # it cannot trigger a respawn, and the run task itself is cancelled through
+        # the chokepoint right after.
+        "reap_shutdown.cancel()",
         # follow_up watchers (spawn_steer mode="follow_up") — observers, not
         # managed runs: no terminal marker applies, and cancelling one cannot
         # trigger a respawn (it only ever DISPATCHES via continue_conversation,
