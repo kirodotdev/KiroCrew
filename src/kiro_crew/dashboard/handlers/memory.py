@@ -1720,6 +1720,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _faiss_install_lock,
         _ollama_provider_refusal,
         _open_unopened_stores,
+        _pip_reason_line,
+        _pip_verdict,
         _probe_model_path,
         _redact_pip_stderr,
         _store_progress_adapter,
