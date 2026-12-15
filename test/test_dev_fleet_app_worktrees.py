@@ -30,6 +30,7 @@ from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
 from kiro_crew.pod import runtime as pinned_rt
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import async_wait_until
 
 # Removal and the fleet payload run in the backend: their pointer reads go to Kiro
@@ -924,9 +925,11 @@ def test_a_pod_home_is_absent_only_when_nothing_at_all_is_there(tmp_path):
         assert worktree_ops_mod._home_absent(unknown) is False, unknown
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
 def test_a_dangling_link_at_the_pod_home_is_present(tmp_path):
-    (tmp_path / "feat-x").symlink_to(tmp_path / "nowhere")
+    target = tmp_path / "nowhere"
+    target.mkdir()
+    make_dir_link(tmp_path / "feat-x", target)
+    target.rmdir()
     assert worktree_ops_mod._home_absent(str(tmp_path / "feat-x")) is False
 
 
