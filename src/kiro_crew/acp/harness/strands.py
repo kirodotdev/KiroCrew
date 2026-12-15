@@ -69,6 +69,7 @@ from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import write_frames_blocking
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
+    STRANDS_AGENTS_REQUIREMENT,
     STRANDS_NODE_FLOOR,
     STRANDS_PYTHON_CRT_REQUIREMENT,
     STRANDS_PYTHON_REQUIREMENT,
@@ -245,7 +246,11 @@ def strands_python_setup_command(project_dir: str) -> str:
 
 
 #: Every package Crew installs into the project environment.
-_STRANDS_PYTHON_REQUIREMENTS = (STRANDS_PYTHON_REQUIREMENT, STRANDS_PYTHON_CRT_REQUIREMENT)
+_STRANDS_PYTHON_REQUIREMENTS = (
+    STRANDS_PYTHON_REQUIREMENT,
+    STRANDS_AGENTS_REQUIREMENT,
+    STRANDS_PYTHON_CRT_REQUIREMENT,
+)
 
 
 def _pip_install_command(python: str) -> str:
@@ -264,7 +269,9 @@ def strands_python_env_issue(project_dir: str) -> str:
 
     File reads only, so the install probe can poll it: the interpreter exists, and the
     ``strands_harness`` package the CLI's worker imports is installed beside it, at the
-    pinned release whenever its metadata names one.
+    pinned release whenever its metadata names one. An environment whose ``pyvenv.cfg``
+    names a Python below :data:`STRANDS_PYTHON_FLOOR` is named as that, since pip
+    refuses strands-harness there.
     """
     python = strands_python(project_dir)
     if not os.path.isfile(python):
@@ -273,6 +280,16 @@ def strands_python_env_issue(project_dir: str) -> str:
             f"{os.path.join(project_dir, '.venv')}, and there is none. Create it in a "
             f"terminal on the gateway host. {HOST_TERMINAL_NOTE} Run: "
             f"{strands_python_setup_command(project_dir)}"
+        )
+    venv = os.path.join(project_dir, ".venv")
+    found = strands_venv_too_old(project_dir)
+    if found is not None:
+        need = ".".join(str(part) for part in STRANDS_PYTHON_FLOOR)
+        return (
+            f"the Python environment at {venv} is Python {found[0]}.{found[1]}; "
+            f"strands-harness needs {need} or newer. Delete {venv} and create it again "
+            f"with Python {need} or newer, in a terminal on the gateway host. "
+            f"{HOST_TERMINAL_NOTE} Then run: {_pip_install_command(python)}"
         )
     sites = [site for site in _site_packages(project_dir) if (site / "strands_harness").is_dir()]
     releases = _strands_harness_releases(sites)
@@ -286,6 +303,37 @@ def strands_python_env_issue(project_dir: str) -> str:
             f"{_pip_install_command(python)}"
         )
     return ""
+
+
+#: The oldest Python strands-harness installs on (its ``Requires-Python``).
+STRANDS_PYTHON_FLOOR = (3, 10)
+
+
+def strands_venv_too_old(project_dir: str) -> tuple[int, int] | None:
+    """The ``(major, minor)`` of the project ``.venv``'s Python when it is below
+    :data:`STRANDS_PYTHON_FLOOR`, else ``None`` (also when ``pyvenv.cfg`` is unreadable)."""
+    found = _venv_python_version(os.path.join(project_dir, ".venv"))
+    return found if found is not None and found < STRANDS_PYTHON_FLOOR else None
+
+
+def _venv_python_version(venv: str) -> tuple[int, int] | None:
+    """The ``(major, minor)`` ``<venv>/pyvenv.cfg`` names, ``None`` when unreadable.
+
+    A file read, never running the environment's Python. Only a version read and found
+    too old is an issue, as for the release checks.
+    """
+    try:
+        with open(os.path.join(venv, "pyvenv.cfg"), encoding="utf-8") as handle:
+            lines = handle.read(4096).splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key.strip() in ("version", "version_info"):
+            parts = value.strip().split(".")
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                return int(parts[0]), int(parts[1])
+    return None
 
 
 #: The strands-harness release ``STRANDS_PYTHON_REQUIREMENT`` pins, ``""`` when unpinned.

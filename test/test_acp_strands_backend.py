@@ -580,7 +580,10 @@ def test_an_environment_without_the_harness_names_the_install(tmp_path) -> None:
     before it loads the gate, so the install line carries it beside the harness."""
     _venv(tmp_path, with_harness=False)
     issue = strands_mod.strands_python_env_issue(str(tmp_path))
-    assert f'-m pip install "{strands_mod.STRANDS_PYTHON_REQUIREMENT}" "botocore[crt]"' in issue
+    requirements = (
+        f'"{strands_mod.STRANDS_PYTHON_REQUIREMENT}" "{strands_mod.STRANDS_AGENTS_REQUIREMENT}"'
+    )
+    assert f'-m pip install {requirements} "botocore[crt]"' in issue
 
 
 def test_a_ready_environment_has_no_issue(tmp_path) -> None:
