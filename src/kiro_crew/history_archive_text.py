@@ -324,7 +324,8 @@ def row_identity(row: dict, line: str) -> str | bytes:
 def _whole_row_digest(row: dict) -> bytes:
     """A digest of every field of *row*, so two rows match only when nothing differs."""
     text = json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
-    return hashlib.blake2b(text.encode("utf-8"), digest_size=16).digest()
+    # A persisted row can hold an escaped lone surrogate; strict UTF-8 would raise on it.
+    return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
 
 
 def _line_row(line: str) -> dict | None:
@@ -412,7 +413,8 @@ def already_archived(base_dir: Path, key: str, dropped: Sequence[str]) -> set[in
     can be equal in every field, and the one still live would be lost. Only the
     leading run of matches counts: the full read folds a segment whose head
     repeats the archive's tail, and a gap inside that head would break the fold.
-    Segments are read newest first. The walk stops once every dropped row is
+    None counts when the row after that run has no id: the fold matches a head
+    only by its rows' ids once the head stops repeating the tail. Segments are read newest first. The walk stops once every dropped row is
     found, or after the first segment whose first row is not newer than the
     oldest dropped row: a segment older than that one ends before it. A row not
     found is archived as before, so a miss costs disk, never a row. Raises
@@ -422,8 +424,7 @@ def already_archived(base_dir: Path, key: str, dropped: Sequence[str]) -> set[in
     oldest: float | None = None
     for index, line in enumerate(dropped):
         row = _line_row(line)
-        meta = row.get("meta") if row is not None else None
-        if row is None or not (isinstance(meta, dict) and meta.get("mid")):
+        if row is None or not _has_mid(row):
             break
         wanted.setdefault(_whole_row_digest(row), []).append(index)
         at = _instant(row.get("ts"))
@@ -445,7 +446,17 @@ def already_archived(base_dir: Path, key: str, dropped: Sequence[str]) -> set[in
     leading = 0
     while leading in found:
         leading += 1
+    if leading < len(dropped) and not _has_mid(_line_row(dropped[leading])):
+        # The new segment would then open on an id-less row the archive may hold
+        # too, which the read cannot fold: keep the whole run instead.
+        return set()
     return set(range(leading))
+
+
+def _has_mid(row: dict | None) -> bool:
+    """Whether *row* carries a ``meta.mid``."""
+    meta = row.get("meta") if row is not None else None
+    return isinstance(meta, dict) and bool(meta.get("mid"))
 
 
 #: A published ``rotate`` segment is never rewritten, so its parsed rows are held by the

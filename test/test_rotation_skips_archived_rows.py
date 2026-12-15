@@ -110,3 +110,19 @@ def test_an_edited_or_id_less_row_is_archived_again(tmp_path):
     # Only the leading run of archived rows is left out: a gap would break the fold.
     lines = [json.dumps(r) + "\n" for r in (row, edited, row)]
     assert history_archive_text.already_archived(tmp_path, "chat", lines) == {0}
+    # Nothing is left out when an id-less row follows the run: the read could not
+    # fold a new segment that opens on a row the archive may also hold.
+    lines = [json.dumps(r) + "\n" for r in (row, twin)]
+    assert history_archive_text.already_archived(tmp_path, "chat", lines) == set()
+
+
+def test_a_lone_surrogate_row_is_matched_and_does_not_stop_rotation(tmp_path):
+    """A row that persisted an escaped lone surrogate is still digested and matched."""
+    from kiro_crew import history_archive_text
+    from kiro_crew.history_files import _archive_lines
+
+    row = {"role": "user", "content": "bad \ud800 text", "meta": {"mid": "m1"}}
+    after = {"role": "user", "content": "next", "meta": {"mid": "m2"}}
+    _archive_lines("chat", [json.dumps(row) + "\n"], "rotate", base=tmp_path)
+    lines = [json.dumps(r) + "\n" for r in (row, after)]
+    assert history_archive_text.already_archived(tmp_path, "chat", lines) == {0}

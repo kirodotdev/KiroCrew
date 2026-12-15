@@ -3062,7 +3062,10 @@ archived instead of being permanently deleted:
   two real id-less rows can be equal in every field. Only the leading run of
   such rows is left out, and the first row that is not one ends it: the full
   read folds a segment whose head repeats the archive's tail, and a gap inside
-  that head would break the fold. An open tab saves its
+  that head would break the fold. When the row after that run has no id, no
+  row is left out: the fold matches a head that stops repeating the tail only
+  by its rows' ids. The digest encodes with `surrogatepass`, so a row that
+  persisted an escaped lone surrogate is digested too. An open tab saves its
   whole window back after another writer's rotation, so without this each later
   append archived that window again. The read walks segments newest first and
   stops once every dropped row is found, or after the first segment whose first
