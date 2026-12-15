@@ -63,9 +63,10 @@ from kiro_crew.validation_parts.input_bounds import (
 _BACKEND_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 #: ``spawn_run.task_kind``: a CLOSED allow-list, ``config.TASK_KINDS`` plus
-#: ``""`` (unset). A kind is a KEY into the owner's ``agent.task_kind_models`` /
-#: ``task_kind_efforts`` maps, never a model id or a level: the caller can only
-#: name what the work is, and the owner's map decides what that runs on.
+#: ``""`` (unset). A kind selects the role ``subagent_<kind>`` in the owner's
+#: ``agent.role_models`` / ``role_efforts``, never a model id or a level: the
+#: caller can only name what the work is, and the owner's pin decides what that
+#: runs on.
 _TASK_KIND_VALUES = frozenset({""} | set(TASK_KINDS))
 
 # A sub-agent brief (spawn_run's task and tasks[].task, spawn_continue's task,

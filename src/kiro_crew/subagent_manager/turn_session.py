@@ -343,27 +343,19 @@ async def start_kwargs(
         start_backend=start_backend,
     )
     eff_model = plan.eff_model
-    # Record the effective pin as the requested side of the downgrade
-    # comparison. A kind pin remains factory-owned (it is not passed as the
-    # caller's model override), but its scoped value is still the model the
-    # owner asked this run to use. Role and routed pins keep their existing
-    # provenance when no applicable kind model exists.
-    kind_model = ""
-    if info.task_kind and start_backend is not None:
-        try:
-            from kiro_crew.config.loader import _model_scope_filter
-
-            kind_model = _model_scope_filter(cfg, start_backend)(
-                cfg.agent.task_kind_model(info.task_kind)
-            )
-        except Exception:
-            kind_model = ""
-    info.requested_model = info.model or kind_model or eff_model or "auto"
+    # Record the EFFECTIVE pin (per-spawn, else the role pin for the kind of work
+    # the spawn names, else the role_models['subagent'] pin) as the requested side
+    # of the downgrade comparison — keying off the bare per-spawn ``model`` would
+    # miss a config-pinned run served a different model.
+    # For completely unpinned spawns (no per-spawn pin, no role pin) ``eff_model``
+    # is ``""``; fall back to the literal ``"auto"`` sentinel so the frontend
+    # can show a neutral chip instead of nothing at all.
+    info.requested_model = eff_model or "auto"
     if eff_model:
         extra_kwargs["model"] = eff_model
-    # Sub-agent reasoning effort (per-call override -> role_efforts['subagent']
-    # -> chat default). Passed as an override so it wins over the factory's
-    # agent-derived default; "" leaves it to that default.
+    # Sub-agent reasoning effort (per-call override -> the kind's role effort ->
+    # role_efforts['subagent'] -> chat default). Passed as an override so it wins
+    # over the factory's agent-derived default; "" leaves it to that default.
     eff_effort = plan.eff_effort
     if eff_effort:
         extra_kwargs["reasoning_effort_override"] = eff_effort
@@ -371,10 +363,6 @@ async def start_kwargs(
     # is a Kiro request and must reach the factory under a non-Kiro default.
     if info.backend is not None:
         extra_kwargs["backend_override"] = info.backend
-    # The kind the caller named: resolved by the factory, below only the
-    # caller's own pick (the sharing plan dropped a role pin it displaces).
-    if info.task_kind:
-        extra_kwargs["task_kind"] = info.task_kind
     if info.bare:
         extra_kwargs["bare"] = True
     if info.allowed_tools:

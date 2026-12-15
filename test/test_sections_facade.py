@@ -25,7 +25,6 @@ _OWNERS = tuple(
         "defaults",
         "agent_env",
         "agent_fields",
-        "agent_task_kind",
         "agent",
         "session",
         "limits",

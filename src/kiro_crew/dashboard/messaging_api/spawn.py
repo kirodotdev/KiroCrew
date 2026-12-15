@@ -370,9 +370,10 @@ async def _light_tier_pins(
     """Fill a ``light`` spawn's unset model and effort: ``(model, effort, note, warning, lean)``.
 
     Applies only to a run the call marked ``light`` while ``agent.subagent_light_tier``
-    is on, and fills only what both the call and an applicable per-kind pin left
-    unset from the ``subagent_light`` role pins. A model or effort the call names
-    wins, then the narrower kind pin, then the light-role pin. With the setting
+    is on, and fills only what both the call and the role pin of the kind of work it
+    names (``subagent_<kind>``) left unset from the ``subagent_light`` role pins. A
+    model or effort the call names wins, then the kind's role pin, then the light
+    one. With the setting
     off the flag is ignored silently, like the setting itself. Anything else that
     cannot apply keeps the request exactly as it came, and *warning* says what was
     dropped; this never refuses a spawn. *named_elsewhere* is a run that names an
@@ -387,7 +388,7 @@ async def _light_tier_pins(
     the lessons and memory blocks it did not name.
     """
     from kiro_crew.mate_worker import subagent_start_backend
-    from kiro_crew.subagent import _kind_displaces_role_pins
+    from kiro_crew.subagent import _kind_role_pins
     from kiro_crew.validation_parts.input_bounds import _MODEL_NAME_RE
 
     if cleaned.get("light") is not True:
@@ -411,14 +412,9 @@ async def _light_tier_pins(
             starts_on = await asyncio.to_thread(subagent_start_backend, cfg, execution, backend)
         except Exception:
             starts_on = None
-    kind_model = False
-    kind_effort = False
-    task_kind = str(cleaned.get("task_kind") or "")
-    if task_kind:
-        if starts_on is None:
-            _, kind_effort = _kind_displaces_role_pins(cfg, task_kind, None)
-        else:
-            kind_model, kind_effort = _kind_displaces_role_pins(cfg, task_kind, starts_on)
+    kind_model, kind_effort = _kind_role_pins(cfg, str(cleaned.get("task_kind") or ""), starts_on)
+    if starts_on is None:
+        kind_model = ""
     pin_model = "" if model or kind_model else light_model
     pin_effort = "" if effort or kind_effort else light_effort
     on_default_backend = starts_on == agent_cfg.acp_backend

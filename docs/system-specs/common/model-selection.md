@@ -1136,8 +1136,8 @@ its own once the cache refreshes with a list that carries it.
   current catalog. Enabling the configured effort default moves the slider thumb to
   that level before the setting write completes.
 - **Pin a cheaper model** for the worker roles only through
-  `agent.role_models.<role>` (`background`, `subagent`, `subagent_light`,
-  `optimizer`), read by `AgentConfig.resolve_model(role)` in
+  `agent.role_models.<role>` (`background`, `subagent`, `subagent_light`, the
+  four task-kind roles `subagent_<kind>` below, `optimizer`), read by `AgentConfig.resolve_model(role)` in
   `config/sections_agent.py`; the prompt optimizer reads its `optimizer` pin
   directly, and unset leaves it on the model the `kirocrew-lite` spec
   resolves. Roles default to
@@ -1349,76 +1349,67 @@ No product path reads them.
 so they are out of its reach. It reads only the lines a change adds, so an existing
 literal elsewhere in a file does not exempt a new one.
 
-## Per-task-kind defaults (`agent.task_kind_models`, `agent.task_kind_efforts`)
+## Per-task-kind roles (`agent.role_models.subagent_<kind>`)
 
-An opt-in, owner-set default model and reasoning effort for a KIND of work. Both
-maps are empty by default, so nothing changes until the owner sets a kind. The
-kinds are a closed vocabulary (`config.sections.TASK_KINDS`: `coding`, `research`,
-`writing`, `review`); a key outside it is dropped on load and has no Settings
-path. Either field of a kind may be omitted, and an omitted field defers to the
-next tier. The code names no model and no level: values are whatever the owner
-sets, validated like every other model pin and effort.
+An opt-in, owner-set default model and reasoning effort for a KIND of work. Each
+kind is a sub-agent role of its own: `subagent_coding`, `subagent_research`,
+`subagent_writing` and `subagent_review` in `agent.role_models` and
+`agent.role_efforts`, beside `subagent` and `subagent_light`
+(`config.sections.ROLE_MODEL_KEYS`). The kinds are a closed vocabulary
+(`config.sections.TASK_KINDS`: `coding`, `research`, `writing`, `review`), and
+`task_kind_role(kind)` names a kind's role. All four are empty by default, so
+nothing changes until the owner sets one. Either field of a kind may be left
+unset, and an unset field defers to the next tier. The code names no model and no
+level: values are whatever the owner sets, validated like every other role pin.
 
 **What names a kind.** Only an explicit signal: `spawn_run`'s `task_kind` (batch
 wide; a `tasks[]` object may override it), carried as `POST /api/spawn`
-`task_kind` into `SubagentInfo.task_kind` and then to the provider factory as
-`task_kind`. There is no classifier, and no Decisions dimension.
+`task_kind` into `SubagentInfo.task_kind`. A spawn takes its kind's role the way a
+`light` spawn takes `subagent_light`. There is no classifier, and no Decisions
+dimension.
 
-**Order, highest first.** A kind sits below only the caller's own pick, and
-above the sub-agent role pins. A kind is narrower than those pins, which cover
-sub-agents by role, and every `spawn_run` worker is a sub-agent, so a role pin
-ranked first would leave every kind default unused. This includes the
-`subagent_light` role pins that a light helper takes. The plain role pin already
-outranks a crew's, a template's and an app's pin, so the kind outranks them too. An app's background
-spawn is the one exception in practice: `resolve_app_spawn_model` fills that
-spawn's own `model` from `apps.<name>.model`, so there the app's pin is the
+**Order, highest first.** A kind's role is the narrower sub-agent role, so for
+each field its pin comes before the plain `subagent` pin and before the
+`subagent_light` pin a light helper takes. Like those pins it is passed as the
+spawn's own pick, so it outranks a crew's, a template's and an app's pin. An app's
+background spawn is the one exception in practice: `resolve_app_spawn_model` fills
+that spawn's own `model` from `apps.<name>.model`, so there the app's pin is the
 caller's pick and still outranks the kind.
 
 | Tier (model) | Tier (effort) |
 |---|---|
 | explicit per-spawn / per-session `model` | explicit per-spawn / per-session effort |
-| **`agent.task_kind_models.<kind>`** | **`agent.task_kind_efforts.<kind>`** |
-| `agent.role_models.subagent` or `.subagent_light` (applicable role pin) | `agent.role_efforts.subagent` or `.subagent_light` |
+| **`agent.role_models.subagent_<kind>`** | **`agent.role_efforts.subagent_<kind>`** |
+| `agent.role_models.subagent_light` (a light spawn) | `agent.role_efforts.subagent_light` |
+| `agent.role_models.subagent` | `agent.role_efforts.subagent` |
 | the crew's own `model`, the template's `model` (spec pin), an app's `model` | the crew's own `reasoning_effort` |
 | `agent.model` | role default (background workers), else `agent.reasoning_effort` |
 | installed agent file / backend default | provider default |
 
-The model tier is placed in `resolve_effective_model`, `session._session_model`
-and `KiroCrewConfig.acp_effective_model` (the factory's selection, which the
-effort gate keys on); the effort tier is in `KiroCrewConfig.resolve_session_effort`.
-On a launch-effort harness (`ACP_BACKENDS_EFFORT_AT_LAUNCH`, Strands) the factory
-passes only a level picked for the start, and the kind's effort counts as one: it
-reaches the launch below the call's own level, while an inherited default does not.
-All take `task_kind`, so the chip, the wire and the spawn receipt agree. Before
-the sharing plan or receipt judges whether a kind model displaces a role pin, the
-spawn resolves the worker's start backend from its admitted execution off the
-gateway loop. This covers a crewmate worker whose own harness differs from the
-gateway default. The admission-only pricing probe cannot perform that blocking
-read, so it keeps a role model conservatively; a pinned kind still prices the
-start as dedicated. The spawn passes a role pin as its own pick, so the sharing
-plan (`run_start._sharing_plan`) and the spawn receipt
-(`model_choice._spawn_effective_model`) drop a role pin that a pinned kind
-displaces (`model_choice._kind_displaces_role_pins`). The light-tier fill applies
-the same rule per field: a caller model or effort wins, then an applicable kind
-pin, then the `subagent_light` role pin. A kind model outside the start backend's
-namespace reads as unset and displaces nothing.
-
-`SubagentInfo.requested_model` records the applicable kind model even though the
-factory still selects it from `task_kind` rather than receiving it as a caller
-override. Requested-versus-served comparison therefore reports a backend that
-withholds a kind model and runs its default. A session that names no kind resolves
-exactly as before, and so does a kind the owner left unpinned.
+One reader applies the kind tier, `model_choice._kind_role_pins`, and every place
+that applies the plain role pin calls it first: the sharing plan
+(`run_start._sharing_plan`), which hands the provider factory the spawn's model
+and `reasoning_effort_override`; the spawn receipt
+(`model_choice._spawn_effective_model`); the light-tier fill in `/api/spawn`; and
+the `model.route` skip (`_task_kind_pins_model`). The factory, the session ladder
+and the session successor need no kind of their own: they carry the pin the spawn
+passed, as they carry the plain role pin. A kind's model outside the start
+backend's namespace reads as unset, so the plain role pin keeps its place. Before
+that judgment the spawn resolves the worker's start backend from its admitted
+execution off the gateway loop, which covers a crewmate worker whose own harness
+differs from the gateway default. The admission-only pricing probe cannot perform
+that blocking read, so it keeps the plain role model.
 
 **Safety.** The caller names a KIND, never a model or a level: `task_kind` is an
 allow-list (a model id or a level is refused), and what a kind runs on is the
-owner's map. The map is writable only through `agent.task_kind_models.<kind>`
-(same grammar and entitlement check as `agent.role_models.*`, so an unserved id
-fails at write time) and `agent.task_kind_efforts.<kind>` (the `EFFORT_LEVELS`
-enum, so an unknown level is refused). Both paths are card-editable and listed in
-`_CANNOT_WIDEN_SETTINGS`: they change which model runs, not what an agent may do.
-`model_owner_only` (`auto` / `Auto (decision model)`) is untouched.
+owner's pin. The pins are written through `agent.role_models.subagent_<kind>`
+(same grammar and entitlement check as the other role models, so an unserved id
+fails at write time) and `agent.role_efforts.subagent_<kind>` (the `EFFORT_LEVELS`
+enum). Both are card-editable and listed in `_CANNOT_WIDEN_SETTINGS`: they change
+which model runs, not what an agent may do. `model_owner_only` (`auto` /
+`Auto (decision model)`) is untouched.
 
-**Placement.** A sub-agent whose kind the owner pinned starts its own process,
-like any model or effort pin: the parent's shared runtime cannot switch either
-per session (`run_start._task_kind_pinned`). A pinned kind also keeps an
+**Placement.** A kind's pins are placed like the plain role pins: a model shares
+the parent's runtime only where that runtime can put one session on it, and an
+effort starts the sub-agent in its own process. A pinned kind also keeps an
 otherwise unpinned start out of `model.route`'s derived tiers.

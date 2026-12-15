@@ -42,7 +42,6 @@ from kiro_crew.config.sections_agent_fields import (
     coerce_role_models,
     normalize_agent_model,
 )
-from kiro_crew.config.sections_agent_task_kind import TaskKindDefaults
 from kiro_crew.config.sections_defaults import DEFAULT_MODEL
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB as _DEFAULT_SPAWN_MIN_MEMORY_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_COST_GB as _DEFAULT_SUBAGENT_COST_GB
@@ -91,7 +90,7 @@ _CREW_MODE_AGENT_DEFAULT = "kirocrew-conductor"
 
 
 @dataclass
-class AgentConfig(TaskKindDefaults):
+class AgentConfig:
     approval_mode: str = field(
         default="auto",
         metadata=_meta(
@@ -118,7 +117,9 @@ class AgentConfig(TaskKindDefaults):
             "Optional per-task-class model overrides. Keys: 'background' "
             "(lite / heartbeat background workers), 'subagent' (spawned "
             "sub-agents), 'subagent_light' (sub-agents a spawn marks "
-            "light, while Light Sub-agent Tier is on) and 'optimizer' (Optimize "
+            "light, while Light Sub-agent Tier is on), 'subagent_coding', 'subagent_research', "
+            "'subagent_writing' and 'subagent_review' (sub-agents a spawn names that kind of work "
+            "for, spawn_run task_kind; each outranks 'subagent') and 'optimizer' (Optimize "
             "prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default "
             "(agent.model) and then to the provider default, so an unpinned "
             "role stays usable on every subscription tier. Pin a cheaper model "
@@ -135,7 +136,8 @@ class AgentConfig(TaskKindDefaults):
         metadata=_meta(
             "Per-role reasoning effort",
             "Optional per-task-class reasoning effort, paired with role_models "
-            "(keys: 'background', 'subagent', 'subagent_light', 'optimizer'). Empty for a role inherits the chat "
+            "(same keys as role_models; a task-kind effort outranks the 'subagent' one). "
+            "Empty for a role inherits the chat "
             "default (agent.reasoning_effort) and then the provider/model default; "
             "an empty 'optimizer' runs Optimize prompt at the 'background' effort. "
             "Only applies on reasoning-capable models. A 'subagent' effort "
@@ -1752,10 +1754,9 @@ class AgentConfig(TaskKindDefaults):
             "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, "
             "summarize) as light. A light spawn runs on the model in "
             "agent.role_models.subagent_light and the effort in "
-            "agent.role_efforts.subagent_light for whichever of the two both its "
-            "call and an applicable task-kind pin left unset. A model or effort "
-            "the call names always wins, then the task-kind pin, then the light "
-            "role pin. A spawn "
+            "agent.role_efforts.subagent_light for whichever of the two both its call and "
+            "its task-kind role pin (subagent_<kind>) left unset; a model or effort the "
+            "call names always wins, then the task-kind pin. A spawn "
             "that names an agent, a crew or a backend is not changed. A pinned "
             "model or effort decides whether the sub-agent shares its parent's "
             "process the way any per-spawn pin does. Off by default: with it off "

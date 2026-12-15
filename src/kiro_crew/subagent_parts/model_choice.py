@@ -128,32 +128,33 @@ def _subagent_default_effort(cfg: Any = None) -> str:
         return ""
 
 
-def _kind_displaces_role_pins(
-    cfg: Any, task_kind: str | None, backend: str | None = None
-) -> tuple[bool, bool]:
-    """Whether the owner's pins for *task_kind* displace the sub-agent role pins.
+def _kind_role_pins(cfg: Any, task_kind: str | None, backend: str | None = None) -> tuple[str, str]:
+    """The owner's pins for the kind of work a spawn names: ``(model, effort)``.
 
-    ``(model, effort)``: each is True when ``agent.task_kind_models`` /
-    ``agent.task_kind_efforts`` names one for the kind the caller named. A kind
-    outranks the sub-agent role pin (``agent.role_models['subagent']`` /
-    ``role_efforts['subagent']``): it is the narrower choice, and every
-    ``spawn_run`` child is a sub-agent, so a role pin ranked above it would leave
-    every kind default unused. A displaced role pin is not passed to the provider
-    factory, which applies the kind from ``task_kind``. A kind model the start's
-    backend (*backend*, ``None`` for the configured one) does not serve reads as
-    unset, as it does on the factory's ladder, so the role pin keeps its place.
-    Never raises: a config it cannot read displaces nothing.
+    A spawn that names a kind (``spawn_run`` ``task_kind``) takes that kind's role,
+    ``subagent_<kind>`` in ``agent.role_models`` / ``agent.role_efforts``, the way a
+    ``light`` spawn takes ``subagent_light``. It is the narrower role, so each field
+    it pins displaces the plain ``subagent`` pin for that field, and each reaches the
+    provider factory the way that pin does. A model the start's backend (*backend*,
+    ``None`` for the configured one) does not serve reads as unset, so the plain
+    role pin keeps its place. ``("", "")`` for no kind or an unpinned one. Never
+    raises: a config it cannot read pins nothing.
     """
-    if not task_kind:
-        return False, False
+    from kiro_crew.config.sections import task_kind_role
+
+    role = task_kind_role(task_kind)
+    if not role:
+        return "", ""
     try:
-        from kiro_crew.config.loader import _model_scope_filter
+        from kiro_crew.config.loader import _model_scope_filter, normalize_agent_model
 
         agent_cfg = cfg.agent
-        kind_model = _model_scope_filter(cfg, backend)(agent_cfg.task_kind_model(task_kind))
-        return bool(kind_model), bool(agent_cfg.task_kind_effort(task_kind))
+        model = normalize_agent_model(agent_cfg.role_models.get(role, ""))
+        model = _model_scope_filter(cfg, backend)(model) if isinstance(model, str) else ""
+        effort = agent_cfg.role_efforts.get(role, "")
+        return model or "", effort if isinstance(effort, str) else ""
     except Exception:
-        return False, False
+        return "", ""
 
 
 def _pinned_model_shares(sessions: Any, info: "SubagentInfo", cfg: Any = None) -> bool:
@@ -190,10 +191,10 @@ def _pinned_model_shares(sessions: Any, info: "SubagentInfo", cfg: Any = None) -
 async def _apply_shared_start_model(info: "SubagentInfo", handle: Any, runtime: Any) -> None:
     """Put a run's session on its parent's runtime on the model the run started on.
 
-    ``info.requested_model`` is that model: the per-call model, else an applicable
-    per-kind model, else the sub-agent role model, else a routed tier, the same
-    value a dedicated start records as requested provenance. It goes through the
-    factory's own selection
+    ``info.requested_model`` is that model: the per-call model, else the role
+    model for the kind of work the spawn names, else the sub-agent role model,
+    else a routed tier, the same value a dedicated start hands the provider
+    factory. It goes through the factory's own selection
     (``acp_effective_model``: pin scope, then the id spelling of the backend
     *runtime* serves) and then through the one function that applies a start's
     model (``apply_configured_model``), so a pin is judged the same on either
@@ -234,11 +235,11 @@ async def _apply_shared_start_model(info: "SubagentInfo", handle: Any, runtime: 
 
 
 def _task_kind_pins_model(task_kind: str) -> bool:
-    """Whether the owner's ``agent.task_kind_models`` names a model for *task_kind*."""
+    """Whether the owner pins a model for *task_kind*'s role (``subagent_<kind>``)."""
     try:
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return bool(KiroCrewConfig.load().agent.task_kind_model(task_kind))
+        return bool(_kind_role_pins(KiroCrewConfig.load(), task_kind)[0])
     except Exception:
         return False
 
@@ -284,9 +285,8 @@ async def _route_unpinned_start(info: "SubagentInfo", kind: str, sessions: Any) 
         if await asyncio.to_thread(_subagent_default_model):
             return
         if bool(info.task_kind) and await asyncio.to_thread(_task_kind_pins_model, info.task_kind):
-            # The owner's per-kind default IS a chosen model: a kind the owner
-            # pinned is never routed. A kind the owner left unpinned decides
-            # nothing and is routed as before.
+            # A kind's role pin is a chosen model, like the plain role pin above:
+            # it is never routed. A kind left unpinned decides nothing.
             return
         provider = sessions.get_provider(info.parent_session_key)
         if provider is None:
@@ -330,11 +330,11 @@ def _spawn_effective_model(
     calls, so this verdict cannot drift from the gate it reports on. What this
     wrapper reproduces is only the CALLER side of the chain, exactly as the
     spawn path drives ``get_or_create``: the kwarg the spawn passes (explicit
-    per-spawn *model*, else the subagent role pin unless the named *task_kind*
-    displaces it, :func:`_kind_displaces_role_pins` — see ``_run_inner``, which
-    forwards raw ``info.model`` including an explicit ``"auto"``), and, when no
-    kwarg is passed, ``session._session_model`` for *agent* (the session's own
-    ladder: the kind's pin, crew pin, template pin, global, installed agent file).
+    per-spawn *model*, else the role pin of the named *task_kind*
+    (:func:`_kind_role_pins`), else the subagent role pin — see ``_run_inner``,
+    which forwards raw ``info.model`` including an explicit ``"auto"``), and, when
+    no kwarg is passed, ``session._session_model`` for *agent* (the session's own
+    ladder: crew pin, template pin, global, installed agent file).
     An explicit empty ``crew_agent`` retains the template namespace; a member
     claim retains that member's pin and bound template. Omitted claims keep the
     helper's crew-name inference. Reporting never prepares a capability runtime.
@@ -347,11 +347,11 @@ def _spawn_effective_model(
 
         # The kwarg the spawn path actually passes (see _run_inner): raw
         # info.model — an explicit "auto" flows through VERBATIM and the
-        # factory treats it as a truthy override — else the role pin, unless
-        # the kind's own model displaces it.
+        # factory treats it as a truthy override — else the kind's role pin,
+        # else the plain role pin.
         cfg = KiroCrewConfig.load()
-        kind_model, _kind_effort = _kind_displaces_role_pins(cfg, task_kind, backend)
-        override: str | None = model or ("" if kind_model else _subagent_default_model()) or None
+        kind_model, _kind_effort = _kind_role_pins(cfg, task_kind, backend)
+        override: str | None = model or kind_model or _subagent_default_model() or None
         claim = resolve_crew_identity(cfg, agent or None, crew_agent)
         if claim:
             member = cfg.agents.get(claim)
@@ -360,14 +360,11 @@ def _spawn_effective_model(
             # The factory receives the bound provider template, never the alias.
             # This matters when the member defers to the template's own model.
             agent = member.kiro_agent
-        # Only a named kind is passed: a spawn that names none passes no
-        # ``task_kind`` to either reader.
-        kind_kwargs: dict[str, str] = {"task_kind": task_kind} if task_kind else {}
         if override is None:
             # No kwarg: get_or_create resolves the session chain and passes
             # its result (possibly None) as model_override.
             override = _session_model(
-                cfg, agent or None, crew_agent=claim, backend_override=backend, **kind_kwargs
+                cfg, agent or None, crew_agent=claim, backend_override=backend
             )
         # A per-spawn backend is translated into ITS namespace, as the factory
         # does once the override wins the selection gate.
@@ -376,10 +373,7 @@ def _spawn_effective_model(
             from kiro_crew.agent_sdk.capabilities import capabilities_for
 
             namespace = capabilities_for(backend).model_id_namespace
-        return (
-            cfg.acp_effective_model(agent or None, override, namespace=namespace, **kind_kwargs)
-            or ""
-        )
+        return cfg.acp_effective_model(agent or None, override, namespace=namespace) or ""
     except Exception:
         return None
 

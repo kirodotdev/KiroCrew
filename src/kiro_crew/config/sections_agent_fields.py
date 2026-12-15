@@ -204,7 +204,29 @@ def normalize_agent_model(model: object) -> str:
 # ``subagent_light`` is the tier a spawn marked ``light`` takes while
 # ``agent.subagent_light_tier`` is on. ``optimizer`` is what Optimize prompt runs
 # on; unset, it follows the background role.
-ROLE_MODEL_KEYS: tuple[str, ...] = ("background", "subagent", "subagent_light", "optimizer")
+#
+# The kinds of work a caller may name on a spawn (``spawn_run`` / ``POST /api/spawn``
+# ``task_kind``). Each kind is a sub-agent role of its own, ``subagent_<kind>``, so
+# the owner pins what a kind runs on in the same two maps as every other role, and a
+# spawn that names one takes it the way a ``light`` spawn takes ``subagent_light``.
+# The list is CLOSED for the same reason the roles are: a key no caller can name is a
+# pin that routes nothing while reading as configured. The caller names only a kind;
+# the owner's pin says what that kind runs on, so a spawn cannot reach a model or
+# effort the owner never set.
+TASK_KINDS: tuple[str, ...] = ("coding", "research", "writing", "review")
+ROLE_MODEL_KEYS: tuple[str, ...] = (
+    "background",
+    "subagent",
+    "subagent_light",
+    *(f"subagent_{_kind}" for _kind in TASK_KINDS),
+    "optimizer",
+)
+
+
+def task_kind_role(task_kind: object) -> str:
+    """The role a spawn naming *task_kind* takes (``subagent_<kind>``), or ``""``."""
+    return f"subagent_{task_kind}" if task_kind in TASK_KINDS else ""
+
 
 # The kiro agents that run the "background" role: auto-titles, memory
 # consolidation, heartbeat polls. Named here rather than inline at the one place
@@ -212,18 +234,6 @@ ROLE_MODEL_KEYS: tuple[str, ...] = ("background", "subagent", "subagent_light", 
 # provider factory and the crews API's readout) and a second copy of the pair
 # would let them disagree about which agents take the role default.
 BACKGROUND_WORKER_AGENTS: tuple[str, ...] = ("kirocrew-lite", "kirocrew-heartbeat")
-
-
-# The task KINDS a caller may name on a spawn (``spawn_run`` / ``POST /api/spawn``
-# ``task_kind``), and the keys ``agent.task_kind_models`` / ``agent.task_kind_efforts``
-# accept. A kind is what the work IS (writing code, looking something up, drafting
-# prose, reviewing a change), orthogonal to the ROLE above, which is which runtime
-# tier does it. The vocabulary is CLOSED for the same reason ``ROLE_MODEL_KEYS``
-# and ``decisions.model_route`` are: a key no caller can name is a pin that
-# routes nothing while reading as configured. The caller names only a kind; the
-# OWNER's map says what that kind runs on, so a spawn cannot reach a model or
-# effort the owner never set.
-TASK_KINDS: tuple[str, ...] = ("coding", "research", "writing", "review")
 
 
 def coerce_role_models(raw: object) -> dict[str, str]:
@@ -235,7 +245,14 @@ def coerce_role_models(raw: object) -> dict[str, str]:
     stored map only ever carries real pins — a role absent from the map and a
     role explicitly set to ``"auto"`` behave identically (both inherit).
     """
-    return _coerce_keyed_models(raw, ROLE_MODEL_KEYS)
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for role in ROLE_MODEL_KEYS:
+        val = normalize_agent_model(raw.get(role))
+        if val:
+            out[role] = val
+    return out
 
 
 def coerce_role_efforts(raw: object) -> dict[str, str]:
@@ -246,49 +263,13 @@ def coerce_role_efforts(raw: object) -> dict[str, str]:
     stored map carries only real pins — an absent role and an empty one both
     mean "inherit the chat default effort, then the provider/model default".
     """
-    return _coerce_keyed_efforts(raw, ROLE_MODEL_KEYS)
-
-
-def coerce_task_kind_models(raw: object) -> dict[str, str]:
-    """Normalize ``agent.task_kind_models`` (task kind -> model id).
-
-    Same shape and rules as :func:`coerce_role_models`, keyed on
-    :data:`TASK_KINDS`: an unknown kind is dropped, ``"auto"`` / junk collapses
-    to "unset", and the stored map carries only real pins. Empty by default, so
-    nothing changes until the owner sets a kind.
-    """
-    return _coerce_keyed_models(raw, TASK_KINDS)
-
-
-def coerce_task_kind_efforts(raw: object) -> dict[str, str]:
-    """Normalize ``agent.task_kind_efforts`` (task kind -> reasoning effort).
-
-    Same rules as :func:`coerce_role_efforts`, keyed on :data:`TASK_KINDS`. A
-    level the backend does not accept (:func:`is_valid_effort`) is dropped on the
-    file-load path; the Settings API rejects it instead, so a typo is told.
-    """
-    return _coerce_keyed_efforts(raw, TASK_KINDS)
-
-
-def _coerce_keyed_models(raw: object, keys: tuple[str, ...]) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     out: dict[str, str] = {}
-    for key in keys:
-        val = normalize_agent_model(raw.get(key))
-        if val:
-            out[key] = val
-    return out
-
-
-def _coerce_keyed_efforts(raw: object, keys: tuple[str, ...]) -> dict[str, str]:
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, str] = {}
-    for key in keys:
-        val = raw.get(key)
+    for role in ROLE_MODEL_KEYS:
+        val = raw.get(role)
         if isinstance(val, str) and val.strip() and is_valid_effort(val.strip()):
-            out[key] = val.strip()
+            out[role] = val.strip()
     return out
 
 

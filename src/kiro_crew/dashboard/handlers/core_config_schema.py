@@ -237,12 +237,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
-    # Per-task-KIND default model (spawn_run task_kind), one row per kind in
-    # ``TASK_KINDS``. Same grammar and entitlement validation as the role pins,
-    # so a kind can never be set to a model the account cannot run; "" / "auto"
-    # unsets the kind.
+    # The task-kind roles (spawn_run task_kind), one ``subagent_<kind>`` row per kind
+    # in ``TASK_KINDS``, with the same grammar and validation as the rows above.
     **{
-        f"agent.task_kind_models.{_kind}": {
+        f"agent.role_models.subagent_{_kind}": {
             "type": "str",
             "max_len": _MODEL_PIN_MAX_LEN,
             "pattern": _MODEL_PIN_PATTERN,
@@ -279,10 +277,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
-    # Per-task-kind reasoning effort, paired with task_kind_models. Same enum as
-    # the chat default, so an unknown level is refused here with the list.
+    # The task-kind roles' efforts, paired with their model rows.
     **{
-        f"agent.task_kind_efforts.{_kind}": {"type": "enum", "values": ["", *EFFORT_LEVELS]}
+        f"agent.role_efforts.subagent_{_kind}": {"type": "enum", "values": ["", *EFFORT_LEVELS]}
         for _kind in TASK_KINDS
     },
     # Optimize prompt's rewrite instructions, free text; "" = the built-in ones.

@@ -1149,7 +1149,6 @@ class KiroCrewConfig:
         model_override: str | None,
         global_model: str | None = None,
         namespace: str | None = None,
-        task_kind: str | None = None,
     ) -> str:
         """The model id the ACP factory selects — what its effort gate keys on.
 
@@ -1201,13 +1200,6 @@ class KiroCrewConfig:
         candidates: list[tuple[str, str]] = []
         if model_override:
             candidates.append((model_override, "model_override"))
-        # The owner's per-kind default sits BELOW only the caller's own pick and
-        # ABOVE the template's model: it outranks the sub-agent role pin, which
-        # outranks a spec pin, and the spawn drops that role pin for a pinned kind.
-        if task_kind:
-            candidates.append(
-                (self.agent.task_kind_model(task_kind), f"agent.task_kind_models.{task_kind}")
-            )
         if agent and agent != "kirocrew":
             candidates.append((template_model_pin(self, agent), f"templates.{agent}.model"))
             candidates.append((self._resolve_named_agent_model(agent), f"agent spec {agent}"))
@@ -1268,15 +1260,11 @@ class KiroCrewConfig:
         key = resolve_crew_identity(self, agent, crew_agent)
         return self.agents.get(key) if key else None
 
-    def resolve_session_effort(
-        self, agent: str | None, crew_agent: str | None = None, task_kind: str | None = None
-    ) -> str:
+    def resolve_session_effort(self, agent: str | None, crew_agent: str | None = None) -> str:
         """The effort a NEW session resolves to, short of an explicit override.
 
-        The owner's ``agent.task_kind_efforts`` pin for the kind named (*task_kind*)
-        first (it outranks the sub-agent role effort the spawn drops for it), then
-        the crew's own pin, then the role-aware default: a background worker agent
-        (``kirocrew-lite`` / ``kirocrew-heartbeat``) takes the
+        The crew's own pin first, then the role-aware default: a background
+        worker agent (``kirocrew-lite`` / ``kirocrew-heartbeat``) takes the
         ``background`` role effort, everything else the chat default. A pin the
         operator typed on the crew therefore outranks BOTH defaults, including
         the role one — the pin is a choice, the role effort is a built-in.
@@ -1301,9 +1289,6 @@ class KiroCrewConfig:
         set holds DECLARED names, and a crew that recorded a worker's file name
         runs that worker all the same.
         """
-        kind_effort = self.agent.task_kind_effort(task_kind)
-        if kind_effort:
-            return kind_effort
         crew = self._crew_record(agent, crew_agent)
         if crew is not None:
             pinned = coerce_effort(crew.reasoning_effort)
@@ -1602,7 +1587,6 @@ class KiroCrewConfig:
             extra_env: dict[str, str] | None = None,
             reasoning_effort_override: str | None = None,
             crew_agent: str | None = None,
-            task_kind: str | None = None,
             # The backend a caller asked for explicitly (``spawn_run(backend=...)``).
             # NAMED so it is never swallowed by the catch-all: the session would
             # silently start on the configured default. ``None`` = no override.
@@ -1715,7 +1699,6 @@ class KiroCrewConfig:
                 model_override,
                 global_model=model,
                 namespace=capabilities_for(_backend).model_id_namespace,
-                task_kind=task_kind,
             )
             # Thread the slot's effort into a per-model override so the kiro
             # cli.json overlay is written from it at spawn — without this, a
@@ -1728,15 +1711,13 @@ class KiroCrewConfig:
             # crews API also serves its readout from. An explicit override (the
             # dashboard slot's effort, or a sub-agent's resolved "subagent"
             # effort) still wins over all of it.
-            _eff = reasoning_effort_override or self.resolve_session_effort(
-                agent, crew_agent, task_kind
-            )
+            _eff = reasoning_effort_override or self.resolve_session_effort(agent, crew_agent)
             # What a live clear of the slot's level falls back to; read only by a
             # harness that drops a level live, which may do so only when nothing
             # is inherited: one with a clear value (``acp_model_effort._clear_effort_live``)
             # and KAS (``acp_model_effort._clear_to_engine_default``).
             _inherited_effort = (
-                self.resolve_session_effort(agent, crew_agent, task_kind)
+                self.resolve_session_effort(agent, crew_agent)
                 if effort_config_option_clear_value(_backend) is not None
                 or _backend == ACP_BACKEND_KAS
                 else ""
@@ -1757,11 +1738,11 @@ class KiroCrewConfig:
             # carried, pinned or not -- the same vocabulary a live change accepts.
             _at_launch = _backend in ACP_BACKENDS_EFFORT_AT_LAUNCH
             if _at_launch:
-                # Only a level picked for this session, or the owner's level for its
-                # named task kind, reaches the launch argv. An inherited default
-                # (agent.reasoning_effort, a crew or role-default effort) was set for
-                # other harnesses, and a project that cannot take one refuses a start.
-                _eff = reasoning_effort_override or self.agent.task_kind_effort(task_kind) or ""
+                # Only a level picked for this session reaches the launch argv. An
+                # inherited default (agent.reasoning_effort, a crew or role effort)
+                # was set for other harnesses, and a project that cannot take a
+                # launch effort would refuse every start on it.
+                _eff = reasoning_effort_override or ""
                 _launch_ok = launch_effort_supported(_backend, _eff)
             else:
                 _launch_ok = False

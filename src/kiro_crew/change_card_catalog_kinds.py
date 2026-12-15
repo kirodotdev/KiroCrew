@@ -307,10 +307,10 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.role_models.optimizer",
         "agent.role_models.subagent",
         "agent.role_models.subagent_light",
-        # A kind's model or effort: a value only changes which model a kind runs
-        # on, never what an agent may reach.
-        *(f"agent.task_kind_models.{_kind}" for _kind in TASK_KINDS),
-        *(f"agent.task_kind_efforts.{_kind}" for _kind in TASK_KINDS),
+        # The task-kind roles: a value only changes which model a kind runs on,
+        # never what an agent may reach.
+        *(f"agent.role_models.subagent_{_kind}" for _kind in TASK_KINDS),
+        *(f"agent.role_efforts.subagent_{_kind}" for _kind in TASK_KINDS),
         "agent.soft_stop_budget_secs",
         "agent.tool_search",
         "auto_update",

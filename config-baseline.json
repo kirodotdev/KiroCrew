@@ -14,8 +14,6 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "task_kind_models": {},
-        "task_kind_efforts": {},
         "approval_mode": "auto",
         "streaming": true,
         "model": "auto",
@@ -166,62 +164,6 @@
       }
     },
     {
-      "path": "agent.task_kind_models",
-      "kind": "core",
-      "type": "object",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Model per task kind",
-      "help": "Optional default model per kind of work (keys 'coding', 'research', 'writing', 'review'), used by a spawned worker whose caller names that kind (spawn_run task_kind). Each value is a model id the provider advertises to your account. Empty by default: nothing changes until you set a kind. Only a per-spawn model outranks it; it outranks the sub-agent role pins (agent.role_models.subagent and agent.role_models.subagent_light), a crew's own model, an agent-spec pin and the chat default (agent.model). A caller can only name a kind, never the model it maps to.",
-      "hasChildren": true,
-      "enumValues": null,
-      "defaultValue": {}
-    },
-    {
-      "path": "agent.task_kind_models.*",
-      "kind": "core",
-      "type": "string",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "*",
-      "help": "",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": null
-    },
-    {
-      "path": "agent.task_kind_efforts",
-      "kind": "core",
-      "type": "object",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Reasoning effort per task kind",
-      "help": "Optional default reasoning effort per kind of work, paired with task_kind_models (same keys). Same precedence: only a per-spawn effort outranks it; it outranks the plain and light sub-agent role efforts, a crew's own effort and the chat default (agent.reasoning_effort). Only applies on reasoning-capable models.",
-      "hasChildren": true,
-      "enumValues": null,
-      "defaultValue": {}
-    },
-    {
-      "path": "agent.task_kind_efforts.*",
-      "kind": "core",
-      "type": "string",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "*",
-      "help": "",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": null
-    },
-    {
       "path": "agent.approval_mode",
       "kind": "core",
       "type": "string",
@@ -276,7 +218,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Per-role models",
-      "help": "Optional per-task-class model overrides. Keys: 'background' (lite / heartbeat background workers), 'subagent' (spawned sub-agents), 'subagent_light' (sub-agents a spawn marks light, while Light Sub-agent Tier is on) and 'optimizer' (Optimize prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default (agent.model) and then to the provider default, so an unpinned role stays usable on every subscription tier. Pin a cheaper model here to run background / sub-agent work on it without changing the interactive chat default. A 'subagent' pin still shares the parent chat's runtime where its backend sets a model per session (kiro-cli and codex) and no reasoning effort applies; elsewhere it runs each spawned sub-agent in its own runtime (its own agent process and MCP servers, about 0.55 GB of memory each).",
+      "help": "Optional per-task-class model overrides. Keys: 'background' (lite / heartbeat background workers), 'subagent' (spawned sub-agents), 'subagent_light' (sub-agents a spawn marks light, while Light Sub-agent Tier is on), 'subagent_coding', 'subagent_research', 'subagent_writing' and 'subagent_review' (sub-agents a spawn names that kind of work for, spawn_run task_kind; each outranks 'subagent') and 'optimizer' (Optimize prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default (agent.model) and then to the provider default, so an unpinned role stays usable on every subscription tier. Pin a cheaper model here to run background / sub-agent work on it without changing the interactive chat default. A 'subagent' pin still shares the parent chat's runtime where its backend sets a model per session (kiro-cli and codex) and no reasoning effort applies; elsewhere it runs each spawned sub-agent in its own runtime (its own agent process and MCP servers, about 0.55 GB of memory each).",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {}
@@ -304,7 +246,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Per-role reasoning effort",
-      "help": "Optional per-task-class reasoning effort, paired with role_models (keys: 'background', 'subagent', 'subagent_light', 'optimizer'). Empty for a role inherits the chat default (agent.reasoning_effort) and then the provider/model default; an empty 'optimizer' runs Optimize prompt at the 'background' effort. Only applies on reasoning-capable models. A 'subagent' effort runs each spawned sub-agent in its own runtime (about 0.55 GB of memory each) where it could otherwise share the parent chat's.",
+      "help": "Optional per-task-class reasoning effort, paired with role_models (same keys as role_models; a task-kind effort outranks the 'subagent' one). Empty for a role inherits the chat default (agent.reasoning_effort) and then the provider/model default; an empty 'optimizer' runs Optimize prompt at the 'background' effort. Only applies on reasoning-capable models. A 'subagent' effort runs each spawned sub-agent in its own runtime (about 0.55 GB of memory each) where it could otherwise share the parent chat's.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {}
@@ -2350,7 +2292,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Light Sub-agent Tier",
-      "help": "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, summarize) as light. A light spawn runs on the model in agent.role_models.subagent_light and the effort in agent.role_efforts.subagent_light for whichever of the two both its call and an applicable task-kind pin left unset. A model or effort the call names always wins, then the task-kind pin, then the light role pin. A spawn that names an agent, a crew or a backend is not changed. A pinned model or effort decides whether the sub-agent shares its parent's process the way any per-spawn pin does. Off by default: with it off every spawn picks the model and effort it always has.",
+      "help": "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, summarize) as light. A light spawn runs on the model in agent.role_models.subagent_light and the effort in agent.role_efforts.subagent_light for whichever of the two both its call and its task-kind role pin (subagent_<kind>) left unset; a model or effort the call names always wins, then the task-kind pin. A spawn that names an agent, a crew or a backend is not changed. A pinned model or effort decides whether the sub-agent shares its parent's process the way any per-spawn pin does. Off by default: with it off every spawn picks the model and effort it always has.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

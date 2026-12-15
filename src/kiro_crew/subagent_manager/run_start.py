@@ -50,7 +50,7 @@ if TYPE_CHECKING:
         _cost_bucket,
         _dedicated_start_price_gb,
         _host_memory_reading_off_loop,
-        _kind_displaces_role_pins,
+        _kind_role_pins,
         _pinned_model_shares,
         _selection_kind,
         _SharingPlan,
@@ -205,15 +205,6 @@ def _kas_shared_places_left(
     return None
 
 
-def _task_kind_pinned(self: RunEventCoordinator, task_kind: str, cfg: Any) -> bool:
-    """Whether the owner pinned a model or an effort for *task_kind*. Never raises."""
-    try:
-        agent_cfg = cfg.agent
-        return bool(agent_cfg.task_kind_model(task_kind) or agent_cfg.task_kind_effort(task_kind))
-    except Exception:
-        return False
-
-
 def _sharing_plan_impl(
     self: RunEventCoordinator,
     info: SubagentInfo,
@@ -247,30 +238,21 @@ def _sharing_plan_impl(
     possible at all (a binding in the map, or one on the parent) is read as
     dedicated, the price the run may need. The run and receipt resolve
     *start_backend* from the admitted execution off-loop. The admission probe
-    leaves it ``None``; it then retains a role-model pin conservatively rather
-    than judging a kind model against the gateway default. Only a real ``True``
-    from the session manager's answers rules sharing out, so a double that
-    cannot answer them keeps the decision above.
+    leaves it ``None``; it then keeps the plain role model rather than judging a
+    kind's model against the gateway default. Only a real ``True`` from the
+    session manager's answers rules sharing out, so a double that cannot answer
+    them keeps the decision above.
     """
     kind = _selection_kind(info)
-    # The owner's per-kind default (agent.task_kind_models / task_kind_efforts)
-    # outranks the sub-agent role pin, so a kind that pins a model or an effort
-    # displaces that role pin here. The kind itself resolves INSIDE the provider
-    # factory, below only the caller's own pick, so it is never an override
-    # here; but like a pin it cannot reach the parent's already-started
-    # runtime, so a kind the owner pinned starts dedicated. Model applicability
-    # is judged only against the admitted run's resolved start backend; the
-    # admission probe has no safe backend answer and keeps the role model.
+    # A spawn that names a kind of work takes that kind's role pins
+    # (``subagent_<kind>``) over the plain sub-agent ones, field by field, and
+    # they are pins like any other from here on. A kind's model is judged only
+    # against the admitted run's resolved start backend.
+    kind_model, kind_effort = _kind_role_pins(cfg, info.task_kind, start_backend)
     if start_backend is None:
-        kind_model = False
-        _, kind_effort = _kind_displaces_role_pins(cfg, info.task_kind, None)
-    else:
-        kind_model, kind_effort = _kind_displaces_role_pins(cfg, info.task_kind, start_backend)
-    eff_model = (
-        info.model or ("" if kind_model else _subagent_default_model(cfg)) or info.routed_model
-    )
-    eff_effort = info.reasoning_effort or ("" if kind_effort else _subagent_default_effort(cfg))
-    kind_pinned = bool(info.task_kind) and self._task_kind_pinned(info.task_kind, cfg)
+        kind_model = ""
+    eff_model = info.model or kind_model or _subagent_default_model(cfg) or info.routed_model
+    eff_effort = info.reasoning_effort or kind_effort or _subagent_default_effort(cfg)
     # Not coerced: the eligibility answer is passed through as the run has
     # always read it, and admission prices a start shared only on a real
     # ``True``, so an answer it cannot trust is priced dedicated.
@@ -278,7 +260,6 @@ def _sharing_plan_impl(
         kind == "template"
         and not info.keep
         and not eff_effort
-        and not kind_pinned
         and self._manager._should_use_session_sharing(info)
     )
     if kind != "template":
@@ -287,8 +268,6 @@ def _sharing_plan_impl(
         reason = "a kept or continued run"
     elif eff_effort:
         reason = "a reasoning-effort pin"
-    elif kind_pinned:
-        reason = f"the owner's default for {info.task_kind!r} work"
     elif not shared:
         reason = getattr(info, "_placement_reason", "") or "not eligible"
     else:

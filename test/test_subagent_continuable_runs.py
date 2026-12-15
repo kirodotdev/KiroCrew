@@ -579,11 +579,10 @@ async def test_continuation_after_a_restart_restores_only_a_known_task_kind(
         info = manager.continue_conversation(conv_id, "follow-up after restart")
         assert info is not None and not info.error, info.error
         await await_until(manager._tasks[info.id], what="the run finishing")
-    request = sessions.get_or_create.call_args.kwargs
-    if expected_kind:
-        assert request.get("task_kind") == expected_kind
-    else:
-        assert "task_kind" not in request
+    # The kind selects the run's role pins at start; the provider factory is handed
+    # the pins themselves, never the kind.
+    assert info.task_kind == expected_kind
+    assert "task_kind" not in sessions.get_or_create.call_args.kwargs
 
 
 @pytest.mark.asyncio

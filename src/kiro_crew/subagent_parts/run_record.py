@@ -502,8 +502,8 @@ class SubagentInfo:
     # completion too. Surfaced on the subagent WS frames and completion meta so a
     # model-pinned review's actual model is auditable.
     resolved_model: str = ""
-    # The EFFECTIVE requested model: the per-spawn pin (``model``), else an
-    # applicable ``agent.task_kind_models`` pin, else the
+    # The EFFECTIVE requested model: the per-spawn pin (``model``), else the
+    # role pin of the kind of work the spawn names (``subagent_<kind>``), else the
     # ``agent.role_models['subagent']`` config pin or routed tier. This is the
     # side the downgrade comparison must use: any owner-pinned run served a
     # different model is exactly the "unverifiable pin" this feature exists to
@@ -524,10 +524,10 @@ class SubagentInfo:
     # Like ``model``, a non-empty value forces the dedicated-process path.
     reasoning_effort: str = ""
     # The KIND of work the caller named (spawn_run ``task_kind``, one of
-    # ``config.TASK_KINDS``). Only a key into the owner's
-    # ``agent.task_kind_models`` / ``task_kind_efforts`` maps: the caller never
-    # names a model or level through it, and an unpinned kind changes nothing.
-    # A kind the owner pinned forces the dedicated-process path, like a pin.
+    # ``config.TASK_KINDS``). It selects the role ``subagent_<kind>`` in the
+    # owner's ``agent.role_models`` / ``role_efforts``: the caller never names a
+    # model or level through it, and an unpinned kind changes nothing. A pin it
+    # selects is placed like any other pin.
     task_kind: str = ""
     # Per-call backend (spawn_run ``backend``): the harness this run starts on
     # instead of the gateway default. ``None`` = the default; ``""`` is Kiro's
