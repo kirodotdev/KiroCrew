@@ -11,6 +11,7 @@ import json
 from datetime import datetime, timezone
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.config import memory_sections
 from kiro_crew.mcp_tools import learn as learn_tools
@@ -135,7 +136,8 @@ def test_only_assignments_in_front_of_the_command_word_are_stepped_over() -> Non
     assert not lt.trigger_matches(written, ("shell",), {"command": "npm test"})
 
 
-@pytest.mark.parametrize(
+_QUOTED_ASSIGNMENT_VALUES = named_cases(
+    "test_a_quoted_assignment_value_is_never_read_as_the_command",
     "pattern, command",
     [
         ("rm -rf", "NOTE='never rm -rf here' $EDITOR notes"),
@@ -143,15 +145,12 @@ def test_only_assignments_in_front_of_the_command_word_are_stepped_over() -> Non
         ("rm -rf", "NOTE='never rm -rf here' vi notes"),
     ],
 )
-def test_a_quoted_assignment_value_is_never_read_as_the_command(pattern, command) -> None:
-    t = lt.parse_trigger({"tool": "shell", "command": pattern, "match": "prefix"})
-    assert not lt.trigger_matches(t, ("shell",), {"command": command})
 
-
-@pytest.mark.parametrize("command", ["cd build\nrm -rf out", "x;rm -rf out", "true|rm -rf out"])
-def test_prefix_meets_a_command_after_a_newline_or_a_glued_separator(command) -> None:
-    t = lt.parse_trigger({"tool": "shell", "command": "rm -rf", "match": "prefix"})
-    assert lt.trigger_matches(t, ("shell",), {"command": command})
+_AFTER_A_NEWLINE_OR_GLUED_SEPARATOR = named_cases(
+    "test_prefix_meets_a_command_after_a_newline_or_a_glued_separator",
+    "command",
+    ["cd build\nrm -rf out", "x;rm -rf out", "true|rm -rf out"],
+)
 
 
 def test_a_quoted_separator_does_not_start_a_new_command() -> None:
@@ -159,8 +158,26 @@ def test_a_quoted_separator_does_not_start_a_new_command() -> None:
     assert not lt.trigger_matches(t, ("shell",), {"command": "printf '%s\\n' ';' rm -rf build"})
 
 
-@pytest.mark.parametrize("command", ["printf 'a\nrm -rf build\n'", 'echo "x\nrm -rf build"'])
-def test_a_quoted_newline_does_not_start_a_new_command(command) -> None:
+@pytest.mark.parametrize(
+    "command",
+    [
+        *named_cases(
+            "test_a_quoted_newline_does_not_start_a_new_command",
+            "command",
+            ["printf 'a\nrm -rf build\n'", 'echo "x\nrm -rf build"'],
+        ),
+        *named_cases(
+            "test_a_separator_quoted_inside_a_word_does_not_start_a_command",
+            "command",
+            [
+                "git log --format='%h; rm -rf x'",
+                'git commit --message="drop it; rm -rf build"',
+                'grep -e"x|rm -rf y" notes.txt',
+            ],
+        ),
+    ],
+)
+def test_a_quoted_newline_or_separator_does_not_start_a_command(command) -> None:
     t = lt.parse_trigger({"tool": "shell", "command": "rm -rf", "match": "prefix"})
     assert not lt.trigger_matches(t, ("shell",), {"command": command})
 
@@ -168,20 +185,15 @@ def test_a_quoted_newline_does_not_start_a_new_command(command) -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        "git log --format='%h; rm -rf x'",
-        'git commit --message="drop it; rm -rf build"',
-        'grep -e"x|rm -rf y" notes.txt',
+        *_AFTER_A_NEWLINE_OR_GLUED_SEPARATOR,
+        *named_cases(
+            "test_a_live_separator_after_a_quote_still_splits",
+            "command",
+            ["git log --format='%h %s' -3 && rm -rf build", "echo 'a\\';rm -rf build"],
+        ),
     ],
 )
-def test_a_separator_quoted_inside_a_word_does_not_start_a_command(command) -> None:
-    t = lt.parse_trigger({"tool": "shell", "command": "rm -rf", "match": "prefix"})
-    assert not lt.trigger_matches(t, ("shell",), {"command": command})
-
-
-@pytest.mark.parametrize(
-    "command", ["git log --format='%h %s' -3 && rm -rf build", "echo 'a\\';rm -rf build"]
-)
-def test_a_live_separator_after_a_quote_still_splits(command) -> None:
+def test_prefix_meets_a_command_after_a_live_separator(command) -> None:
     t = lt.parse_trigger({"tool": "shell", "command": "rm -rf", "match": "prefix"})
     assert lt.trigger_matches(t, ("shell",), {"command": command})
 
@@ -202,14 +214,21 @@ def test_quoted_and_plain_text_that_touch_make_one_word(pattern, command, met) -
 @pytest.mark.parametrize(
     "pattern, command",
     [
-        ("rm -rf", "'$'rm'' -rf build"),
-        ("ls ~/x", "ls '~'/x"),
-        ("ls ~/x", "ls ''~/x"),
-        ("ls ~/x", "ls '$HOME'/x"),
-        ("echo ab", "echo 'a'\"''\"b"),
+        *_QUOTED_ASSIGNMENT_VALUES,
+        *named_cases(
+            "test_a_quoted_word_the_normalizer_reads_otherwise_reads_as_on_main",
+            "pattern, command",
+            [
+                ("rm -rf", "'$'rm'' -rf build"),
+                ("ls ~/x", "ls '~'/x"),
+                ("ls ~/x", "ls ''~/x"),
+                ("ls ~/x", "ls '$HOME'/x"),
+                ("echo ab", "echo 'a'\"''\"b"),
+            ],
+        ),
     ],
 )
-def test_a_quoted_word_the_normalizer_reads_otherwise_reads_as_on_main(pattern, command) -> None:
+def test_quoted_text_the_shell_does_not_run_as_the_pattern_never_meets_it(pattern, command) -> None:
     t = lt.parse_trigger({"tool": "shell", "command": pattern, "match": "prefix"})
     assert not lt.trigger_matches(t, ("shell",), {"command": command})
 
