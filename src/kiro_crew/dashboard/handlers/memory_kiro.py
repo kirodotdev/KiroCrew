@@ -56,15 +56,16 @@ SORTS = frozenset({"createdAt", "updatedAt"})
 DIRECTIONS = frozenset({"asc", "desc"})
 
 
-def _audit(operation: str, outcome: str, reason: str = "") -> None:
-    """One SEL row for a refused caller. A successful read writes none, as the other
-    memory reads do (``memory_edit.api_memory_records``, ``memory_provider``'s item list):
-    they audit refusals and writes, not reads."""
+def _audit(request: web.Request, operation: str, outcome: str, reason: str = "") -> None:
+    """One SEL row for a refused caller, naming the subject the request claimed, as
+    ``source_providers._audit_source_api`` does. A successful read writes none, as the
+    other memory reads do (``memory_edit.api_memory_records``, ``memory_provider``'s item
+    list): they audit refusals and writes, not reads."""
     try:
         from kiro_crew.sel import sel
 
         sel().log_api_access(
-            caller="unknown",
+            caller=str(request.get("user") or "anonymous"),
             operation=f"memory.kiro.{operation}",
             outcome=outcome,
             source="dashboard",
@@ -93,7 +94,7 @@ def _caller_refusal(request: web.Request, operation: str) -> None:
             local = False
         if local:
             return
-    _audit(operation, "denied")
+    _audit(request, operation, "denied")
     denied = _owner_denial_response(request, "Only the owner may use this route.")
     refusal = web.HTTPUnauthorized if denied.status == 401 else web.HTTPForbidden
     raise refusal(text=denied.text, content_type="application/json")

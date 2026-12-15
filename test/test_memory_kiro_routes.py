@@ -21,6 +21,9 @@ from kiro_crew.dashboard.handlers import memory_kiro as handlers
 from kiro_crew.shared_crew.contracts import Provenance
 from kiro_crew.testing.synthetic_credentials import github_classic
 
+#: The handler's own audit writer, kept before the fixtures stub it.
+REAL_AUDIT = handlers._audit
+
 ROUTES = [
     (handlers.api_memory_kiro_list, "/api/memory/kiro", None),
     (handlers.api_memory_kiro_item, "/api/memory/kiro/items/m1", {"id": "m1"}),
@@ -175,6 +178,34 @@ async def test_a_caller_who_is_not_the_owner_here_learns_nothing(
 
 
 @pytest.mark.asyncio
+async def test_a_refused_caller_is_audited_by_the_subject_it_claimed(
+    monkeypatch, state, recorder, gates
+) -> None:
+    """The real ``_audit``: the row names the teammate, never a placeholder caller."""
+    from kiro_crew import sel as sel_module
+
+    rows: list[dict] = []
+    monkeypatch.setattr(
+        sel_module, "sel", lambda: SimpleNamespace(log_api_access=lambda **k: rows.append(k))
+    )
+    monkeypatch.setattr(handlers, "_audit", REAL_AUDIT)
+    request = make_request(
+        state, "/api/memory/kiro", owner=True, owner_subject="U_TEAMMATE", session=""
+    )
+    with pytest.raises((handlers.web.HTTPForbidden, handlers.web.HTTPUnauthorized)):
+        await handlers.api_memory_kiro_list(request)
+    assert rows == [
+        {
+            "caller": "U_TEAMMATE",
+            "operation": "memory.kiro.list",
+            "outcome": "denied",
+            "source": "dashboard",
+            "error": "",
+        }
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("handler, path, match", ROUTES)
 @pytest.mark.parametrize(
     "closed, reason",
@@ -270,6 +301,7 @@ async def test_list_filters_reach_the_engine_as_its_own_params(state, recorder, 
         "scope": "Global",
         "sort": "updatedAt",
         "order": "asc",
+        "cursor": "eyJpZCI6Im0xIn0",
         "token": "t",
     }
     await body_of(
@@ -285,6 +317,7 @@ async def test_list_filters_reach_the_engine_as_its_own_params(state, recorder, 
                 "scopes": ["Global"],
                 "sort": "updatedAt",
                 "sortDirection": "asc",
+                "cursor": "eyJpZCI6Im0xIn0",
             },
         )
     ]
