@@ -13,19 +13,19 @@ const ARABIC = 'مرحبا بالعالم، هذه رسالة قصيرة'
 const HEBREW = 'שלום עולם'
 
 describe('chat text direction', () => {
-  it('gives an Arabic paragraph dir="auto" and leaves the code block in the same message alone', () => {
+  it('gives an Arabic paragraph dir="auto" and keeps code, and a quoted table\'s scroller, left to right', () => {
     const md = `${ARABIC}\n\n\`\`\`bash\nls -la\n\`\`\`\n\n${HEBREW} and English`
     const { container } = render(<MarkdownRenderer content={md} />)
     const paragraphs = [...container.querySelectorAll('p')]
     expect(paragraphs.length).toBeGreaterThanOrEqual(2)
     for (const p of paragraphs) expect(p).toHaveAttribute('dir', 'auto')
     const block = container.querySelector('.code-block')
-    expect(block).toBeTruthy()
-    expect(block!.hasAttribute('dir')).toBe(false)
+    expect(block?.hasAttribute('dir')).toBe(false)
     expect(block!.querySelector('[dir]')).toBeNull()
-    // Code stays left to right under the renderer's own root, which every view that renders markdown has.
+    // Code, preformatted text, drawings and formulas stay left to right under the renderer's own root, which every view that renders markdown has.
     expect(paragraphs[0].closest('[data-message-body]')).not.toBeNull()
-    expect(TRANSCRIPT_CSS).toContain('\n[data-message-body] code,[data-message-body] .code-block,[data-message-body] .diff-block,[data-message-body] .markdown-table>.overflow-x-auto{direction:ltr;unicode-bidi:isolate}')
+    expect(TRANSCRIPT_CSS).toContain('\n[data-message-body] code,[data-message-body] pre,[data-message-body] svg,[data-message-body] .katex,[data-message-body] .code-block,[data-message-body] .diff-block,[data-message-body] .markdown-table>.overflow-x-auto{direction:ltr;unicode-bidi:isolate}')
+    expect(render(<MarkdownRenderer content={`> ${ARABIC}\n>\n> | a | b |\n> | --- | --- |\n> | c | d |`} />).container.querySelector('[data-message-body] blockquote[dir="auto"] .markdown-table>.overflow-x-auto')).not.toBeNull()
   })
 
   it('gives headings, list items, quotes and table cells their own direction', () => {

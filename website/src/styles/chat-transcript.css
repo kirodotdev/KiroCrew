@@ -207,8 +207,8 @@ html[data-font-family="mono"] [data-lexical-composer],html:not([data-font-family
 
 /* ── Code in messages ── */
 .msg-content code{font-family:var(--mono);font-size:.9em}
-/* Code reads left to right inside right-to-left prose, in chat and in every other view that renders markdown: a block keeps its own direction, and an inline run is isolated so it cannot reorder with the Arabic or Hebrew around it. A table scroller reads left to right so its scroll position and edge cues match the columns. */
-[data-message-body] code,[data-message-body] .code-block,[data-message-body] .diff-block,[data-message-body] .markdown-table>.overflow-x-auto{direction:ltr;unicode-bidi:isolate}
+/* Code, preformatted text, formulas and drawings read left to right inside right-to-left prose, in chat and in every other view that renders markdown: a block keeps its own direction, and an inline run is isolated so it cannot reorder with the Arabic or Hebrew around it. A formula keeps the order of its terms and a drawing the side its labels start from. A table scroller reads left to right so its scroll position and edge cues match the columns. */
+[data-message-body] code,[data-message-body] pre,[data-message-body] svg,[data-message-body] .katex,[data-message-body] .code-block,[data-message-body] .diff-block,[data-message-body] .markdown-table>.overflow-x-auto{direction:ltr;unicode-bidi:isolate}
 .msg-content :not(pre)>code{background:rgba(0,0,0,.15);padding:.15em .4em;border-radius:4px;overflow-wrap:break-word;word-break:break-all}
 [data-mode="light"] .msg-content :not(pre)>code{background:rgba(0,0,0,.06)}
 /* Kiro theme: inline code = neutral elevated surface (Prey/750) + light-purple text (Figma 3906:185658) */
