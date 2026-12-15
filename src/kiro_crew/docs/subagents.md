@@ -123,6 +123,7 @@ The other spawn tools:
 - `spawn_continue` — dispatch a follow-up turn into a completed run's conversation (`conversation`, `task`, optional `agent` / `max_turns` / `model`); context scope is inherited, so the `include_*` flags are not accepted
 - `spawn_steer` — inject a message into a RUNNING subagent's in-flight turn (`agent_id`, `message`, `mode`: `interrupt` default or `follow_up`). A spawn that was accepted but has not started yet answers `queued — not started` (HTTP 409 `queued_not_started`)
 - `spawn_release` — end a continuable conversation (`conversation`) so it can no longer be continued. A backend that keeps its own session store answers `Not disposed` instead, since its session was not deleted and may still resume. On a run of yours that is still queued (accepted, not started) it cancels the run instead, so it never starts
+- `spawn_stop` — stop a run you started that is running or still queued (`agent_id`), the same stop as the dashboard card's Stop. A run it stops ends as stopped, not failed, so it offers no Retry failed, and a `follow_up` queued for it is not delivered; the run's completion event carries its outcome. A run another session started is refused as not found, a finished run answers `not_running`, and a harness-native sub-agent (`native:*`) answers `not_stoppable`
 - `spawn_list` — list running, queued (accepted, not yet started) and completed subagents
 - `spawn_status` — read a run's transcript: the live partial view while it runs, the retained full transcript once complete (see below). A spawn that was accepted but has not started yet answers `QUEUED` with the reason it waits; it starts on its own, so do not spawn it again
 - `resource_status` — advisory host headroom (available memory, CPU load, posture, the current concurrent sub-agent cap, and the agent slice's task count against its `pids.max` ceiling). In a nested container whose memory limit sits above the visible cgroup, an ample host reading shows the posture as `unknown` and says the container's limit cannot be read; tight and critical readings still show, and admission keeps using the host figure
@@ -148,7 +149,11 @@ The other spawn tools:
    agent or trust the chat; to keep a helper asking, give its file an `ask`
    rule. An `ask` rule also holds for every helper started below its agent,
    one on the chat's own agent included. A helper already running keeps what
-   it started with
+   it started with. When a helper's shell command hits a denied-command rule
+   that offers an override card, it follows the mode of the chat that started
+   it: under YOLO the call runs once and is written to the audit log, and under
+   Normal or Trust the card shows in that chat for you to answer (see
+   [Security model](security-model.md#denied-command-rules))
 3. Results are automatically injected back as `[Subagent completion event]`
 4. Kiro Crew synthesizes the results into a final response
 

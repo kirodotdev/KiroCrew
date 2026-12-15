@@ -244,6 +244,9 @@ _EXTERNAL_REPO_MARKERS: tuple[str, ...] = (
     # The app catalog's publisher. Its distribution contract is documented in
     # that repo, and the client cites it to explain the base URL it fetches.
     "KiroCrewApps",
+    # Chromium's own tree: the browser troubleshooting doc links its AppArmor
+    # userns page, a ``docs/.../*.md`` path in that repository, not this one.
+    "chromium.googlesource.com",
 )
 
 # ── Code-coupled documentation filenames ───────────────────────────────────────
@@ -253,6 +256,7 @@ _EXTERNAL_REPO_MARKERS: tuple[str, ...] = (
 # The check is deliberately data-driven rather than a grep, so that adding a
 # coupling is a one-line change here and is impossible to forget silently.
 CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
+    "src/kiro_crew/docs/conductor-rules-and-worker-guidance.md": ("website/src/lib/workerGuidance.ts",),
     "src/kiro_crew/docs/connections.md": ("website/src/pages/settings/mcpManagementModel.ts",),
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
     "src/kiro_crew/docs/feishu-integration.md": ("website/src/pages/settings/FeishuPanel.tsx",),

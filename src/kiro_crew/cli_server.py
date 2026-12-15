@@ -218,11 +218,18 @@ def _status(args: argparse.Namespace) -> None:
 
 
 def _owner_status(port: int) -> dict | None:
-    """The ``/api/status`` payload read as the owner, or None when that fails.
+    """The ``/api/status`` payload read as the owner, or None when that fails."""
+    return _owner_get(port, "status", operation="gateway_status")
 
-    The route takes only a dashboard token, so this mints a one-minute one the way
-    ``kirocrew token`` does and presents it. Both requests carry an owner credential,
-    so both go through the peer-proven transport.
+
+def _owner_get(port: int, route: str, *, operation: str) -> dict | None:
+    """The JSON payload of GET ``/api/<route>`` read as the owner, or None when that fails.
+
+    The dashboard routes take only a dashboard token, so this mints a one-minute one
+    the way ``kirocrew token`` does and presents it. Both requests carry an owner
+    credential, so both go through the peer-proven transport; *operation* names the
+    read in its audit events. The ``/api/`` prefix stays in the URL literal so the
+    source scans that check gateway URLs read this one as a token read.
     """
     from kiro_crew import cli_server_peer as peer  # in-function: see ``deadline_expired`` above
 
@@ -236,10 +243,11 @@ def _owner_status(port: int) -> dict | None:
         )
         with peer._owner_verified_secret_urlopen(mint, port, 3, operation="gateway_token") as resp:
             token = urllib.parse.quote(json.loads(resp.read())["token"], safe="")
-        read = urllib.request.Request(f"{base}/api/status?token={token}")
-        with peer._owner_verified_secret_urlopen(read, port, 3, operation="gateway_status") as resp:
-            return json.loads(resp.read())
-    except Exception:  # noqa: BLE001 -- any failure keeps the token-auth line
+        read = urllib.request.Request(f"{base}/api/{route}?token={token}")
+        with peer._owner_verified_secret_urlopen(read, port, 3, operation=operation) as resp:
+            data = json.loads(resp.read())
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 -- any failure keeps the caller's fallback
         return None
 
 
@@ -361,6 +369,11 @@ async def _gateway(
         logging.getLogger(__name__).info(
             "Activated mise at gateway start (updated %s)", ", ".join(_mise_changed)
         )
+
+    # Developer switch, off unless its variable is set on an isolated home.
+    from kiro_crew.usage_limit_dev_fakes import install_usage_fake
+
+    install_usage_fake()
 
     # Ensure Node >= 16 so frontend builds work (avoids legacy fallback).
     from kiro_crew.cli import _ensure_node, _node_ok  # circular import: cli -> cli_server -> cli
@@ -925,6 +938,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         EMBED_FORWARD_PORT_ENV,
         _embed_query,
         _emit_session_urls,
+        _grants,
         _logout,
         _print_gateway_id_line,
         _probe_dashboard_health,

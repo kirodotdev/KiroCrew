@@ -25,6 +25,7 @@ import {
   CardTitle,
   Input,
   SearchInput,
+  Textarea,
 } from '../../components/ui'
 import { isNotFoundError } from '../../api/apiError'
 import { useConfirm } from '../../components/ConfirmDialog'
@@ -1065,7 +1066,7 @@ function WorkflowEditor({
         <span className="block mb-1">
           {i18nT('pages.overview.workflowLibrary.workflow_description')}
         </span>
-        <Input
+        <Textarea
           id="workflow-description"
           className={fieldClass}
           value={editor.description}

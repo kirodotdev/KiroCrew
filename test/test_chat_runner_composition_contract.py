@@ -478,6 +478,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_synthetic_payload",
         "_text_injected",
         "_typed_beside_mention",
+        "_carried_user_segment",
         "_replay",
         "_synthetic_recovery_turn",
         "_replays_completion",
@@ -1293,11 +1294,12 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     # The dashboard turn is EXEMPT from the turn ceiling (test_turn_ceiling.py lists its
     # begin_turn homes): no part of the turn composes the ceiling.
     r"turn_ceiling\.gate\(": (),
-    # test_session_control_set_model.py orders the model pick before these two anchors in
-    # _turn_admit; each lives only in its homes, so the turn's own copy stays there.
+    # test_session_control_set_model.py orders the model pick before these two anchors,
+    # the consume in the turn's live-session settle and the model read in _turn_admit;
+    # each lives only in its homes, so the turn's own copy stays there.
     r"await _consume_pending_reset\(state, slot\)": (
         "dashboard/chat_turn/eager_spawn.py",
-        "dashboard/chat_turn/turn_admission.py",
+        "dashboard/chat_turn/live_session_settle.py",
     ),
     r"_requested_model = slot\.model": (
         "dashboard/chat_turn/eager_spawn.py",
@@ -1378,14 +1380,17 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     r"slot\._infra_retries = 0": (
         "dashboard/chat_turn/acp_recovery.py",
         "dashboard/chat_turn/stop_recovery.py",
+        "dashboard/chat_turn/turn_entry.py",
         "dashboard/chat_turn/turn_failures.py",
     ),
     r"slot\._transient_5xx_retries = 0": (
         "dashboard/chat_turn/acp_recovery.py",
         "dashboard/chat_turn/stop_recovery.py",
+        "dashboard/chat_turn/turn_entry.py",
         "dashboard/chat_turn/turn_failures.py",
     ),
     r"\bmemory_store=": (
+        "dashboard/chat_turn/pre_tool_gate.py",
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/turn_admission.py",
     ),

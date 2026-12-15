@@ -7,7 +7,7 @@ WebSocket/coroutine on the gateway.
 
 The fix routes the lesson count and the cron count through
 ``asyncio.to_thread`` via ``_load_status_counts``. The lesson count uses
-``DashboardState._count_lessons`` — the same JSONL + vector-store total that
+``DashboardState._count_lessons`` — the same one-tier lesson total that
 ``/api/status`` and the SSE updates path report — NOT ``lessons.load_all()``
 alone, whose JSONL-only result made the Overview card show 0 on hosts whose
 lessons live in the vector store. Crucially, the cron count
@@ -124,8 +124,9 @@ async def test_ws_lesson_count_includes_vector_store_lessons():
 
     POST-FIX: ``_load_status_counts`` routes through the REAL
     ``DashboardState._count_lessons`` (driven here against fake stores), which
-    sums the JSONL half (empty) and the vector-store half (70), so the WS
-    status path reports the same total as the other two consumers.
+    reads the vector store's count (70) because the store holds lessons that
+    decode, so the WS status path reports the same total as the other two
+    consumers.
     """
     from kiro_crew.dashboard.state import DashboardState
 
@@ -135,7 +136,11 @@ async def test_ws_lesson_count_includes_vector_store_lessons():
         lessons=SimpleNamespace(load_all=lambda: []),  # no lessons.jsonl
         context_builder=SimpleNamespace(
             memory=SimpleNamespace(
-                vector_store=SimpleNamespace(count_lessons=lambda: len(vector_lessons))
+                vector_store=SimpleNamespace(
+                    count_lessons=lambda: len(vector_lessons),
+                    algorithm_version="v1",
+                    has_any_decodable_lesson=lambda: True,
+                )
             )
         ),
     )

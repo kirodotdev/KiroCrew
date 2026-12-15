@@ -2,13 +2,15 @@
  * The `highlight.js` BARREL must not be imported from application code.
  *
  * The barrel registers all ~190 bundled grammars (~200-240 KB gzip) and lands in
- * the eagerly-preloaded `vendor-markdown` chunk. `src/utils/hljs.ts` already
- * wraps `highlight.js/lib/core` with only the grammars the dashboard renders, so
- * every main-thread caller must go through it.
+ * the eagerly-preloaded `vendor-markdown` chunk. Code blocks highlight in the
+ * worker (`src/utils/highlightClient.ts` -> `hljsWorker.ts`, core build plus the
+ * grammars the dashboard renders), so no app module needs highlight.js on the
+ * main thread at all, not even `src/utils/hljs.ts` (only tests load it).
  *
- * Two halves, because a repoint alone regresses on the next import:
+ * Three parts, because a repoint alone regresses on the next import:
  *  1. no source file imports the barrel at runtime;
- *  2. the eslint rule that enforces (1) is actually configured and firing.
+ *  2. no app module imports the main-thread `utils/hljs` wrapper;
+ *  3. the eslint rule that enforces (1) is actually configured and firing.
  */
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'fs'
@@ -44,23 +46,15 @@ describe('highlight.js barrel is not in the eager bundle', () => {
     expect(offenders.map(p => p.slice(WEBSITE_ROOT.length + 1))).toEqual([])
   })
 
-  it('leaves the remaining caller pointed at the core build', () => {
-    // Named explicitly so a revert reads as "back to the barrel" rather than as a
-    // vague global count change. ArtifactBody and MarkdownPanel were the other two
-    // callers; both now highlight through Pierre and import no hljs at all, so
-    // MarkdownRenderer is the only module left that pulls the core wrapper in.
-    const src = readFileSync(join(WEBSITE_ROOT, 'src/components/MarkdownRenderer.tsx'), 'utf-8')
-    expect(src).toMatch(/import '\.\.\/utils\/hljs'/)
-    for (const rel of ['src/components/ArtifactBody.tsx', 'src/components/MarkdownPanel.tsx',
-      'src/components/MarkdownPanelBody.tsx',
-      'src/components/MarkdownPanelHeader.tsx',
-      'src/components/markdownPanelSourcePos.ts',
-      'src/components/useMarkdownPanelDisk.ts',
-      'src/components/useMarkdownPanelFileState.ts',
-      'src/components/useMarkdownPanelFind.ts',
-    ]) {
-      expect(readFileSync(join(WEBSITE_ROOT, rel), 'utf-8'), rel).not.toMatch(/utils\/hljs/)
-    }
+  it('keeps the main-thread core wrapper out of the app', () => {
+    // Code blocks highlight in the worker (utils/highlightClient.ts), and nothing
+    // reads the main-thread instance, so importing `utils/hljs` only put hljs's core
+    // and its grammars on the first load. MarkdownRenderer was the last importer.
+    const TEST_DIR = join(SRC, 'test')
+    const offenders = sourceFiles(SRC)
+      .filter(path => !path.startsWith(TEST_DIR) && !/\.test\.tsx?$/.test(path))
+      .filter(path => /['"](?:[./@]*\/)?utils\/hljs['"]|['"]\.\/hljs['"]/.test(readFileSync(path, 'utf-8')))
+    expect(offenders.map(p => p.slice(WEBSITE_ROOT.length + 1))).toEqual([])
   })
 
   it('is rejected by eslint so it cannot come back', async () => {

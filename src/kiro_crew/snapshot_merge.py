@@ -468,12 +468,26 @@ def _write_merged_crons(
         )
         return False
     existing = {j.get("name") for j in dst.get("jobs", [])}
+    # The scheduler addresses a job by id (remove, pause, edit, Run now, its history
+    # and its `cron:<id>` session), and the id below is derived from the name: two
+    # bundle jobs with one name, or a live job an earlier merge imported and the
+    # person renamed since, would share it. So each import takes an id no other job
+    # holds. Only a string can be a loaded job's id.
+    taken = {j["id"] for j in dst.get("jobs", []) if isinstance(j.get("id"), str)}
     imported = 0
     for job in src.get("jobs", []):
         name = job.get("name")
         if not name or name in existing:
             continue
-        job["id"] = hashlib.md5(f"{name}-imported".encode(), usedforsecurity=False).hexdigest()[:8]
+        seed = f"{name}-imported"
+        job_id = hashlib.md5(seed.encode(), usedforsecurity=False).hexdigest()[:8]
+        attempt = 0
+        while job_id in taken:
+            attempt += 1
+            digest = hashlib.md5(f"{seed}-{attempt}".encode(), usedforsecurity=False)
+            job_id = digest.hexdigest()[:8]
+        job["id"] = job_id
+        taken.add(job_id)
         dst.setdefault("jobs", []).append(job)
         imported += 1
     document = json.dumps(dst, indent=2)

@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 # status pusher (``ws._status_frame``), ``/api/status`` (``handlers_system``),
 # and the SSE ``dashboard`` event (``handlers/updates``). Each of those emits
 # ``status_snapshot``, whose lesson/cron defaults compute INLINE on the event
-# loop (JSONL ``stat``/``read_text`` plus a SQLite ``COUNT(*)`` under the vector
+# loop (JSONL ``stat``/``read_text`` plus SQLite reads under the vector
 # store's shared connection lock, and a ``crons.json`` parse). Running that on
 # the loop is exactly the freeze class ``no-blocking-call-on-event-loop`` guards
 # against. Housing the cache here — instead of one per emitter — keeps the
@@ -112,9 +112,10 @@ async def _load_status_counts(
 
     ``DashboardState._count_lessons()`` performs blocking I/O on two stores:
     the JSONL file (``stat()`` + ``read_text()`` via ``load_all``) PLUS a
-    SQLite ``COUNT(*)`` via ``VectorMemoryStore.count_lessons`` (serialized on
-    the shared connection through ``_fetch_all_locked``, documented as
-    executor-thread safe). The cron count comes from a direct read-only parse
+    SQLite ``COUNT(*)`` via ``VectorMemoryStore.count_lessons`` and, on a V1
+    store, ``has_any_decodable_lesson`` (both serialized on the shared
+    connection through ``_fetch_all_locked``, documented as executor-thread
+    safe). The cron count comes from a direct read-only parse
     of ``crons.json`` (``count_enabled_from_disk``). The WS status pusher runs
     on the event loop, so computing these inline would stall the loop — and
     with it EVERY other WebSocket / coroutine on the gateway — for the
@@ -123,8 +124,8 @@ async def _load_status_counts(
     responsive; the pusher is a periodic background task, so the extra thread
     hop is free.
 
-    The lesson count MUST come from ``_count_lessons`` (JSONL + vector store),
-    the same total ``/api/status`` and the SSE updates path report via
+    The lesson count MUST come from ``_count_lessons`` (the tier the lessons
+    list reads), the same total ``/api/status`` and the SSE updates path report via
     ``status_snapshot``'s default. Counting only ``lessons.load_all()`` here
     would let the pusher's cached value override the correct default with
     the JSONL-only half, so the Overview card would show 0 on hosts whose

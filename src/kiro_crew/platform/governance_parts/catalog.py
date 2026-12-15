@@ -249,7 +249,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     "capabilities.script_hooks": ScopeSpec(
         CAPABILITY,
         capability_default=False,
-        scope_matchers={"events": "identifier", "hooks": "identifier"},
+        # ``commands`` names a hook by its whole command string, compared exactly.
+        scope_matchers={"events": "identifier", "hooks": "identifier", "commands": "exact"},
     ),
     "capabilities.cron": ScopeSpec(CAPABILITY, capability_default=False),
     "capabilities.messaging": ScopeSpec(CAPABILITY, capability_default=False),
@@ -405,6 +406,13 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # a policy-layer ``enabled: false`` keeps the feature off. Default True so
     # naming the row without ``enabled`` keeps today's behaviour.
     "capabilities.computer_use": ScopeSpec(CAPABILITY, capability_default=True),
+    # Keeping the screen awake while Computer Use runs. ANDed with the owner's
+    # ``keep_screen_awake`` in ``computer_use.json`` (``enable_state``): the hold
+    # also keeps the screen saver and its lock from starting, including a lock a
+    # device-management profile sets, so a policy-layer ``enabled: false`` forbids
+    # it on its own while Computer Use itself stays allowed. Default True so naming
+    # the row without ``enabled`` keeps the owner's setting in charge.
+    "capabilities.keep_screen_awake": ScopeSpec(CAPABILITY, capability_default=True),
     # "Connect your phone": minting a live mobile session credential (tailnet QR
     # or one-time login link) is an auth-surface widening an enterprise POLICY
     # must be able to close wholesale or narrow per method. The ``methods``
@@ -436,10 +444,12 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # mobile_connect listing). Data row only — CONTRACT_VERSION and the
     # evaluator are untouched.
     #
-    # Inner ``sites`` ruleset (``identifier`` matcher): which share sites the
-    # dialog may offer, by id -- ``x``, ``linkedin`` (``social_share.SHARE_SITES``).
+    # Inner ``sites`` ruleset (``identifier`` matcher): which share destinations
+    # the dashboard may offer, by id -- ``x``, ``linkedin``, ``instagram`` (the
+    # Instagram link the Wrapped menu opens) and ``native`` (the device share
+    # panel, which can reach any app) (``social_share.SHARE_SITES``).
     # ``GET /api/dashboard/config`` reports the permitted ids as
-    # ``social_share_sites`` and the dialog draws only those buttons.
+    # ``social_share_sites`` and the dashboard offers only those destinations.
     "capabilities.social_share": ScopeSpec(
         CAPABILITY, capability_default=True, scope_matchers={"sites": "identifier"}
     ),

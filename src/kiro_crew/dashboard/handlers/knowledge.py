@@ -56,6 +56,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _build_context_card,
         _read_knowledge_config,
         add_agent_document_route,
+        ranked_results,
         remote_search,
         search_for_context,
     )

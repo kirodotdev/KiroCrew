@@ -83,7 +83,6 @@ from kiro_crew.history_consolidation_span import (
     _RunCommitState,
     _slice_head_for_budget,
 )
-from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
 from kiro_crew.lesson_validation import LESSON_APPLIES_INSTRUCTION
 from kiro_crew.llm_helpers import ToolApprovalPolicy, background_turn
 from kiro_crew.vector_memory_constants import (
@@ -263,11 +262,41 @@ async def _consolidate(
         # rows a restricted line governs ever reach the prompt below.
         # The lease is re-checked under the same lock hold, so the span
         # read here is one this pass still owns.
+        #
+        # Only the rows this pass can use are decoded. A pass prompts one
+        # budget-sized chunk (``_consolidation_chunk``), so the read stops a few
+        # rows past the first row that does not fit; a prefs-only pass starts
+        # at its own window. A long unconsolidated tail (a channel member's
+        # transcript can carry 70 000+ rows) is then never held whole. The one
+        # rule that reads the whole span, the unattended-deferral check, only
+        # applies to a span shorter than ``DEFER_MAX_ROWS``, so that span is
+        # read whole.
+        from kiro_crew.consolidation_defer import DEFER_MAX_ROWS
+        from kiro_crew.consolidation_defer import configured as _defer_configured
+
+        def _window_complete(rows: list[dict]) -> bool:
+            # More than a few rows past the chunk: the chunk cannot change.
+            return len(rows) - len(_consolidation_chunk(rows)) > 32
+
+        def _plan(offset: int, total: int, generation: int):
+            start = offset
+            if (
+                not include_history
+                and prefs_window is not None
+                and prefs_window.generation in (None, generation)
+            ):
+                start = offset + min(max(0, prefs_window.start - offset), total - offset)
+            if defer_unattended and total - start < DEFER_MAX_ROWS and _defer_configured():
+                return start, None
+            return start, _window_complete
+
         def leased_snapshot():
             with self._log.locked_stems(transcript_lock_stems(key)):
                 if lease is None or not self._lease_is_current(key, lease):
                     raise _LeaseLostMidRun(key)
-                return self._log.snapshot_for_consolidation(key, withhold_restricted=True)
+                return self._log.snapshot_for_consolidation(
+                    key, withhold_restricted=True, plan=_plan
+                )
 
         try:
             (
@@ -278,15 +307,36 @@ async def _consolidate(
             ) = await asyncio.to_thread(leased_snapshot)
         except TranscriptWithheld:
             return _CONSOLIDATION_REFUSED
+        # A bounded read says where its rows sit; a plain list (an unbounded
+        # reader) is the whole tail from the marker.
+        # Function-local: a module-level name here would join the facade's surface.
+        from kiro_crew.history_marker import ConsolidationRows
+
+        if isinstance(unconsolidated, ConsolidationRows):
+            window_start = unconsolidated.start
+            offset = unconsolidated.offset
+        else:
+            window_start = offset = total - len(unconsolidated)
+            if (
+                not include_history
+                and prefs_window is not None
+                and prefs_window.generation in (None, generation_at_snapshot)
+            ):
+                skip = min(max(0, prefs_window.start - offset), len(unconsolidated))
+                unconsolidated = unconsolidated[skip:]
+                window_start = offset + skip
+        # ``unconsolidated`` holds rows ``[window_start, window_start + n)``;
+        # ``window_start`` is the marker except for a prefs-only pass.
         # Transcript caches may share nested message dictionaries with an
         # editor. Freeze the submitted evidence before awaiting the model.
-        unconsolidated = copy.deepcopy(unconsolidated)
+        unconsolidated = copy.deepcopy(list(unconsolidated))
+        reached_total = window_start + len(unconsolidated) >= total
         if not include_history and prefs_window is not None:
             # Covered unless the span below is narrower. Every None return
             # before it has nothing left to prompt.
             prefs_window.end = total
             prefs_window.snapshot_generation = generation_at_snapshot
-        if not unconsolidated:
+        if offset >= total:
             if key in self._seeded_keys:  # a finished seed stops being re-read
                 self._forget_key(key)
             return None
@@ -331,7 +381,6 @@ async def _consolidate(
         # the same lock hold — no second read that a concurrent rotation could
         # land between. A failure charge stamped with these values describes
         # what the turn attempted even if the file changed underneath it.
-        offset = total - len(unconsolidated)
         # Bound what this pass prompts, and mark exactly that. History
         # consolidation owns a durable marker, so a bounded prompt is only
         # safe if the marker follows the prompt rather than the snapshot:
@@ -359,8 +408,8 @@ async def _consolidate(
                 None,
                 generation_at_snapshot,
             ):
-                prefs_skip = min(max(0, prefs_window.start - offset), len(unconsolidated))
-            prefs_rows = unconsolidated[prefs_skip:]
+                prefs_skip = window_start - offset
+            prefs_rows = unconsolidated
             if not _prompt_rows(prefs_rows):
                 # The window holds display-only rows at most: nothing to learn,
                 # and the window is covered (``end`` is already ``total``).
@@ -373,8 +422,10 @@ async def _consolidate(
             # Function-local: a module-level name here would join the facade's surface.
             from kiro_crew.consolidation_defer import defer_unattended_span
 
-            span_rows = unconsolidated if include_history else unconsolidated[prefs_skip:]
-            if defer_unattended_span(key, span_rows):
+            # A window that stops short of the total is a span of at least
+            # ``DEFER_MAX_ROWS`` rows (or deferral is off): never deferred.
+            span_rows = unconsolidated
+            if reached_total and defer_unattended_span(key, span_rows):
                 self._logger.info(
                     "consolidation deferred for %s: %d row(s), none sent by a person",
                     key,
@@ -503,18 +554,17 @@ async def _consolidate(
                 sub_offset_prompted,
                 sub_slice_is_last,
             ) = _slice_head_for_budget(prompt_rows[0], sub_offset_at_snapshot)
-            # Keep the display-only rows in the span's prompted extent: the
+            # Keep the unrendered rows in the span's prompted extent: the
             # marker must advance past them with the head on the final slice,
-            # or they would be re-counted into the next chunk forever. Rebuild
-            # the chunk as the display-only rows in their original order with
-            # the single rendered head replaced by its slice.
-            chunk = [
-                sliced_head if m is prompt_rows[0] else m
-                for m in chunk
-                if m is prompt_rows[0] or m.get("role") in DISPLAY_ONLY_ROLES
-            ]
+            # or they would be re-counted into the next chunk forever. Every
+            # row beside the head is one ``_prompt_rows`` leaves out (a
+            # display-only row or a warm task brief row), so rebuild the chunk
+            # as all of them in their original order with the single rendered
+            # head replaced by its slice. Dropping a brief row here would land
+            # the final slice's marker on the head and slice it all again.
+            chunk = [sliced_head if m is prompt_rows[0] else m for m in chunk]
             # The message marker advances past the WHOLE chunk prefix (head
-            # plus the display-only rows carried with it) ONLY on the final
+            # plus the unrendered rows carried with it) ONLY on the final
             # slice; a non-final slice leaves it at ``offset`` and records
             # progress through the sub-offset. ``sub_prompted`` carries the
             # char offset this slice reached so the retry accounting can tell
@@ -567,7 +617,11 @@ async def _consolidate(
                     latest_generation,
                     latest_sub_offset,
                 ) = await asyncio.to_thread(
-                    self._log.snapshot_for_consolidation, key, withhold_restricted=True
+                    lambda: self._log.snapshot_for_consolidation(
+                        key,
+                        withhold_restricted=True,
+                        recheck=(window_start, len(unconsolidated), total),
+                    )
                 )
             except TranscriptWithheld:
                 self._logger.info(
@@ -576,11 +630,23 @@ async def _consolidate(
                     key,
                 )
                 return _CONSOLIDATION_REFUSED
+            latest_window: list[dict] | None
+            if isinstance(latest, ConsolidationRows) and latest.appended is not None:
+                latest_offset = latest.offset
+                latest_window = list(latest)
+                latest_appended = latest.appended
+            else:
+                # A plain list is the whole tail from the marker.
+                latest_offset = latest_total - len(latest)
+                lo = window_start - latest_offset
+                latest_window = latest[lo : lo + len(unconsolidated)] if lo >= 0 else None
+                latest_appended = latest[max(0, total - latest_offset) :]
             if (
                 latest_generation != generation_at_snapshot
                 or latest_total < total
-                or latest[: len(unconsolidated)] != unconsolidated
-                or any(row.get("role") == "user" for row in latest[len(unconsolidated) :])
+                or latest_offset != offset
+                or latest_window != unconsolidated
+                or any(row.get("role") == "user" for row in latest_appended)
                 # A sub-slice this run read started at ``sub_offset_at_snapshot``.
                 # If the durable sub-offset moved while the model was thinking
                 # (another process extracted an earlier slice of the same head),
@@ -973,6 +1039,7 @@ async def _consolidate(
         # absent from this consolidation prompt's keys.
 
         from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE, drop_unwritten_names
+        from kiro_crew.consolidation_semantic_shape import value_from_value_json
         from kiro_crew.memory_extraction_guidance import configured_guidance_block
 
         numbered = "\n\n".join(f"{i + 1}. {k}" for i, k in enumerate(keys))
@@ -1062,12 +1129,11 @@ async def _consolidate(
                 return _CONSOLIDATION_REFUSED
             return None
 
-        # A ``lesson.*`` key the model placed in the ``semantic`` array is moved
-        # to ``lessons`` here, once, on the shared result -- before it branches
-        # to the V1 (_write_structured_memory / _save_lessons) and V2
-        # (apply_consolidation) write paths -- so a misfiled lesson gets the
-        # lessons path's dedup and checks instead of a duplicate semantic row.
-        # A new name fact no user turn of the span holds is dropped for both paths.
+        # Once on the shared result, before it branches to the V1 and V2 (apply_consolidation)
+        # write paths: a fact sent as ``value_json`` is read as its ``value``; a misfiled
+        # ``lesson.*`` item moves to ``lessons`` for that path's dedup instead of a duplicate
+        # semantic row; a new name fact no user turn of the span holds is dropped.
+        result = value_from_value_json(result, self._logger)
         result = _reroute_lesson_semantic_keys(result, self._logger)
         held = frozenset(semantic_snapshot) if has_vector else frozenset()
         result = drop_unwritten_names(result, _prompt_rows(chunk), self._logger, held)
@@ -1225,9 +1291,10 @@ async def _consolidate(
             # ordinary span that is the prompted message boundary. For a
             # sub-slice the message marker does NOT move (``attempted.prompted``
             # is the unmoved ``offset``), so pass the head's own boundary
-            # (``offset + len(chunk)`` == offset + 1) instead: it clears the
-            # guard, is reproducible on replay, and is never read as the
-            # durable advance — the sub-slice durable advance goes through
+            # (``offset + len(chunk)``: the head plus the unrendered rows
+            # carried with it) instead: it clears the guard, is reproducible
+            # on replay, and is never read as the durable advance — the
+            # sub-slice durable advance goes through
             # ``_advance_history_marker``, not ``source_total``.
             member_source_total = (
                 attempted.offset + len(chunk) if is_sub_slice else attempted.prompted
@@ -1291,7 +1358,7 @@ async def _consolidate(
             self._logger.info(
                 "Consolidated %d of %d unconsolidated messages for %s",
                 len(chunk),
-                len(unconsolidated),
+                total - offset,
                 key,
             )
 
@@ -1463,7 +1530,7 @@ async def _consolidate(
 
             def _record_fact_origin() -> None:
                 with self._publication_hold_checked(key, commit_state) as publication:
-                    if _fact_gate.record_fact_origin_gate(fact_store, fact_origin, session_key=key):
+                    if _fact_gate.record_fact_origin_gate(fact_store, fact_origin):
                         publication.mark_committed()
 
             await _run_in_memory_background_pool(_record_fact_origin)
@@ -1542,6 +1609,18 @@ async def _consolidate(
                 )
             except Exception:
                 self._logger.debug("Periodic skill lifecycle pass failed", exc_info=True)
+            # The pending queue's TTL needs the same autonomous step, or an expired
+            # candidate leaves only when someone opens the review list. The TTL is
+            # read from config at call time, on the worker thread with the prune.
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            loader = self._skills_loader
+            try:
+                await asyncio.to_thread(
+                    lambda: loader.prune_pending(KiroCrewConfig.load().skills.pending_ttl_days)
+                )
+            except Exception:
+                self._logger.debug("Periodic pending-skill prune failed", exc_info=True)
 
         # Only advance the consolidated offset for history consolidation.
         # Prefs-only consolidation uses a separate offset (``prefs_consolidated``).
@@ -1655,35 +1734,40 @@ async def _consolidate(
             await self._note_environment_failure(key, "memory setup failed before the LLM call")
         raise
     finally:
-        self._running.discard(key)
         # First, so a cancellation landing in the awaits below cannot strand
         # the gate and stop every later pass in this process.
         if gate is not None:
             gate.release()
-        if lease_heartbeat is not None:
-            # The heartbeat stops before the release, so a renewal cannot
-            # land after the lease is cleared and race a peer's fresh
-            # acquisition into looking older than it is.
-            lease_heartbeat.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await lease_heartbeat
-        if lease is not None:
-            # Best effort, and deliberately still attempted while the task is
-            # unwinding under cancellation: an unreleased lease excludes this
-            # session's peers until the ceiling expires, which is the one
-            # outcome worse than a slow release. asyncio.shield keeps the
-            # to_thread call from being cancelled out from under us; if the
-            # loop is already gone the lease is left to the liveness test,
-            # which frees it as soon as this process is.
-            try:
-                await asyncio.shield(
-                    asyncio.to_thread(self._release_consolidation_lease, key, lease)
-                )
-            except Exception:
-                self._logger.debug(
-                    "Consolidation lease release did not complete for %s", key, exc_info=True
-                )
-        await end_member_consolidation_pass(self._sessions, member_pass)
+        try:
+            if lease_heartbeat is not None:
+                # The heartbeat stops before the release, so a renewal cannot
+                # land after the lease is cleared and race a peer's fresh
+                # acquisition into looking older than it is.
+                lease_heartbeat.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await lease_heartbeat
+            if lease is not None:
+                # Best effort, and deliberately still attempted while the task is
+                # unwinding under cancellation: an unreleased lease excludes this
+                # session's peers until the ceiling expires, which is the one
+                # outcome worse than a slow release. asyncio.shield keeps the
+                # to_thread call from being cancelled out from under us; if the
+                # loop is already gone the lease is left to the liveness test,
+                # which frees it as soon as this process is.
+                try:
+                    await asyncio.shield(
+                        asyncio.to_thread(self._release_consolidation_lease, key, lease)
+                    )
+                except Exception:
+                    self._logger.debug(
+                        "Consolidation lease release did not complete for %s", key, exc_info=True
+                    )
+            await end_member_consolidation_pass(self._sessions, member_pass)
+        finally:
+            # Last, in its own finally so a cancellation cannot strand it: the
+            # caller advances ``_prefs_offset`` only after the return, so a key
+            # dropped earlier lets a turn in the gap prompt the same window again.
+            self._running.discard(key)
     return None
 
 

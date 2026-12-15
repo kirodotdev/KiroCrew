@@ -20,10 +20,11 @@ async def frame_check(ctx: _ops.OpContext) -> tuple[int | None, str]:
     (``framesSeen``): any it missed count as well.
 
     With a live stream on the tab, its frame inspector attaches every
-    out-of-process frame, nested ones included, and those frames count as checked
-    once :meth:`~kiro_crew.browser_harness.frames.FrameOps.coverage` proves each
-    unreadable frame, at every depth, is one of them and sits on a URL the browse
-    gate allows (:func:`~kiro_crew.browser_harness.ops._frame_url_allowed`).
+    out-of-process frame, nested ones included, and reads each same-site frame
+    directly under the tab through the tab's own session; those frames count as
+    checked once :meth:`~kiro_crew.browser_harness.frames.FrameOps.coverage` proves
+    each unreadable frame, at every depth, is one of them and sits on a URL the
+    browse gate allows (:func:`~kiro_crew.browser_harness.ops._frame_url_allowed`).
     The secret-field counts then reach inside them
     (:func:`~kiro_crew.browser_harness.ops._guard_count`). Anything short of that
     proof leaves the whole count standing, so the guards refuse as before.

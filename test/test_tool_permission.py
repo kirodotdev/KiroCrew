@@ -1862,7 +1862,7 @@ async def _ladder_rungs(policy: Policy, ask: Ask) -> tuple[set[str], set[str]]:
     fails here, so a stage added to a builder cannot slip past the enumeration.
     """
     refusals = {policy.otherwise.rung}
-    approvals: set[str] = set()
+    approvals: set[str] = {"deny_override"} if policy.deny_pass is not None else set()  # YOLO pass
     if policy.child.enforced:
         assert policy.child.unattended is not None
         refusals.add(policy.child.unattended.rung)

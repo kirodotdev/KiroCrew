@@ -112,6 +112,17 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
         # The two redaction passes every free-text field below goes through.
         return redact_credentials(redact_exfiltration_urls(text)[0])[0]
 
+    def _deny_allows(job: Any) -> list[dict[str, str]]:
+        # The rule key goes back verbatim, as Remove sends it; the label is redacted.
+        from kiro_crew.dashboard.cron_deny_allow import rule_label, verified_allows
+
+        return [{"rule": k, "label": _r(rule_label(k))} for k in verified_allows(job)]
+
+    def _deny_work(job: Any) -> str:
+        from kiro_crew.dashboard.cron_deny_allow import work_digest
+
+        return work_digest(job)
+
     def _result_text(text: str) -> str:
         # The credential pass over the whole text, through the display redaction's
         # cache: it keeps the answer under a keyed digest of the text and of every
@@ -208,6 +219,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     jobs = [_job_snapshot(j) for j in jobs]
 
     def _build() -> str:
+        from kiro_crew.cron_service.auto_vouch import withheld_note
+
         data = [
             {
                 "id": j.id,
@@ -340,11 +353,16 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                     _redacted_grant_map(j.secret_env_pending) if _owner_view else None
                 ),
                 "secret_env_pending_ts": (j.secret_env_pending_ts or None) if _owner_view else None,
+                # The deny rules the owner allowed for this job, owner-only like the
+                # grants: only a list whose pin verifies, so a planted one shows nothing.
+                "deny_rule_allows": (_deny_allows(j) if _owner_view else None),
+                # What an allow sends back: the version of the job the owner saw.
+                "deny_rule_work": (_deny_work(j) if _owner_view else None),
                 "last_result": _result_text(j.last_result or "") or None,
                 # When `last_result` was produced (epoch), so a notification can
                 # tell whether the job's result is still the one it carries.
                 "last_result_ts": j.last_result_ts or None,
-                "last_error": _result_text(j.last_error or "") or None,
+                "last_error": _result_text(withheld_note(j) or j.last_error or "") or None,
                 "is_running": live[j.id][1],
                 "running_since": live[j.id][2],
                 # Epoch time a claimed run starts executing, while it waits out

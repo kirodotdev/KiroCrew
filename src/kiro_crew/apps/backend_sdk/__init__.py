@@ -2,8 +2,8 @@
 
 An app backend that needs a host control with no ``ctx`` seam (a sensitive-path
 check, the file path gate, a no-follow read of a whole file or its first bytes or a
-no-follow copy of it into a private file, outbound
-and local-path redaction, a
+no-follow copy of it into a private file, outbound,
+log-line and local-path redaction, a
 credential or exfiltration-URL check on text it holds, an audit row, a sandboxed child
 and the environment, hidden paths and git hook overrides it runs with, a process or
 file-lock helper, a Windows sharing-violation retry, an owner-only lockdown or create,
@@ -20,8 +20,12 @@ server, the app's own sealed record, the venv checks and edition answer a pull-a
 asks, the write-side sensitive-path gate, the ``aws`` CLI's location, the classes its
 AWS CLI and artifact library seams raise, a thread pool of its own whose ``submit``
 never waits on a thread start, the mode that runs a sandboxed child at the
-install's own tier, and where the running package is with the argv of a locked
-frontend build) otherwise looks
+install's own tier, where the running package is with the argv of a locked
+frontend build, a resource-limited start of a prepared sandboxed child with a
+stop of its whole tree, git in a repository it does not trust, at the strict tier
+only, whether a nested repository names a driver its git call would run, and the gateway's
+write-only tier with the harness permission files a mask of it leaves out, and the check of
+an MCP tool call's arguments against the schema its own server lists) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -38,7 +42,8 @@ release reaches the app with the wheel. Nothing here is a copy, and no name adds
 reach: a spawn is wrapped in the same OS sandbox and can only keep or tighten its
 tier, a read or a pinned copy refuses exactly what the private one refuses, the URL
 check only refuses (it opens no connection), the content checks only answer about
-text the caller already holds, a tool lookup or the executable check only stops a
+text the caller already holds, the log-line pass only masks text the caller already
+holds, a tool lookup or the executable check only stops a
 ``PATH``-planted binary, a provider CLI's search list only lists and its bus pin only sets
 one variable on an environment the caller builds,
 a verified download writes only into the app's own data directory, a retry or a
@@ -49,15 +54,23 @@ app's own handlers, the sealed record read answers only for the app the gateway 
 venv check only answers about the venv the caller names, an exception class only names
 what a context seam already raises, a thread pool runs only the caller's own callables
 in the caller's own process, an install argv only builds a list the caller's own sandboxed
-spawn runs, and an audit row is attributed to the app the gateway named.
+spawn runs, a limited spawn starts only a plan the chokepoint issued, under a ceiling
+never above the caller's own, and stops only a child it started, the strict git runner
+runs only at the strict tier and refuses where it cannot, the nested-repo probe only
+reads config with sandboxed git and only refuses, the two git names for a git the caller
+runs itself run only read-only git in the caller's own process, which that process could
+run anyway, and only turn hooks off or refuse, a write-tier read only lists what the
+write gate already refuses, the MCP argument check only refuses, and an audit row is
+attributed to the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
 added after the package carries its own level in ``_EXPORT_LEVELS``, and a keyword
 added to a name after the name in ``_KEYWORD_LEVELS``, but for ``git`` (level 70) on the
-git hook names and ``refresh`` (level 72) on ``node_bin_dirs``: the adoption pin tool counts
-a whole word, and every tree that runs git names the one and nearly every app tree the
-other, so an app that passes either checks ``SDK_LEVEL`` itself. An app reads the package
+git hook names, ``refresh`` (level 72) on ``node_bin_dirs`` and ``tree`` (level 75) on
+``kill_and_reap``: the adoption pin tool counts a whole word, and every tree that runs git
+names the first and nearly every app tree the others, so an app that passes one checks
+``SDK_LEVEL`` itself. An app reads the package
 through a feature-detected import, and a later name with ``getattr(sdk, name, None)``,
 and keeps its own refusal on an older gateway.
 
@@ -129,9 +142,15 @@ if TYPE_CHECKING:
         git_hook_disable_args,
         git_hook_disable_args_async,
     )
+    from kiro_crew.apps.backend_sdk.git_isolated import run_git_isolated  # noqa: F401
+    from kiro_crew.apps.backend_sdk.git_nested import nested_repo_driver_reason  # noqa: F401
     from kiro_crew.apps.backend_sdk.git_packs import reap_stale_tmp_packs  # noqa: F401
     from kiro_crew.apps.backend_sdk.git_scope import (  # noqa: F401
         worktree_probe_failure_is_empty_scope,
+    )
+    from kiro_crew.apps.backend_sdk.git_unsandboxed import (  # noqa: F401
+        git_hook_disable_args_unsandboxed,
+        nested_repo_driver_reason_unsandboxed,
     )
     from kiro_crew.apps.backend_sdk.host_data_errors import (  # noqa: F401
         ArtifactNotFoundError,
@@ -146,11 +165,13 @@ if TYPE_CHECKING:
         gitlab_hosts,
         publish_denied_reason,
     )
+    from kiro_crew.apps.backend_sdk.limited_spawn import spawn_limited  # noqa: F401
     from kiro_crew.apps.backend_sdk.liveness import (  # noqa: F401
         current_process_identity,
         pid_identity_alive,
     )
     from kiro_crew.apps.backend_sdk.markdown import iter_fence_spans  # noqa: F401
+    from kiro_crew.apps.backend_sdk.mcp_arguments import check_mcp_tool_arguments  # noqa: F401
     from kiro_crew.apps.backend_sdk.mcp_server import serve_mcp_tools  # noqa: F401
     from kiro_crew.apps.backend_sdk.media import RASTER_SNIFF_BYTES, sniff_raster_mime  # noqa: F401
     from kiro_crew.apps.backend_sdk.paths import (  # noqa: F401
@@ -190,9 +211,11 @@ if TYPE_CHECKING:
         rmtree_force,
         stat_owned_by_current_user,
     )
+    from kiro_crew.apps.backend_sdk.python_spawn import spawn_python  # noqa: F401
     from kiro_crew.apps.backend_sdk.redaction import (  # noqa: F401
         ScrubResult,
         redact_local_paths,
+        redact_log_line,
         scrub_outbound,
     )
     from kiro_crew.apps.backend_sdk.sealed_record import (  # noqa: F401
@@ -237,6 +260,10 @@ if TYPE_CHECKING:
         installed_package_origin,
         locked_console_scripts,
         venv_not_mapped_to,
+    )
+    from kiro_crew.apps.backend_sdk.write_tier import (  # noqa: F401
+        harness_permission_leaves,
+        write_tier_home_paths,
     )
 
 #: The App Kit seam level this gateway provides; the package exists from level 7.
@@ -289,8 +316,12 @@ _LAZY_EXPORTS: dict[str, str] = {
     "GitHookScanError": "git_hooks",
     "git_hook_disable_args": "git_hooks",
     "git_hook_disable_args_async": "git_hooks",
+    "run_git_isolated": "git_isolated",
+    "nested_repo_driver_reason": "git_nested",
     "reap_stale_tmp_packs": "git_packs",
     "worktree_probe_failure_is_empty_scope": "git_scope",
+    "git_hook_disable_args_unsandboxed": "git_unsandboxed",
+    "nested_repo_driver_reason_unsandboxed": "git_unsandboxed",
     "ArtifactNotFoundError": "host_data_errors",
     "ArtifactValidationError": "host_data_errors",
     "frontend_build_argv": "host_install",
@@ -298,9 +329,11 @@ _LAZY_EXPORTS: dict[str, str] = {
     "gitlab_ambient_token_allowed": "host_policy",
     "gitlab_hosts": "host_policy",
     "publish_denied_reason": "host_policy",
+    "spawn_limited": "limited_spawn",
     "current_process_identity": "liveness",
     "pid_identity_alive": "liveness",
     "iter_fence_spans": "markdown",
+    "check_mcp_tool_arguments": "mcp_arguments",
     "serve_mcp_tools": "mcp_server",
     "RASTER_SNIFF_BYTES": "media",
     "sniff_raster_mime": "media",
@@ -333,8 +366,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "open_lock_file": "process",
     "rmtree_force": "process",
     "stat_owned_by_current_user": "process",
+    "spawn_python": "python_spawn",
     "ScrubResult": "redaction",
     "redact_local_paths": "redaction",
+    "redact_log_line": "redaction",
     "scrub_outbound": "redaction",
     "INSTALL_SANDBOX_MODE": "spawn",
     "OutputLimitExceeded": "spawn",
@@ -369,6 +404,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "installed_package_origin": "venv_sync",
     "locked_console_scripts": "venv_sync",
     "venv_not_mapped_to": "venv_sync",
+    "harness_permission_leaves": "write_tier",
+    "write_tier_home_paths": "write_tier",
 }
 
 #: Public name -> the App Kit seam level that publishes it, for each name added after
@@ -475,13 +512,23 @@ _EXPORT_LEVELS: dict[str, int] = {
     "INSTALL_SANDBOX_MODE": 69,
     "frontend_build_argv": 72,
     "running_package_dir": 72,
+    "spawn_limited": 75,
+    "run_git_isolated": 77,
+    "nested_repo_driver_reason": 81,
+    "spawn_python": 87,
+    "harness_permission_leaves": 89,
+    "write_tier_home_paths": 89,
+    "check_mcp_tool_arguments": 92,
+    "redact_log_line": 96,
+    "git_hook_disable_args_unsandboxed": 98,
+    "nested_repo_driver_reason_unsandboxed": 98,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
-#: after the name itself: ``max_output_bytes`` on ``run_sandboxed_async``,
-#: ``extra_hidden_dirs``, ``hide_data_home_secrets`` and ``hide_data_home`` on the four
-#: spawn names (``hide_data_home`` on ``start_sandboxed_child`` too), and
-#: ``parent_dir_fd`` on ``atomic_write``. A
+#: after the name itself: ``max_output_bytes`` and ``reap_group`` on
+#: ``run_sandboxed_async``, ``extra_hidden_dirs``, ``hide_data_home_secrets``,
+#: ``hide_data_home`` and ``hide_kiro_home`` on the four spawn names (the last two on
+#: ``start_sandboxed_child`` too), and ``parent_dir_fd`` on ``atomic_write``. A
 #: keyword is not an attribute of the package, so it is not in ``__all__``; the adoption
 #: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name. ``git``
 #: on ``git_hook_disable_args`` and its async form (level 70) is not listed: the tool
@@ -491,13 +538,19 @@ _EXPORT_LEVELS: dict[str, int] = {
 #: ``refresh`` on ``node_bin_dirs`` (level 72) is not listed for the same reason: nearly
 #: every app tree names the word (a page or a list it refreshes), so it would pin them all
 #: at 72. An app that passes ``refresh=`` checks ``SDK_LEVEL >= 72`` itself; an older
-#: gateway refuses the keyword with ``TypeError``.
+#: gateway refuses the keyword with ``TypeError``. ``tree`` on ``kill_and_reap`` (level 75)
+#: is not listed either: a file tree, a process tree or a worktree puts the word in nearly
+#: every app tree. An app passes ``tree=True`` only for a ``Process`` from
+#: ``spawn_limited`` or ``spawn_python``, a level-75 or level-87 name the tool does count,
+#: so the pin is at least 75 either way.
 _KEYWORD_LEVELS: dict[str, int] = {
     "max_output_bytes": 17,
     "extra_hidden_dirs": 18,
     "hide_data_home_secrets": 21,
     "parent_dir_fd": 27,
     "hide_data_home": 71,
+    "reap_group": 82,
+    "hide_kiro_home": 94,
 }
 
 __all__ = sorted({"SDK_LEVEL", "BACKEND_SDK_LEVEL", *_LAZY_EXPORTS})

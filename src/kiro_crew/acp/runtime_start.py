@@ -690,21 +690,44 @@ class StartCollector:
                 self._host_refused = True  # the host answered and named no session
                 return
             adopted = False
+            closed_inside = False
             if self._adopter is not None:
+                # Unclaimed while the adopter runs, as on the direct path: each
+                # refusal in ``_finish_create_session`` ends with
+                # ``terminate_session``, which discards the id and unregisters its
+                # queue, so a raise below can tell "already closed" from "open".
+                unclaimed = self._runtime._unclaimed_new_sessions
+                unclaimed.add(session_id)
                 try:
                     adopted = bool(await self._adopter(session_id, resp))
                 except Exception:
+                    # shortcut: an id that left the unclaimed set and has no
+                    # queue reads as "the host's verb went out", true while every
+                    # harness's teardown sends it; a ``TeardownPolicy.local_only``
+                    # harness needs the collector told whether the verb was sent.
+                    closed_inside = (
+                        session_id not in unclaimed
+                        and session_id not in self._runtime._session_queues
+                    )
                     logger.warning(
-                        "start collector: adopter for late session %s raised; tearing down",
+                        "start collector: adopter for late session %s raised; %s",
                         session_id,
+                        "it already closed the session" if closed_inside else "tearing down",
                         exc_info=True,
                     )
                     adopted = False
+                finally:
+                    # Only while the adopter runs: an adopted handle claims the
+                    # id, and the teardown below marks it unclaimed again itself.
+                    unclaimed.discard(session_id)
             if adopted:
                 outcome = START_OUTCOME_ADOPTED
                 return
             try:
-                await self._runtime._teardown_late_session(session_id)
+                # One close per session: an arm inside the adopter that already
+                # tore it down is not repeated.
+                if not closed_inside:
+                    await self._runtime._teardown_late_session(session_id)
             finally:
                 if self.memory_mode != "persistent":
                     await asyncio.to_thread(AcpSessionHandle.cleanup_transcript_files, session_id)

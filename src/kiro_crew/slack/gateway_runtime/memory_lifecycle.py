@@ -206,12 +206,9 @@ def _stop_memory_startup(self: GatewayOrchestrator) -> None:
     # promptness: a child this misses exits when its stdin pipe closes, on Windows
     # when this gateway's pid is gone.
     try:
-        from kiro_crew.memory_graph_files import child_tied_to_gateway
+        from kiro_crew.memory_graph_service import stop_builds
 
-        if child_tied_to_gateway():
-            from kiro_crew.memory_graph_service import stop_builds
-
-            stop_builds()
+        stop_builds()
     except Exception:  # noqa: BLE001 -- the stop goes on
         logger.warning("Memory graph builds not ended at stop", exc_info=True)
     startup = self._memory_startup
@@ -376,7 +373,7 @@ def _repair_member_memory_once(self: GatewayOrchestrator) -> None:
     if global_store is not None:
         # Global is wired directly onto the gateway rather than into the
         # named-store cache. Prefer that active handle if a malformed cache
-        # ever repeats the reserved identity; repair must never open a store.
+        # ever repeats the reserved identity; repair never opens a store it does not hold.
         entries_by_name[DEFAULT_MEMORY_STORE] = global_store
     from kiro_crew.vector_memory_runtime.embedding_repair import (
         drop_fresh_vectors,
@@ -386,6 +383,15 @@ def _repair_member_memory_once(self: GatewayOrchestrator) -> None:
     entries = sorted(entries_by_name.items())
     if not entries:
         return
+    # Every open store, every visit: one whose -wal was deleted loses its commits on close.
+    migration = self._auto_migrate_task
+    for name, store in entries:
+        if name == DEFAULT_MEMORY_STORE and migration is not None and not migration.done():
+            continue  # the boot migration owns Global until it finishes
+        try:
+            store.reopen_if_wal_unlinked()
+        except Exception:  # one store's failure must not stop every store's repair
+            logger.warning("Memory store %s: write-ahead log check failed", name, exc_info=True)
     # A store holding rows just written without a vector (a V2 consolidation)
     # gets every other visit, its own cursor rotating among such stores, so new
     # rows wait about two visits and a busy store cannot starve the rotation.
@@ -563,7 +569,6 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
     """
     from kiro_crew import memory_dream
     from kiro_crew.executors import memory_background_executor
-    from kiro_crew.memory_graph_files import child_tied_to_gateway
 
     def start_graph_build() -> None:
         # The memory graph's layout of each store with memories, open in this
@@ -641,7 +646,7 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
         # Once the boot's migration and re-embedding are over, so a layout is not
         # built from vectors about to change.
         migrating = self._auto_migrate_task is not None and not self._auto_migrate_task.done()
-        if child_tied_to_gateway() and not migrating and not reembed_progress().is_active():
+        if not migrating and not reembed_progress().is_active():
             try:
                 await loop.run_in_executor(memory_background_executor(), start_graph_build)
             except asyncio.CancelledError:

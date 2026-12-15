@@ -68,11 +68,13 @@ const loadFailure = (lead: string, reason: string | undefined) =>
   reason ? { title: lead, message: reason, messagePlacement: 'below' as const } : { message: lead }
 
 /** `dashboard.default_approval_mode`'s values, in the picker's order, and their picker names. */
-const DEFAULT_APPROVAL_MODE_OPTIONS = ['normal', 'trust_reads']
-const defaultApprovalModeLabels = () => [
-  i18nT('components.approvalModePicker.normal_label'),
-  i18nT('components.approvalModePicker.reads_label'),
-]
+const DEFAULT_APPROVAL_MODE_OPTIONS = ['normal', 'trust_reads', 'trust'] as const
+type DefaultApprovalMode = typeof DEFAULT_APPROVAL_MODE_OPTIONS[number]
+const defaultApprovalModeLabel = (mode: DefaultApprovalMode) => i18nT(
+  mode === 'trust' ? 'components.approvalModePicker.trust_label'
+    : mode === 'trust_reads' ? 'components.approvalModePicker.reads_label'
+      : 'components.approvalModePicker.normal_label',
+)
 
 export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   const qc = useQueryClient()
@@ -378,8 +380,12 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     })
   }, [])
 
-  // The `approval_modes` policy denies Reads: the start-mode row is disabled.
-  const readsDenied = useAppSelector(s => s.dashboard.status?.disabled_approval_modes)?.includes('trust_reads') ?? false
+  // The start modes the `approval_modes` policy allows; Normal always is. With only
+  // Normal left the start-mode row is disabled.
+  const disabledApprovalModes = useAppSelector(s => s.dashboard.status?.disabled_approval_modes)
+  const offeredStartModes = DEFAULT_APPROVAL_MODE_OPTIONS.filter(m => m === 'normal' || !(disabledApprovalModes ?? []).includes(m))
+  const startModesDenied = offeredStartModes.length < DEFAULT_APPROVAL_MODE_OPTIONS.length
+  const storedStartMode = offeredStartModes.find(m => m === dashCfg.default_approval_mode) ?? 'normal'
   const setDash = (patch: Partial<DashboardConfig>) => {
     dashMut.mutate(patch)
   }
@@ -1130,6 +1136,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
         <SettingsSection title={i18nT('pages.settings.chatPanel.group_steps')}>
         <SettingsCard index={1}>
           <SettingsToggle label={i18nT('pages.settings.chatPanel.show_thinking_inline')} hint={i18nT('pages.settings.chatPanel.show_intermediate_reasoning_text_between_tool_ca')} checked={!chatCfg.collapseAllSteps} onChange={v => setChat('collapseAllSteps', !v)} />
+          {/* no-config-key: browser-local, like the toggles around it */}
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.show_section_markers')} hint={i18nT('pages.settings.chatPanel.show_section_markers_desc')} checked={chatCfg.showSectionMarkers} onChange={v => setChat('showSectionMarkers', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.pin_last_prompt')} hint={i18nT('pages.settings.chatPanel.pin_last_prompt_desc')} checked={chatCfg.pinLastPrompt} onChange={v => setChat('pinLastPrompt', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.simplified_tool_call_names')} hint={i18nT('pages.settings.chatPanel.when_enabled_inline_tool_pills_show_simplified_t')} checked={chatCfg.simplifiedToolNames} onChange={v => setChat('simplifiedToolNames', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.tool_calls_start_expanded')} hint={i18nT('pages.settings.chatPanel.tool_calls_start_expanded_desc')} checked={chatCfg.toolCallsStartExpanded} onChange={v => setChat('toolCallsStartExpanded', v)} />
@@ -1291,22 +1299,26 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             disabled={dashDisabled || defaultModeMut.isPending}
             configKey="dashboard.default_memory_mode"
           />
-          {/* The mode the owner's plain New chat opens on. Trust is not offered
-              (rfc-default-approval-mode, section 6); a policy that denies Reads
-              disables the row, and its line says the policy blocks Reads and
-              what Normal does. A trust
+          {/* The mode the owner's plain New chat opens on: Normal, Reads or Trust
+              (rfc-default-approval-mode, phase 4). A mode the policy denies is not
+              offered and the line says so; with only Normal left the row is
+              disabled and its line says what Normal does. A trust
               root like the composer picker: no guide points at it or at its
               portalled choices (the row itself is excluded by id, SENSITIVE_IDS). */}
           <GuideTrustRootProvider>
             <SettingsSelect
               label={i18nT('pages.settings.chatPanel.default_approval_mode')}
-              description={readsDenied ? i18nT('pages.settings.chatPanel.default_approval_mode_reads_denied') : i18nT('pages.settings.chatPanel.default_approval_mode_reads')}
+              description={i18nT(offeredStartModes.length === 1
+                ? 'pages.settings.chatPanel.default_approval_mode_all_denied'
+                : startModesDenied
+                  ? 'pages.settings.chatPanel.default_approval_mode_some_denied'
+                  : 'pages.settings.chatPanel.default_approval_mode_modes')}
               hint={i18nT('pages.settings.chatPanel.default_approval_mode_hint')}
-              value={!readsDenied && dashCfg.default_approval_mode === 'trust_reads' ? 'trust_reads' : 'normal'}
-              options={DEFAULT_APPROVAL_MODE_OPTIONS}
-              optionLabels={defaultApprovalModeLabels()}
-              onChange={v => setDash({ default_approval_mode: v === 'trust_reads' ? 'trust_reads' : 'normal' })}
-              disabled={dashDisabled || readsDenied}
+              value={storedStartMode}
+              options={offeredStartModes}
+              optionLabels={offeredStartModes.map(defaultApprovalModeLabel)}
+              onChange={v => setDash({ default_approval_mode: offeredStartModes.find(m => m === v) ?? 'normal' })}
+              disabled={dashDisabled || offeredStartModes.length === 1}
               // One save at a time: a pick made while an earlier one is still on
               // its way could land first and leave the older choice stored.
               busy={dashMut.isPending}

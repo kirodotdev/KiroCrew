@@ -17,6 +17,7 @@ import logging
 import ntpath
 import os
 import posixpath
+import shutil
 import sys as _sys
 import threading
 from collections.abc import AsyncIterator
@@ -44,7 +45,12 @@ from kiro_crew.mcp_discovery_probe_state import (
     _sanitize_probe_error,
 )
 from kiro_crew.mcp_discovery_server_info import _CC_SIDECAR_SURFACE, SCOPE_KIROCREW, McpServerInfo
-from kiro_crew.mcp_oauth_projection import oauth_withheld
+from kiro_crew.mcp_oauth_projection import (
+    names_client_secret,
+    oauth_issuer,
+    oauth_withheld,
+    uses_client_credentials,
+)
 from kiro_crew.mcp_provenance import ABSENT, resolve_write
 from kiro_crew.user_json import has_json_comments, loads_user_json
 
@@ -414,15 +420,106 @@ def _pinned_command_missing(cmd: str) -> bool:
     return not (os.path.isfile(cmd) and os.access(cmd, os.X_OK))
 
 
+def _declared_path(env: Any) -> str | None:
+    """*env*'s declared string PATH, home names expanded, or ``None``.
+
+    Read the way :func:`kiro_crew.env.emit_env` reads it: the key through
+    ``spec_path_key`` (any spelling, exact ``PATH`` first) and only a string
+    value, since ``emit_env`` passes a non-string through untouched.
+    """
+    from kiro_crew.env import expand_spec_args as _expand
+    from kiro_crew.env import spec_path_key as _spec_path_key
+
+    key = _spec_path_key(env) if isinstance(env, dict) else None
+    if key is None or not isinstance(env[key], str):
+        return None
+    return _expand([env[key]])[0]
+
+
+def _path_agrees(agent_env: Any, declared: str) -> bool:
+    """True when *agent_env*'s ``PATH`` is what the rebuild emits for *declared*."""
+    current = agent_env.get("PATH") if isinstance(agent_env, dict) else None
+    return current == declared or current == spec_env_path(declared)
+
+
+def _paths_declared_for(name: str) -> list[str]:
+    """Each string PATH the user's MCP files declare for a stdio server *name* (:func:`_declared_path`).
+
+    An entry with no string ``command`` could not have been a fallback, so its PATH is left out.
+    """
+    from kiro_crew.agent import user_mcp_files  # circular import
+    from kiro_crew.user_json import read_user_json_object
+
+    paths = []
+    for path in user_mcp_files():
+        servers = read_user_json_object(path)[0].get("mcpServers")
+        spec = servers.get(name) if isinstance(servers, dict) else None
+        if not (isinstance(spec, dict) and isinstance(spec.get("command"), str)):
+            continue
+        declared = _declared_path(spec.get("env"))
+        if declared is not None:
+            paths.append(declared)
+    return paths
+
+
+def _search_path_moved(
+    source_cmd: Any,
+    source_env: Any,
+    agent_env: Any,
+    name: str | None = None,
+    agent_cmd: Any = None,
+) -> bool:
+    """True when the source declares another ``env.PATH`` than the entry was resolved on.
+
+    A bare *source_cmd* is resolved against the server's own ``env.PATH`` first, so
+    the absolute path the agent entry pins was chosen BY that PATH. Once the source
+    declares another one (``.../node/v18/bin`` -> ``.../node/v22/bin``) the bare name
+    can name another file, which the basename comparison in
+    :func:`_commands_diverged` cannot see. A command with a directory component is
+    not PATH-searched (the resolver's ``os.path.dirname`` test). A source with no
+    declared string PATH (removed, or not a string) moved it when the entry still
+    holds a string ``PATH``: only ``emit_env`` writes one there, from a declared
+    PATH, so a server that never declared one is not moved. With the server's
+    *name*, an entry on the PATH another scope's declaration of it emits is not moved
+    either, unless the source's own search path finds a file other than *agent_cmd*:
+    the entry came from that scope's fallback, not from this source. The PATH is
+    compared as :func:`_envs_agree` compares it.
+    """
+    if not isinstance(source_cmd, str) or not source_cmd:
+        return False
+    if _names_a_location(source_cmd) or os.path.dirname(source_cmd):
+        return False
+    declared = _declared_path(source_env)
+    if declared is None:
+        moved = isinstance(agent_env, dict) and isinstance(agent_env.get("PATH"), str)
+    else:
+        moved = not _path_agrees(agent_env, declared)
+    if not moved or name is None:
+        return moved
+    from kiro_crew.env import expand_spec_args as _expand
+    from kiro_crew.env import mcp_search_path as _search_path
+    from kiro_crew.env import resolved_command_casing as _casing
+
+    # Searched as the rebuild's resolver searches it: a program found there is followed.
+    found = shutil.which(_expand([source_cmd], server=name)[0], path=_search_path(declared or ""))
+    if found and _casing(found) != agent_cmd:
+        return True
+    return not any(_path_agrees(agent_env, path) for path in _paths_declared_for(name))
+
+
 def _envs_agree(agent_env: dict, source_env: dict) -> bool:
     """True when the agent config's ``env`` already carries *source_env*.
 
-    Every source key must be present in the agent entry, EXCEPT that ``PATH`` is
-    compared through :func:`kiro_crew.env.spec_env_path` — the agent config
+    Every source key must be present in the agent entry, EXCEPT a declared string
+    PATH (:func:`_declared_path`), which is compared with the agent's canonical
+    ``PATH`` through :func:`kiro_crew.env.spec_env_path` — the agent config
     stores the expanded effective PATH while mcp.json stores the fragment the
     user authored, exactly as it stores a resolved absolute command against a
-    bare name (see :func:`_commands_diverged`). Comparing the raw strings would
-    read every already-synced server as diverged and re-sync it forever.
+    bare name (see :func:`_commands_diverged`). ``emit_env`` writes it under
+    ``PATH`` whatever its spelling (``Path`` on Windows), expands an empty one
+    too and drops the other spellings, so those spellings are skipped. Comparing
+    the raw strings would read every already-synced server as diverged and
+    re-sync it forever.
 
     A superset is fine: keys the agent entry adds on its own (a managed pin) are
     not the source's business.
@@ -433,17 +530,16 @@ def _envs_agree(agent_env: dict, source_env: dict) -> bool:
     """
     from kiro_crew.env import expand_spec_args as _expand
 
-    keys = list(source_env)
+    declared = _declared_path(source_env)
+    if declared is not None and not _path_agrees(agent_env, declared):
+        return False
+    keys = [
+        k
+        for k in source_env
+        if declared is None or not (isinstance(k, str) and k.upper() == "PATH")
+    ]
     source_env = dict(zip(keys, _expand([source_env[k] for k in keys])))
-    for key, val in source_env.items():
-        current = agent_env.get(key)
-        if key == "PATH" and val:
-            if current == val or current == spec_env_path(val):
-                continue
-            return False
-        if current != val:
-            return False
-    return True
+    return all(agent_env.get(key) == val for key, val in source_env.items())
 
 
 def _names_a_location(cmd: str) -> bool:
@@ -573,6 +669,9 @@ def discover_servers_to_sync() -> list[McpServerInfo]:
             scopes=_spec_scopes(spec),
             client_id=_spec_client_id(spec),
             oauth_withheld=oauth_withheld(spec.get("oauth")),
+            config_client_secret=names_client_secret(spec.get("oauth")),
+            oauth_issuer=oauth_issuer(spec.get("oauth")),
+            oauth_client_credentials=uses_client_credentials(spec.get("oauth")),
             source="discovered",
             source_owned=_declared_source_owned(spec),
         )

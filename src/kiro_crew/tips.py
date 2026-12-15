@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from kiro_crew import tips_context
 from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.background_failure_log import log_background_failure
@@ -33,7 +34,12 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.suggestions import recent_history_excerpt
 from kiro_crew.tips_allowlist import TIP_DOC_ALLOWLIST
 from kiro_crew.tips_exploratory import load_exploratory_tips
-from kiro_crew.tips_metrics import record_tip_feedback_metric, tip_metric_labels
+from kiro_crew.tips_metrics import (
+    record_context_pick,
+    record_tip_feedback_metric,
+    tip_metric_labels,
+    tip_metric_pick,
+)
 
 # Re-exported: callers import ``tips.CatalogEntry``, while the dataclass lives in
 # the import-light ``tips_pool`` so an edition composition root can build a pool
@@ -507,6 +513,11 @@ class TipsCache:
     # "Thinking..." and never in the tip card. Public pool only: an edition
     # pool replaces every public tip, and these advertise public features.
     exploratory: list[dict] = field(default_factory=list)  # type: ignore[type-arg]
+    # Contextual tips (kiro_crew.tips_context): tip id -> triggers, public pool
+    # only (empty for an edition pool). ``pick_by_tip`` remembers, in memory, how
+    # the latest picks were chosen so their feedback can say so; bounded.
+    context_rules: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    pick_by_tip: dict[str, str] = field(default_factory=dict)
     state: TipsState = field(default_factory=TipsState)
     # LoopBoundLock, not asyncio.Lock: the cache is stored on the
     # long-lived DashboardState, which outlives any single event loop.
@@ -780,6 +791,7 @@ async def get_tips_cache(state: DashboardState) -> TipsCache:
                 catalog: list[CatalogEntry]
                 metric_tip_ids: frozenset[str] = frozenset()
                 exploratory: list[dict] = []  # type: ignore[type-arg]
+                context_rules: dict[str, tuple[str, ...]] = {}
                 if pool is not None:
                     # Full replacement: neither the bundled/scanned public
                     # catalog nor the bundled curated file is consulted, so no
@@ -812,6 +824,9 @@ async def get_tips_cache(state: DashboardState) -> TipsCache:
                     exploratory = [
                         dict(t) for t in await loop.run_in_executor(None, load_exploratory_tips)
                     ]
+                    context_rules = tips_context.load_rules(
+                        t["id"] for t in [*curated, *exploratory]
+                    )
                 st = await loop.run_in_executor(None, _load_state)
                 if _reconcile_pool(st, pool_id):
                     # The reconciliation that matters already happened IN MEMORY,
@@ -834,6 +849,7 @@ async def get_tips_cache(state: DashboardState) -> TipsCache:
                 cache.curated = curated
                 cache.metric_tip_ids = metric_tip_ids
                 cache.exploratory = exploratory
+                cache.context_rules = context_rules
                 cache.state = st
                 if st.load_failed:
                     # Serve this request from defaults, but keep nothing: the
@@ -1367,6 +1383,25 @@ async def api_tips_next(request: web.Request) -> web.Response:
     snooze_hours = cfg.dashboard.tips_snooze_hours
     recency_decay = cfg.dashboard.tips_recency_decay
 
+    # Contextual tips: read the closed local signals once, off the loop and
+    # outside the lock, and only when a new tip may be picked. Not at all with
+    # the setting off, so selection below is then exactly what it was.
+    signals: tips_context.Signals | None = None
+    if (
+        cfg.dashboard.tips_contextual is True
+        and cache.context_rules
+        and not st.offered
+        and now - st.last_shown_ts >= cadence_hours * 3600
+    ):
+        # The Explore panel is a preview the browser turns on, so only a browser that
+        # says it shows Explore (?explore=1) holds tips back for its rows.
+        explore_visible = bool(
+            cfg.dashboard.milestones_enabled and request.query.get("explore") == "1"
+        )
+        signals = await loop.run_in_executor(
+            None, tips_context.read_signals, explore_visible, getattr(state, "sessions", None)
+        )
+
     # Hold the lock across the whole inspect→select→persist transaction so two
     # concurrent tabs cannot both observe "no offered tip + cadence open" and
     # overwrite each other's selection (single-offer contract). Everything under
@@ -1411,6 +1446,18 @@ async def api_tips_next(request: web.Request) -> web.Response:
         if not candidates:
             return web.json_response({"tip": None, "glow": False})
 
+        # Contextual pick (setting on): a curated tip whose trigger matches wins.
+        # A tip that introduces a feature whose Explore row is open is held back.
+        # No match leaves the blend below as it was.
+        match = None
+        if signals is not None:
+            held = tips_context.held_ids(cache.context_rules, signals)
+            kept = [t for t in candidates if t.get("id") not in held]
+            if kept:  # never hold back every tip
+                candidates = kept
+                curated_candidates = [t for t in curated_candidates if t.get("id") not in held]
+            match = tips_context.best_match(curated_candidates, cache.context_rules, signals)
+
         # Exploration blend: with probability explore_ratio, pick uniformly at
         # random from the general pool; otherwise use the weighted-random
         # newer-biased pick. The general pool prefers the curated actionable
@@ -1418,7 +1465,9 @@ async def api_tips_next(request: web.Request) -> web.Response:
         explore_ratio = cfg.dashboard.tips_explore_ratio
         rng = random.Random()
         tip: dict | None = None  # type: ignore[type-arg]
-        if rng.random() < explore_ratio:
+        if match is not None:
+            tip = _select_tip(match[0], cache.catalog, recency_decay=recency_decay)
+        elif rng.random() < explore_ratio:
             explore_pool = curated_candidates or [
                 t
                 for t in _fallback_tips(cache.catalog, st)
@@ -1443,6 +1492,7 @@ async def api_tips_next(request: web.Request) -> web.Response:
             st.offered = tip
             st.shown[tip_id] = st.shown.get(tip_id, 0) + 1
             await loop.run_in_executor(None, _save_state, st)
+            record_context_pick(cache, tip_id, signals is not None, match)
 
     return web.json_response({"tip": tip, "glow": True})
 
@@ -1496,7 +1546,9 @@ async def api_tips_exploratory(request: web.Request) -> web.Response:
     bank minus the tips this user dismissed. Empty when ``tips_enabled`` is off,
     the user opted out of tips, the saved state could not be read, or an
     edition pool is active (it has no exploratory bank). Read-only: showing a
-    tip is reported through ``/api/tips/feedback``.
+    tip is reported through ``/api/tips/feedback``. With ``tips_contextual`` on,
+    the answer also says ``contextual: true`` and a tip the context map prefers
+    while the user types carries ``when: ["turn_draft"]``.
     """
     loop = asyncio.get_running_loop()
     cfg = await loop.run_in_executor(None, KiroCrewConfig.load)
@@ -1514,6 +1566,15 @@ async def api_tips_exploratory(request: web.Request) -> web.Response:
             for t in cache.exploratory
             if _scoped(st, str(t["id"])) not in st.dismissed
         ]
+    if cfg.dashboard.tips_contextual is True:
+        # Which tips the row may prefer when the composer holds a draft. The
+        # browser only checks whether the draft is empty. ``contextual`` says the
+        # setting is on even once every marked tip is dismissed.
+        for t in tips:
+            when = tips_context.thinking_when(cache.context_rules, str(t["id"]))
+            if when:
+                t["when"] = when
+        return web.json_response({"tips": tips, "contextual": True})
     return web.json_response({"tips": tips})
 
 
@@ -1538,6 +1599,9 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
     - optin: re-enable tips
 
     ack/snooze also update last_shown_ts (cadence gate resets).
+
+    An optional ``pick`` (``context`` / ``rotation``) comes from the Thinking row
+    and says how it chose its tip; anything else is ignored.
 
     An exploratory tip (``/api/tips/exploratory``) touches neither the cadence
     nor the offered tip: ack/dismiss only add it to the dismissed list.
@@ -1592,10 +1656,19 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
 
     now = time.time()
 
+    # A pick only counts with the setting on; with it off the browser sends none,
+    # so one that arrives anyway reads ``other``. The config is read only then.
+    client_pick = body.get("pick")
+    if client_pick in ("context", "rotation"):
+        cfg = await asyncio.get_running_loop().run_in_executor(None, KiroCrewConfig.load)
+        if cfg.dashboard.tips_contextual is not True:
+            client_pick = None
+
     async with cache._lock:
         # Labelled BEFORE the action mutates state: "shown" and "ack" clear the
         # offered tip, which is one of the places the doc is read from.
         tip_source, tip_doc = tip_metric_labels(cache, st, tip_id)
+        tip_pick = tip_metric_pick(cache, tip_source, tip_id, client_pick)
         # An exploratory dismissal that could not be saved is taken back out,
         # so the route never serves state the file does not hold.
         unsaved_dismissal: str | None = None
@@ -1687,5 +1760,7 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
             if unsaved_dismissal is not None:
                 st.dismissed.remove(unsaved_dismissal)
             raise
-    record_tip_feedback_metric(action, tip_source, tip_doc, tip_id, cache.metric_tip_ids)
+    record_tip_feedback_metric(action, tip_source, tip_doc, tip_id, cache.metric_tip_ids, tip_pick)
+    if tip_source == "exploratory" and action == "shown" and tip_pick != "other":
+        tips_context.note_thinking_pick(tip_pick)
     return web.json_response({"ok": True})

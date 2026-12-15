@@ -208,6 +208,24 @@ class TestVerifyIntegrityExtras:
         assert total == 2
         assert valid == 1
 
+    def test_a_non_utf8_byte_fails_its_entry_not_the_run(self, tmp_path: Path, caplog) -> None:
+        caplog.set_level("WARNING", logger="kiro_crew.sel")
+        log = SecurityEventLog(base_dir=tmp_path, sync=True)
+        for i in range(5):
+            log.log(_make_event(event_id=f"e{i}"))
+        path = tmp_path / "security_events.jsonl"
+        lines = path.read_bytes().splitlines(keepends=True)
+        lines[2] = lines[2].replace(b"execute_bash", b"execute_b\xffsh")
+        path.write_bytes(b"".join(lines))
+        try:
+            result = log.verify_integrity(detailed=True)
+        except UnicodeDecodeError as exc:
+            pytest.fail(f"verification raised instead of judging the entry: {exc}")
+        # Entry 3 does not parse, so entry 4 cannot chain to it either.
+        assert (result.total, result.valid) == (5, 3)
+        warned = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.sel"]
+        assert "SEL parse error at entry 3 of security_events.jsonl" in warned
+
 
 class TestLogToolInvocationExtras:
     def test_explicit_source_overrides_inferred(self, tmp_path: Path) -> None:

@@ -89,9 +89,9 @@ def _card(out: str, stage: str) -> dict:
     return next(c for c in json.loads(out)["stages"] if c["stage"] == stage)
 
 
-def fact_counts(facts: int, gated: int) -> dict:
-    """One day of ``memory.fact_origin_gate`` shadow counters."""
-    return {"shadow": {"pref": {"facts": facts, "gated": gated}}}
+def pref_counts(facts: int, state: int) -> dict:
+    """One day of ``memory.pref_kind_routing`` shadow counters."""
+    return {"shadow": {"pref": {"facts": facts, "state": state}}}
 
 
 @pytest.mark.parametrize(
@@ -99,24 +99,11 @@ def fact_counts(facts: int, gated: int) -> dict:
     [
         ("lesson_tier_policy", {"shadow": {"consolidation": {"lessons": 10, "demoted": 7}}}, 10, 7),
         (
-            "fact_origin_gate",
-            {"shadow": {"pref": {"facts": 3, "gated": 2}, "user": {"facts": 1, "gated": 1}}},
-            4,
-            3,
-        ),
-        (
             "pref_kind_routing",
             {"shadow": {"pref": {"facts": 5, "state": 3}, "user": {"facts": 2, "state": 1}}},
             7,
             4,
         ),
-        (
-            "member_lesson_dedup",
-            {"shadow": {"lessons": 6, "text_folds": 1, "checked": 4, "vector_folds": 2}},
-            10,
-            3,
-        ),
-        ("member_lesson_dedup", {"shadow": {"checked": 5, "vector_folds": 3}}, 5, 3),
         (
             "dream",
             {
@@ -163,17 +150,17 @@ def test_each_meta_family_is_parsed(home, capsys, stage, counts, base, changed) 
 
 @pytest.mark.parametrize("other_mode", ["enforce", "propose", "off"])
 def test_only_shadow_counters_count(home: Path, capsys, other_mode) -> None:
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     _write_meta(
         {
-            "memory_fact_origin_log:counts:" + DAY: {other_mode: {"pref": {"facts": 9}}},
-            "memory_fact_origin_log:counts:2026-11-02": {
-                "shadow": {"pref": {"facts": 3, "gated": 1}},
-                other_mode: {"pref": {"facts": 9, "gated": 9}},
+            "memory_pref_kind_log:counts:" + DAY: {other_mode: {"pref": {"facts": 9}}},
+            "memory_pref_kind_log:counts:2026-11-02": {
+                "shadow": {"pref": {"facts": 3, "state": 1}},
+                other_mode: {"pref": {"facts": 9, "state": 9}},
             },
         }
     )
-    gate = _card(_run(capsys, json=True), "fact_origin_gate")
+    gate = _card(_run(capsys, json=True), "pref_kind_routing")
     assert (gate["days"], gate["base"], gate["changed"]) == (1, 3, 1)
 
 
@@ -187,16 +174,16 @@ def test_only_shadow_counters_count(home: Path, capsys, other_mode) -> None:
     ],
 )
 def test_window_uses_full_utc_days(home: Path, capsys, started, first_day) -> None:
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     days = [DAY, "2026-11-02"]
     _write_meta(
         {
-            "memory_fact_origin_log:rules_changed_at": started,
-            **{f"memory_fact_origin_log:counts:{day}": fact_counts(2, 2) for day in days},
+            "memory_pref_kind_log:rules_changed_at": started,
+            **{f"memory_pref_kind_log:counts:{day}": pref_counts(2, 2) for day in days},
         }
     )
     _write_receipts(home, [_receipt(day, f"dashboard:{day}") for day in days])
-    card = _card(_run(capsys, json=True), "fact_origin_gate")
+    card = _card(_run(capsys, json=True), "pref_kind_routing")
     included = [day for day in days if day >= first_day]
     assert card["window_start"] == first_day + "T00:00:00+00:00"
     assert list(card["by_day"]) == included
@@ -279,18 +266,17 @@ def test_legacy_tier_counters_keep_the_upper_bound_note(home: Path, capsys, poli
 
 
 def test_only_the_tier_policy_reports_quotes_even_under_version_two(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     _write_meta(
         {
-            "memory_fact_origin_log:rules_version": "2",
-            "memory_fact_origin_log:counts:" + DAY: fact_counts(2, 2),
+            "memory_pref_kind_log:rules_version": "2",
+            "memory_pref_kind_log:counts:" + DAY: pref_counts(2, 2),
         }
     )
-    card = _card(_run(capsys, json=True), "fact_origin_gate")
+    card = _card(_run(capsys, json=True), "pref_kind_routing")
     assert card["policy"] == 2
     assert card["quotes"] is None
-    assert card["bias"] == ""
-    assert "quotes fact_origin_gate" not in _run(capsys)
+    assert "quotes pref_kind_routing" not in _run(capsys)
 
 
 _DAYS = (DAY, "2026-11-02", "2026-11-03")
@@ -300,8 +286,7 @@ _DAYS = (DAY, "2026-11-02", "2026-11-03")
     "stage, counts",
     [
         ("lesson_tier_policy", {"shadow": {"consolidation": {"lessons": 2, "demoted": 1}}}),
-        ("fact_origin_gate", {"shadow": {"pref": {"facts": 2, "gated": 1}}}),
-        ("member_lesson_dedup", {"shadow": {"lessons": 2, "text_folds": 1}}),
+        ("pref_kind_routing", {"shadow": {"pref": {"facts": 2, "state": 1}}}),
     ],
 )
 def test_write_window_starts_at_the_first_counter_day(home: Path, capsys, stage, counts) -> None:
@@ -320,23 +305,23 @@ def test_write_window_starts_at_the_first_counter_day(home: Path, capsys, stage,
 
 
 def test_a_write_window_starts_after_its_rules_change(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     _write_meta(
         {
-            "memory_fact_origin_log:rules_changed_at": "2026-11-02T09:00:00+00:00",
-            **{f"memory_fact_origin_log:counts:{day}": fact_counts(2, 2) for day in _DAYS},
+            "memory_pref_kind_log:rules_changed_at": "2026-11-02T09:00:00+00:00",
+            **{f"memory_pref_kind_log:counts:{day}": pref_counts(2, 2) for day in _DAYS},
         }
     )
-    card = _card(_run(capsys, json=True), "fact_origin_gate")
+    card = _card(_run(capsys, json=True), "pref_kind_routing")
     assert card["window_start"] == "2026-11-03T00:00:00+00:00"
     assert list(card["by_day"]) == ["2026-11-03"]
     assert (card["days"], card["base"], card["changed"]) == (1, 2, 2)
 
 
 def test_off_mode_counts_are_not_shadow_data(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow")
-    _write_meta({"memory_fact_origin_log:counts:" + DAY: {"off": {"pref": {"facts": 5}}}})
-    card = _card(_run(capsys, json=True), "fact_origin_gate")
+    _config(home, pref_kind_routing="shadow")
+    _write_meta({"memory_pref_kind_log:counts:" + DAY: {"off": {"pref": {"facts": 5}}}})
+    card = _card(_run(capsys, json=True), "pref_kind_routing")
     assert card["data"] is False
 
 
@@ -362,24 +347,23 @@ def test_enough_data_needs_both_bars(home: Path, capsys, stage, mode, counts) ->
 
 
 def test_every_session_start_line_counts_even_for_one_session_key(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow")
-    _write_meta({"memory_fact_origin_log:counts:" + DAY: fact_counts(1, 0)})
+    _config(home, pref_kind_routing="shadow")
+    _write_meta({"memory_pref_kind_log:counts:" + DAY: pref_counts(1, 0)})
     restarted = _receipt(DAY, "dashboard:a")
     restarted["ts"] = f"{DAY}T12:00:00.000Z"
     _write_receipts(
         home,
         [_receipt(DAY, "dashboard:a"), restarted, _receipt(DAY, "dashboard:a", phase="per_turn")],
     )
-    assert _card(_run(capsys, json=True), "fact_origin_gate")["sessions"] == 2
+    assert _card(_run(capsys, json=True), "pref_kind_routing")["sessions"] == 2
 
 
 def test_meta_prefixes_match_the_owning_modules() -> None:
     owners = {
         "lesson_tier_policy": "memory_tier_policy",
-        "fact_origin_gate": "memory_fact_origin_gate",
         "pref_kind_routing": "memory_pref_kind_routing",
-        "member_lesson_dedup": "memory_lesson_dedup",
         "dream": "memory_dream",
+        "lesson_triggers": "lesson_triggers_runtime",
     }
     sources = {s.name: s.source for s in msr.STAGES if s.name not in msr._RECEIPT_STAGES}
     assert set(sources) == set(owners)
@@ -408,6 +392,8 @@ def test_missing_sources_print_no_data(home: Path, capsys) -> None:
         "rule_authority_order",
         "relevance_rule",
         "lesson_origin_gate",
+        "fact_origin_gate",
+        "member_lesson_dedup",
     ],
 )
 def test_a_stage_without_a_shadow_mode_is_not_listed(home: Path, capsys, gone) -> None:
@@ -418,13 +404,13 @@ def test_a_stage_without_a_shadow_mode_is_not_listed(home: Path, capsys, gone) -
 
 
 def test_unreadable_sources_are_no_data(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     folder = _write_receipts(home, [])
     (folder / f"{DAY}.jsonl").write_text("garbage\n[1]\n", encoding="utf-8")
     path = owned_store_path("default")
     assert path is not None
     path.write_text("not a database", encoding="utf-8")
-    card = _card(_run(capsys, json=True), "fact_origin_gate")
+    card = _card(_run(capsys, json=True), "pref_kind_routing")
     assert card["data"] is False and card["sessions"] == 0
 
 
@@ -459,22 +445,44 @@ def test_json_shape(home: Path, capsys) -> None:
 
 
 def test_stage_filter_prints_counts_by_day(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow")
-    _write_meta({"memory_fact_origin_log:counts:" + DAY: fact_counts(1, 2)})
-    out = _run(capsys, stage="fact_origin_gate")
+    _config(home, pref_kind_routing="shadow")
+    _write_meta({"memory_pref_kind_log:counts:" + DAY: pref_counts(1, 2)})
+    out = _run(capsys, stage="pref_kind_routing")
     assert "lesson_tier_policy" not in out
-    assert f"  {DAY}  facts=1, gated=2" in out
+    assert f"  {DAY}  facts=1, state=2" in out
+
+
+@pytest.mark.parametrize("since", [None, DAY])
+def test_the_dream_by_day_table_starts_at_the_first_dreaming_day(home: Path, capsys, since) -> None:
+    # Every kind that changes rows is first listed on day 4, so each of their cards
+    # starts there; the stage's table must still start on Dreaming's first day.
+    from kiro_crew.memory_dream import KINDS
+
+    _config(home, dream="propose")
+    days = [f"2026-11-0{d}" for d in range(1, 6)]
+    rows: dict[str, object] = {f"memory_dream:counts:{d}": {"runs": 1, "rows": 100} for d in days}
+    rows[f"memory_dream:counts:{days[0]}"] = {"runs": 1, "rows": 100, "proposed_legacy_tier": 3}
+    rows[f"memory_dream:ids:{days[3]}"] = [
+        {"key": f"lesson.{kind}", "path": kind, "at": f"{days[3]}T03:00:00+00:00"}
+        for kind in KINDS
+        if kind not in msr._DREAM_LABEL_ONLY
+    ]
+    _write_meta(rows)
+    out = _run(capsys, stage="dream", since=since).splitlines()
+    table = out[out.index("dream by day:") + 1 :]
+    assert [line.split()[0] for line in table] == days
+    assert table[0] == f"  {days[0]}  proposed_legacy_tier=3, rows=100, runs=1"
 
 
 def test_since_moves_the_window_start(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     _write_meta(
         {
-            "memory_fact_origin_log:counts:" + DAY: fact_counts(2, 2),
-            "memory_fact_origin_log:counts:2026-11-05": fact_counts(1, 0),
+            "memory_pref_kind_log:counts:" + DAY: pref_counts(2, 2),
+            "memory_pref_kind_log:counts:2026-11-05": pref_counts(1, 0),
         }
     )
-    card = _card(_run(capsys, json=True, since="2026-11-03"), "fact_origin_gate")
+    card = _card(_run(capsys, json=True, since="2026-11-03"), "pref_kind_routing")
     assert (card["days"], card["base"], card["changed"]) == (1, 1, 0)
 
 
@@ -496,11 +504,11 @@ def test_parse_since() -> None:
 
 def test_no_memory_text_reaches_the_report(home: Path, capsys) -> None:
     """Id rows and the Dreaming list may hold text; the report never selects it."""
-    _config(home, fact_origin_gate="shadow", dream="propose")
+    _config(home, pref_kind_routing="shadow", dream="propose")
     _write_meta(
         {
-            "memory_fact_origin_log:counts:" + DAY: fact_counts(1, 1),
-            "memory_fact_origin_log:ids:" + DAY: [{"key": "pref.x", "value": SECRET}],
+            "memory_pref_kind_log:counts:" + DAY: pref_counts(1, 1),
+            "memory_pref_kind_log:ids:" + DAY: [{"key": "pref.x", "value": SECRET}],
             "memory_dream:proposals": [{"keys": ["lesson.a"], "text": SECRET}],
             "memory_dream:counts:" + DAY: {"runs": 1, "rows": 2},
         }
@@ -519,15 +527,15 @@ def _snapshot(root: Path) -> dict[str, tuple[int, str]]:
 
 
 def test_the_report_changes_no_file_under_the_data_home(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     _write_receipts(home, [_receipt(DAY, "dashboard:a")], {"counts": {}, "stages": {}})
-    _write_meta({"memory_fact_origin_log:counts:" + DAY: fact_counts(1, 0)})
+    _write_meta({"memory_pref_kind_log:counts:" + DAY: pref_counts(1, 0)})
     # A first load may settle the config file; the report is measured after it.
     _run(capsys)
     before = _snapshot(home)
     _run(capsys)
     _run(capsys, json=True)
-    _run(capsys, stage="fact_origin_gate", since="30d")
+    _run(capsys, stage="pref_kind_routing", since="30d")
     assert _snapshot(home) == before
 
 
@@ -536,11 +544,11 @@ def test_parser_accepts_every_stage_and_no_other() -> None:
 
     parser = argparse.ArgumentParser()
     register_memory_parser(parser.add_subparsers(dest="command"))
-    ns = parser.parse_args(["memory", "shadow", "report", "--stage", "fact_origin_gate", "--json"])
+    ns = parser.parse_args(["memory", "shadow", "report", "--stage", "pref_kind_routing", "--json"])
     assert (ns.mem_action, ns.shadow_action, ns.stage, ns.json) == (
         "shadow",
         "report",
-        "fact_origin_gate",
+        "pref_kind_routing",
         True,
     )
     for stage in msr.STAGE_NAMES:
@@ -552,6 +560,8 @@ def test_parser_accepts_every_stage_and_no_other() -> None:
         "rule_authority_order",
         "relevance_rule",
         "lesson_origin_gate",
+        "fact_origin_gate",
+        "member_lesson_dedup",
     ):
         with pytest.raises(SystemExit):
             parser.parse_args(["memory", "shadow", "report", "--stage", other])

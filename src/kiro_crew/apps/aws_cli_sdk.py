@@ -50,7 +50,8 @@ install. So this seam (App Kit level 33):
   made within :data:`HARDEN_WINDOW_SECS`, once, and that the gateway's own
   ``head-bucket`` found absent right before that create (in us-east-1 a create of a
   bucket the account already owns answers success). The steps run under that create's
-  grant and consent ticket, each checked as a paid call is, each writing its own row,
+  grant and consent ticket, each checked as a paid call is, each pinned with
+  ``--expected-bucket-owner`` to the ticket's account, each writing its own row,
   and the first that fails stops the run and names itself.
 
 The CLI's stdout and stderr go through the gateway's credential redactor before the app
@@ -940,6 +941,7 @@ class AwsCliSDK:
             taken.bucket,
             taken.profile,
             taken.region,
+            account=taken.consent.account,
             refusal=lambda: self._step_refusal(taken),
             audit=audit,
         )

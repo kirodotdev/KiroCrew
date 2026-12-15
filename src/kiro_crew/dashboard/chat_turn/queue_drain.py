@@ -44,17 +44,15 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
+    CARRIED_USER_SEGMENT_META_KEY,
     GATEWAY_PROMPT_INJECT_KINDS,
     MENTION_TYPED_WORDS_META_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
     TEXT_INJECTED_META_KEY,
-    _resumes_signout,
-    persons_send,
     resource_inject_row,
 )
 from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
-from kiro_crew.dashboard.queue_edit_hold import edit_hold_blocks_user_turn
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_directive_apply import (
     REFUSAL_SELF_WAKE_META_KEY,
@@ -64,7 +62,6 @@ from kiro_crew.dashboard.slot_queue_repository import (
     RECOVERY_SENDER_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
-    run_now_chosen_id,
     source_channels_of,
 )
 from kiro_crew.dashboard.state import CRON_NOTIFY_RE, SUBAGENT_COMPLETION_PREFIXES
@@ -86,15 +83,14 @@ if TYPE_CHECKING:
         _dequeue_next_system_message,
         _run_chat,
         append_and_surface,
-        effective_session_key,
         logger,
         redact_credentials,
         redact_exfiltration_urls,
         shutdown_event,
         signout_hold_active,
         spawn_guarded_turn,
-        teardown_hold_active,
     )
+    from kiro_crew.dashboard.chat_turn.queue_hold import _user_hold
     from kiro_crew.dashboard.chat_turn.recipient import (
         MIRROR_ECHO_OWED_META_KEY,
         _batch_recovery_echo_owed,
@@ -837,58 +833,17 @@ async def _start_next_queued_turn(
         return False
     # Picked here rather than asked for by a card: the person's waiting sends
     # are one conversation, so a leading run of them drains as one turn.
-    explicit_request = bool(required_queue_id)
-    teardown_held = teardown_hold_active(state, slot)
-    # A card whose editor is open holds the user entries, so the drain never
-    # sends the words the person is still changing (``queue_edit_hold``); its
-    # save or close starts the drain. Read before the promotion below sets
-    # ``allow_user_during_subagents``: only the caller's Run now passes it, never
-    # an id a drain picked itself (a queued arrival, a restored card).
-    edit_held = edit_hold_blocks_user_turn(slot, run_now=allow_user_during_subagents)
-    head = slot._queue[:1]
-    resuming = any(map(_resumes_signout, slot._queue)) and head[0].get("_signout_retained")
-    allow_user_during_subagents |= bool(signout_drain or resuming) and any(map(persons_send, head))
-    # Automatic promotion is skipped while a teardown or an open editor holds
-    # the user entries: promoting one would set ``required_queue_id``, and that
-    # plus the hold returns below before the system-only dequeue, parking a cron
-    # or sub-agent injection that is allowed to pass a held queue. A card's
-    # explicit Run now still selects its entry.
-    auto_priority = bool(
-        priority_id and not required_queue_id and not teardown_held and not edit_held
+    hold = _user_hold(
+        state,
+        slot,
+        allow_user_during_subagents=allow_user_during_subagents,
+        signout_drain=signout_drain,
+        required_queue_id=required_queue_id,
+        priority_id=priority_id,
     )
-    if auto_priority and any(persons_send(i) and i.get("_signout_retained") for i in slot._queue):
-        # A person's held prompts keep their order; only one at the head passes a child.
-        auto_priority = False
-        allow_user_during_subagents = allow_user_during_subagents or persons_send(slot._queue[0])
-    if auto_priority:
-        required_queue_id = priority_id
-        allow_user_during_subagents = True
-    elif (
-        not required_queue_id
-        and not teardown_held
-        and not edit_held
-        and (chosen := run_now_chosen_id(slot))
-    ):
-        # A ``session_run_queued`` choice runs next, as its idle path would run it.
-        # Held like the promotion above: the mark stays and runs once the hold lifts.
-        required_queue_id, allow_user_during_subagents, explicit_request = chosen, True, True
-
-    # A completion counts as a child until it has run: while it is still being
-    # handed to this tab, or waits in the queue behind another system entry, a
-    # user message held for the children must not run ahead of it. The hold still
-    # drains system entries, so that completion is what runs next.
-    hold_users = bool(
-        (teardown_held and not explicit_request)
-        or edit_held
-        or (
-            not allow_user_during_subagents
-            and (
-                slot._subagent_deliveries_inflight > 0
-                or any(item.get("kind") == SUBAGENT_COMPLETION_KIND for item in slot._queue)
-                or subagents_hold_user_messages(state, effective_session_key(slot))
-            )
-        )
-    )
+    teardown_held, edit_held, auto_priority = hold.teardown, hold.edit, hold.auto_priority
+    required_queue_id, allow_user_during_subagents = hold.required_queue_id, hold.allow_user
+    explicit_request, hold_users = hold.explicit, hold.users
     restored_ids = _RESTORED_DRAIN_IDS.get().get(slot.key)
     if restored_ids is not None and not required_queue_id and not hold_users:
         # The opening sweep left every unsent restored card unjudged, and the
@@ -1491,6 +1446,16 @@ async def _start_next_queued_turn(
         # beside the mention keeps attaching on a redacted retry.
         _mention_typed_words, _ = redact_exfiltration_urls(_mention_typed_words)
         _mention_typed_words, _ = redact_credentials(_mention_typed_words)
+    # The retry of an API request: its last user message, the only text its skill
+    # expansion reads. Queue plumbing, never row meta; kept on an injected entry,
+    # which this is, and redacted as the typed words are, so the turn-start hook
+    # gets only text the replayed message still holds.
+    _carried_segment = _drained_meta.pop(CARRIED_USER_SEGMENT_META_KEY, None)
+    if not isinstance(_carried_segment, str) or len(consumed) != 1:
+        _carried_segment = None
+    elif not deliver_as_typed:
+        _carried_segment, _ = redact_exfiltration_urls(_carried_segment)
+        _carried_segment, _ = redact_credentials(_carried_segment)
     # Start and mirror plumbing too, read per entry below; neither says anything about the row.
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
@@ -1694,6 +1659,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_text_injected"] = True
     elif _mention_typed_words is not None:
         _run_kwargs["_typed_beside_mention"] = _mention_typed_words
+    if _carried_segment is not None:
+        _run_kwargs["_carried_user_segment"] = _carried_segment
     # A verbatim replay of a dashboard prompt that died before its mirror echo:
     # set only when every consumed entry carries the stamp, so it is echoed once.
     if _batch_recovery_echo_owed(consumed):

@@ -37,7 +37,7 @@ function snapshot(overrides: Partial<ComputerUseConfigData> = {}): ComputerUseCo
     screenshot_jpeg_quality: 55,
     allowed_apps: [],
     extra_denied_apps: [],
-    permissions: { accessibility: 'granted', screen_recording: 'granted', responsible_hint: '' },
+    permissions: { accessibility: 'granted', screen_recording: 'granted', responsible: { kind: 'unknown', name: '' } },
     limits: { max_tree_nodes: [1, 5000], screenshot_max_px: [320, 4096] },
     ...overrides,
   }
@@ -111,16 +111,21 @@ describe('ComputerUsePanel', () => {
   })
 
   it('reads the macOS grant rows from the config payload', async () => {
-    // The setup document carries no grants: the rows, the shortcut and the hint
+    // The setup document carries no grants: the rows, the shortcut and the holder line
     // come from the config route's out-of-process probe.
     ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
       snapshot({
         enabled: true,
-        permissions: { accessibility: 'missing', screen_recording: 'granted', responsible_hint: 'Grant them to Terminal.' },
+        permissions: { accessibility: 'missing', screen_recording: 'granted', responsible: { kind: 'terminal', name: 'Terminal' } },
       }),
     )
     ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
-      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native', version: '' } }),
+      setupDoc('not_configured', {
+        platform: 'macos',
+        session: { kind: 'aqua' },
+        driver: { kind: 'native', version: '' },
+        steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
+      }),
     )
     renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
     expect(await screen.findByText('Needs permission')).toBeInTheDocument()
@@ -129,7 +134,101 @@ describe('ComputerUsePanel', () => {
     expect(screen.getByTestId('cu-status-screen-recording')).toHaveTextContent('Allowed')
     expect(screen.getByTestId('cu-status-open-accessibility')).toBeInTheDocument()
     expect(screen.queryByTestId('cu-status-open-screen_recording')).not.toBeInTheDocument()
-    expect(screen.getByTestId('cu-status-responsible-hint')).toHaveTextContent('Grant them to Terminal.')
+    expect(screen.getByTestId('cu-status-responsible').textContent).toBe('Turn on Accessibility for Terminal')
+  })
+
+  it('shows Ready alone after a passed check, with no grant reading', async () => {
+    // A passed check wins over the reading: the badge reads Ready, the card shows no
+    // grant row, and nothing asks for a grant the check did not need.
+    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
+      snapshot({
+        enabled: true,
+        permissions: { accessibility: 'missing', screen_recording: 'granted', responsible: { kind: 'terminal', name: 'Terminal' } },
+      }),
+    )
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native', version: '' } }),
+    )
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    expect(await screen.findByText('Ready')).toBeInTheDocument()
+    await openMore()
+    expect(await screen.findByTestId('cu-status-diagnostics')).toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-accessibility')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-screen-recording')).not.toBeInTheDocument()
+    expect(screen.queryByText('Not allowed')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-open-accessibility')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-responsible')).not.toBeInTheDocument()
+  })
+
+
+  it('opens the dialog on the permission step the card reads', async () => {
+    // One derivation: the badge says Needs permission exactly where the dialog shows the step.
+    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
+      snapshot({
+        enabled: true,
+        permissions: { accessibility: 'granted', screen_recording: 'missing', responsible: { kind: 'this_app', name: 'Kiro Crew' } },
+      }),
+    )
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      setupDoc('not_configured', {
+        platform: 'macos',
+        session: { kind: 'aqua' },
+        driver: { kind: 'native', version: '' },
+        steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
+      }),
+    )
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    expect(await screen.findByText('Needs permission')).toBeInTheDocument()
+    fireEvent.click(await screen.findByTestId('cu-open-setup'))
+    const dialog = await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)
+    await waitFor(() => expect(dialog).toHaveAttribute('data-view', 'permission'), LAZY_DIALOG)
+    // The heading names the app to turn on, so no holder line repeats it.
+    expect(within(dialog).getByRole('heading', { level: 3 })).toHaveTextContent('Turn on Screen Recording for Kiro Crew')
+    expect(within(dialog).queryByTestId('cu-status-responsible')).not.toBeInTheDocument()
+  })
+
+  // One answer, one table: the card's line is the dialog's heading for the same step,
+  // with the same hint and the same restart line, and the card offers a grant button
+  // only where the dialog's step turns a grant on.
+  it.each([
+    { kind: 'terminal', name: 'Terminal' },
+    { kind: 'this_app', name: 'Kiro Crew' },
+    { kind: 'unknown', name: '' },
+    { kind: 'self', name: 'Kiro Crew' },
+    { kind: 'self', name: '' },
+  ])('says the same words on the card and in the dialog for %j', async responsible => {
+    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
+      snapshot({ enabled: true, permissions: { accessibility: 'missing', screen_recording: 'missing', responsible } }),
+    )
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      setupDoc('not_configured', {
+        platform: 'macos',
+        session: { kind: 'aqua' },
+        driver: { kind: 'native', version: '' },
+        steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
+      }),
+    )
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    expect(await screen.findByText('Needs permission')).toBeInTheDocument()
+    await openMore()
+    const cardLine = (await screen.findByTestId('cu-status-responsible')).textContent
+    const tip = (root: HTMLElement, id: string) => within(root).queryByTestId(id)?.querySelector('button')?.getAttribute('title') ?? null
+    const cardHint = tip(document.body, 'cu-status-hint')
+    const cardCost = screen.queryByTestId('cu-status-restart-cost')?.textContent ?? null
+    const cardButtons = screen.queryByTestId('cu-status-grant-actions') !== null
+    fireEvent.click(await screen.findByTestId('cu-open-setup'))
+    const dialog = await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)
+    await waitFor(() => expect(dialog).toHaveAttribute('data-view', 'permission'), LAZY_DIALOG)
+    expect(within(dialog).getByRole('heading', { level: 3 }).textContent).toBe(cardLine)
+    // Opened on a step with a hint, focus lands on the heading, so the tip stays closed.
+    if (cardHint) expect(document.activeElement?.id).toBe('cu-setup-view-title')
+    expect(tip(dialog, 'cu-setup-hint')).toBe(cardHint)
+    expect(within(dialog).queryByTestId('cu-permission-restart-cost')?.textContent ?? null).toBe(cardCost)
+    // A heading that asks for a restart offers Close alone, and the card no grant button.
+    const restart = within(dialog).queryByTestId('cu-permission-close') !== null
+    expect(cardButtons).toBe(!restart)
+    expect(cardCost).toBe(restart ? 'Your open chats restart. Your messages stay.' : null)
+    expect(restart).toBe(responsible.kind === 'self')
   })
 
   it('shows no lock note when nothing is locked', async () => {
@@ -212,6 +311,36 @@ describe('ComputerUsePanel', () => {
     )
   })
 
+  it('shows Keep the screen awake off by default', async () => {
+    await renderPanel(snapshot({ keep_screen_awake: false }))
+    await openMore()
+    const toggle = await screen.findByRole('switch', { name: /keep the screen awake/i })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    // The screen-lock trade-off is visible text, not only a hover tip.
+    expect(screen.getByText(/also stops the screen saver and screen lock/i)).toBeInTheDocument()
+  })
+
+  it('saves { keep_screen_awake: true } when Keep the screen awake is turned on', async () => {
+    await renderPanel(snapshot({ keep_screen_awake: false }))
+    await openMore()
+    fireEvent.click(await screen.findByRole('switch', { name: /keep the screen awake/i }))
+    await waitFor(() =>
+      expect(api.saveComputerUseConfig).toHaveBeenCalledWith({ keep_screen_awake: true }),
+    )
+  })
+
+  it('locks Keep the screen awake when a policy forbids it', async () => {
+    await renderPanel(snapshot({ keep_screen_awake: false, keep_screen_awake_locked_by_policy: true }))
+    await openMore()
+    const toggle = await screen.findByRole('switch', { name: /keep the screen awake/i })
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    const note = screen.getByTestId('keep-screen-awake-locked-note')
+    expect(within(note).getByTestId('locked-by-policy-badge')).toBeInTheDocument()
+    expect(toggle).toHaveAttribute('aria-describedby', expect.stringContaining('keep-screen-awake-locked-note'))
+    fireEvent.click(toggle)
+    expect(api.saveComputerUseConfig).not.toHaveBeenCalled()
+  })
+
   it('reads the setup card again after the enable switch changes', async () => {
     await renderPanel()
     const card = await screen.findByTestId('cu-setup-status')
@@ -252,7 +381,7 @@ describe('ComputerUsePanel', () => {
     expect(await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)).toBeInTheDocument()
     // The parameter is consumed as the dialog opens.
     await waitFor(() => expect(screen.getByTestId('route-search')).toHaveTextContent(''))
-    fireEvent.click(await screen.findByRole('button', { name: /not now/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /not now/i }, LAZY_DIALOG))
     await waitFor(() => expect(screen.queryByTestId('cu-setup-dialog')).not.toBeInTheDocument())
     // An explicit re-render with the parameter gone does not pop it open again.
     rerender(tree)
@@ -277,9 +406,9 @@ describe('ComputerUsePanel', () => {
     // working feature or implies the toggle is inert.
     //
     // What it says instead is the operator-visible divergence: Windows has no
-    // per-process input, so a keystroke takes their keyboard focus and a coordinate
-    // click moves their real cursor. Nothing else on this panel would tell them, and
-    // it is their own machine.
+    // per-process input, so a keystroke takes their keyboard focus and a click the
+    // agent names as a real-cursor click moves their real cursor. Nothing else on this
+    // panel would tell them, and it is their own machine.
     await renderPanel(snapshot({ supported: true, platform: 'windows' }))
     // findByText, not getByText: the badge shows the macOS-only FALLBACK until the
     // config query resolves, then flips. A synchronous read would latch the pre-load
@@ -300,6 +429,10 @@ describe('ComputerUsePanel', () => {
     await renderPanel(snapshot({ supported: true, enabled: true, platform: 'windows' }))
     await openMore()
     expect(await screen.findByText(/keystrokes take your keyboard focus/i)).toBeInTheDocument()
+    // A coordinate click presses the control under the point or is refused, and only a
+    // click the agent names as a real-cursor click moves the cursor.
+    expect(screen.getByText(/presses the control under the point or is refused/i)).toBeInTheDocument()
+    expect(screen.getByText(/real cursor moves only when the agent asks/i)).toBeInTheDocument()
   })
 
   it('does NOT show the Windows takeover sentence on macOS', async () => {
@@ -310,9 +443,26 @@ describe('ComputerUsePanel', () => {
     expect(screen.queryByText(/keystrokes take your keyboard focus/i)).not.toBeInTheDocument()
   })
 
+  it('names the one Linux risk in a short line', async () => {
+    // Linux runs the built-in driver by default, whose key presses take keyboard
+    // focus. One line names that; the guide explains the rest.
+    await renderPanel(snapshot({ supported: true, enabled: true, platform: 'linux' }))
+    await openMore()
+    const line = await screen.findByText("On Linux, the agent's keystrokes take your keyboard focus.")
+    expect(line.textContent?.split(/\s+/).length).toBeLessThanOrEqual(12)
+    expect(screen.queryByText(/presses the control under the point or is refused/i)).not.toBeInTheDocument()
+  })
+
+  it.each(['windows', 'macos'])('does NOT show the Linux sentence on %s', async platform => {
+    await renderPanel(snapshot({ supported: true, enabled: true, platform }))
+    await openMore()
+    expect(await screen.findByTestId('cu-more')).toBeInTheDocument()
+    expect(screen.queryByText(/^On Linux, /)).not.toBeInTheDocument()
+  })
+
   it('keeps the way back to the built-in driver on a Mac where the open-source driver was chosen', async () => {
     ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
-      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS yet' }),
+      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS' }),
     )
     const macUpstream = setupDoc('unsupported', {
       platform: 'macos',
@@ -324,20 +474,20 @@ describe('ComputerUsePanel', () => {
     ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(macUpstream)
     ;(api.runComputerUseSetupAction as ReturnType<typeof vi.fn>).mockResolvedValue(macUpstream)
     renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
-    expect(await screen.findByText('the open-source desktop driver is not offered on macOS yet')).toBeInTheDocument()
+    expect(await screen.findByText('the open-source desktop driver is not offered on macOS')).toBeInTheDocument()
     fireEvent.click(await screen.findByTestId('cu-open-setup'))
     await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)
-    fireEvent.click(await screen.findByTestId('cu-use-builtin'))
+    fireEvent.click(await screen.findByTestId('cu-use-builtin', {}, LAZY_DIALOG))
     await waitFor(() => expect(api.runComputerUseSetupAction).toHaveBeenCalledWith('use_builtin_driver'))
   })
 
   it('shows a failed setup read on an unsupported Mac with Check again', async () => {
     ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
-      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS yet' }),
+      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS' }),
     )
     ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('connection reset'))
     renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
-    await screen.findByText('the open-source desktop driver is not offered on macOS yet')
+    await screen.findByText('the open-source desktop driver is not offered on macOS')
     await waitFor(() => expect(api.getComputerUseSetup).toHaveBeenCalled())
     expect(await screen.findByTestId('cu-mac-recovery-error')).toBeInTheDocument()
     // One read, not a refetch loop.
@@ -434,7 +584,7 @@ describe('ComputerUsePanel', () => {
 
   describe('permissionPollInterval', () => {
     const t0 = 1_000_000
-    const perms = (accessibility: string, screen_recording: string) => ({ accessibility, screen_recording, responsible_hint: '' })
+    const perms = (accessibility: string, screen_recording: string) => ({ accessibility, screen_recording, responsible: { kind: 'unknown', name: '' } })
     const payload = (platform: string, accessibility: string, screen_recording: string, supported = true) => ({
       platform,
       supported,

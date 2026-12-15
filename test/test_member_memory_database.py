@@ -7,7 +7,7 @@ import subprocess
 import sys
 import textwrap
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 # pysqlite3 omits Connection.iterdump; use the same SQL dumper on either driver.
 from sqlite3.dump import _iterdump as iter_sql_dump
@@ -16,6 +16,7 @@ import pytest
 
 from kiro_crew import memory_record_metadata, memory_schema, memory_stores
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY
 from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.memory import MemoryStore
 from kiro_crew.vector_memory import (
@@ -495,13 +496,9 @@ def test_a_correction_whose_evidence_the_record_cannot_store_stays_pending(membe
     assert pending == 1
 
 
-@pytest.mark.asyncio
-async def test_unknown_metadata_field_commits_the_span_on_its_one_billed_extraction(
-    member_db, monkeypatch
-):
-    """Through the consolidator: the extraction carrying an unknown metadata
-    field commits on its only model call, advances the transcript marker and
-    charges no failed attempt, so no retry re-bills the span."""
+async def _one_pass(member_db, monkeypatch, turns: list[dict], extraction: dict):
+    """Run one consolidation pass of ``chat:alice`` over *turns*, its model answering
+    *extraction*; returns the consolidator and its transcript log."""
     from unittest.mock import AsyncMock, MagicMock
 
     from consolidation_lease_helpers import lease_aware_log
@@ -509,15 +506,37 @@ async def test_unknown_metadata_field_commits_the_span_on_its_one_billed_extract
     from kiro_crew.context import ContextBuilder
     from kiro_crew.history_consolidation import HistoryConsolidator
 
-    first = {"role": "user", "content": "My work email is a@example.com."}
-    second = {"role": "assistant", "content": "Noted your work email."}
     log = lease_aware_log()
-    log.snapshot_for_consolidation.return_value = ([first, second], 2, 0, 0)
+    log.snapshot_for_consolidation.return_value = (turns, len(turns), 0, 0)
     log.consolidation_retry_state.return_value = (0, 0.0)
     memory = MagicMock()
     memory.read_preferences.return_value = ""
     memory.read_projects.return_value = ""
     writer = HistoryConsolidator(log, memory, vector_store=member_db, migrated=True)
+    writer._call_llm = AsyncMock(return_value=extraction)
+    writer._note_failed_attempt = AsyncMock()
+    monkeypatch.setattr("kiro_crew.context.store_of_session", lambda *_: "alice-store")
+    monkeypatch.setattr(memory_stores, "memory_store_version", lambda *_: 2)
+    monkeypatch.setattr(ContextBuilder, "ensure_store", AsyncMock(return_value=member_db))
+    monkeypatch.setattr(ContextBuilder, "get_memory_for", lambda **_: memory)
+    monkeypatch.setattr(ContextBuilder, "get_lessons_for", lambda **_: None)
+    await writer._consolidate("chat:alice")
+    return writer, log
+
+
+@pytest.mark.asyncio
+async def test_unknown_metadata_field_commits_the_span_on_its_one_billed_extraction(
+    member_db, monkeypatch
+):
+    """Through the consolidator: the extraction carrying an unknown metadata
+    field commits on its only model call, advances the transcript marker and
+    charges no failed attempt, so no retry re-bills the span."""
+    first = {
+        "role": "user",
+        "content": "My work email is a@example.com.",
+        "meta": {HUMAN_TURN_META_KEY: True},
+    }
+    second = {"role": "assistant", "content": "Noted your work email."}
     extraction = {
         "history_entry": "Recorded the work email.",
         "semantic": [
@@ -529,21 +548,151 @@ async def test_unknown_metadata_field_commits_the_span_on_its_one_billed_extract
             }
         ],
     }
-    writer._call_llm = AsyncMock(return_value=extraction)
-    writer._note_failed_attempt = AsyncMock()
-    monkeypatch.setattr("kiro_crew.context.store_of_session", lambda *_: "alice-store")
-    monkeypatch.setattr(memory_stores, "memory_store_version", lambda *_: 2)
-    monkeypatch.setattr(ContextBuilder, "ensure_store", AsyncMock(return_value=member_db))
-    monkeypatch.setattr(ContextBuilder, "get_memory_for", lambda **_: memory)
-    monkeypatch.setattr(ContextBuilder, "get_lessons_for", lambda **_: None)
 
-    await writer._consolidate("chat:alice")
+    writer, log = await _one_pass(member_db, monkeypatch, [first, second], extraction)
 
     assert writer._call_llm.await_count == 1
     writer._note_failed_attempt.assert_not_awaited()
     log.mark_consolidated.assert_called_once_with("chat:alice", 2, 0)
     assert _identity_holders(member_db) == ["key:user.work_email"]
     assert "Recorded the work email." in member_db.read_editable_history()
+
+
+_EDITOR = {"subject": "user", "predicate": "editor", "scope": ""}
+_SWITCH = "replace vim with emacs"
+
+
+def _editor_on_vim(store) -> dict:
+    """The owner's ``user.editor`` is vim; returns the pass's pre-model snapshot of it."""
+    assert store.set_semantic("user.editor", "vim", 1, "user_explicit", metadata=_EDITOR) is None
+    return {"user.editor": store.with_record_metadata([store.get_semantic("user.editor")])[0]}
+
+
+def _switch_turn(snapshot: dict, said: str = _SWITCH) -> dict:
+    """The person's turn *said*, a second after the fact's last change in *snapshot*."""
+    at = datetime.fromisoformat(snapshot["user.editor"]["updated_at"]) + timedelta(seconds=1)
+    return {
+        "role": "user",
+        "content": said,
+        "ts": at.isoformat(),
+        "meta": {HUMAN_TURN_META_KEY: True},
+    }
+
+
+def _switch(key: str = "user.editor") -> dict:
+    """The person's correction as the model extracts it, under *key*."""
+    return {
+        "key": key,
+        "value": "emacs",
+        "confidence": 1.0,
+        "metadata": _EDITOR,
+        "correction_quote": _SWITCH,
+    }
+
+
+@pytest.mark.parametrize(
+    "again", ["user.editor", "user.text_editor"], ids=["same-key", "same-identity"]
+)
+def test_a_correction_named_twice_lands_once_with_the_rest_of_the_span(member_db, again):
+    """The extraction can name the person's correction twice, under its key or under
+    another key with the same identity. The first copy writes the new value, so the
+    second is skipped and the span lands with the correction once."""
+    snapshot = _editor_on_vim(member_db)
+    receipt = consolidate(
+        member_db,
+        result=_span_with(_switch(), _switch(again)),
+        snapshot=snapshot,
+        messages=[_switch_turn(snapshot)],
+    )
+
+    assert receipt == {"source_id": "span-1", "semantic": 2, "episodic": 1, "lessons": 1}
+    _assert_rest_of_span_landed(member_db)
+    assert json.loads(member_db.get_semantic("user.editor")["value_json"]) == "emacs"
+    # One accepted change: the owner's vim is revision 1 and emacs revision 2.
+    meta = memory_record_metadata.get_record_metadata(member_db.db, "key:user.editor")
+    assert meta["revision"] == 2
+    assert member_db.get_semantic("user.text_editor") is None
+
+
+@pytest.mark.parametrize("other", ["nano", "emacs"])
+def test_a_correction_whose_fact_another_writer_changed_still_fails_the_span(member_db, other):
+    """A fact another writer changed while the model ran fails the span, so the retry
+    extracts again from current memory. A single copy of the correction keeps that
+    guard even when the other writer stored the value it asks for: only the span's
+    own earlier write of that value lets a second copy through."""
+    snapshot = _editor_on_vim(member_db)
+    assert member_db.set_semantic("user.editor", other, 1, "user_explicit") is None
+
+    with pytest.raises(ValueError, match="Memory changed since extraction"):
+        consolidate(
+            member_db,
+            result=_span_with(_switch()),
+            snapshot=snapshot,
+            messages=[_switch_turn(snapshot)],
+        )
+
+    assert json.loads(member_db.get_semantic("user.editor")["value_json"]) == other
+    assert member_db.consolidation_receipt("span-1") is None
+
+
+@pytest.mark.parametrize(
+    "earlier, deleted", [("nano", False), ("emacs", True)], ids=["another-value", "deleted"]
+)
+def test_this_sessions_row_at_another_value_or_deleted_still_fails_the_span(
+    member_db, earlier, deleted
+):
+    """Only a live row that already holds the correction's value lets a copy through.
+    One pass of a session runs at a time, so no pass meets such a row; an earlier pass
+    and a stale snapshot build one here. A row this session's consolidation holds at
+    another value, or holds at this value but deleted, still fails the span."""
+    snapshot = _editor_on_vim(member_db)
+    said = f"replace vim with {earlier}"
+    consolidate(
+        member_db,
+        source_id="span-0",
+        result={"semantic": [{**_switch(), "value": earlier, "correction_quote": said}]},
+        snapshot=snapshot,
+        messages=[_switch_turn(snapshot, said)],
+    )
+    assert member_db.get_semantic("user.editor")["source"] == "consolidation:chat:alice"
+    if deleted:
+        assert member_db.delete_semantic("user.editor", "user_explicit")
+
+    with pytest.raises(ValueError, match="Memory changed since extraction"):
+        consolidate(
+            member_db,
+            result=_span_with(_switch()),
+            snapshot=snapshot,
+            messages=[_switch_turn(snapshot)],
+        )
+
+    assert member_db.consolidation_receipt("span-1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_correction_named_twice_commits_on_its_one_billed_extraction(
+    member_db, monkeypatch
+):
+    """Through the consolidator: a span naming its correction twice commits on its
+    only model call and charges no failed attempt, so no retry bills it again."""
+    snapshot = _editor_on_vim(member_db)
+    extraction = {
+        "history_entry": "Switched the editor to emacs.",
+        "semantic": [_switch(), _switch()],
+        "episodic": [{"text": "The person moved their editor setup over to emacs today."}],
+    }
+    reply = {"role": "assistant", "content": "Noted: emacs from now on."}
+
+    turns = [_switch_turn(snapshot), reply]
+
+    writer, log = await _one_pass(member_db, monkeypatch, turns, extraction)
+
+    assert writer._call_llm.await_count == 1
+    writer._note_failed_attempt.assert_not_awaited()
+    log.mark_consolidated.assert_called_once_with("chat:alice", 2, 0)
+    assert json.loads(member_db.get_semantic("user.editor")["value_json"]) == "emacs"
+    assert member_db.has_episodic_text("The person moved their editor setup over to emacs today.")
+    assert "Switched the editor to emacs." in member_db.read_editable_history()
 
 
 @pytest.mark.parametrize("zone", ["UTC", "Pacific/Guam", "Pacific/Kiritimati", "America/St_Johns"])

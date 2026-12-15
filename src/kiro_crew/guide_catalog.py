@@ -537,9 +537,10 @@ ACTIONS: dict[str, ActionDef] = {
         id=ACTION_APP_SHOW,
         title="Point at a control on an app's page",
         description=(
-            "Only from an app's own session, for that app: point at one control "
-            "the app declares in its manifest (contributes.guideTargets), named "
-            "by its id as find_ui returns it. Nothing is clicked or saved."
+            "Open an installed app's page and point at one control the app "
+            "declares in its manifest (contributes.guideTargets), named by the "
+            "app and target id find_ui returns. An app's own session may name "
+            "only its own app. Nothing is clicked or saved."
         ),
         steps=(StepDef("show", STEP_UI),),
         params_schema={
@@ -595,9 +596,7 @@ def commit_step_index(action_id: str) -> int | None:
 
 
 def list_actions() -> list[dict[str, Any]]:
-    """The catalog as the agent sees it: ``app.show`` only once the dashboard walks it."""
-    from kiro_crew.guide_app_show import APP_SHOW_AVAILABLE
-
+    """The catalog as the agent sees it."""
     return [
         {
             "id": a.id,
@@ -609,7 +608,6 @@ def list_actions() -> list[dict[str, Any]]:
             "step_count": None if a.steps_per_record else len(a.steps),
         }
         for a in ACTIONS.values()
-        if APP_SHOW_AVAILABLE or a.id != ACTION_APP_SHOW
     ]
 
 

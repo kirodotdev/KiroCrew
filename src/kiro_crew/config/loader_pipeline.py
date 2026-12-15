@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -53,6 +54,7 @@ from kiro_crew.config.loader_document import (
     _SIDECAR_AGENTS_REPAIRED,
     _SIDECAR_BASE_SHADOW,
     _SIDECAR_BASE_UNREADABLE,
+    _SIDECAR_OVERLAY_KEYS,
     _SIDECAR_OVERLAY_UNREADABLE,
     PendingEditBlocksSave,
     _config_fingerprint,
@@ -98,6 +100,7 @@ from kiro_crew.config.resolution import (
 )
 from kiro_crew.config.section_builders import (
     _build_computer_use_config,
+    _build_cron_config,
     _build_cron_history_config,
     _build_discord_config,
     _build_feishu_config,
@@ -388,7 +391,11 @@ class ConfigDocument:
     #: The base document's copy of each top-level section the overlay touched.
     base_shadow: dict = field(default_factory=dict)
     #: ``config.local.json`` as this read parsed it; ``{}`` on a cache hit.
+    #: ``overlay_keys`` names its top-level keys on every path.
     overlay: dict = field(default_factory=dict)
+    #: The top-level keys ``config.local.json`` set. Rides the cache entry, so a hit
+    #: too can tell which top-level keys of ``data`` the overlay set.
+    overlay_keys: frozenset[str] = frozenset()
     #: Superseded defaults this read found adoptable; only a disk read finds any.
     adoptable: list[SupersededDefault] = field(default_factory=list)
     #: The 0.6.x-or-older writer stamp when the legacy ``skills.lazy_load`` rewrite is due.
@@ -455,6 +462,7 @@ def read_config_document() -> ConfigDocument:
             base_unreadable=bool(sidecar.get(_SIDECAR_BASE_UNREADABLE, False)),
             overlay_unreadable=bool(sidecar.get(_SIDECAR_OVERLAY_UNREADABLE, False)),
             base_shadow=sidecar.get(_SIDECAR_BASE_SHADOW, {}),
+            overlay_keys=sidecar.get(_SIDECAR_OVERLAY_KEYS, frozenset()),
             agents_repaired=bool(sidecar.get(_SIDECAR_AGENTS_REPAIRED, False)),
         )
 
@@ -760,6 +768,7 @@ def read_config_document() -> ConfigDocument:
     _clamp_security_bounds(data)
     # The builders report a clamped value again for each disk read, as validation does.
     _sections._REPORTED_CLAMPS.clear()
+    _sections._WARNED_AGENT_FIELDS.clear()
     # Cache under the PRE-read fingerprint and generation. A mid-read
     # write either changes the fingerprint or advances the generation;
     # both paths force the next load to re-read. The base shadow rides
@@ -784,6 +793,7 @@ def read_config_document() -> ConfigDocument:
             pre_read_fp,
             {
                 _SIDECAR_BASE_SHADOW: base_shadow,
+                _SIDECAR_OVERLAY_KEYS: frozenset(local_data),
                 _SIDECAR_BASE_UNREADABLE: base_unreadable,
                 _SIDECAR_OVERLAY_UNREADABLE: overlay_unreadable,
                 _SIDECAR_AGENTS_REPAIRED: agents_repaired,
@@ -802,6 +812,7 @@ def read_config_document() -> ConfigDocument:
         overlay_unreadable=overlay_unreadable,
         base_shadow=base_shadow,
         overlay=local_data,
+        overlay_keys=frozenset(local_data),
         adoptable=adoptable,
         legacy_lazy_stamp=legacy_lazy_stamp,
         disk_read=True,
@@ -868,6 +879,16 @@ def _parse_template_settings(raw: Any) -> dict[str, TemplateSettingsConfig]:
         model = _sections.SectionReader(TemplateSettingsConfig, entry).get("model")
         templates[name] = TemplateSettingsConfig(model=model if isinstance(model, str) else "")
     return templates
+
+
+def _observe_ttl_hours(value: object, default: float) -> float:
+    """``slack.observe_ttl_hours``: >= 0, and finite in seconds too.
+
+    The gateway reads it as ``int(hours * 3600)``, which raises once the product
+    passes the largest float, so such a value loads as the default, as Infinity does.
+    """
+    hours = _safe_float(value, default, 0.0)
+    return hours if math.isfinite(hours * 3600) else default
 
 
 def _parse_app_updates(raw: dict[str, Any]) -> AppUpdatesConfig:
@@ -961,6 +982,7 @@ def build_config(
     agent_data = _coerced_section(data, "agent", _degraded)
     session_data = _coerced_section(data, "session", _degraded)
     taskrunner_data = _coerced_section(data, "taskrunner", _degraded)
+    cron_data = _coerced_section(data, "cron", _degraded)
     cron_history_data = _coerced_section(data, "cron_history", _degraded)
     memory_data = _coerced_section(data, "memory", _degraded)
     hooks_data = _coerced_section(data, "hooks", _degraded)
@@ -993,7 +1015,7 @@ def build_config(
     if not isinstance(_dests_raw, list):
         _degraded.add("publish")
         _OBSERVED_DEGRADED_SECTIONS.add("publish")
-        logger.warning(
+        _sections._warn_agent_field_once(
             "config: 'publish.allowed_destinations' is not a list (got %s) "
             "— treating the publish section as degraded; publishing is "
             "denied until the file is fixed and the gateway restarted",
@@ -1003,7 +1025,7 @@ def build_config(
     elif any(not (isinstance(_d, str) and _d) for _d in _dests_raw):
         _degraded.add("publish")
         _OBSERVED_DEGRADED_SECTIONS.add("publish")
-        logger.warning(
+        _sections._warn_agent_field_once(
             "config: 'publish.allowed_destinations' carries entr(y/ies) "
             "that are not non-empty strings — treating the publish section "
             "as degraded; publishing is denied until the file is fixed and "
@@ -1163,8 +1185,6 @@ def build_config(
                     # A junk or negative position collapses to 0 (not placed),
                     # which only moves the row to the bottom of the dock.
                     star_order=crew.read("star_order", _safe_int, lo=0, hi=STAR_ORDER_MAX),
-                    # Strictly a bool, like ``starred``: a stray string reads as off.
-                    dynamic_capabilities=crew.read("dynamic_capabilities", _safe_bool),
                     # The owner's switch for conducting workers: a stray string
                     # reads as off, the way every other per-Bot bool does.
                     worker_conducts=crew.read("worker_conducts", _safe_bool),
@@ -1207,7 +1227,7 @@ def build_config(
         # workspace directory that this load could not read is a directory
         # the fence would otherwise not know to cover. Same posture as the
         # ``dashboard.tailscale`` key: the consumer decides to fail closed.
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config 'workspaces' is not a JSON object (got %s); the workspace "
             "table is unavailable for this load",
             type(raw_workspaces).__name__,
@@ -1239,7 +1259,7 @@ def build_config(
                 continue
             defect = memory_store_name_defect(name)
             if defect is not None:
-                logger.warning(
+                _sections._warn_agent_field_once(
                     "memory_stores: store name %r is unusable (%s); any crew "
                     "bound to it cannot resolve a memory directory",
                     name,
@@ -1284,7 +1304,7 @@ def build_config(
     # Legacy default_memory_store is retained for V1 compatibility. Member
     # member resolution never uses it as a fallback or a filesystem path.
     elif memory_store_name_defect(default_memory_store_val) is not None:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "default_memory_store %r is not a usable store name (%s); preserved "
             "for V1 compatibility but not used for member memory resolution",
             default_memory_store_val,
@@ -1314,6 +1334,7 @@ def build_config(
         agent=_build_agent_config(agent_data),
         session=_build_session_config(session_data),
         taskrunner=_build_taskrunner_config(taskrunner_data),
+        cron=_build_cron_config(cron_data),
         cron_history=_build_cron_history_config(cron_history_data),
         messaging=_build_messaging_config(messaging_data),
         # watchdog is advertised in config-baseline.json, served by
@@ -1421,7 +1442,9 @@ def build_config(
             slack_data.get("dm_activation", top.default("slack_dm_activation"))
         ),
         observe_max_messages=slack_top.read("observe_max_messages", _safe_int, 1),
-        observe_ttl_hours=slack_top.read("observe_ttl_hours", _safe_float, 0.0),
+        observe_ttl_hours=slack_top.read(
+            "observe_ttl_hours", _observe_ttl_hours, unclamped=_safe_float
+        ),
         _extra_sections=extra_sections,
     )
 
@@ -1431,6 +1454,14 @@ def build_config(
     # could drift from them. Same base-not-merged view as _extra_sections
     # above, for the same reason.
     cfg._extra_keys = _resolution.capture_extra_section_keys(capture_view, cfg)
+    # As the readers of resolution.OVERLAY_READ_UNMODELLED_KEYS take them, for
+    # to_dict(live=True); save() keeps writing the base captures above.
+    live_view = _resolution.overlay_read_view(data, base_shadow)
+    if live_view is not None:
+        cfg._live_extras = (
+            {k: live_view[k] for k in extra_sections},
+            _resolution._collect_extra_section_keys(live_view, cfg),
+        )
     if doc.disk_read:
         # The MERGED view, unlike the capture: a misspelling in either file has
         # no effect, so either one is worth naming.
@@ -1456,7 +1487,8 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
     raises: a failure is logged and the migration retries on a later load. Drops the
     validated-data cache when an adoption did not reach disk. An unloaded document
     has nothing to migrate and returns at once: a plain read of a never-set-up home
-    must not create config files.
+    must not create config files. Nor does a load with no ``config.json`` on disk
+    create one: it writes no pending migration, and a crew it seeds stays in memory.
     """
     if not doc.loaded:
         return
@@ -1549,14 +1581,21 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # merged view: the overlay is user-owned prose we never rewrite,
         # and the stale materialization only ever landed in config.json.
         connections_marker = config_dir() / CONNECTIONS_UI_MIGRATION_MARKER
-        connections_migrating = False
-        if not connections_marker.exists():
-            if data.get("connections_ui") is False:
-                # In-memory half: this very load must already serve the
-                # launch default — the strip below is the on-disk echo.
-                cfg.connections_ui = True
+        connections_migrating = not connections_marker.exists()
+        if connections_migrating and data.get("connections_ui") is False:
+            # ``data`` is the merged view. A false that config.local.json sets
+            # is served as it is, and config.json's own value is then the copy
+            # ``base_shadow`` keeps. Both come from the read that made ``doc``,
+            # and so does the base's writer stamp: a fresh home's own false is kept.
+            pinned = "connections_ui" in doc.overlay_keys
+            base = {k: v for k, v in data.items() if k not in doc.overlay_keys}
+            base.update(doc.base_shadow)
+            if _migration.connections_ui_strip_due(base, connections_marker=connections_marker):
+                if not pinned:
+                    # In-memory half: this very load must already serve the
+                    # launch default — the strip below is the on-disk echo.
+                    cfg.connections_ui = True
                 pending.add(MIGRATE_CONNECTIONS_UI)
-            connections_migrating = True
 
         # Adopt the auto-adopting superseded defaults. The in-memory half is
         # applied BELOW, after the write is confirmed -- never here. Applying it
@@ -1589,6 +1628,12 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         if needs_migration and adoption_held():
             # ``kirocrew config defaults`` reviews the file as stored: any write
             # restamps it, and the old stamp is what an ``applies`` row reads.
+            persisted = False
+        elif needs_migration and not cfg._degraded_sections and not path.exists():
+            # No config.json on disk to write into, as after ``config set --local``
+            # on a fresh home. As for a never-set-up home, nothing pending is
+            # written: a crew seeded above stays in memory and a plain read creates
+            # no config.json.
             persisted = False
         elif needs_migration and not cfg._degraded_sections:
             persisted = _persist_config_migration(
@@ -1644,8 +1689,8 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
             # allow-all at the next restart. Keep the malformed
             # bytes; every future process re-observes and re-denies until
             # the operator actually fixes the file. Migration re-runs on
-            # the first clean load.
-            logger.warning(
+            # the first clean load. Said once per disk read: a cached load runs this too.
+            _sections._warn_agent_field_once(
                 "config: skipping write-back migration — this load "
                 "degraded section(s) %s and writing back would erase the "
                 "evidence; fix the file to clear",

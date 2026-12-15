@@ -1065,15 +1065,21 @@ system `wsl.exe` path.
 
 The project picker's **Open system folder picker…** button rides the same gate.
 `window.folderPickAPI` in [`preload.js`](../../website/electron/preload.js) has
-two calls, and neither passes anything to the main process. `available()`
+two calls. `available()` passes nothing; it
 invokes `dashboard:can-pick-folder`, which runs the three checks above and
 answers a boolean without opening anything; the picker shows the button only on
 `true`, so a browser tab, the PWA and a connection window pointed at a remote
-gateway keep the in-app picker alone. `pick()` invokes `dashboard:pick-folder`,
-which runs the same checks and then opens Electron's own
+gateway keep the in-app picker alone. `pick(startFolder)` invokes
+`dashboard:pick-folder`, which runs the same checks and then opens Electron's own
 `dialog.showOpenDialog` parented to the sender's window with fixed
-`openDirectory` options. The page cannot choose a default path, properties or
-filters. The dialog is drawn by the main process, so nothing is spawned and the
+`openDirectory` options. The page can only suggest where the dialog starts: the
+project picker sends the folder it lists (else the chat's project folder), and
+the theme **Browse…** button sends the folder typed in its field.
+[`folder-pick.js`](../../website/electron/folder-pick.js) uses that suggestion
+only when it is an absolute path to an existing local directory, refuses a path
+that starts with two separators (a network share or a Windows device path)
+before looking it up, and otherwise starts in the home folder. The page cannot
+choose properties or filters. The dialog is drawn by the main process, so nothing is spawned and the
 sandbox is unchanged. It answers the one absolute folder chosen, or `null` for a
 cancel or a malformed result, and a second request while a dialog is open
 answers `null`; a dialog that fails to open rejects, so the picker can say so
@@ -1774,7 +1780,11 @@ proven Windows home-gateway check in `holder-decision.js` and the manual-quit
 takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
 through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
 or failed run does not decide; a run that names no listener is not retried, and
-two failed runs still give `null`. The local-token mint in `token-sources.js`
+two failed runs still give `null`. The Windows owner probe
+(`probeGatewayPortOwner`) reads the listener the same way
+(`winListenPidsRetrying`), because the restart hand-over's successor check and
+the host-capability IPC gate refuse when it answers `unknown`; two failed runs
+still answer `unknown`. The local-token mint in `token-sources.js`
 reads the port through `mintPortPids`: on Windows that is its own two attempts
 of 5 s, which reject with how the last one failed, and on macOS and Linux it is
 this snapshot.
@@ -2210,21 +2220,19 @@ the bare relaunch, because relaunching a missing file brings nothing back.
 `updatePrompts: "edition"` is for an edition whose own top-bar widget
 (`registerTopBarWidgets`, see
 [extension-seams](../../website/docs/extension-seams.md)) offers and arms the
-update. Without it the dashboard opens its own prompts over that widget: the
-"Update available" popup (`UpdateFoundModal`, Download or Skip this version) on
-the lane's `found`, and the "Update ready" dialog (`UpdateModal`, Later or
-Restart and install now) on every `downloaded`, which the managed lane also emits
-for the arm the widget's own click made. The two surfaces then say different
-things about the same version. With the field set, the reporter
+update. The dashboard opens no update prompt of its own over that widget, with
+or without the field: no update popup or dialog exists
+([2026-12-08 decision](../decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md)),
+and `hooks/useUpdateSubscription.ts` only caches each lifecycle push and sets the
+nav badge. With the field set, the reporter
 (`runtime/update/state-reporter.js`) carries `updatePrompts: "edition"` on every
-lifecycle push and on `getInfo()`, and the dashboard opens neither prompt for
-them (`editionOwnsUpdatePrompts` in `hooks/useUpdateSubscription.ts`). Nothing
+lifecycle push and on `getInfo()`; in `website/src` the field is only typed
+(`UpdateState.updatePrompts` in `types/electron-bridge.d.ts`) and nothing reads it. Nothing
 else changes: the lane checks, arms and applies on quit exactly as below, the
 quit-time "Installing update" screen and an install failure still show, Settings
 → About keeps its update card, and a policy-governed install still stands down
-the same way. `"edition"` is the only value read; any other value, and a marker
-without the field, keeps both prompts, so an install with no such marker behaves
-as before.
+the same way. An install with no such marker behaves the same, since the field
+changes no dashboard surface.
 
 A marker without `updateCommand` turns the updater off, and About shows the
 "updates are managed by …" message naming `managedBy`. A marker with
@@ -2249,7 +2257,13 @@ updater off, no metadata and nothing to run. Packagers that want the managed
 commands honored must install the resources directory root-owned.
 
 On the managed path the app treats a `checkCommand` that exits 0 and prints a
-version newer than the running app as an available update. The command prints
+version newer than the running app as an available update. The overnight
+update's later looks (`check({ installedOnly: true })`) run the same command with
+`KIROCREW_UPDATE_CHECK_SCOPE=installed`, a fixed value the app's own environment
+never supplies: a command that honours it reports only a version already
+installed beside the running app and makes no remote lookup; one that ignores it
+runs its full check. The feed lane has nothing installed to read, so such a look
+does nothing there. The command prints
 the bare version alone, and exits non-zero once the install is current. A
 printed version equal to or older than the running one also reads as up to date,
 so the build already installed is not offered, but the re-check after an apply
@@ -2336,8 +2350,9 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   `KIROCREW_DESKTOP_GATEWAY=1` is how a gateway knows the desktop app hosts it:
   `gateway-supervisor.js` sets it on the gateway child it spawns (and the
   Windows smoke script sets it for the same reason), the gateway's boot-time
-  apply and the signed-out LTS sign-in refusal
-  (`lts_signin_gateway.DESKTOP_GATEWAY_ENV`) both read it. It is not a user
+  apply and the LTS sign-in screen (`lts_signin_gateway.DESKTOP_GATEWAY_ENV`:
+  shown in the app's window, then exit 79 so the app starts the gateway
+  again) both read it. It is not a user
   setting; do not export it by hand, because a gateway that carries it applies
   nothing at boot and waits for the app.
 - **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the

@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, cast
 from kiro_crew.acp import relaunch_reload, stale_compaction
 from kiro_crew.acp.client import AcpClient, AcpError
 from kiro_crew.acp.launch_tuning import switch_barrier
+from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     ACP_BACKENDS_KIRO_SLASH_COMMANDS,
     EVENT_COMPACTION_STATUS,
@@ -406,6 +407,20 @@ async def stream_unsolicited(
         await record_live_children_after_turn(client)
 
 
+async def stream_observe(self: AcpProvider) -> AsyncIterator[LLMEvent]:
+    """Yield a turn the engine started on this session itself (KAS's wake).
+
+    Sends nothing (:meth:`AcpSessionProvider.stream_observe`). Only a session
+    on a shared runtime can be observed, which is the only kind a KAS
+    workflow run is parented by; any other client is refused.
+    """
+    if not isinstance(self._client, AcpSessionProvider):
+        raise AcpError("This session cannot observe an engine-started turn.")
+    async with aclosing(self._client.stream_observe()) as events:
+        async for e in events:
+            yield self._to_llm_event(e)
+
+
 async def compact(self: AcpProvider, context: str = "") -> None:
     """Trigger native /compact with optional context-preserving prompt.
 
@@ -532,6 +547,20 @@ def _inline_turn_finished_cleanly(self: AcpProvider) -> bool:
     return bool(probe()) if callable(probe) else False
 
 
+def take_compaction_verdict(self: AcpProvider) -> dict | None:
+    """The result :func:`compact` left, consumed once, without waiting.
+
+    A refused :func:`compact`'s ``failed`` first, then the terminal status it
+    captured mid-turn; ``None`` when it left neither.
+    """
+    refusal = stale_compaction.take_provider_compaction_refusal(self)
+    if refusal is not None:
+        return refusal
+    cached = getattr(self, "_compact_result", None)
+    self._compact_result = None
+    return cached
+
+
 async def wait_for_compaction(
     self: AcpProvider, timeout: float = COMPACT_WAIT_TIMEOUT_SECS
 ) -> dict:
@@ -542,16 +571,16 @@ async def wait_for_compaction(
     delegates to the client's queue wait (async-after-end_turn case).
     On a cached ``completed``, still grace-drains the inner client for
     kiro's post-compaction metadata so the mid-turn path reports real
-    numbers too — mirrors ``AcpSessionHandle.wait_for_compaction``.
+    numbers too — mirrors ``AcpSessionHandle.wait_for_compaction`` — except
+    on a ``compacts_inline`` backend, which sends no such metadata.
     A refused :func:`compact` is answered first, with its ``failed`` result.
     """
-    refusal = stale_compaction.take_provider_compaction_refusal(self)
-    if refusal is not None:
-        return refusal
-    cached = getattr(self, "_compact_result", None)
+    cached = take_compaction_verdict(self)
     if cached is not None:
-        self._compact_result = None
-        if cached.get("type") == "completed":
+        # An inline harness's compaction ended inside the turn that reported it,
+        # and that turn already carried the post-compaction reading; it sends no
+        # kiro-cli metadata after it, so a drain would only spend its whole grace.
+        if cached.get("type") == "completed" and not self.capabilities.compacts_inline:
             drain = getattr(self._client, "_drain_post_compaction_metadata", None)
             if drain is not None:
                 await drain()

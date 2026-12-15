@@ -17,11 +17,11 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.constants import strip_control_comments
 from kiro_crew.discord.renderer_text import (
-    _extract_options,
     _neutralize_md,
     _strip_steering,
     _transform_buries_refs,
 )
+from kiro_crew.messaging.renderer import split_options_trailer, take_back_buffered
 from kiro_crew.messaging.status_reactions import PHASE_THINKING
 from kiro_crew.messaging.steer_ack import find_steering_acks
 from kiro_crew.messaging.tables import TABLE_POLICY_CARDS
@@ -52,6 +52,23 @@ async def on_text_chunk(self: DiscordRenderer, text: str) -> None:
         await self._rotate_on_length()
         # 3) Live-stream the current segment (throttled in-place edit).
         await self._stream_live()
+
+
+async def on_refusal_hop(self: DiscordRenderer, text: str) -> bool:
+    """Take the refused text off the live segment; the next frame or seal shows the rest.
+
+    Only while it is all in the open segment: a run a rotation already sealed is on
+    a message of its own and stays. An empty segment sends no frame, so the live
+    bubble keeps the refused text until the fallback's answer replaces it, or the
+    final placeholder does.
+    """
+    if not take_back_buffered(self._buf, text):
+        return False
+    self._delivery_text = None
+    await self._convert_tables(final=False)
+    if not self._table_pending:
+        await self._stream_live(force=True)
+    return True
 
 
 def _render_tables_for_delivery(self: DiscordRenderer, raw: str, *, final: bool) -> str:
@@ -114,14 +131,20 @@ async def _convert_tables(self: DiscordRenderer, *, final: bool) -> None:
     self._table_pending = trailing_table or transformed_over_limit
 
 
-def _take_canonical_options(self: DiscordRenderer) -> list[str]:
+def _take_canonical_options(self: DiscordRenderer, *, hide_partial: bool) -> list[str]:
     """Remove an authored OPTIONS trailer before presentation transforms.
 
     Table cards can join separate cells into text that resembles protocol.
     Extracting once from the canonical buffer ensures only an actual model
     directive becomes controls; generated display text remains content.
+    *hide_partial* is ``split_options_trailer``'s, stated by each caller: the
+    final seal passes ``False``, since no frame follows it and an unclosed
+    ``[OPTIONS…`` tail is kept as text; the steer seal passes ``True``, which
+    cuts such a tail for good.
     """
-    body, options = _extract_options(strip_control_comments("".join(self._buf)))
+    body, options = split_options_trailer(
+        strip_control_comments("".join(self._buf)), hide_partial=hide_partial
+    )
     # Trailing control-tag lines are protocol too, and a message that
     # carries both puts one of them last -- so strip on both sides of the
     # trailer. Complete tags only: the seal is the end of the stream, and a
@@ -170,6 +193,8 @@ def _open_new_message(self: DiscordRenderer) -> None:
     # reader last saw (``_sent_tail``); capture it there, not here, so this
     # stays empty until the bubble actually exists.
     self._bubble_above = ""
+    # The new bubble posts below everything.
+    self._message_below = False
 
 
 def _segment_text(self: DiscordRenderer) -> str:
@@ -187,7 +212,9 @@ def _segment_text(self: DiscordRenderer) -> str:
 def note_steer(self: DiscordRenderer, text: str) -> None:
     """Record the user's own mid-turn steer text (their typed words, NOT
     the redacted backend echo); rendered as an inline "↪️ steered" chip.
-    Capped to avoid unbounded growth on a pathological steer burst."""
+    Capped to avoid unbounded growth on a pathological steer burst.
+    Their message now sits below any open live bubble, whether or not the text is kept."""
+    self._message_below = self._message_below or self._stream_mid is not None
     t = (text or "").strip()
     if t and len(self._steer_texts) < 50:
         self._steer_texts.append(t)

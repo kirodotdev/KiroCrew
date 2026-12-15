@@ -37,7 +37,7 @@ import { renderMcpOAuthMessage } from '../pages/chat/McpOAuthBanner'
 import SubagentCompletionCard from '../pages/chat/SubagentCompletionCard'
 import NudgeCard from '../pages/chat/NudgeCard'
 import ElicitationCard from '../pages/chat/ElicitationCard'
-import NoticeCard from '../pages/chat/NoticeCard'
+import NoticeCard, { noticeCommands } from '../pages/chat/NoticeCard'
 import { isNewestProjectHooksRow, isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
 import SpecHooksRunNowhereNotice, {
   ProjectHookFilesNotice,
@@ -48,6 +48,7 @@ import SpecHooksRunNowhereNotice, {
 } from '../pages/chat/SpecHooksNotice'
 import { SystemNoticeRow } from '../pages/chat/CompactionCard'
 import { isSystemNoticeRow } from '../lib/systemNotice'
+import SectionMarkerRow, { SectionMarkerGate } from '../pages/chat/SectionMarkerRow'
 import { replyShowsFooter, replyTurnStats } from '../pages/chat/replyFooter'
 import { toolRailColor } from '../utils/toolRailColor'
 import SkillLoadCard, { isSkillLoadRow } from '../pages/chat/SkillLoadCard'
@@ -55,6 +56,7 @@ import { ErrorCard } from '../pages/chat/ErrorCard'
 import { decisionStripFieldOf } from '../pages/chat/decisionRecord'
 import { agentNoToolsAgent, resolveGatewayNotice } from '../pages/chat/gatewayNotice'
 import AgentNoToolsNotice from '../pages/chat/AgentNoToolsNotice'
+import McpClientSecretNeededNotice, { clientSecretNeededServer } from '../pages/chat/McpClientSecretNeededNotice'
 import StopEventCard from '../pages/chat/StopEventCard'
 import RecoveryCard, { resolveInjectCard } from '../pages/chat/RecoveryCard'
 import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
@@ -69,7 +71,7 @@ import { renderUserContent } from '../pages/chat/ChatPageMessageContent'
 import ThreadFooter from '../pages/chat/ThreadFooter'
 import type { ThreadSummary } from '../api/threads'
 import type { ChatMessage } from '../types'
-import { fmtMessageTime, fmtMessageTimeFull } from '../pages/chat/messageTime'
+import { fmtMessageTime, fmtMessageTimeFull, formatTsPrecise } from '../pages/chat/messageTime'
 import { turnHadPolicyBlock } from './turnPolicyBlock'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { isRejectedDecision } from '../utils/approvalDecision'
@@ -970,6 +972,19 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     },
   },
   {
+    // MCP servers that wait for a client secret, with a link to the first one's
+    // MCP Servers row, where the secret is entered.
+    id: 'mcp_client_secret_needed',
+    roles: ['notice'],
+    match: m => clientSecretNeededServer(m) !== null,
+    render: (m, ctx) => {
+      const notice = resolveGatewayNotice(m, ctx.messages, ctx.index)
+      return ctx.row(
+        <McpClientSecretNeededNotice content={notice?.text ?? m.content} server={clientSecretNeededServer(m) ?? ''} />,
+      )
+    },
+  },
+  {
     id: 'notice',
     roles: ['notice'],
     // A gateway notice row (empty response, model fallback) draws localized
@@ -977,7 +992,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     render: (m, ctx) => {
       const notice = resolveGatewayNotice(m, ctx.messages, ctx.index)
       if (notice?.card === 'notice') return ctx.row(<NoticeCard content={notice.text} tone={notice.tone} />)
-      return ctx.row(<NoticeCard content={m.content} />)
+      return ctx.row(<NoticeCard content={m.content} commands={noticeCommands(m.meta)} />)
     },
   },
   {
@@ -1039,6 +1054,31 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     id: 'nudge',
     roles: ['nudge'],
     render: (m, ctx) => ctx.row(<NudgeCard message={m} disclosureKey={ctx.key} />),
+  },
+  {
+    // In the DEFAULT registry, not a host override: an unclaimed role resolves
+    // to undefined here and draws NOTHING, so a host entry would miss surfaces.
+    id: 'section_marker',
+    roles: ['section_marker'],
+    // The gate wraps the WHOLE row, so with the setting off the surface gets no
+    // element at all: no padded wrapper, and no fall-through to another entry.
+    render: (m, ctx) => {
+      const label = m.meta?.label as string | undefined
+      return (
+        <SectionMarkerGate key={ctx.key}>
+          {ctx.row(
+            <SectionMarkerRow
+              label={label}
+              fallback={m.content}
+              time={formatTsPrecise(m.ts)}
+              timeTitle={fmtMessageTimeFull(m.ts)}
+              at={m.ts}
+            />,
+            true,
+          )}
+        </SectionMarkerGate>
+      )
+    },
   },
 ]
 

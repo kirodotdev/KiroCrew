@@ -550,10 +550,11 @@ class TestSharedConnectionLockDiscipline:
         # uses when faiss is unavailable: the vector scan (which also updates
         # last_accessed_at) and the LIKE fallback. Both fetches ran unlocked and
         # raced consolidation.
-        store._faiss_index = None
+        store._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
         for i in range(3):
             text = f"the findings doc for topic alpha number {i} was written to disk"
             assert store.write_episodic(text, embedding=embed(text)) is True
+        store._faiss_index = None  # a write rebuilds a dropped index, so drop it after the writes
         assert store.search_episodic(query_embedding=embed("findings doc"), limit=3)
         assert store.search_episodic(query_text="findings doc", limit=3)
 
@@ -590,10 +591,11 @@ class TestSharedConnectionLockDiscipline:
         store.init()
         embed = self._fake_embed(dim)
         store.embed_fn = embed
-        store._faiss_index = None  # force the _sqlite_vector_search fallback
+        store._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
         for i in range(12):
             text = f"episodic entry {i} about the findings doc and topic alpha beta"
             store.write_episodic(text, embedding=embed(text))
+        store._faiss_index = None  # force the _sqlite_vector_search fallback
 
         errors: list[BaseException] = []
 
@@ -710,7 +712,7 @@ class TestSharedConnectionLockDiscipline:
         store.init()
         embed = self._fake_embed(dim)
         store.embed_fn = embed
-        store._faiss_index = None  # deterministic: exercise the fallback tier
+        store._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
 
         fillers = [
             "alpha",
@@ -735,6 +737,7 @@ class TestSharedConnectionLockDiscipline:
         texts = [f"vim editor {w}" for w in fillers]
         for t in texts:
             assert store.write_episodic(t, embedding=embed(t)) is True
+        store._faiss_index = None  # deterministic: exercise the fallback tier
 
         assert store.set_semantic("pref.editor", "vim", 0.9, "consolidation") is None
         assert store.set_semantic("pref.editor", "emacs", 0.9, "consolidation") is None

@@ -33,6 +33,7 @@ import { GUIDE_GATE_TEXT_KEYS, GUIDE_SELECTION_TEXT_KEYS, isGate, isSelectionSco
 import { findKey, isFindRole, normalizeName, type FindQuery } from './findByName'
 import { isSensitiveSetting, isTrustRootLocationId, isTrustRootPath } from './findTargetPolicy'
 import { touchFirstForm } from '../lib/touchLayoutForm'
+import { APP_NAME_RE, APP_TARGET_ID_RE } from './appTargets'
 
 /** Stable `data-guide-anchor` values. A control opts in by carrying one. */
 export const GUIDE_ANCHORS = {
@@ -71,6 +72,8 @@ export type GuideTarget =
    * the probe found it in.
    */
   | { kind: 'find-container'; key: string; opener?: string }
+  /** `app.show`: the one shown control *app* marked as *target* in its own page (`appTargets.ts`). */
+  | { kind: 'appTarget'; app: string; target: string }
 
 export type GuideCompletion =
   /** `at`: the page the step says the person is on (a page guide's "you're
@@ -668,12 +671,53 @@ function resolveUiFind(params: Record<string, unknown>, _action: GuideAction, gu
   }
 }
 
+/** A page inside an app's own page, as the gateway stored it: decoded, plain, no `.` or `..` segment. */
+function plainAppPage(page: string): boolean {
+  return page.startsWith('/') && !page.includes('//') && !/[%\\?#]/.test(page)
+    && ![...page].some(c => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)
+    && !page.split('/').some(seg => seg === '.' || seg === '..')
+}
+
+/**
+ * `app.show`: open the app's page and point at the control it declared. The
+ * gateway already checked the target against that app's manifest and stored
+ * its label and page.
+ */
+function resolveAppShow(params: Record<string, unknown>, action: GuideAction): GuideActionResolution {
+  if (Object.keys(params).some(k => k !== 'app' && k !== 'target')) return { ok: false, reason: 'invalid_params' }
+  const { app, target } = params
+  const label = str(action.label, 80)
+  const page = str(action.page, 200)
+  if (typeof app !== 'string' || !APP_NAME_RE.test(app) || typeof target !== 'string' || !APP_TARGET_ID_RE.test(target)) return { ok: false, reason: 'invalid_params' }
+  if (!label || page === null || (page && !plainAppPage(page))) return { ok: false, reason: 'invalid_params' }
+  const base = `/apps/${encodeURIComponent(app)}`
+  const to = page ? `${base}?guide_page=${encodeURIComponent(page)}` : base
+  return {
+    ok: true,
+    action: {
+      id: 'app.show',
+      titleKey: 'components.guideLayer.title_app_show',
+      // `app` is the manifest name; the card and the pill show its display name (`useGuideTitleVars`).
+      titleVars: { app, label },
+      steps: [{
+        ...(action.caution === true ? { caution: true } : {}),
+        target: { kind: 'appTarget', app, target },
+        complete: { kind: 'ack' },
+        textKey: 'components.guideLayer.step_ui_show_here',
+        textVars: { label },
+      }],
+      enter: { kind: 'navigate', to: (here) => (here.pathname.replace(/\/+$/, '') === base && (!page || here.search === to.slice(base.length)) ? `${here.pathname}${here.search}` : to) },
+    },
+  }
+}
+
 const RESOLVERS: Record<string, (params: Record<string, unknown>, action: GuideAction, guideId: string, actionIndex: number) => GuideActionResolution> = {
   'settings.show': resolveSettingsShow,
   'crewmate.create': resolveCrewmateCreate,
   'mcp.open_add': resolveMcpOpenAdd,
   'ui.show': resolveUiShow,
   'ui.find': resolveUiFind,
+  'app.show': resolveAppShow,
 }
 
 /** Resolve an agent-proposed action against this registry, or say why not.

@@ -467,6 +467,11 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _status_render,
         affects=KNOWN_TYPES,
         copy_state=_flat_copy,
+        # The stored shape gained ``close_by_self``, so this fold's savepoints are
+        # retired. A carried state is not retired by a version move: an older one is
+        # read with the flag False (a build that never wrote it saw no self-close).
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
+        carried_defaults=(("close_by_self", False),),
     ),
     "usage": _Fold(
         "usage",
@@ -477,9 +482,10 @@ _FOLDS: Final[dict[str, _Fold]] = {
         copy_state=_usage_copy,
         # Off the base: this fold's state holds the per-turn context window, the turn
         # ordinal and its memo, and the context rows, ring and peaks. Bump this
-        # whenever that state changes shape, so a savepoint of another shape refolds
-        # cold instead of resuming onto logic that would misread it.
-        state_version=_FOLD_STATE_VERSION_BASE + 18,
+        # whenever that state changes shape, or what an entry does to it, so a
+        # savepoint of another build refolds cold instead of resuming onto logic that
+        # would misread it or keep serving what the older build stored.
+        state_version=_FOLD_STATE_VERSION_BASE + 19,
     ),
     # The panel's feed section reads this one, so it is pushed like the rest; its value
     # is bounded by ``TIMELINE_LIMIT`` whatever the session's length.
@@ -691,9 +697,11 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=frozenset({DASHBOARD_REFUSED_ENTRY_TYPE}),
         copy_state=_mistakes_copy,
         count_rows=_mistakes_rows,
-        # One past the base: a correction lands only on groups for its exact field, so
-        # an older savepoint can hold one on a longer name that ends with it; it rebuilds.
-        state_version=_FOLD_STATE_VERSION_BASE + 1,
+        # Two past the base: a correction lands only on groups for its exact field that
+        # it answers (a page group by any write, a name group by another field, a value
+        # group by the same one) and a new page refusal reopens its group, so an older
+        # savepoint can hold one on a group it did not answer; it rebuilds.
+        state_version=_FOLD_STATE_VERSION_BASE + 2,
     ),
     # The project report's fold, EAGER like every slot-keyed sibling. It is the widest
     # ``affects`` of the slot folds -- a work record, the unit opener and the three
@@ -709,16 +717,17 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _workstreams_render,
         bind_slot=_workstreams_bind_slot,
         affects=WORKSTREAMS_TYPES,
-        # Seven past the base: ``charged`` joined the state, then each item's
+        # Eight past the base: ``charged`` joined the state, then each item's
         # ``reason`` and ``answered``, then ``asked``, then ``answered`` came to mean
         # answered since the newer of the report and the ``ask``, then a full
         # ``spend`` map came to drop an unbound row instead of refusing a newly bound worker,
         # then a full board came to let its oldest closed task go for a new one,
-        # then an ``accept`` came to clear the task's ``verdict``;
+        # then an ``accept`` came to clear the task's ``verdict``,
+        # then a report ``mirror`` stopped minting a board;
         # an older savepoint lacks them, reads the old meaning, has refused a bound
-        # worker's charges, holds a full board's first tasks or holds a verdict an
-        # earlier bar earned, so it rebuilds.
-        state_version=_FOLD_STATE_VERSION_BASE + 7,
+        # worker's charges, holds a full board's first tasks, holds a verdict an
+        # earlier bar earned or holds a board a mirror minted, so it rebuilds.
+        state_version=_FOLD_STATE_VERSION_BASE + 8,
         copy_state=_workstreams_copy,
         count_rows=_workstreams_rows,
     ),

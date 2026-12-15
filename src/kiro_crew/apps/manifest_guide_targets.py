@@ -14,8 +14,12 @@ What a declaration can and cannot do is decided here, before anything reads it:
 - ``label`` is the control's on-screen name, 1 to :data:`MAX_GUIDE_TARGET_LABEL`
   characters, with no control characters and no ``<`` or ``>``;
 - ``page`` is optional: the path inside the app's own page that shows the
-  control, starting with ``/``, at most :data:`MAX_GUIDE_TARGET_PAGE` characters,
-  with no ``//``, ``\\``, ``..`` or control characters;
+  control, starting with ``/``, at most :data:`MAX_GUIDE_TARGET_PAGE` characters.
+  It is percent-decoded once and must then be a plain normalised path: no
+  ``%`` left (a double-encoded ``%252e`` stays refused), no ``\\``, ``?``,
+  ``#``, ``//``, ``.`` or ``..`` segment and no control character, so it can
+  never name a place outside the app's own page (:func:`normalize_page`). The
+  decoded path is what is stored;
 - an app declares at most :data:`MAX_GUIDE_TARGETS_PER_APP` targets.
 
 Whether a label names a control that widens what the agent may do (approve,
@@ -29,9 +33,11 @@ install.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import unquote
 
 #: A page has at most a few dozen controls worth pointing at.
 MAX_GUIDE_TARGETS_PER_APP = 50
@@ -59,15 +65,30 @@ class GuideTarget:
         return out
 
 
-def _page_ok(page: str) -> bool:
-    return (
-        page.startswith("/")
-        and len(page) <= MAX_GUIDE_TARGET_PAGE
-        and "//" not in page
-        and "\\" not in page
-        and ".." not in page
-        and not _CONTROL_RE.search(page)
-    )
+def normalize_page(page: str) -> str | None:
+    """*page* decoded once into a plain path inside the app's page, or ``None``.
+
+    The dashboard appends the result to the app's own page; refusing every
+    spelling that could reach past it here means no reader has to decode it
+    again. Anything still percent-encoded after one decode is refused rather
+    than decoded twice.
+    """
+    if not page.startswith("/") or len(page) > MAX_GUIDE_TARGET_PAGE:
+        return None
+    try:
+        decoded = unquote(page, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if (
+        "%" in decoded
+        or _CONTROL_RE.search(decoded)
+        or any(c in decoded for c in "\\?#")
+        or "//" in decoded
+        or any(seg in (".", "..") for seg in decoded.split(posixpath.sep))
+        or posixpath.normpath(decoded) != (decoded.rstrip("/") or "/")
+    ):
+        return None
+    return decoded
 
 
 @dataclass
@@ -128,13 +149,15 @@ class GuideTargetsConfig:
                     "plain text, with no control characters and no < or >"
                 )
                 continue
-            if not isinstance(page, str) or (page and not _page_ok(page)):
+            clean_page = normalize_page(page) if isinstance(page, str) and page else ""
+            if clean_page is None or not isinstance(page, str):
                 errors.append(
                     f"{where}.page must be a path starting with / inside the app's page, "
-                    f"at most {MAX_GUIDE_TARGET_PAGE} characters"
+                    f"at most {MAX_GUIDE_TARGET_PAGE} characters, with no encoded or "
+                    "relative segment"
                 )
                 continue
-            items.append(GuideTarget(id=target_id, label=label.strip(), page=page))
+            items.append(GuideTarget(id=target_id, label=label.strip(), page=clean_page))
         return cls(items=items, errors=errors)
 
     def to_list(self) -> list[dict[str, Any]]:

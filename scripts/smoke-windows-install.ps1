@@ -22,8 +22,8 @@
 #     install was fine, the value was simply never there.
 #   * the install-root OWNERSHIP boundary. The generated uninstaller removes
 #     $INSTDIR recursively, so a fresh install must own a directory that did not
-#     exist beforehand. installer.nsh's KiroEnsureAppInstallDir is what enforces
-#     that, and nothing but a real install exercises it.
+#     exist beforehand or one holding this app's executable. installer.nsh's
+#     KiroEnsureAppInstallDir enforces that; only a real install exercises it.
 #   * the Start Menu shortcut, and specifically whether its target names the
 #     bytes THIS install wrote. installer.nsh carries a whole heal path for a
 #     shortcut left naming a stale sibling root, and a .lnk is a pointer no

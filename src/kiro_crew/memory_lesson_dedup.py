@@ -4,10 +4,8 @@ Private consolidation keys a lesson on its exact rule and scope, so a rewording 
 differs only in case, spacing or Unicode form, or a near-copy, becomes one more
 standing row each time. ``memory.member_lesson_dedup`` picks the mode:
 
-* ``off`` (default) -- nothing is read or logged; writes are today's.
-* ``shadow`` -- every lesson is written as before; the log counts what ``enforce``
-  would fold, with lesson keys only.
-* ``enforce`` -- applies the fold, in two places:
+* ``off`` -- nothing is read or logged; every lesson is written as before.
+* ``enforce`` (default) -- applies the fold, in two places:
 
   1. In the consolidation transaction, a new lesson whose normalized text equals a
      live lesson of the same scope and tier (:func:`kiro_crew.memory_item_identity.same_item`,
@@ -16,6 +14,8 @@ standing row each time. ``memory.member_lesson_dedup`` picks the mode:
      and no dashboard turn's injection receipt names that lesson yet, a stored
      vector match (step 3) retires the NEW row with a saved revision. The stored
      row is untouched.
+
+Any other stored value, a retired ``shadow`` included, reads as the default.
 
 Only a row consolidation just wrote is ever skipped or retired, so no rollback needs
 a data migration. Rollback is the flag set to ``off``: the next backfill sweep, or
@@ -38,24 +38,15 @@ and stays served, and the revision keeps the retired row restorable. Upgrade whe
 every prompt builder records receipts synchronously.
 
 The default store keeps its own ``> 0.85`` merge in ``write_lesson``. Under
-``shadow`` or ``enforce`` that writer counts its cosine merges and how many fall
+``enforce`` that writer counts its cosine merges and how many fall
 below :data:`~kiro_crew.memory_item_identity.SAME_ITEM_COSINE`, so reviewers can
 decide whether to move it to the shared rule. Its merges do not change.
 
 The log follows the kind-routing log (:mod:`kiro_crew.memory_kind_routing`): it lives
-in the store's ``memory_meta`` table, holds keys and counts only, never text, and is
-bounded:
-
-* one counter row per UTC day (``memory_dedup_log:counts:<day>``), by mode and
-  counter; rows older than ``COUNTER_DAYS_KEPT`` days are pruned;
-* id rows (``memory_dedup_log:ids:<day>``), shadow mode only: at most
-  :data:`IDS_PER_DAY` a day and the kind-routing sample caps in all
-  (``SAMPLES_TOTAL`` rows, ``SAMPLE_BYTES_CAP`` bytes), oldest day dropped first;
-  each entry carries the session tag and time (:func:`kiro_crew.memory_shadow_trace.stamp`);
-* control rows (``memory_dedup_log:control:<day>``), shadow mode only: a hashed
-  sample of the new lessons a pass wrote unfolded;
-* ids stop ``SHADOW_SAMPLE_WINDOW_SECS`` after shadow first logged in the store,
-  and that window restarts when :data:`RULES_VERSION` changes.
+in the store's ``memory_meta`` table and holds counts only, never text or keys: one
+counter row per UTC day (``memory_dedup_log:counts:<day>``), by mode and counter;
+rows older than ``COUNTER_DAYS_KEPT`` days are pruned. The id and control rows an
+earlier shadow mode wrote stay as they are and are never read.
 
 The pending list (``memory_dedup_log:pending``) holds at most :data:`PENDING_CAP`
 keys of new rows waiting for their vector, oldest dropped first.
@@ -71,7 +62,6 @@ from typing import TYPE_CHECKING, Final, Iterable
 
 from kiro_crew import jsonl_util
 from kiro_crew import memory_kind_routing as _kind_log
-from kiro_crew import memory_shadow_trace as _trace
 from kiro_crew.config.memory_sections import member_lesson_dedup_mode_from
 from kiro_crew.lesson_validation import LESSON_APPLIES_ON_TOPIC, authored_lesson_applies
 from kiro_crew.memory_item_identity import (
@@ -93,7 +83,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MODE_OFF: Final = "off"
-MODE_SHADOW: Final = "shadow"
 MODE_ENFORCE: Final = "enforce"
 
 STEP_TEXT: Final = "text"
@@ -102,11 +91,6 @@ STEP_VECTOR: Final = "vector"
 #: The revision ``source`` of a row step 2 retired; :func:`restore_retired` reads it.
 RETIRE_SOURCE: Final = "member_lesson_dedup"
 
-IDS_PER_DAY: Final = 150
-#: Bump when what counts as the same item changes, so the log can tell ids taken
-#: under the old rules from the new ones.
-RULES_VERSION: Final = 1
-
 PENDING_CAP: Final = 200
 PENDING_MAX_AGE_SECS: Final = 2 * 86_400
 #: The most receipt bytes one check reads before it gives up and counts as served.
@@ -114,12 +98,9 @@ RECEIPT_BYTES_CAP: Final = 32 * 1024 * 1024
 
 _META_PREFIX: Final = "memory_dedup_log:"
 COUNTS_PREFIX: Final = _META_PREFIX + "counts:"
-IDS_PREFIX: Final = _META_PREFIX + "ids:"
 PENDING_KEY: Final = _META_PREFIX + "pending"
 #: Set while some row the vector step retired may still need restoring.
 RETIRED_KEY: Final = _META_PREFIX + "retired_at"
-SHADOW_STARTED_KEY: Final = _META_PREFIX + "shadow_started_at"
-RULES_VERSION_KEY: Final = _META_PREFIX + "rules_version"
 
 _LIVE_LESSONS_SQL: Final = (
     "SELECT key, value_json, source, embedding, created_at FROM semantic_memory "
@@ -266,20 +247,18 @@ def text_leader_in_transaction(store: "VectorMemoryStore", key: str, value: obje
 
 
 class DedupLog:
-    """What one pass decided: counters and, for shadow, ``(key, leader, step)`` ids."""
+    """What one pass decided, as counters."""
 
     def __init__(self, mode: str) -> None:
         self.mode = member_lesson_dedup_mode_from(mode)
         self.counts: dict[str, int] = {}
-        self.ids: list[dict] = []
 
     def count(self, name: str, n: int = 1) -> None:
         if n:
             self.counts[name] = self.counts.get(name, 0) + n
 
-    def fold(self, step: str, key: str, leader: str) -> None:
+    def fold(self, step: str) -> None:
         self.count(f"{step}_folds")
-        self.ids.append({"key": key, "leader": leader, "step": step, "rules": RULES_VERSION})
 
     @property
     def loggable(self) -> bool:
@@ -303,52 +282,15 @@ def _bump_counts(db: "sqlite3.Connection", log: DedupLog, now: datetime) -> None
     )
 
 
-def _add_ids(db: "sqlite3.Connection", log: DedupLog, now: datetime, session_key: str) -> None:
-    """Append *log*'s ids to today's id row, within every cap."""
-    if not log.ids:
-        return
-    stamp = now.isoformat()
-    if _kind_log._read(db, RULES_VERSION_KEY) != str(RULES_VERSION):
-        _kind_log._upsert(db, RULES_VERSION_KEY, str(RULES_VERSION), stamp)
-        _kind_log._upsert(db, SHADOW_STARTED_KEY, stamp, stamp)
-    _trace.open_window(db, _META_PREFIX, stamp)
-    started = _kind_log._parse_instant(_kind_log._read(db, SHADOW_STARTED_KEY))
-    if started is None:
-        started = now
-        _kind_log._upsert(db, SHADOW_STARTED_KEY, stamp, stamp)
-    if (now - started).total_seconds() >= _kind_log.SHADOW_SAMPLE_WINDOW_SECS:
-        return
-    today_key = IDS_PREFIX + now.date().isoformat()
-    today = _kind_log._loads_list(_kind_log._read(db, today_key))[:IDS_PER_DAY]
-    room = IDS_PER_DAY - len(today)
-    if room <= 0:
-        return
-    today += [{**entry, **_trace.stamp(session_key, now)} for entry in log.ids[:room]]
-    rows: dict[str, list] = {
-        str(key): _kind_log._loads_list(raw)
-        for key, raw in db.execute(
-            "SELECT key, value FROM memory_meta WHERE key GLOB ? ORDER BY key",
-            (IDS_PREFIX + "*",),
-        ).fetchall()
-    }
-    rows[today_key] = today
-    _kind_log._trim_samples(db, rows, today_key, stamp)
-
-
 def record_in_transaction(
     db: "sqlite3.Connection",
     log: DedupLog,
     *,
     now: datetime | None = None,
-    session_key: str = "",
-    kept: Iterable[str] = (),
 ) -> bool:
     """Write *log* inside the caller's open transaction, under its own savepoint.
 
-    *session_key* is the chat the lessons came from (only its tag is written);
-    *kept* are the new lesson keys the pass wrote unfolded, sampled into the
-    control rows under ``shadow``. Never raises: a log that cannot be written
-    leaves the caller's writes as they were.
+    Never raises: a log that cannot be written leaves the caller's writes as they were.
     """
     if not log.loggable:
         return False
@@ -356,11 +298,6 @@ def record_in_transaction(
     db.execute("SAVEPOINT memory_dedup_log")
     try:
         _bump_counts(db, log, instant)
-        if log.mode == MODE_SHADOW:
-            _add_ids(db, log, instant, session_key)
-            _trace.add_control(
-                db, _META_PREFIX, kept, session_key=session_key, rules=RULES_VERSION, now=instant
-            )
     except Exception:
         db.execute("ROLLBACK TO memory_dedup_log")
         logger.warning("Could not record the lesson dedup log", exc_info=True)
@@ -579,17 +516,47 @@ def _resolve_pending(store: "VectorMemoryStore", now: datetime) -> int:
                 )
                 for row in rows
             }
-            # Stored rows fold among themselves first, so a new row is compared
-            # with their leaders only, and only with leaders written before it:
-            # a later row (a textual copy shadow let through) never claims it.
-            # Each new row, oldest first, then joins a leader or becomes one for
+            # Stored rows fold among themselves first. A new row is compared with
+            # one row per group: the first, in leader order, written before it. A
+            # later row (a textual copy written while the flag was off, a later learn_add)
+            # never claims it, and a group it leads as a textual copy offers its
+            # first older row instead. A row stamped at the same instant as the
+            # new row ends its group's offer, so a tie retires nothing.
+            # shortcut: only that one row per group is offered, and only a
+            # textual copy of the leader stands in for it, so an older member
+            # that matches the new row but not that row is never compared with it.
+            # Each new row, oldest first, then joins a group or starts one for
             # the new rows after it.
             pool = [i for k, i in items.items() if i is not None and k not in by_key]
-            leaders = [group[0] for group in leader_fold(pool)]
+            groups = [[leader, *folded] for leader, folded in leader_fold(pool)]
+
+            def created(item: Item) -> str:
+                return str(stored[item.key]["created_at"] or "")
+
+            def candidates_before(born: str) -> Iterable[Item]:
+                """Each group's first row, in leader order, written before *born*.
+
+                The scan stops at the group's first row not written after *born*
+                and offers it only when it was written strictly before, so a row
+                stamped at *born* ends the group's offer. A row other than the
+                group's leader is offered only when it is a textual copy of that
+                leader, so a new row never folds into a row it was not compared
+                with as the same item as the leader. That copy is compared by its
+                own vector, which can differ from the leader's.
+                """
+                for group in groups:
+                    first = next((i for i in group if created(i) <= born), None)
+                    if first is None or created(first) >= born:
+                        continue
+                    if first is group[0] or first.normalized == group[0].normalized:
+                        yield first
+
             # Entries a consolidation queued while the receipts were read wait
             # for the next sweep; this one checks only the snapshot it scanned.
             newer = [p for p in _read_pending(db) if p["key"] not in by_key]
             keep: list[dict] = []
+            # The queue keeps the order rows joined it, oldest first, as the groups
+            # above need.
             for entry in pending:
                 key = entry["key"]
                 row, item = stored.get(key), items.get(key)
@@ -605,25 +572,21 @@ def _resolve_pending(store: "VectorMemoryStore", now: datetime) -> int:
                 log.count("checked")
                 if served is None or key in served:
                     log.count("served")
-                    leaders.append(item)
+                    groups.append([item])
                     continue
-                born = str(row["created_at"] or "")
-                leader = leader_of(
-                    item, (i for i in leaders if str(stored[i.key]["created_at"] or "") < born)
-                )
+                leader = leader_of(item, candidates_before(created(item)))
                 if leader is None:
-                    leaders.append(item)
+                    groups.append([item])
                     continue
                 if adds_clause(
                     _decode(row["value_json"]), _decode(stored[leader.key]["value_json"])
                 ):
                     log.count("kept_for_clause")
-                    leaders.append(item)
+                    groups.append([item])
                     continue
-                log.fold(STEP_VECTOR, key, leader.key)
-                if log.mode == MODE_ENFORCE:
-                    _retire(store, key)
-                    retired += 1
+                log.fold(STEP_VECTOR)
+                _retire(store, key)
+                retired += 1
             remaining = (keep + newer)[-PENDING_CAP:]
             if remaining:
                 _kind_log._upsert(db, PENDING_KEY, json.dumps(remaining), now.isoformat())

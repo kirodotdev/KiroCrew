@@ -36,6 +36,7 @@ import type {
 const PROFILE_KIND_LABEL_KEY: Record<ProfileKind, string> = {
   sso: 'apps.awsControl.page.kind_sso',
   'credential-process': 'apps.awsControl.page.kind_credential_process',
+  login: 'apps.awsControl.page.kind_login',
   other: 'apps.awsControl.page.kind_other',
 }
 
@@ -43,6 +44,7 @@ const PROFILE_KIND_LABEL_KEY: Record<ProfileKind, string> = {
 const RECONNECT_HINT_KEY: Record<ProfileKind, string> = {
   sso: 'apps.awsControl.page.reconnect_hint_sso',
   'credential-process': 'apps.awsControl.page.reconnect_hint_credential_process',
+  login: 'apps.awsControl.page.reconnect_hint_login',
   other: 'apps.awsControl.page.reconnect_hint_other',
 }
 

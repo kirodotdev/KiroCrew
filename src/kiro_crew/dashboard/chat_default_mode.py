@@ -1,6 +1,6 @@
 """The start mode of a plain chat the owner opens from the dashboard.
 
-``dashboard.default_approval_mode`` (``normal`` or ``trust_reads``) is the mode the
+``dashboard.default_approval_mode`` (``normal``, ``trust_reads`` or ``trust``) is the mode the
 owner chose ahead of time for the plain chats they start with New chat. The create
 route (``chat_api/slot_create.py``) calls :func:`seed_new_chat` once, on a slot it
 just minted, before the slot's first frame, and only when the create asks for it
@@ -11,7 +11,9 @@ chat entry points (``createSlot``'s ``startModeDefault``, implied by
 Slack code channel take, never through ``apply_approval_mode``: that is a person's
 press, and its Reads ends a declared YOLO grant, which opening a chat must not do.
 So the seed clamps to the ``approval_modes`` policy, leaves YOLO alone, and writes
-the ``mode_change:trust_reads`` SEL record under :data:`SEED_CALLER`.
+the ``mode_change:<mode>`` SEL record under :data:`SEED_CALLER`. A Trust start marks
+``_trust_owner_set``: the owner chose it for their own chats, so it answers override
+cards as the owner's own Trust press does, and no other creation path gets it.
 
 Only the machine owner's own create gets it. A Shared Crew teammate, an app, a cron,
 an agent's internal call, a crewmate's chat (its Profile seeds it at the first turn,
@@ -62,6 +64,12 @@ async def seed_new_chat(state: Any, request: Any, slot: Any, cfg: Any, execution
     mode = configured_mode(cfg)
     if mode == "normal" or not _owner_browser_request(request):
         return ""
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    if mode == "trust" and relayed_by_pane(request):
+        # A pane relayed for a capability holder may give no standing grant
+        # (instance_pane_marker), and a Trust start is one: the chat stays on Normal.
+        return ""
     try:
         from kiro_crew.dashboard.crewmate_approval import crewmate_name_for
 
@@ -82,7 +90,9 @@ async def seed_new_chat(state: Any, request: Any, slot: Any, cfg: Any, execution
             return "policy"
         from kiro_crew.dashboard.slot_approval_seed import seed_slot_approval
 
-        seed_slot_approval(state, slot, mode, caller=SEED_CALLER)
+        # Only the owner's own browser create reaches here (checked above), so a Trust
+        # start is the owner's own choice and answers override cards like a press.
+        seed_slot_approval(state, slot, mode, caller=SEED_CALLER, owner_set=True)
     except Exception:
         logger.warning("Could not seed the start mode of new chat %s", slot.key, exc_info=True)
     return ""

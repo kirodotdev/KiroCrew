@@ -182,7 +182,6 @@ One roster row. The fields are the ones GET /api/members returns today; the Owne
 | `approval_mode` | string | no |  |
 | `worker_model` | string | no |  |
 | `worker_reasoning_effort` | string | no |  |
-| `dynamic_capabilities` | boolean | no |  |
 | `avatar` | object | no |  |
 | `source` | string | no |  |
 | `starred` | boolean | no |  |
@@ -288,6 +287,18 @@ Filtered by the caller's permissions; a delegated credential sees only the agent
 | `id` | string | yes | The Kiro Crew's own id, as GET /v1/crew/info answers it. |
 | `display_name` | string or null | yes | A name the owner knows the Kiro Crew by. Not served yet; always null. |
 | `state` | string | yes | An open set: ok (read), unreachable, not_connected, peer_too_old. Only ok is sent yet. |
+
+## ChatItemList
+
+One page of a chat's message items. Amendment, 2026-12-15, proposed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [MessageItem](schemas.md#messageitem) | yes |  |
+| `first_id` | string or null | no |  |
+| `last_id` | string or null | no |  |
+| `has_more` | boolean | yes |  |
 
 ## ChatList
 
@@ -454,6 +465,17 @@ Create a helper Bot. The prompt and tools come from a template in the manifest t
 | `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
 | `items` | array of any | no | Initial items are not accepted (they would put a conversation that never happened into history). |
 
+## CreateEntryGrantRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `entry` | yes |  |
+| `client_name` | string | yes | The app's name as the owner wants to read it in the grant list. |
+| `scopes` | array of string | yes | Scopes that need no entitlement, except bots:chat and bots:wake. An entry grant cannot hold either yet; a body that asks for one is 400 invalid_request and makes nothing. |
+| `bots` | array of string | no | Bots of this Kiro Crew the app may use. Left out, none. |
+| `chat_titles` | boolean | no | Whether a grant that holds the chat list scope lists titles. Left out, it does. |
+| `expires_in_days` | integer (1 to 365) | no | Left out, 90 (proposal). |
+
 ## CreateFileRequest
 
 | Field | Type | Required | Description |
@@ -541,6 +563,35 @@ What Kiro allows an app to ask for. It is a second gate beside scope: an entitle
 
 Type: `memory.read`, `memory.global`, `knowledge.read`, `workflows.run`, `schedules.manage`, `notifications.send`, `quota.elevated`, `bots.create`.
 
+## EntryGrantCreated
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `grant` | [Grant](schemas.md#grant) | yes |  |
+| `client_id` | string | yes |  |
+| `client_secret` | string | yes | Shown in this answer alone. |
+
+## EntryToken
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `access_token` | string | yes |  |
+| `token_type` | `Bearer` | yes |  |
+| `expires_in` | integer | yes |  |
+| `scope` | string | yes |  |
+| `crew_endpoint` | string | no |  |
+| `grant_id` | string | yes |  |
+
+## EntryTokenRequest
+
+Other form fields are ignored, as an OAuth token endpoint ignores unrecognized request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `grant_type` | `client_credentials` | yes |  |
+| `client_id` | string | yes |  |
+| `client_secret` | string | yes |  |
+
 ## Error
 
 Unified error body. Shape follows OpenAI. Clients treat an unknown code by its HTTP status.
@@ -563,13 +614,13 @@ Type: string.
 
 ## Event
 
-In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor.
+In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor. After a gateway restart, an app may receive chat.created for a chat it already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only from the first complete list after the restore for saved chats that never returned.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `seq` | integer | yes | Strictly increasing within this stream. A conversation stream has one numbering per conversation; the instance stream is numbered separately for each grant, so an app cannot read activity elsewhere from the numbers. Gaps can still occur within one stream, and a client must not treat a gap as a loss. |
 | `event_id` | string | yes | Globally unique; deduplicate across streams, push and replay by it. |
-| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed` | yes | Open enum. |
+| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed`, `chat.created`, `chat.updated`, `chat.closed`, `chat.turn.started` | yes | Open enum. |
 | `conversation` | string or null | no |  |
 | `response` | string or null | no |  |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
@@ -661,9 +712,9 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
-| `kind` | `remote`, `local` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. |
+| `kind` | `remote`, `local`, `installed`, `entry` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. |
 | `namespace` | string | no | Stored on every record of local authorization; one fixed value, `default`, today. |
-| `expires_at` | integer | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. |
+| `expires_at` | integer or null | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10). |
 
 ## GrantBots
 
@@ -706,7 +757,7 @@ The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bo
 | `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, accepted by a maintainer on 2026-12-02) |
 | `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02) |
 | `granted_entitlements` | array of [Entitlement](schemas.md#entitlement) | no | Only when approved; the entitlements the owner gave, which may be none (proposed amendment, 2026-12-07). |
-| `scope_notices` | object | no | What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat and chats:list when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). |
+| `scope_notices` | object | no | What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed). |
 | `granted_memory` | `read`, `read_write`, `none`, `null` | no | Only when approved; the memory setting given with bots:chat, null when that scope was not given (amendment, accepted by a maintainer on 2026-12-03) |
 | `sample_titles` | array of string | no | Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them, so the owner sees what titles show (amendment, 2026-12-06, proposed). |
 | `granted_chat_titles` | boolean or null | no | Only when approved; whether chat rows carry titles, null when chats:list was not given (amendment, 2026-12-06, proposed) |
@@ -747,7 +798,7 @@ The app's view of its own grant: which scopes it has, which Bots it may use, its
 | `id` | string | yes |  |
 | `object` | `grant` | yes |  |
 | `client_id` | string | yes |  |
-| `kind` | `remote`, `local` | yes | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. |
+| `kind` | `remote`, `local`, `installed`, `entry` | yes | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. |
 | `scopes` | array of string | yes |  |
 | `entitlements` | array of [Entitlement](schemas.md#entitlement) | no |  |
 | `bots` | object | no |  |
@@ -1006,7 +1057,7 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 | `client_id` | string or null | no | The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk). |
 | `tool` | string | no |  |
 | `reason` | string | no | Redacted and cut short. |
-| `arguments` | object | no |  |
+| `arguments` | object | no | input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted. |
 | `state` | [OwnerApprovalState](schemas.md#ownerapprovalstate) | yes |  |
 | `created_at` | integer | yes | When the gateway gave the id. |
 | `decided_at` | integer or null | no |  |

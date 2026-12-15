@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from kiro_crew.cron_service.schedule import _job_tz
+from kiro_crew.cron_service.schedule import _ahead_of_clock, _job_tz
 
 # The cron subsystem logs on one channel whichever owner emits the record, so an
 # operator's logger filter and the tests' caplog targets keep matching.
@@ -125,6 +125,13 @@ def validate_alert_after_failures(value: Any) -> int:
             f"(1 = alert on the first failure), got {limit}"
         )
     return limit
+
+
+#: The grant-epoch key a job's allowed deny rules are pinned under: the job id with
+#: this prefix, so it never collides with the job's secret-grant epoch.
+DENY_ALLOW_EPOCH_PREFIX = "deny-allow:"
+#: The key of the never-reused generation counter each allow pin is minted from.
+DENY_ALLOW_GEN_PREFIX = "deny-allow-gen:"
 
 
 @dataclass
@@ -468,6 +475,12 @@ class CronJob:
     # stored field, which costs nothing: it only ever suppresses or permits a
     # REQUEST, and nothing is granted without the operator's approval.
     secret_env_resurfaced_pin: str = ""
+    # Deny rules the owner allowed for this job alone, by refusal key, from the
+    # card a refused run raises (``dashboard.cron_deny_allow``). The store is
+    # agent-writable, so the list counts only while ``deny_rule_allows_pin``, a
+    # keyed HMAC under an epoch kept beside the grant epochs, verifies.
+    deny_rule_allows: list[str] = field(default_factory=list)
+    deny_rule_allows_pin: str = ""
 
     def set_run_result(self, value: str) -> None:
         """Record a result produced by the CURRENT run.
@@ -599,7 +612,7 @@ class CronJob:
             return _ALERT_AFTER_DEFAULT
         return limit
 
-    def failure_backoff_until(self) -> float | None:
+    def failure_backoff_until(self, now: float | None = None) -> float | None:
         """Epoch before which a failing job must not fire, or ``None``.
 
         Every job still enabled once its streak reaches the default limit backs
@@ -612,7 +625,10 @@ class CronJob:
 
         The delay counts from ``last_run_ts``. For an ``every`` job that is the
         start of the last run, because ``close_run`` restores the start time;
-        for a cron-expression job it is the last run's completion.
+        for a cron-expression job it is the last run's completion. Given *now*,
+        a ``last_run_ts`` more than one timer poll after it and after the clock
+        counts no backoff: the host clock stepped back since the run, and the delay
+        would add the step.
         """
         limit = self.auto_pause_limit()
         if limit is not None and limit <= _AUTO_PAUSE_THRESHOLD and not self.enabled:
@@ -623,6 +639,8 @@ class CronJob:
         excess = failures - _AUTO_PAUSE_THRESHOLD
         last = self.last_run_ts
         if excess < 0 or not isinstance(last, (int, float)) or isinstance(last, bool) or not last:
+            return None
+        if now is not None and _ahead_of_clock(last, now):
             return None
         # min() on the exponent first, so a huge streak cannot build a huge int.
         delay = min(

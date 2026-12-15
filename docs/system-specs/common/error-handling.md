@@ -121,7 +121,7 @@ instead of the row simply disappearing.
 | Skill index (`list_skills`) | One global SKILL.md that is not UTF-8 or cannot be opened → one warning naming the file, that row dropped, every other row listed. Never a failed listing: the index feeds every chat turn and `GET /api/skills`. Rationale: [memory-skills-hooks](../modules/memory-skills-hooks.md) |
 | Process spawn | Backend-specific executable resolver, including trusted-path checks where required; clear error if missing |
 | Sandbox refusal → task run (`kirocrew run`, a dashboard plan) | `task_planner.decompose` lets `SandboxCeilingUnsealable` and `SandboxUnavailableError` through. A run (`run()`, a replan in `run()`, `execute_plan` or `retry_from_task`) reads it as an empty plan through `run_reporting.decompose_recording_refusal`, so `run.error`, its notices and every record built from them carry the text an empty plan always gave; the refusal's own text is stored nowhere. Only two live readers show it: `kirocrew run`'s stderr line (`run_reporting.live_error`, a context value of the task that awaited the run) and the plan route's answer to the machine owner (`PlanSandboxRefused.refusal`, through `host_sandbox_refusal.plan_error_text`); anyone else gets `Could not generate a plan. Try rephrasing.`. The stack trace is logged at DEBUG only |
-| A host that does not answer (`kirocrew kas login`, the KAS engine manifest fetch, `kirocrew update` (its release feed and the manifest and wheel fetch), `kirocrew memory forget`, the policy fetch, a pinned download) | The message names what it was reaching and leads with the cause in plain words. `asset_downloader.network_failure_cause` reads it from the exception types and errno (urllib's `URLError.reason`, aiohttp's `os_error`), never their text: `connection refused`, `the host name could not be resolved`, `timed out`, `the connection was reset`, `the connection was closed`, `the host is unreachable` or `the network is unreachable` (the last four from a socket error's errno, which on Windows is the Winsock number the `errno` names hold there). Any other failure keeps the library's own text, which is then the only clue there is, and so does an aiohttp exception with no `host` (a connect timeout names its host only in its text). A site that already had its own rule keeps it: the policy fetch passes that other text through its sanitizer, `kirocrew update` shows its manifest and wheel failure redacted (`wheel_apply.shown_failure_text`), `kirocrew memory forget` answers a refused or missing dashboard socket at the credential mint with its own sentence pointing at the dashboard Memory page, and a pinned download (`download_to`) reports only the exception's type, because the text can carry a credentialed url; when that failure is the install rename of a verified file (a Windows hold outlasting the retry, a directory at the name), it also logs one WARNING naming the label, the step, the `errno` and `winerror` and the redacted url, with no exception text |
+| A host that does not answer (`kirocrew kas login`, the KAS engine manifest fetch, `kirocrew update` (its release feed and the manifest and wheel fetch), `kirocrew memory forget`, the policy fetch, a pinned download) | The message names what it was reaching and leads with the cause in plain words. `asset_downloader.network_failure_cause` reads it from the exception types and errno (urllib's `URLError.reason`, aiohttp's `os_error`), never their text: `connection refused`, `the host name could not be resolved`, `timed out`, `the connection was reset`, `the connection was closed`, `the host is unreachable` or `the network is unreachable` (the last four from a socket error's errno, which on Windows is the Winsock number the `errno` names hold there). Any other failure keeps the library's own text, which is then the only clue there is, and so does an aiohttp exception with no `host` (a connect timeout names its host only in its text). A site that already had its own rule keeps it: the policy fetch passes that other text through its sanitizer, `kirocrew update` shows its manifest and wheel failure redacted (`wheel_apply.shown_failure_text`), `kirocrew memory forget` answers a refused or missing dashboard socket at the credential mint with its own sentence pointing at the dashboard Memory page, and a pinned download (`download_to`) reports only the exception's type, because the text can carry a credentialed url; when that failure is not one of the causes above, it also logs one WARNING naming the label, the step (`install rename` of a verified file, such as a Windows hold outlasting the retry or a directory at the name, or `transfer`, such as a refused body read), the `errno`, `winerror` and exception type, and the redacted url, with no exception text |
 | Auto-Improvement git step (`auto_improvement/backend/clone_setup.py`) | A failed clone, branch list, checkout or fetch reports git's last 2 stderr lines after dropping blank lines and git's access-rights advisory (`Please make sure you have the correct access rights` / `and the repository exists.`), redacted and then bounded (500 characters for the clone, so a checkout fatal that names a long tracked path fits). When the first `fatal:` line sits outside those last 2 lines, it is reported alone instead: a failed checkout ends on git's recovery hint, not on its cause. The advisory follows every transport or auth fatal, so keeping it reports a repository problem in place of the `Permission denied (publickey).` line above it. |
 | App Store install clone, pinned fetch and pull (`apps/registry_pipeline/checkout.py`) | A credential-free (catalog or `index`-tier registry) fetch of an ssh remote whose output holds ssh's own `ssh: Could not resolve hostname` line returns `git_clone_failed_strict_ssh_route` with a fixed sentence: the fetch ran in the strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the ssh-agent applied, and a host reachable only through an ssh config route is installed from the operator's own clone with `kirocrew app install <dir>`. A row from a hand-added registry that is not granted yet and not build-pinned adds one fixed sentence naming Settings > Security > Registry trust: the grant lets later installs from that registry clone with the operator's git and ssh setup and run their install scripts (`registry_pipeline/install.py` picks it through `sources._registry_grantable`; a catalog row cannot be granted). It carries no proxy hint, because ssh never reads `HTTPS_PROXY`; an owner-credentialed clone and an HTTPS remote keep the network hint. |
 | asyncio loop callback | A Windows Proactor reset repeated by its `connection_lost` close callback is warning-only; task-level connection resets and other exceptions remain ERRORs with crash breadcrumbs |
@@ -200,10 +200,11 @@ app-sdk default rows an embedded app draws are unchanged.
 ## Backend Error Classification
 
 `acp/transport_errors.py` (re-exported by `acp/client.py`) rewrites raw JSON-RPC
-backend errors into actionable user text (`_format_acp_error`) and decides
+backend errors into actionable user text (`_format_acp_error`), and
+`acp/transport_errors_classification.py` (re-exported by both) decides
 retry-eligibility (`_is_transient_raw_error`).
-Both key off the SAME module-level `_RE_*` patterns so wording and retry verdict
-never drift. A KAS model-gateway error (a `data.errorType` in
+Both key off the SAME module-level `_RE_*` patterns, defined in the classification
+module, so wording and retry verdict never drift. A KAS model-gateway error (a `data.errorType` in
 `acp/kas_gateway_errors.KAS_GATEWAY_ERROR_TYPES`) skips both and is raised in KAS's
 own words, terminal and untagged
 ([acp-client](../modules/acp-client.md), "KAS model-gateway errors").
@@ -262,6 +263,10 @@ Notable terminal (non-retryable) classes:
   (matched at the start of the JSON-RPC `message`) is the same class of
   rejection with the same remedy: `/compact` re-sends the unparsable history to
   be summarized, so the message names only a fresh session.
+  `_raise_acp_error` tags both `malformed_request=True`, and the dashboard's
+  `_terminal_error_meta` gives that row the `context_overflow` kind, so the chat
+  card offers the same "Start a fresh session" press (`reset-conversation` with
+  a text replay of the transcript) and the chat keeps its context.
 - **Lost backend session**: when `acp_error_is_session_not_found` matches, the
   turn resets the session binding and queues ONE `SYNTHETIC_RECOVERY_KIND` retry
   with a reconnect notice, armed as `ReplayFamily.SESSION_NOT_FOUND`. A Stop that
@@ -384,6 +389,14 @@ Notable terminal (non-retryable) classes:
   usage limit: a short-term rate limit clears on its own, so it stays a retryable
   throttle — it is the named-window wording, not the 429, that marks a spent
   allowance a retry cannot recover.
+  Every field name and value Kiro Crew ASSUMES about a Kiro limit that names its
+  window (5-hour, weekly, monthly) lives in one module,
+  `src/kiro_crew/usage_limit_contract.py`: the `UsageWindow` enum, the frozen
+  `LimitWindow(window, percent, reset_at)`, the Kiro engine's limit `errorType`s,
+  the assumed 402 `data` keys for the reason and the reset, and the assumed
+  GetUsageLimits window keys. A reader imports it and never spells a wire name
+  itself, so the real contract is an edit to that file alone. Every user-visible
+  use sits behind the `usage_limit_windows` Feature Preview, default off.
 
 The auth family has exactly ONE transient member, **credential propagation**.
 Bedrock refuses a freshly minted credential with "The security token included in
@@ -443,13 +456,27 @@ for Kiro/Bedrock, "try your request again" for the claude-agent-acp seam's
 generic upstream 500, whose frame has no named exception and no HTTP status, so
 the hint is its only transient marker). Onboarding a backend means auditing that
 alternation. The status and named-token patterns carry provider spellings too:
-`_RE_5XX_STATUS` reads a status after `HTTP`, `status` or the claude-agent-acp
+`_RE_5XX_STATUS` reads a status after `HTTP`, `status` (with or without Codex's
+colon, as in `exceeded retry limit, last status: 502 Bad Gateway`, whose reason
+phrase is no named token; the colon spelling counts only in a frame with no
+standalone 4xx number other than 429) or the claude-agent-acp
 seam's `API Error:` prefix, so Anthropic's overload answer (`API Error: 529
 {...overloaded_error...}`) is a retryable `http_5xx`, and `_RE_5XX_NAMED`'s
 `overloaded error` token covers Claude Code's summary once its own retries are
 spent (`API Error: Repeated 529 Overloaded errors`). A bare `529` without a prefix
 stays prose, and the adapter's `API Error: NNN Input is too long` size verdict is
-checked ahead of the 5xx family, so it stays terminal. The kiro-cli mid-stream envelope ("Encountered an error in the
+checked ahead of the 5xx family, so it stays terminal. `_throttle_match` is the one
+throttle test both readers and the formatter apply: a named exception or
+`_RE_THROTTLE_GENERIC` ("rate limit", "throttle") anywhere, or a 429 a harness relays
+in plain words (`acp/plain_throttle_errors.py`): "too many requests", "rate limits", "been /
+being rate-limited", and "too many tokens" only after a 429 or before "please wait" or
+"per second / minute". A plain-word 429 is no throttle in a frame the auth or
+session-expiry branch claims, beside any standalone 4xx number other than 429 (a
+status set off by a space or punctuation, or a stray number such as "limit: 400"), or beside a
+window of a day or longer or a spent or blocked allowance ("today", "7 days", "weeks",
+"months", "years",
+"quota exceeded", "used all of", "suspended"): that frame keeps the class and the
+wording it has without those words. The kiro-cli mid-stream envelope ("Encountered an error in the
 response stream: …") is deliberately NOT a hint — matching it would make the
 branch a catch-all that discards the real cause.
 
@@ -523,13 +550,17 @@ pins the card cases.
 A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame
-`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`) or a
-connector dispatch failure, with no throttle, usage limit, auth or
+`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`), a
+connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError` or
+`NetworkUnreachableError` (`_RE_KAS_NETWORK_ERROR` in
+`acp/structured_error_data.py`), with no throttle, usage limit, auth or
 session-expiry rejection, or model-availability answer outranking it. The
 formatter checks the same connector patterns before the 5xx family, so a
 dispatch failure shows the "Could not reach the model backend" card rather than
-the generic 5xx prose; the verdict still travels as a tag so the retry layer
-never reads it back from the message. On an
+the generic 5xx prose; a KAS network error keeps KAS's own sentence. KAS's
+`ServerConnectionResetError` stays a 5xx: its sentence carries a retry hint,
+and its card and fallback row name a server error. The verdict still travels as
+a tag so the retry layer never reads it back from the message. On an
 interactive dashboard turn
 (`chat_runner`'s pre-stream transient branch) a connection failure keeps
 re-prompting the same live session past `TRANSIENT_RETRIES` until

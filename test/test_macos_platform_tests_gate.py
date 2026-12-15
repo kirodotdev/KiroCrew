@@ -277,6 +277,7 @@ class TestTheMovedLaneIsTheSameLane:
         for node_id in (
             "test/test_socketsec.py::test_macos_check_matches_a_socket_we_connected_to_ourselves",
             "test/test_terminal_handler.py",
+            "test/test_app_backend_sdk_hide_kiro_home.py::test_a_real_child_reads_the_ceilings_and_leaves_the_machine_unchanged",
         ):
             assert node_id in runs, f"{node_id} is no longer executed on real Darwin"
 

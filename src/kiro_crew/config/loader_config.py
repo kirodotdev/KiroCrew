@@ -91,6 +91,7 @@ from kiro_crew.config.sections import (
     BrowserConfig,
     ChannelConfig,
     ComputerUseConfig,
+    CronConfig,
     CronHistoryConfig,
     DashboardConfig,
     DecisionsConfig,
@@ -172,6 +173,10 @@ class KiroCrewConfig:
     messaging: MessagingConfig = field(
         default_factory=MessagingConfig,
         metadata=_meta("Messaging", "Channel-neutral messaging transport settings."),
+    )
+    cron: CronConfig = field(
+        default_factory=CronConfig,
+        metadata=_meta("Cron", "Scheduled job notices."),
     )
     cron_history: CronHistoryConfig = field(
         default_factory=CronHistoryConfig,
@@ -657,6 +662,10 @@ class KiroCrewConfig:
     # live value. See resolution.capture_extra_section_keys for what counts as
     # unknown (a schema-modelled key that validation rejected stays dropped).
     _extra_keys: dict = field(default_factory=dict)
+    # The two captures above as the readers of resolution.OVERLAY_READ_UNMODELLED_KEYS
+    # take them, config.local.json over config.json, for to_dict(live=True). None
+    # while the overlay shadows none of their sections, where the views agree.
+    _live_extras: tuple[dict, dict] | None = None
 
     def channel_config(self, channel_id: str) -> ChannelConfig:
         """Return the config for *channel_id*, falling back to defaults.
@@ -781,10 +790,18 @@ class KiroCrewConfig:
         persist_write_back(cfg, doc)
         return cfg, doc.ticket, doc.content_digest
 
-    def to_dict(self) -> dict:
-        """Serialize config to the JSON structure used by config.json."""
+    def to_dict(self, *, live: bool = False) -> dict:
+        """Serialize config to the JSON structure used by config.json.
+
+        An unmodelled key is config.json's own copy, the one ``save()`` writes.
+        ``live=True`` (``config get``, ``diagnose_settings``) gives config.local.json's
+        value for the keys whose readers merge it (resolution.OVERLAY_READ_UNMODELLED_KEYS).
+        """
         from dataclasses import asdict
 
+        extra_sections, extra_keys = self._extra_sections, self._extra_keys
+        if live and self._live_extras is not None:
+            extra_sections, extra_keys = self._live_extras
         d: dict = {
             "agent": _stored_agent_dict(self.agent),
             "session": asdict(self.session),
@@ -831,6 +848,7 @@ class KiroCrewConfig:
             "power": asdict(self.power),
             "resource_limits": asdict(self.resource_limits),
             "messaging": asdict(self.messaging),
+            "cron": asdict(self.cron),
             "cron_history": asdict(self.cron_history),
             "knowledge": asdict(self.knowledge),
             "heartbeat": asdict(self.heartbeat),
@@ -879,7 +897,7 @@ class KiroCrewConfig:
         # load() so save()/PATCH does not silently drop them. A known section
         # never appears here (only keys absent from d are restored), so this can
         # never clobber a core section with a stale captured copy.
-        for _k, _v in self._extra_sections.items():
+        for _k, _v in extra_sections.items():
             if _k not in d:
                 d[_k] = _v
         # Preserve per-channel activation settings on round-trip
@@ -902,7 +920,7 @@ class KiroCrewConfig:
         # run, so the fill-only rule reads the final truth and a captured copy
         # can only ever FILL a gap, never overwrite a live value or undo a
         # deliberate deletion.
-        _resolution.restore_extra_section_keys(d, self._extra_keys)
+        _resolution.restore_extra_section_keys(d, extra_keys)
         return d
 
     def save(self) -> None:
@@ -971,7 +989,7 @@ class KiroCrewConfig:
         # as undeclared and is exactly right: the document this call creates should
         # not contain the key at all.
         # ``agent.kas_bundle`` is stripped the same way: undeclared, it resolves
-        # to ``False`` and a packaged build prefers the engine per spawn
+        # to ``False`` and the build prefers the engine per spawn
         # (``acp.kas_build_default``); writing the ``False`` would turn that off.
         strip_undeclared_resolved_defaults(d)
         # Same rule for ``telemetry.enabled``: its absence is load-bearing too.
@@ -1680,11 +1698,13 @@ class KiroCrewConfig:
             # effort) still wins over all of it.
             _eff = reasoning_effort_override or self.resolve_session_effort(agent, crew_agent)
             # What a live clear of the slot's level falls back to; read only by a
-            # harness with a clear value, which may drop the level live only when
-            # nothing is inherited (``acp_model_effort._clear_effort_live``).
+            # harness that drops a level live, which may do so only when nothing
+            # is inherited: one with a clear value (``acp_model_effort._clear_effort_live``)
+            # and KAS (``acp_model_effort._clear_to_engine_default``).
             _inherited_effort = (
                 self.resolve_session_effort(agent, crew_agent)
                 if effort_config_option_clear_value(_backend) is not None
+                or _backend == ACP_BACKEND_KAS
                 else ""
             )
             # On a harness whose effort capability and vocabulary come from the

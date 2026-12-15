@@ -32,6 +32,7 @@
  */
 import { LOCKED_FEATURE_PREVIEWS, controlLocked } from './editionLocks'
 import { safeGetItem, safeSetItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Fired on the window whenever a preview flag changes, so the nav rail updates
@@ -248,6 +249,16 @@ export const PREVIEW_KAS_SUBAGENTS = `${PREVIEW_FLAG_PREFIX}kas-subagents`
 export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
 
 /**
+ * Installed Apps on the Crew API: an App the owner turns on gets its own Crew API
+ * grant, with the `permissions.crewApi` scopes the owner approved. Server-only: the
+ * gateway reads `dashboard.feature_previews.installed_app_crew_api` on each enable,
+ * token exchange and request (`kiro_crew/apps/crew_api_grant.py`), so nothing in the
+ * dashboard reads this key. Default OFF, and OFF is every App as before: no grant is
+ * made, and an existing one's token is refused.
+ */
+export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-app-crew-api`
+
+/**
  * Worker grill: a conductor may offer to let two or three workers grill a costly
  * choice before it picks a path, answer a pick with a `[GRILL: {...}]` card line,
  * and dispatch one moderator worker that runs the fast talk
@@ -258,6 +269,18 @@ export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
  * discussion unasked.
  */
 export const PREVIEW_WORKER_GRILL = `${PREVIEW_FLAG_PREFIX}worker-grill`
+
+/**
+ * Worker guidance for conductor chats (rfc-conductor-worker-profiles.md v0): named
+ * text files under `~/.kiro/crew/workers/` and `<workspace>/.kiro/crew/workers/`
+ * that a conductor hands one kind of worker, and `conductor.md` rules after the
+ * conductor's prompt. Has SERVER behavior: off, the gateway reads no guidance or
+ * rules file and refuses `work_dispatch(guidance=)` with `guidance_preview_off`
+ * (`kiro_crew/worker_guidance.py`). The dashboard reads it for the conductor
+ * composer's guidance chip and the Board's guidance chip. Default OFF, and OFF is
+ * `main`.
+ */
+export const PREVIEW_CONDUCTOR_WORKER_GUIDANCE = `${PREVIEW_FLAG_PREFIX}conductor-worker-guidance`
 
 /**
  * App browser SDK (rfc-app-sdk-browser.md): the `permissions.browser` verbs an app may use on
@@ -327,7 +350,9 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_POD_HOST_SIGN_IN,
+  PREVIEW_INSTALLED_APP_CREW_API,
   PREVIEW_WORKER_GRILL,
+  PREVIEW_CONDUCTOR_WORKER_GUIDANCE,
   PREVIEW_APP_BROWSER_SDK,
   PREVIEW_VISUAL_REFRESH,
   PREVIEW_WIDGETS,
@@ -363,6 +388,7 @@ let persister: PreviewFlagPersister | null = null
 export function setPreviewFlagPersister(next: PreviewFlagPersister | null): void {
   persister = next
 }
+registerModuleStateReset(() => setPreviewFlagPersister(null))
 
 /**
  * Read a preview flag. Absent, unparseable, or storage-denied all mean OFF —

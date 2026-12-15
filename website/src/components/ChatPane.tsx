@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import KeyboardChatViewport from './chat-input/KeyboardChatViewport'
 import { conductorDefaultPicker, crewApprovalDecidableHere, crewModeRoot, crewRootOf, showsAsCrewMode } from '../lib/crewMode'
 import CrewApprovalCards, { MateApprovalCards } from './crew/CrewApprovalCards'
 import MateWorkerQuestions from './crew/MateWorkerQuestions'
@@ -33,6 +34,8 @@ import { preparingCaption as preparingCaptionFor } from './chat/preparingCaption
 import CrewmateLiveActivity from './chat/CrewmateLiveActivity'
 import PreparingReplyBubble from './chat/PreparingReplyBubble'
 import { useUnreadLanding } from './chat/useUnreadLanding'
+import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
+import { useChatSetting } from '../hooks/useChatSetting'
 import { useRedactionHostsReload } from './chat/useRedactionHostsReload'
 import ErrorNotice from './ErrorNotice'
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
@@ -117,6 +120,7 @@ import { slotRowByKey } from '../store/slotIndex'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
 import { platformShortcut } from '../utils/platform'
+import { showsSubagentWork } from '../pages/chat/sessionLane'
 
 export type { PaneLeading } from './ChatPaneProps'
 // Side Chat runs the same upload flow under a key of its own.
@@ -437,6 +441,7 @@ export default function ChatPane({
     loading: pagesActiveSlot ? loadingOlder : paneLoadingOlder,
     load: pagesActiveSlot ? loadOlder : pagesPane ? loadOlderPane : null,
   }), [pagesActiveSlot, activeHasMore, warmHasMore, loadingOlder, paneLoadingOlder, loadOlder, pagesPane, loadOlderPane])
+  const showSectionMarkers = useChatSetting('showSectionMarkers')
   const { unreadRun, unreadCount } = useUnreadLanding({
     enabled: !!crewmate,
     slotKey,
@@ -454,6 +459,7 @@ export default function ChatPane({
     getDisplayItems,
     mountIndex: mountRowIndex,
     restoreOwned: transcriptRestoreOwned,
+    undrawn: showSectionMarkers ? undefined : isSectionMarkerRow,
   })
   // What the crewmate is doing right now, for the status line above the
   // working indicator: read through the SAME seam the DM header's identity
@@ -465,7 +471,7 @@ export default function ChatPane({
   // keep resolving one moment from one seam.
   const liveActivity = useSlotActivity(crewmate ? slotKey : '', {
     running: crewmateLive,
-    delegatedOnly: (!!paneSlot?.subagents_running || paneQueued) && !paneSlot?.running,
+    delegatedOnly: (showsSubagentWork(paneSlot) || paneQueued) && !paneSlot?.running,
     stopping: !!paneSlot?.stopping,
   })
   // The host declares the conversation surface; only the gateway decides
@@ -952,7 +958,7 @@ export default function ChatPane({
 
   return (
     <SlotProvider slotId={slotKey}>
-      <div
+      <KeyboardChatViewport
         ref={paneRootRef}
         onMouseDownCapture={onFocus}
         /* Focus capture keeps the grid's focused-pane state true under
@@ -1680,7 +1686,7 @@ export default function ChatPane({
 
         <ChatPaneProjectMenu paneSlot={paneSlot} models={pickerModels} actions={pickerActions} />
 
-      </div>
+      </KeyboardChatViewport>
     </SlotProvider>
   )
 }

@@ -26,7 +26,8 @@ on this module's globals from the ``kiro_crew.agent_parts`` owners (see that pac
 what stays here). The rest is forwarded to owners in ``kiro_crew.agent_materialization``:
 hook normalization (``kiro_hooks``), the managed-server policy (``managed_mcp``),
 server keys and tool aliases (``mcp_aliases``), the governance ceiling
-(``auto_approve``), MCP source projection (``mcp_sources``), the locked
+(``auto_approve``), MCP source projection (``mcp_sources``, with a moved PATH's
+fallback in ``mcp_pin``), the locked
 default-spec write (``default_spec_commit``), fork refresh (``fork_refresh``) and
 the derived agents (``service_agents``, ``conductor_agents``, ``worker_agent``,
 ``guide_platform``) and the first crewmate (``first_crewmate``).
@@ -80,7 +81,9 @@ from kiro_crew.agent_files import (
 )
 from kiro_crew.agent_parts.kirocrew_launcher import (
     _KIROCREW_BIN,
+    _OO_MCP_SUBCOMMANDS,
     _bin_is_usable,
+    _console_script_python,
     _interpreter_runnable,
     _kirocrew_bin_subpath,
     _kirocrew_mcp_invocation,
@@ -91,6 +94,7 @@ from kiro_crew.agent_parts.kirocrew_launcher import (
     _stale_mcp_purge_marker,
     _through_stable_link,
     ensure_kirocrew_on_path,
+    refresh_opt2_pycache,
     refresh_own_kirocrew_link,
     run_first_run_setup,
 )
@@ -474,6 +478,12 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         mcp_server_alias,
         purge_deleted_proxy_from_config,
     )
+    from kiro_crew.agent_materialization.mcp_pin import (  # noqa: F401
+        UNIT_KEYS,
+        Pin,
+        overlay_store,
+        pin_unit,
+    )
     from kiro_crew.agent_materialization.mcp_sources import (  # noqa: F401
         _SOURCE_OWNED_MCP_KEYS,
         MCP_PATH_HINT,
@@ -522,7 +532,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         _install_team_lead_agent,
         knowledge_agent_model,
         knowledge_view_without_registered_injection,
-        lite_view_without_registered_injection,
+        lite_spec_for_kas,
         repair_guest_agent_spec,
         repair_knowledge_agent_spec,
         repair_lite_agent_spec,
@@ -654,7 +664,9 @@ _BUNDLED_CFG_DIR: Path = Path(__file__).resolve().parent / "config"
 #
 # An entry may carry a ``spec_gate`` callable, consulted at spec EMISSION time, so
 # a capability that is off (or impossible on this platform) costs no backend
-# process rather than merely no tools. Absent = always emitted.
+# process rather than merely no tools. Absent = always emitted. An entry with a
+# gate names, in ``spec_gate_setting``, the settings-registry id of the Settings
+# row that opens it, so a reader told the gate withheld the server can link there.
 _MANAGED_MCP_SERVERS: dict[str, dict] = {
     "kirocrew-cron": {"invocation_fn": lambda: _kirocrew_mcp_invocation("mcp-cron")},
     "kirocrew-core": {"invocation_fn": lambda: _kirocrew_mcp_invocation("mcp-core")},
@@ -674,6 +686,7 @@ _MANAGED_MCP_SERVERS: dict[str, dict] = {
     "kirocrew-computer": {
         "invocation_fn": lambda: _kirocrew_mcp_invocation("mcp-computer"),
         "spec_gate": _computer_use_spec_gate,
+        "spec_gate_setting": "computer-use.enable-computer-use",
     },
     # Dashboard control (sidebar folder tree + which sessions sit in it).
     # ``opt_in``: an ASSIGNABLE SET, not an always-on capability. The two loops
@@ -1091,6 +1104,12 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "prompt_skill_uris",
         "map_prompt_skills",
     ),
+    "kiro_crew.agent_materialization.mcp_pin": (
+        "UNIT_KEYS",
+        "Pin",
+        "pin_unit",
+        "overlay_store",
+    ),
     "kiro_crew.agent_materialization.mcp_sources": (
         "_extra_mcp_scope_globals",
         "_collect_app_mcp_servers",
@@ -1159,7 +1178,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "repair_lite_agent_spec",
         "reset_after_spec_repair",
         "knowledge_view_without_registered_injection",
-        "lite_view_without_registered_injection",
+        "lite_spec_for_kas",
         "_DASHBOARD_MANAGER_AGENT_FILENAME",
         "_GUEST_AGENT_FILENAME",
         "_KNOWLEDGE_AGENT_FILENAME",
@@ -1716,6 +1735,7 @@ from kiro_crew.agent_materialization import (  # noqa: E402, F401 -- the owners 
     kiro_hooks,
     managed_mcp,
     mcp_aliases,
+    mcp_pin,
     mcp_sources,
     service_agents,
     shared_template_view,

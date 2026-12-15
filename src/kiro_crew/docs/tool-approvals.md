@@ -80,8 +80,15 @@ to make. Ask the agent for the exact lines, then add them to the file yourself.
   own MCP gateway. A withheld grant is recorded only in Kiro Crew's security
   event log (`mcp_auto_approve_withheld`); nothing in the chat says so, and the
   tool keeps asking.
-- **Trust mode** stops every prompt, not one tool's. Use it only when that is
-  what you want.
+- **Trust mode** stops most prompts in the chat, not one tool's. Use it only
+  when that is what you want. Some still wait for you: the card before an
+  irreversible cloud command, the denied-command rules the maintainer holds,
+  the override card for a sub-agent's call or a background turn, an MCP
+  question that asks you to type or pick something, and a sign-in link; see
+  [Security model](security-model.md#denied-command-rules) and
+  [Blocked commands](blocked-commands.md). Avoid it in Codex chats: a command
+  that runs there can read every file Codex reads, including Codex's sign-in
+  file `~/.codex/auth.json`, and Trust mode lets every such command run without asking you.
 
 To change what a server can do at all, rather than whether it asks, use
 **MCP Servers** (`/mcp`); see [Connections](connections.md).

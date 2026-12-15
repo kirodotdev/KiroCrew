@@ -196,6 +196,13 @@ _NOT_FOUND = "ResourceNotFoundException"
 _NOT_FOUND_WHY = "the Crew's identity is disabled or deleted"
 _VALIDATION = "ValidationException"
 _VALIDATION_WHY = "the request does not fit the service's model; upgrade Crew"
+#: A stored credential sent with no TokenType reads as a person's sign-in, which the
+#: service refuses with no profile ARN: most often a crew API key whose type is unset.
+_PERSON_SIGN_IN_WHY = (
+    "the lease service refused the Crew's credential as a person's sign-in: for a "
+    "Shared Crew's crew API key, tunnel.relay_lease_token_type must be API_KEY "
+    "(kirocrew config set tunnel.relay_lease_token_type API_KEY), then restart Kiro Crew"
+)
 _IDENTITY_IN_USE = "IdentityInUseException"
 _ERROR_TYPE_RE = re.compile(r"\A[A-Za-z][A-Za-z0-9]{0,127}\Z", re.ASCII)
 _REASON_RE = re.compile(r"\A[A-Za-z][A-Za-z0-9_]{0,63}\Z", re.ASCII)
@@ -1205,6 +1212,8 @@ class LeaseHostTokenSource:
                 return
             if self._workload:
                 self._hold_workload_refusal(arrived, named, f": {_VALIDATION_WHY}{said}")
+            if self._asks_profile_of_a_stored_credential(payload):
+                self._stop(_PERSON_SIGN_IN_WHY)
             self._stop(f"the lease service refused the renewal ({named}): {_VALIDATION_WHY}{said}")
         if kind == _IDENTITY_IN_USE:
             wait = takeover_wait(
@@ -1281,6 +1290,17 @@ class LeaseHostTokenSource:
         if arn := self._personal_profile_arn():
             body["profileArn"] = arn
         return body
+
+    def _asks_profile_of_a_stored_credential(self, payload: Any) -> bool:
+        """Whether a refusal asks for a profile ARN a stored, untyped credential never sends.
+
+        Only the sign-in reader sends one, so for a file or ``secret://`` credential
+        with no TokenType the fix is the token type, not an upgrade.
+        """
+        if self._token_type is not None or self._sign_in is not None or self._workload:
+            return False
+        message = payload.get("message") if isinstance(payload, dict) else None
+        return isinstance(message, str) and "profilearn" in message.lower()
 
     def _personal_profile_arn(self) -> Optional[str]:
         """The profile ARN a personal Crew sends, or ``None``: not personal, or none yet.

@@ -57,6 +57,7 @@ export function TitleInstructionsSetting() {
       <PromptInstructionsEditor
         label={i18nT('pages.settings.chatPanel.title_instructions')}
         hint={i18nT('pages.settings.chatPanel.title_instructions_hint')}
+        description={i18nT('pages.settings.chatPanel.title_instructions_limits')}
         value={config.data?.dashboard?.title_instructions ?? ''}
         defaultText={defaultInstructions}
         buildPreview={instructions => prompts.map(p => p.before + instructions + p.after).join(PROMPT_SEPARATOR)}

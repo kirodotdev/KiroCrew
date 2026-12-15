@@ -1,0 +1,125 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { screen, within } from '@testing-library/react'
+import { renderWithProviders } from '../../test/helpers'
+import { grants, setupDoc } from '../../test/computerUseSetupFixtures'
+import type { ComputerUseResponsibleApp } from '../../api/client/browserAndComputerUse'
+
+vi.mock('../../api/client', () => ({
+  api: {
+    getComputerUseConfig: vi.fn(),
+    saveComputerUseConfig: vi.fn(),
+    getComputerUseSetup: vi.fn(),
+    runComputerUseSetupAction: vi.fn(),
+  },
+}))
+
+import { api } from '../../api/client'
+import { ComputerUseSetupStatus } from './ComputerUseSetupStatus'
+
+const getSetup = api.getComputerUseSetup as ReturnType<typeof vi.fn>
+const HINT = 'macOS gives this permission to the app that started Kiro Crew.'
+const HINT_UNKNOWN = 'macOS gives this permission to the app that started Kiro Crew, such as Terminal or the desktop app.'
+
+async function holderLine(
+  responsible: ComputerUseResponsibleApp,
+  driver: 'native' | 'upstream' = 'native',
+  accessibility: 'granted' | 'missing' = 'missing',
+) {
+  // At the desktop check, where a missing grant is a step: after a passed check the
+  // card names no app, since the grants work whatever the probe reads.
+  getSetup.mockResolvedValue(
+    setupDoc('not_configured', {
+      platform: 'macos',
+      session: { kind: 'aqua' },
+      driver: { kind: driver, version: '' },
+      steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
+    }),
+  )
+  renderWithProviders(<ComputerUseSetupStatus part="details" onOpenSetup={vi.fn()} permissions={grants({ accessibility, responsible })} />)
+  await screen.findByTestId('cu-status-accessibility')
+  return screen.queryByTestId('cu-status-responsible')
+}
+
+/** The line's InfoTip text, or null when it has none. */
+const hintText = () => screen.queryByTestId('cu-status-hint')?.querySelector('button')?.getAttribute('title') ?? null
+/** The card's grant buttons, in order: none where the step asks for a restart. */
+const grantLabels = () => {
+  const group = screen.queryByTestId('cu-status-grant-actions')
+  return group ? within(group).getAllByRole('button').map(b => b.textContent) : []
+}
+
+describe('ComputerUseSetupStatus names the app macOS holds responsible for the grants', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it.each([
+    ['this_app', 'Kiro Crew', null],
+    ['terminal', 'iTerm', HINT],
+    ['other_app', 'Some Editor', HINT],
+    ['program', 'sshd-keygen-wrapper', HINT],
+  ])('renders the %s line as the dialog heading, with its name', async (kind, name, hint) => {
+    const line = await holderLine({ kind, name })
+    // The dialog's heading for the same step, and why that app holds the grant
+    // where it is not the desktop app itself; the glyph shows its kind.
+    expect(line?.textContent).toBe(`Turn on Accessibility for ${name}`)
+    expect(line).toHaveAttribute('data-kind', kind)
+    expect(hintText()).toBe(hint)
+    expect(grantLabels()).toEqual(['Open System Settings'])
+    // Turning a grant on for a holder restarts nothing.
+    expect(screen.queryByTestId('cu-status-restart-cost')).not.toBeInTheDocument()
+  })
+
+  it('shows no line while no grant reads missing', async () => {
+    // The line says what to turn on, so with nothing to turn on it has nothing to say.
+    expect(await holderLine({ kind: 'terminal', name: 'Terminal' }, 'native', 'granted')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-grant-actions')).not.toBeInTheDocument()
+  })
+
+  // The dialog's heading for the same answer, word for word. The fix starts Kiro
+  // Crew again, so the next line says what that does to open chats, and no grant
+  // button sits under a heading that asks for a restart.
+  const SELF_COST = 'Your open chats restart. Your messages stay.'
+  const costUnder = (line: HTMLElement | null) => {
+    const cost = screen.getByTestId('cu-status-restart-cost')
+    expect(line?.parentElement?.nextElementSibling).toBe(cost)
+    return cost.textContent
+  }
+
+  // Named or not: the name is the live parent's (a Python, say), which nobody quits.
+  it.each([
+    [{ kind: 'self', name: 'Python' }, 'Start Kiro Crew from the desktop app or a terminal you keep open'],
+    [{ kind: 'self', name: 'Kiro Crew' }, 'Start Kiro Crew from the desktop app or a terminal you keep open'],
+    [{ kind: 'self', name: '' }, 'Start Kiro Crew from the desktop app or a terminal you keep open'],
+  ])('gives the remedy for a self answer (%j), with no grant button', async (responsible, text) => {
+    const line = await holderLine(responsible)
+    expect(line?.textContent).toBe(text)
+    expect(line).toHaveAttribute('data-kind', 'self')
+    expect(costUnder(line)).toBe(SELF_COST)
+    expect(hintText()).toBeNull()
+    expect(grantLabels()).toEqual([])
+    expect(screen.queryByTestId('cu-status-open-accessibility')).not.toBeInTheDocument()
+    expect(screen.getByTestId('cu-status-grant-help')).toHaveAttribute('data-need', 'start_again')
+  })
+
+  it.each([
+    ['unknown', ''],
+    ['terminal', ''],
+    ['admin', 'Terminal'],
+    ['toString', 'Terminal'],
+  ])('reads %s with name %j as unknown, and says where that app shows', async (kind, name) => {
+    const line = await holderLine({ kind, name })
+    expect(line?.textContent).toBe('Turn on Accessibility')
+    expect(line).toHaveAttribute('data-kind', 'unknown')
+    expect(hintText()).toBe(HINT_UNKNOWN)
+    expect(grantLabels()).toEqual(['Open System Settings'])
+  })
+
+  it('reads a payload without the responsible block as unknown', async () => {
+    const line = await holderLine(undefined as unknown as ComputerUseResponsibleApp)
+    expect(line?.textContent).toBe('Turn on Accessibility')
+    expect(hintText()).toBe(HINT_UNKNOWN)
+  })
+
+  it('shows no holder line outside the native driver', async () => {
+    expect(await holderLine({ kind: 'terminal', name: 'Terminal' }, 'upstream')).not.toBeInTheDocument()
+  })
+})

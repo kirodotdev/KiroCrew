@@ -61,6 +61,7 @@ from kiro_crew import platform_compat
 from kiro_crew.computer_use import enable_state
 from kiro_crew.computer_use import overlay as cursor_overlay
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
+from kiro_crew.computer_use.responsible import KEY_RESPONSIBLE, ResponsibleApp, from_wire
 from kiro_crew.computer_use.screencast import (
     COMPUTER_USE_FRAME_EVENT,
     build_frame_payload,
@@ -80,6 +81,7 @@ from kiro_crew.computer_use.types import (
     STATE_KEY_ALLOWED_APPS,
     STATE_KEY_ENABLED,
     STATE_KEY_EXTRA_DENIED_APPS,
+    STATE_KEY_KEEP_SCREEN_AWAKE,
     PolicyConfig,
     PolicyStateError,
 )
@@ -89,6 +91,7 @@ from kiro_crew.config.loader import (
     computer_use_state_path,
     read_endorsed_config_text,
 )
+from kiro_crew.config.sections import COMPUTER_USE_LIVE_MAX_FPS_CHOICES
 from kiro_crew.edition_locks import LOCKED_BY_POLICY
 
 logger = logging.getLogger(__name__)
@@ -138,6 +141,9 @@ _INT_LIMITS: dict[str, tuple[int, int]] = {
     "screenshot_jpeg_quality": (1, 100),
 }
 _BOOL_KEYS = ("attach_screenshot", "cursor_motion")
+#: The nested ``live`` object the PUT accepts, and the keys it may hold.
+_LIVE_KEY = "live"
+_LIVE_KEYS = frozenset({"enabled", "max_fps"})
 
 
 ERR_STATE_CORRUPT = "computer-use settings could not be updated because a settings file is corrupt"
@@ -234,23 +240,32 @@ async def _dispatch_off_loop(fn, refuse):
 # ── Permission probe (out-of-process, ADVISORY) ──
 
 
-def _permission_block(state: str) -> dict[str, str]:
+def _permission_block(state: str) -> dict[str, Any]:
     """A uniform permission block with both grants reported as *state*.
 
     ``unknown`` (rather than ``missing``) is the degrade value: the rows are
     advisory, and telling a user a grant is missing when we merely failed to ask
-    would send them to System Settings for nothing.
+    would send them to System Settings for nothing. ``responsible_hint`` stays in
+    the block, always empty: the responsible app is ``responsible``, a kind and a
+    name the page renders in the reader's language.
     """
-    return {"accessibility": state, "screen_recording": state, "responsible_hint": ""}
+    return {
+        "accessibility": state,
+        "screen_recording": state,
+        KEY_RESPONSIBLE: ResponsibleApp().as_dict(),
+        "responsible_hint": "",
+    }
 
 
-def _normalize_permissions(raw: object) -> dict[str, str]:
+def _normalize_permissions(raw: object) -> dict[str, Any]:
     """Coerce the probe child's JSON into the payload's permission block.
 
     Tolerant by construction: the probe is a separate process whose exact output
     shape must not be a hard dependency of the Settings page rendering. Accepts
     either a top-level object or one nested under ``permissions``; anything
-    unexpected degrades to ``unknown``.
+    unexpected degrades to ``unknown``. The responsible app is re-checked against
+    the closed kind set and its name cleaned and capped here too, because this is
+    where the child's output becomes the page's.
     """
     if not isinstance(raw, dict):
         return _permission_block(PERMISSION_UNKNOWN)
@@ -261,13 +276,11 @@ def _normalize_permissions(raw: object) -> dict[str, str]:
         value = block.get(key)
         if isinstance(value, str) and value:
             out[key] = value
-    hint = block.get("responsible_hint")
-    if isinstance(hint, str):
-        out["responsible_hint"] = hint
+    out[KEY_RESPONSIBLE] = from_wire(block.get(KEY_RESPONSIBLE)).as_dict()
     return out
 
 
-async def _probe_permissions(platform_id: str) -> dict[str, str]:
+async def _probe_permissions(platform_id: str) -> dict[str, Any]:
     """Probe the platform's capture/automation permissions OUT OF PROCESS.
 
     Spawns ``python -m kiro_crew.computer_use.permission_probe`` instead of calling
@@ -430,11 +443,22 @@ def _snapshot() -> dict[str, Any]:
         "attach_screenshot": limits.attach_screenshot,
         "screenshot_max_px": limits.screenshot_max_px,
         "screenshot_jpeg_quality": limits.screenshot_jpeg_quality,
-        # Cursor Motion: purely visual, macOS only, and reported with
-        # ``cursor_motion_supported`` so the panel can hide the row rather than
+        # Cursor Motion: purely visual, drawn on macOS and Windows, and reported
+        # with ``cursor_motion_supported`` so the panel can hide the row rather than
         # offer a toggle that draws nothing on this platform.
         "cursor_motion": limits.cursor_motion,
-        "cursor_motion_supported": platform_id == PLATFORM_MACOS,
+        "cursor_motion_supported": platform_id in (PLATFORM_MACOS, PLATFORM_WINDOWS),
+        # The owner's live view of the driven window: a display preference in
+        # ``config.json``, never an enable (``ComputerUseLiveConfig``).
+        "live": {
+            "enabled": limits.live.enabled,
+            "max_fps": limits.live.max_fps,
+            "max_fps_choices": list(COMPUTER_USE_LIVE_MAX_FPS_CHOICES),
+        },
+        "keep_screen_awake": enable_state.keep_screen_awake(state),
+        # A policy that pins ``capabilities.keep_screen_awake`` off: the toggle is
+        # shown locked and the PUT refuses turning it on.
+        "keep_screen_awake_locked_by_policy": enable_state.keep_screen_awake_locked_by_policy(),
         "allowed_apps": list(policy_cfg.allowed_apps),
         "extra_denied_apps": list(policy_cfg.extra_denied_apps),
         # Non-empty ONLY when the keystone's policy could not be parsed. The lists
@@ -442,9 +466,10 @@ def _snapshot() -> dict[str, Any]:
         # operator set no restriction — and the panel must be able to tell the two
         # apart rather than presenting a confidently empty allow-list.
         "policy_error": policy_error,
-        # ``locked_by_policy`` above is the only governance field: the one on/off
-        # ``capabilities.computer_use`` row (``enable_state.locked_by_policy``).
-        # Nothing finer is governed, so there is nothing else to grey out.
+        # ``locked_by_policy`` and ``keep_screen_awake_locked_by_policy`` above are
+        # the only governance fields: the on/off ``capabilities.computer_use`` and
+        # ``capabilities.keep_screen_awake`` rows. Nothing finer is governed, so
+        # there is nothing else to grey out.
         # The write boundary that DOES hold is the app-token gate on the PUT (an app
         # token can never write the keystone); see ``api_computer_use_config_save``.
         # Ceilings, so the panel's number inputs bound themselves from the server
@@ -490,7 +515,8 @@ class KeystoneFieldRefused(Exception):
 def keystone_patch(body: dict) -> dict[str, Any]:
     """The keystone fields of *body*, validated as the PUT stores them. Synchronous.
 
-    The one validation of ``enabled`` / ``allowed_apps`` / ``extra_denied_apps``:
+    The one validation of ``enabled`` / ``keep_screen_awake`` / ``allowed_apps`` /
+    ``extra_denied_apps``:
     the PUT runs it on its body, and the Settings review of a hand-edited
     ``computer_use.json`` (Settings > Security) runs it on the edited keys, so an
     edit cannot store what the PUT refuses. Raises :class:`KeystoneFieldRefused`.
@@ -504,6 +530,20 @@ def keystone_patch(body: dict) -> dict[str, Any]:
         if body["enabled"] and enable_state.locked_by_policy(audit_tool="computer_use_enable"):
             raise KeystoneFieldRefused("enabled=locked", LOCKED_BY_POLICY, "locked_by_policy", 409)
         patch[STATE_KEY_ENABLED] = body["enabled"]
+    if STATE_KEY_KEEP_SCREEN_AWAKE in body:
+        if not isinstance(body[STATE_KEY_KEEP_SCREEN_AWAKE], bool):
+            raise KeystoneFieldRefused(
+                f"{STATE_KEY_KEEP_SCREEN_AWAKE}=bad_type",
+                f"{STATE_KEY_KEEP_SCREEN_AWAKE} must be a boolean",
+                "invalid_field_type",
+            )
+        if body[STATE_KEY_KEEP_SCREEN_AWAKE] and enable_state.keep_screen_awake_locked_by_policy(
+            audit_tool="computer_use_keep_screen_awake"
+        ):
+            raise KeystoneFieldRefused(
+                f"{STATE_KEY_KEEP_SCREEN_AWAKE}=locked", LOCKED_BY_POLICY, "locked_by_policy", 409
+            )
+        patch[STATE_KEY_KEEP_SCREEN_AWAKE] = body[STATE_KEY_KEEP_SCREEN_AWAKE]
     for key in _APP_LIST_KEYS:
         if key not in body:
             continue
@@ -596,7 +636,12 @@ def _write_limits(patch: dict[str, Any]) -> None:
         section = data.get("computer_use")
         if not isinstance(section, dict):
             section = {}
-        section.update(patch)
+        flat = {key: value for key, value in patch.items() if key != _LIVE_KEY}
+        section.update(flat)
+        if _LIVE_KEY in patch:
+            # Merged key by key, so saving the frame rate keeps the stored switch.
+            live = section.get(_LIVE_KEY)
+            section[_LIVE_KEY] = {**(live if isinstance(live, dict) else {}), **patch[_LIVE_KEY]}
         data["computer_use"] = section
         return data
 
@@ -604,6 +649,26 @@ def _write_limits(patch: dict[str, Any]) -> None:
         update_config_locked(config_path(), mutate=_merge)
     except ConfigReadError as exc:
         raise StateCorruptError(f"config.json is not readable as a JSON object: {exc}") from exc
+
+
+def _live_patch(raw: object) -> "tuple[dict[str, Any], str | None]":
+    """The ``computer_use.live`` keys *raw* sets, or the audit resource that refuses it.
+
+    Strict like the flat keys: ``enabled`` must be a real bool and ``max_fps`` one of
+    the choices, never a bool. An unknown key or an empty object is refused rather
+    than ignored, so a typo cannot read as a save.
+    """
+    if not isinstance(raw, dict) or not raw or not set(raw) <= _LIVE_KEYS:
+        return {}, "live=bad_shape"
+    if "enabled" in raw and not isinstance(raw["enabled"], bool):
+        return {}, "live.enabled=bad_type"
+    if "max_fps" in raw:
+        value = raw["max_fps"]
+        if not isinstance(value, int) or isinstance(value, bool):
+            return {}, "live.max_fps=bad_type"
+        if value not in COMPUTER_USE_LIVE_MAX_FPS_CHOICES:
+            return {}, "live.max_fps=bad_value"
+    return dict(raw), None
 
 
 async def _full_payload() -> dict[str, Any]:
@@ -657,9 +722,11 @@ async def _refresh_app_agents() -> None:
 async def api_computer_use_config_save(request: web.Request) -> web.Response:
     """PUT /api/computer-use/config — write the enable (keystone) + limits (config).
 
-    Accepts any subset of ``{enabled, allowed_apps, extra_denied_apps}`` (keystone)
+    Accepts any subset of ``{enabled, keep_screen_awake, allowed_apps, extra_denied_apps}``
+    (keystone)
     and ``{max_tree_nodes, max_tree_depth, text_limit, attach_screenshot,
-    screenshot_max_px, screenshot_jpeg_quality}`` (``config.json``). Returns the
+    screenshot_max_px, screenshot_jpeg_quality, cursor_motion}`` plus the nested
+    ``live`` object ``{enabled, max_fps}`` (``config.json``). Returns the
     refreshed GET payload so the panel re-renders from server truth rather than
     from its own optimistic guess.
 
@@ -675,9 +742,11 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     desktop automation. Same guard as ``handlers/kiro_prerequisite.py`` and
     ``messaging_api/agent_push.py``'s notification push.
 
-    **The one governance refusal is ``409 locked_by_policy``** for ``enabled: true``
+    **The governance refusal is ``409 locked_by_policy``**, for ``enabled: true``
     while the ``capabilities.computer_use`` row keeps the feature off
-    (``enable_state.locked_by_policy``); nothing finer is governed — see
+    (``enable_state.locked_by_policy``) and for ``keep_screen_awake: true`` while
+    the ``capabilities.keep_screen_awake`` row keeps it off
+    (``enable_state.keep_screen_awake_locked_by_policy``); nothing finer is governed — see
     ``docs/system-specs/modules/governance.md``. Other outcomes: ``400`` for a malformed body or an
     out-of-range value, ``403`` for an app token (above), and ``500`` for a corrupt
     keystone or ``config.json``, which is left byte-identical rather than clobbered
@@ -765,6 +834,19 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
                 status=400,
             )
         limits_patch[key] = body[key]
+    if _LIVE_KEY in body:
+        live_patch, live_refusal = _live_patch(body[_LIVE_KEY])
+        if live_refusal is not None:
+            _audit(request, operation=OP_CONFIG_SAVE, outcome="denied", resources=live_refusal)
+            return web.json_response(
+                {
+                    "error": "live must be an object with a boolean enabled and a max_fps "
+                    f"of {', '.join(str(n) for n in COMPUTER_USE_LIVE_MAX_FPS_CHOICES)}",
+                    "code": "invalid_field_type",
+                },
+                status=400,
+            )
+        limits_patch[_LIVE_KEY] = live_patch
 
     if not state_patch and not limits_patch:
         _audit(request, operation=OP_CONFIG_SAVE, outcome="denied", resources="empty_patch")
@@ -773,7 +855,7 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
             status=400,
         )
 
-    # The only governance step is the ``locked_by_policy`` 409 in the validation
+    # The only governance steps are the ``locked_by_policy`` 409s in the validation
     # above. The write boundary that also holds is the app-token gate at the top.
 
     # ── Write ──
@@ -855,6 +937,8 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     resources = f"fields={fields}"
     if STATE_KEY_ENABLED in state_patch:
         resources = f"enabled={state_patch[STATE_KEY_ENABLED]} {resources}"
+    if STATE_KEY_KEEP_SCREEN_AWAKE in state_patch:
+        resources = f"keep_screen_awake={state_patch[STATE_KEY_KEEP_SCREEN_AWAKE]} {resources}"
     _audit(request, operation=OP_CONFIG_SAVE, outcome="ok", resources=resources)
 
     # Only on the ENABLE key, and only when it actually changed: the budget knobs
@@ -1054,7 +1138,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # worker thread where ``get_running_loop`` raises, and binding per request keeps
     # the reference from going stale across a gateway restart without adding
     # lifecycle wiring for a feature that ships off by default. A no-op unless the
-    # operator enabled ``computer_use.cursor_motion`` on macOS.
+    # operator enabled ``computer_use.cursor_motion`` on macOS or Windows.
     cursor_overlay.bind_gateway_loop()
 
     def _run() -> str:

@@ -33,6 +33,8 @@ from kiro_crew.crew_log.entry_types import (
     MISTAKE_CORRECTED_CODE,
     MISTAKE_CORRECTION_LIMIT,
     MISTAKE_GROUP_LIMIT,
+    MISTAKE_NAME_CODES,
+    MISTAKE_PAGE_CODES,
     PANEL_CREW_KEY_LIMIT,
     PANEL_ENTRY_TYPE,
     PANEL_HISTORY_LIMIT,
@@ -431,7 +433,15 @@ def _mistakes_step(state: dict[str, Any], entry: Entry) -> None:
             if not wrong:
                 continue
             for group in state["groups"].values():
-                if group.get("field") == wrong:
+                # Only a group this write ANSWERS: a page group by any write, a name
+                # group by another field, a value group by the same one. A write to
+                # ``status`` that fixes a wrong value says nothing about an
+                # ``unknown_field`` on ``status``.
+                group_code = group.get("code")
+                answers = group_code in MISTAKE_PAGE_CODES or (
+                    (group_code in MISTAKE_NAME_CODES) == (field != wrong)
+                )
+                if group.get("field") == wrong and answers:
                     fixes: list[str] = group.setdefault("corrected_to", [])
                     if field and field not in fixes:
                         fixes.append(field)
@@ -462,6 +472,11 @@ def _mistakes_step(state: dict[str, Any], entry: Entry) -> None:
             "corrected_at": "",
         }
         groups[key] = group
+    elif code in MISTAKE_PAGE_CODES:
+        # The page is gone or broken AGAIN, so the lesson is true again: it reopens,
+        # and the next accepted write answers it afresh.
+        group["corrected_to"] = []
+        group["corrected_at"] = ""
     state["seen"] = _as_int(state.get("seen")) + 1
     group["count"] = _as_int(group.get("count")) + 1
     group["last_seen"] = stamp

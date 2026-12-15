@@ -27,12 +27,20 @@ def _fresh_computer_use_warning(_floor_monkeypatch):
 
 @per_test_guard
 def _fresh_computer_use_driver_runtime():
-    """Start and end every test with no open-source driver state left by another.
+    """Start and end every test with no driver or live view state left by another.
 
     The shared supervisor keeps the data home it was first built for (and a child),
-    ``install.PROGRESS`` the last install's outcome, and ``setup._install_thread`` and
-    the setup handler's ``_inflight`` the last action, all process-wide. A test that
-    never imported a module pays one dict lookup.
+    ``install.PROGRESS`` the last install's outcome, ``setup._install_thread`` and
+    the setup handler's ``_inflight`` the last action, ``setup._macos_check`` a macOS
+    desktop check that may still wait on macOS, and ``stuck_windows._held`` the calls
+    into each window that have not returned, all process-wide. So do the live view's
+    two: ``computer_use_live_hub._hub``, the gateway's one live hub, which building
+    the dashboard app binds to that app's senders and event loop and a watcher gives a
+    thread, and ``live_source._shared_driving``, which keeps which session drives
+    which window, when a model capture last returned an image, the key fold the routes
+    install and every hub's listener. A later test on the same worker would otherwise
+    send through an earlier test's senders, or read its model image as the macOS
+    capture consent. A test that never imported a module pays one dict lookup.
     """
 
     def clear():
@@ -45,12 +53,112 @@ def _fresh_computer_use_driver_runtime():
         setup = sys.modules.get("kiro_crew.computer_use.setup")
         if setup is not None:
             setup._install_thread = None
+            setup._macos_check = None
         handler = sys.modules.get("kiro_crew.dashboard.handlers.computer_use_setup")
         if handler is not None:
             handler._inflight = None
+        # A call one test gave up on, or left held, would refuse the next test's call
+        # into the same window id.
+        stuck_windows = sys.modules.get("kiro_crew.computer_use.stuck_windows")
+        if stuck_windows is not None:
+            with stuck_windows._lock:
+                stuck_windows._held.clear()
+        hub_module = sys.modules.get("kiro_crew.dashboard.computer_use_live_hub")
+        if hub_module is not None:
+            hub, hub_module._hub = hub_module._hub, None
+            if hub is not None:
+                hub.close()
+        source = sys.modules.get("kiro_crew.computer_use.live_source")
+        if source is not None:
+            source._shared_driving = source.DrivingRegistry()
 
     clear()
     try:
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _fresh_computer_use_gateway_facts():
+    """Start and end every test with no Windows gateway fact remembered.
+
+    ``windows_program_identity._facts`` keeps the WOW64 and elevation answers for the
+    life of the process, so an answer a test scripted would otherwise decide the
+    allowed-apps check of a later test on the same worker.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.windows_program_identity")
+        if module is not None:
+            module.reset_gateway_facts()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fresh_macos_keyboard_layout():
+    """Start and end every test with no keyboard layout bound or remembered.
+
+    ``macos_keyboard_layout._carbon`` keeps the Carbon handle bound on first use and
+    ``_tables`` each layout's table by input source, so a fake Carbon or a fake layout
+    one test installed would otherwise answer a later test's key press.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.macos_keyboard_layout")
+        if module is not None:
+            module.reset()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fresh_windows_uia_client_facts():
+    """Start and end every test with no UI Automation client fact remembered.
+
+    ``windows_ffi_com._fallback_logged`` is set once a process falls back to the
+    plain ``CUIAutomation`` client, and ``_thread_state.iuiautomation2`` records the
+    address of this thread's ``IUIAutomation2`` client. Left over, the first would
+    silence a later test's fallback warning and the second would let a later test's
+    fake pointer at the same address reach an ``IUIAutomation2`` slot.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.windows_ffi_com")
+        if module is not None:
+            module._fallback_logged = False
+            if getattr(module._thread_state, "iuiautomation2", None) is not None:
+                module._thread_state.iuiautomation2 = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fake_computer_use_display_hold():
+    """Give every test a display-awake hold that holds nothing real.
+
+    A fake Computer Use call still takes a display lease, and the shipped hold
+    would hold the runner's display (``systemd-inhibit`` on a Linux runner).
+    """
+    from kiro_crew.computer_use import display_awake
+    from kiro_crew.testing.fake_computer_use import FakeSleepInhibitor
+
+    display_awake.register_shared(display_awake.DisplayAwakeHold(FakeSleepInhibitor))
+    try:
+        yield
+    finally:
+        display_awake.stop_shared()
+        display_awake.register_shared(None)

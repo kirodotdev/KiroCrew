@@ -36,7 +36,7 @@ REDOS_SCALING_FLOOR_SECONDS = 0.25
 
 
 def assert_rejected_without_backtracking(
-    reject, build_pump, *, budget_seconds: float = REDOS_LARGE_BUDGET_SECONDS
+    reject, build_pump, *, budget_seconds: float | None = REDOS_LARGE_BUDGET_SECONDS
 ) -> None:
     """Assert a marker grammar handles an adversarial pump in linear CPU time.
 
@@ -81,8 +81,20 @@ def assert_rejected_without_backtracking(
     turns runner variance into red. ``budget_seconds`` is the long pumps' absolute
     budget; a converted guard passes the constant it already carried, since a
     ratchet may only tighten.
+
+    ``budget_seconds=None`` holds the long pumps to the ratio bound alone. It is for
+    a subject whose CPU is its own Python walk, not the regex engine: coverage's
+    tracer multiplies every traced line, so on an instrumented shard the absolute
+    seconds of that walk read the runner. Such a caller asserts the walk's absolute
+    work on interpreter instructions, which no runner moves, and keeps the one-unit
+    ramp and the ratio here for the engine work that instructions cannot see. The
+    ratio reads the total, so it refuses a quadratic engine cost once that cost
+    passes about twice the walk's own at the largest pump; the first long pump has no bound of its
+    own, so the caller's first long pump is one the one-unit ramp already held.
     """
     import time
+
+    long_budget = float("inf") if budget_seconds is None else budget_seconds
 
     def cheapest(text: str, budget: float) -> float:
         start = time.thread_time()
@@ -103,7 +115,7 @@ def assert_rejected_without_backtracking(
         )
 
     def refused(cost: float, bound: float) -> bool:
-        return cost >= budget_seconds or cost > bound
+        return cost >= long_budget or cost > bound
 
     def floor_of_readings(text: str, settle_below: float, bound: float) -> float:
         # Up to three readings; stop at the first one under ``settle_below``, and
@@ -119,14 +131,14 @@ def assert_rejected_without_backtracking(
 
     previous: tuple[int, float] | None = None
     for n in REDOS_LARGE_PUMPS:
-        bound = budget_seconds
+        bound = long_budget
         if previous is not None:
             bound = max(REDOS_SCALING_RATIO * previous[1], REDOS_SCALING_FLOOR_SECONDS)
         # A size the next one is compared against keeps all three readings: its
         # cheapest is the baseline, and an inflated baseline would hide a regression.
         settle_below = bound if n == REDOS_LARGE_PUMPS[-1] else 0.0
         cost = floor_of_readings(build_pump(n), settle_below, bound)
-        assert cost < budget_seconds, (
+        assert cost < long_budget, (
             f"handling a {n}-unit pump cost {cost:.2f}s of CPU -- superlinear in the " "pump length"
         )
         if previous is not None:

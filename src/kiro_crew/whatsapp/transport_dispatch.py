@@ -348,6 +348,12 @@ class WhatsAppDispatcher:
             logger.warning("whatsapp: stop_turn failed", exc_info=True)
             outcome = None
         kind = str(getattr(outcome, "kind", outcome) or "")
+        # ``idle`` with the session still held is most often a turn still building
+        # its prompt, which the Stop ``stop_turn`` recorded ends unprompted. Read
+        # before the awaits below, which that turn's ending may outpace.
+        stopped = kind in ("soft", "hard") or (
+            kind == "idle" and self.sessions.is_busy(session_key)
+        )
         if kind == "compacting":
             # Sent before the marker is armed: an undelivered warning plus an
             # armed escalation is a retry that hard-resets the session with the
@@ -367,7 +373,6 @@ class WhatsAppDispatcher:
         await cancel_waiting_channel_turns(self._session_key(scope, is_operator=True), owner)
         if is_group_jid(scope):
             await cancel_waiting_channel_turns(self._session_key(scope, is_operator=False), owner)
-        stopped = kind in ("soft", "hard")
         await self._say(scope, STOPPED_TEXT if stopped else STOP_NOTHING_RUNNING_TEXT)
 
     async def _handle_compact(self, scope: str) -> None:

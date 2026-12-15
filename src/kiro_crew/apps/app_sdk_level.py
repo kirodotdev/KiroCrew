@@ -495,8 +495,285 @@ no is kept until the gateway restarts, and every decision is a Security Event Lo
 attributed to the app, the ``allowed`` one fail-closed before the grant. It grants what
 the owner's enable of the app grants and nothing else.
 
-Level 75 adds ``ChatEmbed``'s ``composerControls``, host controls drawn on the left of the
-embed's composer row. The backend gains nothing at that level.
+Level 75 adds the backend SDK's ``spawn_limited`` and ``tree=`` on its ``kill_and_reap``,
+for a backend that streams a long sandboxed run itself. ``sandboxed_argv_async`` now
+returns its ``(argv, env, cleanup)`` as a plan only that call issues, and
+``spawn_limited(plan, *, profile, stdin, stdout, stderr, cwd, start_new_session)``
+starts it once, unchanged, under the ``tool`` or ``build`` resource-limit profile,
+returning the ``asyncio`` process; any other value, a changed plan or a second start is
+refused with nothing started. ``kill_and_reap(proc, tree=True)`` takes only a process
+``spawn_limited`` returned: on POSIX it reads the child's descendants first, each tied to
+its start and only while the child's pid still names the process that started, then kills
+each one only while its pid still names it, and the child with its group, so one that left the group is ended too; on Windows it drains the tree through
+exact process handles. The child
+runs in the plan's own sandbox, under a ceiling never above the caller's own; it gains no
+reach the plan did not give it.
+
+Level 76 adds two more for an app that removes a worktree after it stops its pod.
+``pod down --json`` prints one object whose ``outcome`` is ``stopped``, ``reclaimed``,
+``handed_over`` or ``failed``, and the exit status is 0 only for the first two, so a
+refusal, a hand-over to a new pod or a stop that did not complete never reads as done.
+``pod down --expect-checkout PATH --expect-missing`` also refuses while anything is at
+PATH, checked under the same lock after the pin compare and before anything is stopped.
+Each ``pod ls --json`` row names ``provisioned``, ``{venv, dist}`` for its pinned
+checkout or ``null``, and ``pod ls --json --usage`` adds ``usage``, the unit's memory,
+CPU time and task count from one service-manager query on Linux and ``null`` elsewhere.
+
+Level 77 adds one backend SDK name, not gated: ``run_git_isolated(args, cwd, *, env, stdin,
+scan_git_stderr)``, the gateway worktree route's own git runner for a repository the app
+does not trust. It runs the fixed system directories' git at the strict tier only, with
+the ``core.hooksPath`` and ``core.fsmonitor`` overrides ahead of the app's arguments, the
+repository's config-defined hooks listed by that same git inside the same sandbox and
+switched off, the resource-limit ceiling, the route's timeout and
+``GIT_TERMINAL_PROMPT=0``. It takes no tier, and it raises ``SandboxUnavailableError``
+with no git started where git would not run strictly sandboxed: no backend (the
+unsandboxed-exec opt-in is not read), or an enclosing sandbox below ``strict``. The
+environment git starts from, the caller's ``env`` or the process's own, loses the
+``GIT_CONFIG_*`` command-line config, ``GIT_TERMINAL_PROMPT`` and every ``KIROCREW_``
+name before the scrub, so none of what the gateway sets can be outranked. It adds no reach: an app could already run git at ``strict`` through
+``run_sandboxed`` with the hook names.
+
+Level 78 adds ``service`` to the pointer read (``GET /api/gateway/live-target``): the
+gateway as a service, ``{manager, active, start_id, reason, manual_restart_command}``.
+``manager`` names the backend a restart from the gateway runs through (``systemd``,
+``launchd`` or ``foreground``) while one is automatic, else ``null``, and ``active`` says
+whether one is; ``start_id`` is the digits-only identity that changes when a replacement
+gateway starts, or ``null``; ``reason`` words why a restart is manual, ``null`` while it is
+automatic; and ``manual_restart_command`` is the generic ``kirocrew restart``, which names
+no file. The verdict is the cutover's own restart check, reused for 30 seconds. It grants
+nothing: the read's exact-entry gate, action, tier and audit row are unchanged.
+
+Level 79 adds ``permissions.pods`` (shown at install, held on an update that adds it) and
+``ctx.pods``, gateway-only: ``api(name, method, path, body=None, *, expected_checkout)``
+sends one read (``GET`` or ``HEAD``) to a running pod's API, minting, spending and
+dropping the pod's credential in the gateway so the answer carries none of it, and
+``mint_token(name, *, expected_checkout, request)`` hands a pod's sign-in token to the
+machine owner's own dashboard request alone. Each acts only on a pod pinned to
+``expected_checkout``, compared under the pod's lock in the hold the call runs in, is
+checked against the grant on every call and writes one audit row. It adds no backend SDK
+name.
+
+Level 80 adds the page's ``useGuideTarget``: a page marks a control its manifest
+declares in ``contributes.guideTargets``, and an ``app.show`` guide opens the app's
+page and points at it. It adds no backend SDK name
+and no permission.
+
+Level 81 adds one backend SDK name, not gated: ``nested_repo_driver_reason(repo, *,
+mode, git)``, the gateway's own probe for a driver the config of a nested repository
+under ``repo`` names (a gitlink with its own ``.git``, whose config a child git that
+``add``, ``status`` or ``diff`` starts there reads). Every probe git runs inside the
+sandbox at ``mode`` through the chokepoint the hook names use, and ``git`` is checked as
+level 70 checks it. It answers ``""`` only when every probe finished and found no driver,
+and a refusal otherwise; it raises ``SandboxUnavailableError`` with no git started where
+the chokepoint would. It adds no reach: it runs only read-only git subcommands an app
+could already run through ``run_sandboxed``, and its answer only refuses.
+
+Level 82 adds ``reap_group=True`` on the backend SDK's ``run_sandboxed_async``: on POSIX,
+once the child exits normally, the process group it leads is killed before the call
+returns, the same kill a timeout or a cancel already sends, so nothing the child left
+running in that group outlives the call. The read ends at the child's exit and then
+drains the pipes, so a member left holding one does not turn the answer into a timeout.
+It grants nothing: the signal reaches only the group the call's own child leads, and a
+descendant that ``setsid()``-ed stays outside it. A value that is not a bool, and
+``True`` on Windows, are refused before anything is prepared.
+
+Level 83 adds no SDK name. On every stdio MCP server an app's manifest declares, the
+gateway sets ``KIROCREW_APP_NAME`` to the app's installed name and
+``KIROCREW_APP_DATA_DIR`` to the app's own data folder, the one ``ctx.data_dir`` names in
+its backend, replacing a value the manifest gives either. A ``command: "kirocrew"``
+server, a ``url`` server and a python server that runs a ``kiro_crew`` module get
+neither. In a server whose data home is the gateway's, the backend SDK names that read
+``KIROCREW_APP_NAME`` act for that app, as they do in a backend. Where the data home
+differs, so ``KIROCREW_APP_DATA_DIR`` is not the app's folder in it, they refuse as they
+do without the name. It adds no reach: the server runs where it ran, and the folder is
+its own app's.
+
+Level 84 adds the ``chat.turn.completed`` WebSocket frame: ``{slot, turn, result}``, once
+for each turn that started, after the turn's reply is in the chat, to an app that sees
+that chat's ``chat_done``.
+Level 85 makes the dashboard's ``deriveFollowUpOptions(...).followUpNotes`` offer exactly
+the note chip ``note_offer_is_current`` takes, so an app that draws its own chip bar from it
+is not refused with ``option_action_stale``; the backend gains nothing at that level.
+
+Level 86 adds the page's ``useClaimChatLinks``: the routed page on screen takes a hover
+card's ``/chat?sid=<key>`` link as a session key and shows that chat itself; the backend
+gains nothing at that level.
+
+Level 87 adds one backend SDK name, not gated: ``spawn_python(script, args, *, sha256, env,
+profile, stdin, stdout, stderr, cwd, start_new_session)``, for a backend that drives a long
+run with a Python program of its own. It starts this process's own interpreter in isolated
+mode (``sys.executable -I``) through a fixed bootstrap that reads ``script`` once and runs
+those bytes only when their SHA-256 is ``sha256``, with ``args`` as the rest of
+``sys.argv``, under the ``tool`` or ``build`` resource-limit profile, and returns the
+``asyncio`` process, which ``kill_and_reap(proc, tree=True)`` takes as it takes a
+``spawn_limited`` child. A file whose bytes changed exits with status 1 and none of it
+runs. The environment is ``env``, or ``minimal_env()`` when it is ``None``. The child runs
+at the calling process's own confinement: in a spawned app backend that is the backend's,
+in any other process that process's own, and no Kiro Crew module calls it. It adds no
+reach: the ceiling is never above the caller's own, and the child runs only code the
+caller could already run in its own process.
+
+Level 89 adds two backend SDK names, not gated: ``write_tier_home_paths()``, the gateway's
+write-only tier as ``$HOME``-relative rows, read from ``security.write_protected_home_paths``
+at each call (its own rows, kiro-cli's permission-rule leaves while
+``mcp.protect_kiro_permission_rules`` is on, and the rows of every installed app's
+``agentReadOnlyDirs``, of a declaration that does not read cleanly, and of each manifest and
+retained record that holds an ``agentReadOnlyDirs`` or ``credentialMasks`` fence); and
+``harness_permission_leaves()``, each harness's own permission files on that tier
+(``native_allow_stores.home_leaves``) and kiro-cli's permission-rule leaves, listed whether
+or not the rule-leaf fence is on. ``write_tier_home_paths()`` blocks on the reads the write
+gate makes for the same answer (the owner's config and each installed manifest and record).
+Each answers a new tuple, and neither writes anything. An app that runs code it does not
+trust in a sandboxed child reads both to hide the folders of the first from the child,
+leaving out the second, whose folders are whole harness config directories. It adds no
+reach: every row is a path the agent's file-edit gate already refuses and the security
+posture page lists for the owner, every row under the data home is a file the app's backend
+can already read there, and the only SDK input a path list can feed is
+``extra_hidden_dirs``, which only hides more.
+Level 91 adds ``permissions.crewApi`` and ``ctx.crew_api_token()``: an App lists the Crew
+API scopes it wants (each one an installed App's grant may hold, others dropped); they
+are shown at install, and one an update adds waits for the owner. When the owner turns
+the App on, the gateway gives it a Crew API grant of kind ``installed`` with the approved
+scopes (``apps/crew_api_grant.py``). Its backend trades its secret for a 5-minute access
+token with ``{"audience": "crew-api"}`` on the token exchange, and its hooks call
+``ctx.crew_api_token()``. Turning the App off pauses the grant and removing it revokes it.
+
+Level 92 adds one backend SDK name and one method on the audit writer, neither gated:
+``check_mcp_tool_arguments(arguments, input_schema)``, the gateway's own fail-closed
+check of a tool call's arguments against the ``inputSchema`` a server lists
+(``validation.validate_mcp_tool_arguments``, looked up at each call), which raises the
+gateway's ``ValidationError`` and, unlike ``serve_mcp_tools``, turns no argument back
+into a string and no missing ``arguments`` into ``{}`` first; and
+``record_tool_invocation(tool, outcome, *, server, tool_kind="", request_id="",
+error="", critical=False)`` on ``ctx.audit`` and ``audit_log()``, the
+``tool_invocation`` row ``serve_mcp_tools`` writes for each call (caller ``app:<name>``,
+source ``mcp``, ``<name>:<server>``), for an app that runs its own stdio loop. It
+writes only under the name the gateway gave the app, so an MCP server whose data home
+is not the gateway's writes no row; with ``critical=True`` it writes synchronously and
+raises when the row did not land, and raises ``LookupError`` before writing for a
+writer the app named itself. Like every attribution the audit writer mints, this is
+cooperative: it closes an accidental misattribution, not a deliberate one. It adds no
+reach: the check only refuses, the row is one the app's server can already write
+through ``serve_mcp_tools``, a critical row follows ``record_or_raise``'s rule, every
+field it takes is redacted by the log's writer, and it takes no caller, agent, source,
+session key, resources or metadata.
+
+Level 93 adds ``keep_session_services=True`` on the backend SDK's ``sandboxed_argv`` and
+``sandboxed_argv_async``, for a call that starts, stops or reads pods as user units:
+that child's plan leaves the user service manager and the session buses reachable,
+which Kiro Crew's sandbox keeps from every other sandboxed child. It adds no reach to a
+caller already inside a sandbox (a spawned backend, an MCP server), whose child passes
+through that sandbox, and gateway-side hook code already runs unconfined.
+
+Level 94 adds the keyword ``hide_kiro_home`` on the backend SDK's ``sandboxed_argv``,
+``sandboxed_argv_async``, ``run_sandboxed``, ``run_sandboxed_async`` and
+``start_sandboxed_child`` (and ``ctx.start_sandboxed_child``), valid only beside
+``hide_data_home``: ``True`` adds kiro-cli's own folders, ``~/.kiro`` and the folder
+``KIRO_HOME`` names, to the roots that mask hides, each when it is a directory, and the
+four governance ceilings stay readable at every data home inside them, never writable. A
+working directory in one of those folders must sit strictly inside the app's own
+``data_dir``, a folder that is or holds the home directory refuses the spawn, and a value
+that is not a bool, or ``True`` without ``hide_data_home``, is refused before anything is
+prepared. It adds no reach: it only hides more.
+
+Level 95 adds the page's ``useDraftReport``: a page holds a draft it keeps for a session
+it is not showing, over the dashboard socket's content-free ``shared_crew.kept_draft``
+frame, so an app send with ``hold_for_draft`` waits until the page clears it or the
+socket closes. ``ChatEmbed`` also reports its composer's draft as the chat page does.
+It adds no backend SDK name and no permission.
+
+Level 96 adds the backend SDK's ``redact_log_line``: ``platform.context.redact_log_via_context``
+by reference, the pass the gateway runs on its own log lines, so an app's log line is
+masked in full whatever the owner's redaction setting, and is withheld rather than raised
+on when an installed context's policy cannot be composed. It adds no reach and no
+permission.
+
+Level 97 adds ``permissions.pullRequests`` (shown at install, held on an update that adds
+it) and ``ctx.source``, gateway-only (``apps/source_sdk.py``): ``pull_request(url, *,
+refresh=False)`` and ``pull_request_checks(url)``, a pull request and its checks read
+through core's own provider cache for a URL the app names, with the owner's sign-in kept
+in core. Each call is checked against the grant, answers a redacted copy and writes one
+audit row without the URL. It adds no backend SDK name.
+
+Level 98 adds two backend SDK names, neither gated, for a git call the caller runs in its
+own process rather than through ``run_sandboxed``: ``git_hook_disable_args_unsandboxed(cwd,
+*, env, git)``, the gateway's own hook listing (``git_config_hooks.config_hook_disable_args``,
+looked up at each call) with its default runner, and
+``nested_repo_driver_reason_unsandboxed(repo, *, git)``, the gateway's own nested-repository
+probe (``update_governance.nested_repo_exec_driver_reason``, looked up at each call) with no
+``run=``. Every git either one starts runs in the calling process, at that process's own
+confinement, so it reads what the caller's own git reads, and ``git`` is checked as level 70
+checks it. The answers are the owners' answers: the listing raises ``GitHookScanError``
+where it cannot list the names safely, and the probe answers ``""`` only when every probe
+finished and found no driver, or when git cannot list the top repository, which the
+caller's own git cannot list either; a probe that timed out, a nested repository git cannot
+read and a walk past its bounds refuse. Neither takes ``mode`` and neither resolves the
+platform context. They add no reach: each runs only read-only git subcommands in the
+caller's own process, which that process could run itself, the listing only returns entries
+that turn hooks off, and the probe only refuses.
+
+Level 99 adds ``useComposerSpots`` to the dashboard SDK: a startup component (``ui.startup``)
+gets its own box just right of the main chat page's docked composer's send button, with the
+session that composer shows, whether its draft is empty and whether its send slot offers a
+send. At most two apps get a box, first come, first served. The host clips each box and
+names it with the app's name. It adds no permission, route or backend SDK name: the hook cannot send, change the draft or read it, and a startup component that calls it
+cannot send through the SDK: ``useHostSessions().send``, the scoped client's send routes
+and ``useChatLauncher().openChat`` with a message to send all refuse it.
+
+Every level from 91 up is one file in ``sdk_levels/`` beside this module, named
+``<N>.txt`` for the level N it adds, and the level is the highest N there. The same file,
+byte for byte, sits in ``website/src/app-sdk/levels/``, which the website build reads; the
+copy is what changes the website tree id on every level, so the checks that compare that
+id see a built bundle from before the level as stale. A pull request that raises the level
+adds the same file in both folders and edits no shared line: its first line is the pull request or issue (``#123``), its second
+one line on what the level gives an app. The numbers run from 91 up with none missing
+and the two folders hold the same files (``test/test_app_sdk_level_mirror.py``), so a host at level N has every level up to N, and
+once a level file is on main it is never removed or renamed, while a pull request may rename
+its own file before it merges (``scripts/check_app_sdk_level_files.py``): a revert keeps its
+level's file. Two pull requests that claim different numbers do not
+conflict, and the higher one stays red until the lower one merges. Two that claim the
+same number conflict on that file, and the one that merges second renames it in both folders to
+the next free number and changes the number it states. A pull request opened before this
+folder that edits the old ``APP_SDK_LEVEL = N`` line takes this file's text from main, adds
+``<main's highest + 1>.txt`` to both folders, and changes the number it states if that differs.
 """
 
-APP_SDK_LEVEL = 75
+from __future__ import annotations
+
+import logging
+import os
+import re
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+#: The level the ``sdk_levels/`` folder starts at; levels with no file there are described above.
+LEVEL_FLOOR = 91
+LEVEL_DIR = Path(__file__).with_name("sdk_levels")
+LEVEL_FILE_RE = re.compile(r"([1-9][0-9]*)\.txt")
+
+
+def level_from_names(names: list[str]) -> int:
+    """The highest level a name in *names* states, never below the floor, in any order."""
+    numbers = [int(match.group(1)) for name in names if (match := LEVEL_FILE_RE.fullmatch(name))]
+    return max([LEVEL_FLOOR, *numbers])
+
+
+def _read_level() -> int:
+    # Never raises at import: the level only ever reads lower than the build's when the
+    # folder is missing, and an app then takes its degraded path instead of calling a
+    # seam this host lacks. The warning names the broken install.
+    try:
+        names = os.listdir(LEVEL_DIR)
+    except OSError as exc:
+        logger.warning(
+            "App SDK level folder %s is unreadable (%s); reporting level %d",
+            LEVEL_DIR,
+            exc,
+            LEVEL_FLOOR,
+        )
+        return LEVEL_FLOOR
+    return level_from_names(names)
+
+
+APP_SDK_LEVEL: int = _read_level()

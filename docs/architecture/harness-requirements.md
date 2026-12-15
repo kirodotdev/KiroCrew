@@ -73,7 +73,7 @@ The list started from the harness parity invariants and the capability card. It 
 | R-APP-1 | Every tool call reaches Crew's PreToolUse gate by a declared and verified routing mechanism, including calls the spec auto-approves. | `Routing` (`agent_sdk/backends_routing.py`) | Calls a spec auto-approves | routing tests |
 | R-APP-2 | A spec with `"tools": []` gets no tool at all. | #30093 | `UNASKED_NATIVE_TOOLS` | G2 `HONOR_ZERO_TOOL_BAN` |
 | R-APP-3 | A user-input question is answered as a question, never as yes. | KAS question tools | Timeout default must be deny | per-fix tests |
-| R-APP-4 | Sub-agent calls are told apart from parent calls before a deny override card. | `*_CHILD_CALLS_MARKED` | Fail-closed list | `test_x_feature_captures.py` |
+| R-APP-4 | Sub-agent calls are told apart from parent calls before Trust answers a deny override card. | `*_CHILD_CALLS_MARKED` | Fail-closed list | `test_x_feature_captures.py` |
 | R-APP-5 | A call reaches the gate and the hooks under one canonical tool identity, whatever name the harness used (title, `toolId`, alias, remote wrapper, harness-native name). | #24779, #24910; #30086 (claude names) | pi `read`/`find` vs `fs_read`/`glob`; Crew's own read-only MCP tools under Reads mode | `tool_names` / `tool_identity` tests; **no per-harness table test** |
 
 ### Spec, hooks and auto-approve

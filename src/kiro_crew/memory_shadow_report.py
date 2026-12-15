@@ -1,8 +1,7 @@
 """``kirocrew memory shadow report``: what each memory stage's new policy would change.
 
 Read-only. It reads only what the stages already record and writes nothing:
-the write stages (tier policy, fact origin gate, preference kind
-routing, private dedup, Dreaming) from the store's ``memory_meta`` counter rows (``<prefix>counts:<day>``)
+the write stages (tier policy, preference kind routing, Dreaming) from the store's ``memory_meta`` counter rows (``<prefix>counts:<day>``)
 and window keys (``rules_changed_at``, ``rules_version``), through a
 ``mode=ro`` connection, and the session-start and outcome lines of the
 injection receipts under ``<data home>/usage/injections``.
@@ -108,7 +107,6 @@ STAGES: Final[tuple[Stage, ...]] = (
         _modes.lesson_tier_policy_mode_from,
         drop_paths=("consolidation",),
     ),
-    Stage("fact_origin_gate", "memory_fact_origin_log:", _modes.fact_origin_gate_mode_from),
     Stage(
         "pref_kind_routing",
         "memory_pref_kind_log:",
@@ -119,7 +117,6 @@ STAGES: Final[tuple[Stage, ...]] = (
             "named, ctrl = every kept key"
         ),
     ),
-    Stage("member_lesson_dedup", "memory_dedup_log:", _modes.member_lesson_dedup_mode_from),
     Stage("dream", "memory_dream:", _modes.dream_mode_from),
     Stage(
         "inject_lessons_per_turn",
@@ -130,6 +127,15 @@ STAGES: Final[tuple[Stage, ...]] = (
             "rate = sampled turns that would get a block; miss = would-add lessons "
             "the same session later recalled or re-taught (needed, withheld by off), "
             "ctrl = the same for session-start lessons; passes when miss > 0 and >= ctrl"
+        ),
+    ),
+    Stage(
+        "lesson_triggers",
+        "memory_lesson_trigger_log:",
+        _modes.lesson_triggers_mode_from,
+        bias=(
+            "seen = tool calls checked against lessons that carry a trigger, "
+            "changed = calls a trigger matched; shadow shows and refuses nothing"
         ),
     ),
     Stage(
@@ -146,7 +152,7 @@ STAGES: Final[tuple[Stage, ...]] = (
 )
 STAGE_NAMES: Final[tuple[str, ...]] = tuple(s.name for s in STAGES)
 #: Stages with no outcome trace to join.
-_UNTRACED: Final[frozenset[str]] = frozenset()
+_UNTRACED: Final[frozenset[str]] = frozenset({"lesson_triggers"})
 _DREAM: Final = "dream"
 #: Kinds that change no row, so only labels can judge them.
 _DREAM_LABEL_ONLY: Final = frozenset({"numbered_family"})
@@ -644,12 +650,8 @@ def _day_tally(stage: Stage, counts: dict) -> dict[str, int]:
     if stage.name == "dream":
         _sum_into(total, counts)
         return total
-    by_mode = _dict(counts.get(_SHADOW_MODE))
-    if stage.name == "member_lesson_dedup":
-        _sum_into(total, by_mode)
-    else:
-        for fields in by_mode.values():
-            _sum_into(total, fields)
+    for fields in _dict(counts.get(_SHADOW_MODE)).values():
+        _sum_into(total, fields)
     return total
 
 
@@ -657,14 +659,10 @@ def _base_and_changed(stage: Stage, total: dict[str, int]) -> tuple[int, int | N
     """Checks or rows seen, and changes where the counters measure them."""
     if stage.name == "lesson_tier_policy":
         return total.get("lessons", 0), total.get("demoted", 0)
-    if stage.name == "fact_origin_gate":
-        return total.get("facts", 0), total.get("gated", 0)
     if stage.name == "pref_kind_routing":
         return total.get("facts", 0), total.get("state", 0)
-    if stage.name == "member_lesson_dedup":
-        return total.get("lessons", 0) + total.get("checked", 0), sum(
-            n for k, n in total.items() if k.endswith("_folds")
-        )
+    if stage.name == "lesson_triggers":
+        return total.get("rows", 0), total.get("hits", 0)
     return total.get("rows", 0), None
 
 
@@ -701,13 +699,10 @@ def _quote_summary(stage: Stage, total: dict[str, int], policy: int | None) -> d
 def _meta_stage(stage: Stage, meta: dict[str, str], lines: list[dict], store: str, since) -> dict:
     # The window opens on the first day with shadow counters, or later at the
     # stage's rules-change instant. ``shadow_started_at`` is not read: the tier
-    # and dedup stages stamp it only on the first pass that keeps an id, after
-    # their counters have already started.
+    # stage stamps it only on the first pass that keeps an id, after its counters
+    # have already started.
     # Only the tier policy stamps ``rules_changed_at``, with its first counter
     # write under a new rules version, so the window skips older days.
-    # shortcut: dedup records no rules-change instant and its counters carry no
-    # rules_version, so a rules bump there needs that window key written with the
-    # counters before this report can split the days.
     changed_at = _instant(meta.get(stage.source + "rules_changed_at"))
     raw_version = meta.get(stage.source + "rules_version")
     policy = int(raw_version) if raw_version and raw_version.isdigit() else None
@@ -1217,8 +1212,7 @@ def _finish_card(
         dropped, control = _write_units(s, trace, start)
     if traced is None:
         dropped, control = {}, {}
-    # A unit the stage also drops (a dedup vector fold of a row first kept) is
-    # not a kept row, so it leaves the control.
+    # A unit the stage also drops is not a kept row, so it leaves the control.
     control = {u: t for u, t in control.items() if u not in dropped}
     if s.name == _TOPIC_INDEX:
         card["miss"] = _score(dropped, _tagged_outcomes(lines, store))
@@ -1387,11 +1381,14 @@ def render_text(report: dict[str, Any]) -> list[str]:
         f"miss <={MISS_BAR:.0%} and <= ctrl."
     )
     if report["stages"] and len({c["stage"].split(":")[0] for c in report["stages"]}) == 1:
-        card = report["stages"][0]
-        if card["by_day"]:
+        # A Dreaming card keeps the stage's day counters from its kind's first listed
+        # row on, and a label-only kind lists no row and keeps every day, so the
+        # cards' days together are the stage's.
+        by_day = {day: t for card in report["stages"] for day, t in card["by_day"].items()}
+        if by_day:
             out.append("")
-            out.append(f"{card['stage'].split(':')[0]} by day:")
-            for day, tally in card["by_day"].items():
+            out.append(f"{report['stages'][0]['stage'].split(':')[0]} by day:")
+            for day, tally in sorted(by_day.items()):
                 fields = ", ".join(f"{k}={v}" for k, v in sorted(tally.items()))
                 out.append(f"  {day}  {fields}")
     return out

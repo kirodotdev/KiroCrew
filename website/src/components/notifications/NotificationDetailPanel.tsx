@@ -27,6 +27,7 @@ import { isChatPageSurface } from '../../utils/channelOrigin'
 import type { InstalledApp } from '../appstore/types'
 
 import { i18nT } from '../../i18n/t'
+import { crewApiAppOf } from './crewApiNote'
 import { uiLocation } from '../../uiLocations/uiLocation'
 /** Intentional failure diagnostic for the navigation/approval actions below. */
 function logError(msg: string, err: unknown): void {
@@ -249,6 +250,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
       <div className="px-5 py-3 border-b border-border flex items-center gap-3 flex-wrap bg-bg-elevated shrink-0">
         <span className={`px-2 py-[3px] rounded-full text-[12px] font-bold ${km.color} border border-[color-mix(in_srgb,currentColor_20%,transparent)]`}>{km.label}</span>
         {member && <CrewmateNoteName member={member} className="text-[13px] font-semibold text-text" />}
+        {!member && crewApiAppOf(n) && <span className="text-[13px] font-semibold text-text">{i18nT('components.notifications.notificationCard.from_app', { name: crewApiAppOf(n) })}</span>}
         <span className="text-[13px] text-muted font-mono">{fmtFull(n.ts)}</span>
         {n.acked
           ? <Badge variant="ok">{i18nT('components.notifications.notificationDetailPanel.read')}</Badge>
@@ -328,7 +330,8 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
         </div>
 
         {/* Approvals are excluded: Approve / Reject below already are the response. */}
-        {n.kind !== 'approval' && gatewayConnected && (
+        {/* Nor on a cron refusal note: the job's own dialog is where it is answered. */}
+        {n.kind !== 'approval' && !String(n.i18n?.id ?? '').startsWith('cron_deny_refused') && gatewayConnected && (
           <>
             <div className="flex gap-3 mt-4">
               <button type="button" className="px-4 py-2 rounded-lg border border-accent/40 bg-transparent text-accent text-[13px] font-medium cursor-pointer hover:bg-accent-subtle transition-all font-body" data-testid="notif-fix-with-crew" onClick={fixWithCrew}><Sparkles className="lucide-inline" aria-hidden="true" /> {i18nT('components.notifications.notificationDetailPanel.fix_with_crew')}</button>
@@ -351,7 +354,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
 
         {/* Kind-specific actions. A crew member's approval is decided on its
             conductor's approval card only: "Go to chat" above opens it. */}
-        {n.kind === 'approval' && !n.crew_member && (
+        {n.kind === 'approval' && !n.crew_member && !n.deny_override && (
           <>
             {!buttonsWithdrawn && (
               <div className="flex gap-3 mt-4">

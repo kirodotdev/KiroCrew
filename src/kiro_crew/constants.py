@@ -814,14 +814,14 @@ class _MarkerMatcher:
             head_count,
             markers_before,
             option_labels,
+            unfenced,
         )
 
-        source = text
-        text = as_newlines(source)
+        source, text = text, as_newlines(text)
         if head_count(text) > HEAD_CAP:
             return
         if self._pattern is _RAW_OPTIONS_RE_LINE:
-            candidates = _line_marker_candidates(self._pattern, text)
+            candidates = unfenced(_line_marker_candidates(self._pattern, text), source, _FenceWalk)
         else:
             candidates = self._pattern.finditer(text)
         for match in candidates:

@@ -465,7 +465,7 @@ def _ledger_path() -> Path:
 #: ledger write that fails (a full or read-only data home) must not turn a
 #: settled version back into a candidate: the next check would rebuild and
 #: restart the app and post the same note again, every interval. The disk copy
-#: is what survives a restart; this copy is what survives a failed write.
+#: is what survives a restart; this copy is what survives a failed or skipped write.
 _RECORDED: dict[str, dict[str, str]] = {}
 
 
@@ -475,10 +475,24 @@ def read_ledger() -> dict[str, dict[str, str]]:
     An unreadable file reads as empty, which fails toward one repeated note,
     never toward a silent skip.
     """
+    try:
+        text = _ledger_path().read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        text = ""
+    return _records_over(text)
+
+
+def _records_over(text: str) -> dict[str, dict[str, str]]:
+    """This process's records over the entries of the ledger document *text*.
+
+    A document that is not a JSON object reads as empty. A failed count never
+    drops below the one *text* holds for the same version: a try counted while
+    the file could not be read starts from this process's records alone.
+    """
     on_disk: dict[str, dict[str, str]] = {}
     try:
-        data = json.loads(_ledger_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(text)
+    except ValueError:
         data = {}
     if isinstance(data, dict):
         on_disk = {
@@ -490,13 +504,42 @@ def read_ledger() -> dict[str, dict[str, str]]:
             for k, v in data.items()
             if isinstance(k, str) and isinstance(v, dict)
         }
-    return {**on_disk, **{k: dict(v) for k, v in _RECORDED.items()}}
+    merged = dict(on_disk)
+    for name, mine in _RECORDED.items():
+        entry, theirs = dict(mine), on_disk.get(name, {})
+        if (
+            entry.get("outcome") == theirs.get("outcome") == OUTCOME_FAILED
+            and entry.get("version") == theirs.get("version")
+            and _tries(theirs) > _tries(entry)
+        ):
+            entry["attempts"] = str(_tries(theirs))
+        merged[name] = entry
+    return merged
+
+
+def _read_for_update() -> str:
+    """The ledger file's text, for a read that decides what is written back to it.
+
+    Retried through a Windows sharing violation. A missing or undecodable file
+    reads as empty, as in :func:`read_ledger`. Any other read error raises
+    :class:`OSError`: a file another program holds is not an empty ledger.
+    """
+    from kiro_crew.atomic_write import read_bytes_with_retry
+
+    try:
+        return read_bytes_with_retry(_ledger_path()).decode("utf-8")
+    except (FileNotFoundError, UnicodeDecodeError):
+        return ""
 
 
 def record(name: str, version: str, outcome: str, *, attempts: int = 0) -> None:
     """Store *outcome* for *name* at *version*, in memory and on disk. Never raises.
 
     *attempts* counts the failed tries at *version*; it is stored only for ``failed``.
+    The write replaces the whole file, so it starts from its own read of the file
+    (:func:`_read_for_update`). A missing or malformed file reads as empty. Any
+    other read error leaves the file as it is: writing back an empty base would
+    erase every other app's settled outcome.
     """
     from kiro_crew.atomic_write import atomic_write
 
@@ -504,9 +547,21 @@ def record(name: str, version: str, outcome: str, *, attempts: int = 0) -> None:
     if attempts:
         entry["attempts"] = str(attempts)
     _RECORDED[name] = entry
-    ledger = read_ledger()
+    path = _ledger_path()
     try:
-        atomic_write(_ledger_path(), json.dumps(ledger, indent=2, sort_keys=True) + "\n")
+        text = _read_for_update()
+    except OSError:
+        logger.warning(
+            "app auto-update: could not read %s, so left it as it is; this run "
+            "remembers %s %s. If this repeats, repair or remove that file.",
+            LEDGER_FILENAME,
+            name,
+            version,
+            exc_info=True,
+        )
+        return
+    try:
+        atomic_write(path, json.dumps(_records_over(text), indent=2, sort_keys=True) + "\n")
     except OSError:
         logger.warning(
             "app auto-update: could not write the ledger; this run remembers %s %s",
@@ -520,8 +575,13 @@ def failed_attempts(ledger: dict[str, dict[str, str]], candidate: Candidate) -> 
     """How many automatic updates to this published version have failed so far."""
     if not already_noted(ledger, candidate, OUTCOME_FAILED):
         return 0
+    return _tries(ledger[candidate.name])
+
+
+def _tries(entry: dict[str, str]) -> int:
+    """The failed tries a ledger entry counts: its ``attempts``, at least 1."""
     try:
-        return max(1, int(ledger[candidate.name].get("attempts", "1")))
+        return max(1, int(entry.get("attempts", "1")))
     except (TypeError, ValueError):
         return 1
 
@@ -771,6 +831,15 @@ async def update_one(state: Any, candidate: Candidate) -> str:
     if status < 400 and body.get("ok", True):
         from kiro_crew.apps.registry_pipeline.catalog import _version_newer
 
+        try:
+            from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns
+
+            await stop_ended_grant_turns(state)
+        except Exception as exc:
+            logger.warning(
+                "app auto-update: could not stop ended grant turns (%s)", type(exc).__name__
+            )
+
         # The files were replaced. A mounted page of the app keeps running, since
         # nobody asked for this update; the next page that opens the app loads them.
         _announce_app_ui_changed_to(state, candidate.name, unattended=True)
@@ -809,12 +878,18 @@ async def update_one(state: Any, candidate: Candidate) -> str:
         await asyncio.to_thread(record, candidate.name, candidate.published, OUTCOME_NO_CHANGE)
         deliver(state, no_change_note(candidate, ""))
         return OUTCOME_NO_CHANGE
-    ledger = await asyncio.to_thread(read_ledger)
     error = str(body.get("error") or "")
     if body.get("code") == NEEDS_CONSENT_CODE:
         await asyncio.to_thread(record, candidate.name, candidate.published, OUTCOME_NEEDS_CONSENT)
         deliver(state, consent_note(candidate, error))
         return OUTCOME_NEEDS_CONSENT
+    try:
+        text = await asyncio.to_thread(_read_for_update)
+    except OSError:
+        # This run's records decide both, as in read_ledger(): the note can repeat
+        # once per run, and a count taken from them never lowers the one the file holds.
+        text = ""
+    ledger = _records_over(text)
     noted = already_noted(ledger, candidate, OUTCOME_FAILED)
     attempts = failed_attempts(ledger, candidate) + 1
     await asyncio.to_thread(

@@ -1,6 +1,6 @@
 ---
 name: computer-use
-description: Read and drive native desktop apps through the accessibility layer — list apps, snapshot a window as a numbered element tree, then click/type/scroll/drag by element index or screen coordinates. Use for a desktop app, not a web page. macOS, Windows and Linux (X11); off unless enabled in Settings.
+description: Read and drive desktop apps through the accessibility layer. Snapshot a window as numbered elements, then click/type/scroll/drag by index or coordinates. Use for a desktop app, not a web page. macOS, Windows and Linux (X11, and a Wayland desktop by element only); off unless enabled in Settings.
 triggers: desktop, desktop app, native app, app window, on screen, click button, type into, accessibility, a11y, AXUIElement, computer use, drive the app, =Finder, =Preview, TextEdit, =Excel, =Word, System Events, !browser, !web page, !playwright
 ---
 
@@ -12,7 +12,7 @@ work lives in a desktop app (a spreadsheet, a PDF viewer, a native internal tool
 a dialog box); use the `browser` MCP tool (the `web-browse` skill) for web pages
 and the file tools for a file's contents.
 
-Two things to internalise before your first call:
+Internalise these before your first call:
 
 - **Address elements by index, from a snapshot you were just shown.** That is the
   path to prefer for everything: it activates the control directly, it is checked
@@ -24,38 +24,36 @@ Two things to internalise before your first call:
   refusal is a real configuration answer, not a transient error — relay it and
   stop; do not retry.
 - **Snapshot, act on one element, read the refreshed tree.** Every action returns
-  the tree as it is AFTER the action; that tree, not the action's own wording, is
-  your evidence. When a result says the driver "could not confirm" the effect, look
-  for the change before repeating: a second click can toggle a setting back or
-  submit twice.
-- **Background first.** Actions are delivered without raising the window or moving
-  the user's pointer. On the open-source driver that is the only delivery: when the
-  desktop cannot do it, the refusal says so and names `element_index` for a
-  coordinate click; a drag, key press or scroll has no other route, so report it.
+  the tree as it is AFTER the action, and one `Effect:` line above it says what
+  the action did; see [What the Effect line means](#what-the-effect-line-means).
+  Unless it says `confirmed`, look for the change in the tree before repeating: a
+  second click can toggle a setting back or submit twice.
+- **Background first.** By default an action does not move the user's pointer and
+  does not ask for its window to come forward; a keystroke on the built-in Windows
+  driver is the exception (below). A window can still come forward, so never tell
+  the user it will stay behind theirs: an app `computer_launch_app` opens can come
+  forward as it starts, and an app can bring itself forward while it handles an
+  action. On Windows, `computer_set_value` sends no keys, but WPF, XAML and
+  Chromium windows may still come forward. On the open-source driver background is
+  the only delivery: when the desktop cannot do it, the refusal says what to do.
 - **Relay what a result says about the user's pointer and focus.** On every driver,
   when an action moved the user's real pointer or took their keyboard focus, the
   result says so, a refusal included. Nothing moves either back, so tell the user.
+  On macOS and on the built-in Windows driver a result also says when the app came
+  to the front during the call or as it started: tell the user, since their next
+  keystrokes go to it. On Linux and on the open-source driver no result says so:
+  when the next state shows it, tell the user.
 
 ### Which driver runs
 
-Kiro Crew drives the desktop with one of two drivers, chosen in Settings: its
-built-in macOS/Windows driver, or the open-source driver it downloads and checks
-when the owner installs it (the default on Linux; on Windows only when the owner
-chose it).
+Kiro Crew drives the desktop with one of two drivers, chosen in `computer_use.json`:
+its built-in driver (the default everywhere), or the open-source driver it
+downloads and checks when the owner chose it on Linux or Windows.
 The tools, element indexes and refusals are the same with either. What
 differs:
 
-- **Windows, own driver**: no per-process input, so a keystroke takes the user's
-  keyboard focus and a coordinate click moves their real cursor; relay it.
-- **Open-source driver** (Linux, Windows; not offered on macOS yet): `sky_click`
-  and `app_post` do not exist here; coordinate clicks and drags run in the
-  background, and `global` is refused for both, because it would send the input to
-  whatever window is on top at that point. A field whose password status cannot be proven
-  is treated as a password field (`<secure>`): you cannot type into it.
-- **Linux**: X11, or apps running under XWayland on a Wayland desktop. Native
-  Wayland windows are not visible. Without a virtual input device, background key
-  presses, scrolls and coordinate gestures are refused (element clicks, typing and
-  value changes still work), and there is no foreground route to fall back on.
+- **Windows, or the open-source driver**: read `references/drivers.md` before acting.
+- **Linux**: read `references/linux.md` before acting.
 
 ## The loop
 
@@ -79,9 +77,8 @@ computer_launch_app(app="Paint")
 
 Give the app's NAME as the OS knows it — the name in the Start menu or the
 Applications folder. **A filesystem path, a command line and a document are all
-refused**, because this opens an application and nothing else; if you find yourself
-wanting to pass a path, the answer is to launch the app and then use the tools below
-to open the file from inside it.
+refused**, because this opens an application and nothing else: launch the app, then
+open the file from inside it with the tools below.
 
 It returns the new window's element tree, so you can act immediately without a
 separate `computer_get_state`. Two things to remember:
@@ -89,8 +86,8 @@ separate `computer_get_state`. Two things to remember:
 - **A cold start can take ten seconds.** The result says how long it took. Do NOT
   call it twice for one app — a second call is how you end up with two copies and two
   unsaved documents.
-- **If the app already has a window it is refused**, naming that window. That is not
-  a failure: call `computer_get_state` on it instead.
+- **If the app already has a window it is not launched again.** The refusal names
+  that window and carries its tree: act on it.
 
 **2. Snapshot the window. Do this FIRST, every turn — with a screenshot.**
 
@@ -125,9 +122,10 @@ Selected text: [Q3]
 ```
 
 Reading one line: the number at the start is the `element_index` you pass to
-every action. `[AXPress]` and friends are the actions that element advertises.
-The indentation is containment, so you can tell a toolbar button from a table
-cell. Then, in order:
+every action. `[AXPress]` and friends are the actions that element advertises
+(rows omit AXShowMenu and AXScrollToVisible: pass either by name to
+`computer_perform_action`; an element without it refuses). The indentation is
+containment, so you can tell a toolbar button from a table cell. Then, in order:
 
 - **`(editable)`, `(selected)`, `(expanded)`, `(disabled)`** — state the role
   cannot carry. `(editable)` is the one to check before typing: a read-only
@@ -135,8 +133,7 @@ cell. Then, in order:
   succeeds while the text goes nowhere. If a text field has no `(editable)`,
   it will not accept input — find the one that does instead of retrying.
 - **`<focused>`** — the caret is here. "Type this in" usually means this element,
-  so pass ITS index — there is no indexless form (see the note under the action
-  table).
+  so pass ITS index: there is no indexless form.
 - **`@ x=…,y=… WxH`** — position and size, **relative to the window**, in
   pixels. Absent when the element exposes no geometry (ordinary) or the window
   rect could not be read.
@@ -154,12 +151,12 @@ that it exists.
 
 | Tool | Use it for |
 |---|---|
-| `computer_click(app, element_index)` | press a button, checkbox, menu item, link, row |
-| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** — see the note below |
-| `computer_set_value(app, element_index, value)` | replace a field's whole contents in one step |
+| `computer_click(app, element_index)` | press a button, checkbox, menu item or link; select a row (`click_count: 2` opens it) |
+| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). A newline is the character U+000A, which each app handles its own way; for Enter, use `computer_press_key` with `"return"` |
+| `computer_set_value(app, element_index, value)` | replace a field's whole contents in one step. Prefer it to typing whenever you mean the field's whole value: it sends no keys. Type instead into search boxes and autocompletes, which react to each key |
 | `computer_press_key(app, element_index, key)` | a key or chord — `"return"`, `"tab"`, `"escape"`, `"cmd+s"`, `"cmd+shift+a"`. Paste (`cmd+v`) is allowed, but you cannot see the clipboard — when you know the text, prefer `computer_type_text` with the literal text |
 | `computer_scroll(app, element_index, direction, pages?)` | scroll a scrollable area (`up`/`down`/`left`/`right`) |
-| `computer_perform_action(app, element_index, action)` | run one of the element's own advertised actions when nothing above fits |
+| `computer_perform_action(app, element_index, action)` | run an action the element offers when nothing above fits |
 | `computer_click(app, x, y)` | click a point when the target has no element — see below |
 | `computer_drag(app, from_x, from_y, to_x, to_y)` | a slider sweep, a range selection, a reorder — and, with `steps`, a canvas stroke |
 | `computer_launch_app(app)` | open an app that is not running yet. Name only, never a path |
@@ -178,7 +175,9 @@ Every action returns a **refreshed** tree, so after a click you already have the
 new indices — do not call `computer_get_state` again just to re-read them. The same
 goes for window position and size: they are in the snapshot header you were already
 shown. **Re-probing something the last response already told you is the most common
-wasted turn.**
+wasted turn.** The exception: a reply that names a new window or says the window is
+no longer on screen. Then read the app again. A reply listing only changed rows (`~`,
+`+`) leaves every other row as shown.
 
 **Refresh the user's view as you go.** Action results carry the structure but no
 pixels, so the live-view panel freezes on your last screenshot while you work. After
@@ -186,8 +185,7 @@ a step that visibly changes the screen — a window opened, a dialog appeared, a
 saved, a page navigated — call `computer_get_state(app=…, screenshot=True)` once to
 push a fresh frame. Use judgement rather than doing it after every keystroke: typing
 five fields is ONE visible change, not five, and each screenshot costs time and
-tokens. The test is "would the user see something different now?", not "did I just
-call a tool?".
+tokens.
 
 ### Coordinates and dragging: the fallback, not the default
 
@@ -216,7 +214,7 @@ single/double/triple), and `click_method`:
   to ask for it by name; nothing resolves to it implicitly — that naming
   requirement is the only thing between an ordinary click and the user's cursor.
   Every use is separately recorded in the audit log. Ask for it only
-  when a click has to be physically real (a Dock item, a menu-bar extra, UI that
+  when a click has to be physically real (UI that
   ignores posted events) — say so in your reply *before* you use it, because the
   user's cursor will jump out from under their hand, and never use it as a
   first attempt or a retry after an ordinary click failed for some other reason. If
@@ -235,8 +233,7 @@ single/double/triple), and `click_method`:
   `middle` is refused, and the refusal names `app_post` as the route for those,
   since that reaches the same application through a public API.
 
-`computer_drag` is coordinate-only — no accessibility action expresses a sweep
-between two points — and it takes the same `mouse_button` / `click_method` options.
+`computer_drag` takes the same `mouse_button` / `click_method` options.
 **On Windows a drag always moves the operator's real cursor**, so it must be asked
 for by name: pass `click_method: "global"`, because the default is the macOS
 app-scoped route and is refused rather than quietly substituted.
@@ -263,43 +260,18 @@ computer_drag(app="Paint", from_x=500, from_y=400, to_x=800, to_y=400,
   `steps > 1`. An unknown value is refused rather than straightened, because a
   straightened stroke is a wrong drawing.
 
-Two things that will cost you a turn otherwise:
-
-- **Select the tool by `element_index` first, not by clicking pixels.** A drawing
-  app's pencil/brush/shape buttons are ordinary addressable controls, so
-  `computer_click(app=…, element_index=…)` selects them with no pointer movement at
-  all. Only the canvas itself needs coordinates.
-- **A curved stroke near a window edge can be refused.** The bow travels away from
-  the straight line between your two points, and every point of the path has to be
-  inside the target window — so a stroke that starts and ends inside can still be
-  refused if the curve would leave it. Use `path: "straight"`, or move the endpoints
-  inward.
+Before you draw, read `references/canvas.md` (next to this file) for two things that
+will cost you a turn otherwise.
 
 ### Clicking inside a canvas: converting image pixels
 
-When a surface has no addressable element — a canvas, a map, a chart — the screenshot
-note carries the conversion you need:
+When a surface has no addressable element (a canvas, a map, a chart), the screenshot
+note carries a pixel-to-screen conversion: read `references/canvas.md` (next to this
+file) before you click or drag by it.
 
-```
-Image-pixel to screen-point conversion: screen_x = 200 + image_x / 0.500,
-screen_y = 100 + image_y / 0.500 (the image is 0.500x the window's 1600x900 pixels).
-```
-
-Read a position off the image, apply that, and you have a screen point for
-`computer_click(x=…, y=…)` or `computer_drag`. Use it **only** when there is no
-element to address: an element's own frame is exact, while this is a measurement off a
-downscaled image and carries its rounding. If the line is absent, the window's
-geometry could not be read — fall back to element frames rather than guessing a
-ratio.
-
-**4. Release when you are finished with the app.**
-
-```
-computer_end_turn()
-```
-
-Drops the cached snapshots. Call it when the desktop part of the task is done. It
-is cheap and it prevents a stale-index refusal later in the conversation.
+**4. Nothing to release at the end.** Cached state expires 90 seconds after its read.
+`computer_end_turn()` only drops it early, or ends the screen hold at once when Keep
+the screen awake is on.
 
 ## When something does not work: change the MECHANISM, not the arguments
 
@@ -319,8 +291,8 @@ The ladder, in order. Go down one rung per failure; never repeat a rung:
 1. **`element_index`** on the control itself (the default, and right ~90% of the time)
 2. **A different element** — the row or cell that CONTAINS your target, or the
    control's parent; icon-only buttons often only respond one level up
-3. **`computer_perform_action`** with an action the element actually advertises —
-   read the `[AXPress]`-style list in the outline rather than assuming
+3. **`computer_perform_action`** with an action from the element's row, or
+   AXShowMenu
 4. **Keyboard** — `computer_press_key`. Menus, dropdowns, date pickers and
    scrollbars are frequently keyboard-reachable when they are click-hostile
 5. **Coordinates** — `x`/`y` from the element's own position, not from the screenshot
@@ -344,11 +316,13 @@ became disabled.
 - **A target that VANISHED is usually success, not failure.** A button that is gone
   after you clicked it, a dialog that closed, a row that disappeared after delete —
   the element being unfindable is the expected outcome. Do not "retry" it.
-- Do not go looking for evidence that cannot exist: the Cursor Motion overlay is
-  invisible to screenshots, so its absence proves nothing.
 
-The most common failure in desktop automation is reporting success on a silently
-dropped action. The second most common is retrying an action that already worked.
+### What the Effect line means
+
+Every action that worked returns one `Effect:` line; a launch and a refusal have
+none. It says what the element read back, never more. Find the line, and where it
+sits in the reply, in `references/effect-line.md` (next to this file) before you act
+on it.
 
 ## Prefer the outline; read the screenshot only if you must
 
@@ -357,15 +331,15 @@ attached you get a **path**, not an image:
 
 ```
 Screenshot: /var/folders/.../kirocrew-computer-shots/shot-1769472013411.jpeg
-  (1280x604 jpeg, 24.2 KB) — DOWNSCALED from the window size printed above, so
-  image pixels are not window coordinates. Take coordinates from an element's
-  own frame. Read the file with the fs_read tool only if the tree is insufficient.
+  (1280x604 jpeg, 24.2 KB, 0.667x the window's 1920x906) Open it only if the
+  tree is not enough. Take coordinates from an element's frame; on a canvas, ...
 ```
 
 Read the file only when the outline cannot answer the question: a chart, rendered
-document, layout problem, or unexposed control. Reading costs roughly 8,000 tokens;
-capture alone is cheap. If the user asked "show me", give them the path to render.
-Use `screenshot=false` only for unwatched, structure-only work.
+document, layout problem, or unexposed control. Reading the file adds about 1,000 to
+2,000 tokens to every later request, as the image stays in the history, plus one
+request to read it; capture alone is cheap. If the user asked "show me", give them
+the path to render. Use `screenshot=false` only for unwatched, structure-only work.
 
 ## Reading the refusals correctly
 
@@ -395,7 +369,8 @@ this is what stops you clicking the same wrong index four times:
   absent from the outline, it is a coordinate target, not a missing feature.
 - **A stale index.** Indices belong to the snapshot that produced them and expire
   after 90s. A drift refusal naming a changed element is the system catching a
-  mis-click for you — re-snapshot and locate by LABEL, not by the old number.
+  mis-click for you. Its `Current state:` tree is fresh: locate by LABEL in it, not
+  by the old number (re-snapshot only when no tree came with it).
 
 ## Things that will bite you if you do not know them
 
@@ -414,13 +389,12 @@ this is what stops you clicking the same wrong index four times:
   contiguous. That is expected.
 - **The user may be watching, and you cannot see what they see.** Two optional
   views exist for them, not for you: a live panel that mirrors the screenshots you
-  take, and a "Cursor Motion" overlay that draws a moving cursor on their real
-  desktop along the path your next click will take. Neither is a tool and neither
-  changes what you get back. The overlay is deliberately **invisible to
-  screenshots**, including yours — so if a user says "I can see the cursor moving"
-  and your screenshot shows no cursor, both are correct and nothing is wrong. Do
-  not go looking for a cursor in a screenshot, and do not describe the overlay as
-  proof an action landed; the refreshed tree is the evidence.
+  take, and a macOS and Windows "Cursor Motion" overlay that draws a moving cursor
+  on their real desktop before a `global` click or drag, along the path the real
+  pointer is about to take; it draws nothing for any other action. Neither is a tool and neither
+  changes what you get back. The overlay is **invisible to screenshots**, yours
+  included: a cursor the user sees and your screenshot lacks is expected, and it is
+  never proof an action landed.
 
 ## Worked example
 
@@ -438,7 +412,6 @@ computer_get_state(app="Finder", screenshot=True)     # rename mode = a visible 
 computer_set_value(app="Finder", element_index=13, value="notes-2026.md")
 computer_press_key(app="Finder", element_index=13, key="return")   # commit
 computer_get_state(app="Finder", screenshot=True)     # show the user the renamed file
-computer_end_turn()
 ```
 
 Two things to copy from this:

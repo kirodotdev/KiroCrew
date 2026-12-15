@@ -73,7 +73,7 @@ Signs in and runs without kiro-cli: `kas` installs Kiro Crew's own engine bundle
 | `kirocrew restart` | Restart gateway (service-aware); names `kirocrew resume` when its stop cut chats, resumes none itself (the boot does after an update) |
 | `kirocrew resume` | Resume the chats the last stop cut (the next start resumes them itself only after an update); `SESSION...` presses each named session's own tab Resume, `--all` resumes every interrupted one |
 | `kirocrew status` | Show runtime stats (uptime, sessions, crons, lessons) |
-| `kirocrew usage` | Recent credit spend per day; `--by model\|agent\|channel\|session`, `--days N` / `--since YYYY-MM-DD`, `--json` |
+| `kirocrew usage` | Recent credit spend per day; `--by model\|agent\|channel\|session\|effort`, `--days N` / `--since YYYY-MM-DD`, `--json` |
 | `kirocrew trace show KEY` | Print one traced turn as a waterfall of its model calls, tool calls and sub-agents, read from the local span files (written while `telemetry.traces_enabled` is on); `KEY` is a turn id, session key or id, ACP session id or trace id |
 | `kirocrew gateway-pid` | Print the PID holding this home's gateway lock (JSON) |
 | `kirocrew mcp reload SERVER` | Reload one MCP server's running processes without a restart: idle ones stop now, busy ones finish first (`SERVER` is its `mcp.json` name or slash-free alias) |
@@ -106,8 +106,8 @@ url, scenarios).
 
 | Command | Description |
 |---------|-------------|
-| `kirocrew token` | Print a dashboard URL with auth token (TTL: 20h) |
-| `kirocrew token --ttl 1h` | Token with custom TTL (e.g. 1h, 30m) |
+| `kirocrew token` | Print a sign-in link; open it within 5 min |
+| `kirocrew token --ttl 1h` | Credential lifetime (default 20h), not sign-in time |
 | `kirocrew logout` | Revoke all active dashboard sessions |
 | `kirocrew desktop tunnel --host HOST` | Keep the desktop app's SSH forward to a remote crew alive (client-only mode); `--local-port` is the loopback port the app connects to, `--remote-port` the one the crew listens on over there |
 | `kirocrew manifest` | Generate Slack app manifest with your alias |
@@ -123,7 +123,7 @@ url, scenarios).
 | `kirocrew chat` | Interactive chat (REPL mode) |
 | `kirocrew chat -m "message"` | Single message (non-interactive); `-m -` reads it from stdin (up to 1 MiB); `--json` prints one result object |
 | `kirocrew chat --model MODEL_ID` | Use a specific model (`kirocrew models` lists the names) |
-| `kirocrew chat --headless -m "task"` | Run one unattended task on this data home's running gateway and exit with a result code; never reads the terminal. `--message-file PATH` reads the seed from a file, `--mode conductor`, `--approval-mode trust`, `--until-done` (with `--idle-grace SECS`, default 900), `--cwd DIR`, `--timeout SECS` (exit 4; default 6 hours, 0 = no cap), `--budget CREDITS` (exit 5), `--json`. A request for a person ends the run (exit 3). Refused (exit 2) inside an agent session: run it from a normal terminal, or use `spawn_run` |
+| `kirocrew chat --headless -m "task"` | Run one unattended task on this data home's gateway, exit with a result code; never reads the terminal. `--message-file PATH` (seed), `--mode conductor`, `--approval-mode trust`, `--until-done` (`--idle-grace SECS`, default 900), `--cwd DIR`, `--timeout SECS` (exit 4; default 6 h, 0 = none), `--budget CREDITS` (exit 5), `--json`. Asking a person ends the run (exit 3). `--detach`: exit 0 once the first turn runs; the gateway keeps the run. Exit 2 in an agent session: use a normal terminal or `spawn_run` |
 
 When `kirocrew chat` asks to run a tool, answer `y` to allow that call once or
 `n` to deny it, the same keys `kiro-cli chat` uses. `o` denies it and lets you
@@ -162,7 +162,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 | Command | Description |
 |---------|-------------|
 | `kirocrew cron list` | List all cron jobs |
-| `kirocrew cron add NAME MESSAGE --every 3600` | Add job with interval (seconds) |
+| `kirocrew cron add NAME MESSAGE --every 3600` | Add job every N s (or `1h`) |
 | `kirocrew cron add NAME MESSAGE --cron "0 9 * * MON-FRI"` | Add job with cron expression |
 | `kirocrew cron add NAME MESSAGE --agent myagent` | Add job for specific agent |
 | `kirocrew cron add NAME MESSAGE --approval-mode auto` | Add job with auto tool approval |
@@ -216,13 +216,13 @@ A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.re
 | `kirocrew memory export` | Export the default store's rows to JSON (stdout) |
 | `kirocrew memory export -o file.json` | Export to file |
 | `kirocrew memory export --store <name>` | Export a named store's rows instead |
-| `kirocrew memory import file.json` | Import memory from JSON |
+| `kirocrew memory import file.json` | Import from JSON |
 | `kirocrew memory import --store <name> file.json` | Import into a named store instead |
 | `kirocrew memory import-text notes.md` | Offer the facts in a text or Markdown file and save the ones you confirm |
 | `kirocrew memory import-text --store <name> notes.md` | Offer and save them into a named store instead |
 | `kirocrew memory migrate` | Migrate legacy markdown memory to vector store |
-| `kirocrew memory backup [--keep N]` | Back up active memory stores now |
-| `kirocrew memory backups [--store <name>]` | List memory backups, newest first |
+| `kirocrew memory backup [--keep N] [--store <name>]` | Back up active stores now |
+| `kirocrew memory backups [--store <name>]` | List backups, newest first |
 | `kirocrew memory restore [--store <name>] [--from FILE \| --cancel-pending \| --merge-from DB [--apply]]` | Restore a store from a backup (default: its newest); `--merge-from` adds back only missing rows, dry run unless `--apply` |
 | `kirocrew memory carve --store <name>` | Filter or count a crew store's memory by carve facets (`--scope`, `--surface`, `--crew`, `--session-key`) |
 | `kirocrew memory retired [--restore ID]` | List episodes a semantic write superseded, and restore one |
@@ -303,8 +303,8 @@ Read `references/security-and-governance.md` for the profiling commands.
 
 ## Security & Eval
 
-Read `references/security-and-governance.md` for the security, audit, secrets
-and eval commands.
+Read `references/security-and-governance.md` for security, audit, secrets,
+grants and eval commands.
 
 ## Governance Policy
 

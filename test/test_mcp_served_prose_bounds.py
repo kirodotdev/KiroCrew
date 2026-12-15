@@ -27,6 +27,7 @@ from kiro_crew.validation import (
 _FIELDS = [
     ("route_crew", "task", {}),
     ("register_hook", "context_summary", {"hook_id": "review:pr-1"}),
+    ("send_message", "text", {}),
     ("file_send", "description", {"path": "/tmp/report.txt"}),
     ("artifact_post_comment", "text", {"slug": "report"}),
     ("artifact_reply_comment", "text", {"slug": "report", "parent_id": "c1"}),

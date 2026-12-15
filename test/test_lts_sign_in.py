@@ -857,3 +857,26 @@ class TestStoredSignIns:
         vault()
         kiro_cli(profile_arn=None, key="kirocli:social:token")
         assert sign_in.select().source is sign_in.Source.VAULT
+
+    def test_sign_in_command_rejects_trailing_newline_in_start_url(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import SimpleNamespace
+
+        stored_url = "https://example-org.awsapps.com/start"
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.default_token_store",
+            lambda: SimpleNamespace(resolve=lambda: SimpleNamespace(region="us-east-1")),
+        )
+        monkeypatch.setattr(
+            "kiro_crew.auth.whoami.recorded_start_url",
+            lambda _tok: stored_url,
+        )
+        cmd, has_url = sign_in.sign_in_command()
+        assert has_url is True and stored_url in cmd
+
+        monkeypatch.setattr(
+            "kiro_crew.auth.whoami.recorded_start_url",
+            lambda _tok: stored_url + "\n",
+        )
+        assert sign_in.sign_in_command() == (sign_in.vault_sign_in_command(), False)

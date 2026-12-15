@@ -9,8 +9,9 @@ runner's prepends (``_jev_route_text``), the runner's word that the message is
 typed (``_message_is_typed``), the hand-over to a KAS session's MCP sign-in
 trigger (``note_user_message``), the linked-thread echo's allowlist
 (``_prompt_typed_in_dashboard``), a drained entry or a steer kept as typed
-(``deliver_as_typed``, ``_shown_as_typed``), and the prompt segment the prompt
-builder upgrades (``prompt_segments.SOURCE_USER``).
+(``deliver_as_typed``, ``_shown_as_typed``), the prompt segment the prompt
+builder upgrades (``prompt_segments.SOURCE_USER``), and the user segment a retry of
+an API request carries (``_carried_user_segment``).
 
 Each use of one of them in ``src/`` is a row here, by file and function. A use
 under a check of the mark (an ``if`` test or a boolean expression that reads it)
@@ -47,6 +48,7 @@ SIGNALS = frozenset(
         "_prompt_typed_in_dashboard",
         "deliver_as_typed",
         "_shown_as_typed",
+        "_carried_user_segment",
     }
 )
 #: ``SOURCE_USER`` counts only as ``kiro_crew.prompt_segments``'s: a config module has its own.
@@ -63,6 +65,10 @@ class Reader(NamedTuple):
 
 _EVERY_USE_GATED = "every use sits under the mark check, so a turn marked injected skips it"
 _PUT_BACK = "carries the flag to a sign-in put-back, whose entry keeps the turn's mark"
+_CARRIES_THE_SEGMENT = (
+    "carries an API request's last user message to its retry, whose one reader is "
+    "`_turn_dispatch_prep`; it grants nothing"
+)
 
 READERS: dict[str, Reader] = {
     "src/kiro_crew/acp/prompt_blocks.py::_user_spans": Reader(
@@ -89,14 +95,22 @@ READERS: dict[str, Reader] = {
         "approval rejection is gated",
     ),
     "src/kiro_crew/dashboard/chat_regenerate.py::api_chat_slot_regenerate": Reader(
-        {"_message_is_typed": 1},
-        0,
-        "passes False: a regenerate re-sends a stored row and hands nothing over",
+        {"_carried_user_segment": 1, "_message_is_typed": 1},
+        1,
+        "passes False: a regenerate re-sends a stored row and hands nothing over; it "
+        "also carries an API request's last user message from that row, only for a "
+        "row marked injected",
     ),
     "src/kiro_crew/dashboard/chat_runner.py::_run_chat": Reader(
-        {"_message_is_typed": 3, "note_user_message": 1, "user_typed_message": 1},
+        {
+            "_carried_user_segment": 2,
+            "_message_is_typed": 3,
+            "note_user_message": 1,
+            "user_typed_message": 1,
+        },
         3,
-        "the sign-in hand-over is gated; the other two hand the flag to the turn",
+        "the sign-in hand-over is gated; the other two hand the flag to the turn, and "
+        "it hands the turn the user segment a retry of an API request carries",
     ),
     "src/kiro_crew/dashboard/chat_runner.py::_sent_text_names_a_picture": Reader(
         {"SOURCE_USER": 1},
@@ -111,6 +125,12 @@ READERS: dict[str, Reader] = {
         "user segment of a message its producer marked as partly context, the memory "
         "recall query, and the skill triggers, which pre-load the skills the turn's ask "
         "names: a launch's text is its ask, and a skill asks the person for nothing",
+    ),
+    "src/kiro_crew/dashboard/chat_turn/prompt_assembly.py::_turn_reply_language": Reader(
+        {"SOURCE_USER": 1, "user_typed_message": 1},
+        2,
+        "judges the chat's reply language under Auto from the person's own words; a "
+        "turn marked injected is not judged",
     ),
     "src/kiro_crew/dashboard/chat_turn/prompt_assembly.py::_context_but_typed_words": Reader(
         {"SOURCE_USER": 2},
@@ -127,13 +147,14 @@ READERS: dict[str, Reader] = {
         "nothing",
     ),
     "src/kiro_crew/dashboard/chat_turn/queue_drain.py::_start_next_queued_turn": Reader(
-        {"deliver_as_typed": 5},
+        {"_carried_user_segment": 1, "deliver_as_typed": 6},
         1,
         "redacts an entry a producer queued (cron, sub-agent, MCP app, peer); a launch is "
         "the owner's own send, sent as it is on its run arm too, and the drain marks its "
-        "turn injected; it also redacts the retained words typed beside a mention on such "
-        "a non-typed retry the same way as the replayed text, so a credential the person "
-        "typed is rewritten before the suffix match keeps them the person's",
+        "turn injected; it also redacts the retained words typed beside a mention, and "
+        "the user segment a retry of an API request carries, on such a non-typed retry "
+        "the same way as the replayed text, so a credential the person typed is rewritten "
+        "before either is read",
     ),
     "src/kiro_crew/dashboard/chat_turn/slash_commands.py::_turn_slash_gate": Reader(
         {"SOURCE_USER": 1, "_message_is_typed": 2},
@@ -172,9 +193,13 @@ READERS: dict[str, Reader] = {
         "model route, which sizes how hard the ask is; none grants anything",
     ),
     "src/kiro_crew/dashboard/chat_turn/turn_dispatch_gates.py::_turn_dispatch_prep": Reader(
-        {"_jev_route_text": 1},
+        {"SOURCE_USER": 1, "_carried_user_segment": 2, "_jev_route_text": 1},
         0,
-        "records the ask before the runner's prepends; its readers are listed here",
+        "records the ask before the runner's prepends, and reads an API request's "
+        "last user message (its one user segment, or the segment its retry carries) "
+        "as that ask and as the only text a `$skill` token expands from, while a "
+        "package `@prompt` is read whole; that narrows what it reads, so it grants "
+        "nothing; the ask's readers are listed here",
     ),
     "src/kiro_crew/dashboard/chat_turn/recovery.py::_requeue_auth_retry": Reader(
         {"_message_is_typed": 1}, 0, _PUT_BACK
@@ -183,7 +208,15 @@ READERS: dict[str, Reader] = {
         {"_message_is_typed": 2}, 0, _PUT_BACK
     ),
     "src/kiro_crew/dashboard/chat_turn/turn_locals.py::_ChatTurn.__init__": Reader(
-        {"_message_is_typed": 1}, 0, _PUT_BACK
+        {"_carried_user_segment": 1, "_message_is_typed": 1},
+        0,
+        f"{_PUT_BACK}; it also {_CARRIES_THE_SEGMENT}",
+    ),
+    "src/kiro_crew/dashboard/chat_turn/turn_ledgers.py::_user_segment_to_carry": Reader(
+        {"_carried_user_segment": 2},
+        0,
+        "takes the one user segment of an API request's message, or the one its retry "
+        "carried in, for the retry's queue entry; it " + _CARRIES_THE_SEGMENT,
     ),
     "src/kiro_crew/dashboard/chat_turn/turn_failures.py::_unsent_resend": Reader(
         {"_prompt_typed_in_dashboard": 1},
@@ -194,6 +227,11 @@ READERS: dict[str, Reader] = {
         {"_message_is_typed": 1},
         0,
         "passes False: the prompt is composed, not typed",
+    ),
+    "src/kiro_crew/dashboard/crew_api_bot_wake.py::_run_turn": Reader(
+        {"_message_is_typed": 1},
+        0,
+        "passes False: the gateway writes the wake text",
     ),
     "src/kiro_crew/dashboard/openai_compat.py::api_completions": Reader(
         {"_message_is_typed": 1},
@@ -219,6 +257,13 @@ READERS: dict[str, Reader] = {
         0,
         "writes the typed span's segment; `_segment_user_span` replaces every segment "
         "of a turn marked injected",
+    ),
+    "src/kiro_crew/prompt_segments.py::sole_user_segment": Reader(
+        {"SOURCE_USER": 1},
+        0,
+        "takes an API request's last user message from its flattened prompt, which the "
+        "route's row, a retry and a Resume carry for `_turn_dispatch_prep`; it grants "
+        "nothing",
     ),
     "src/kiro_crew/prompt_segments.py::segments_of": Reader(
         {"SOURCE_USER": 1},

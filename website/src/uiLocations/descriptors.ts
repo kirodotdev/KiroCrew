@@ -114,6 +114,11 @@ export const SEARCH_TERMS: Record<string, UiSearchTerms> = {
     en: ['installed skills', 'my skills', 'skill list'],
     'zh-CN': ['已安装的技能', '我的技能', '技能列表'],
   },
+  // The tab where steering files are kept; what one chat receives is the side
+  // panel's Context breakdown (areas/chat.ts), which answers "steering files" too.
+  'tab.capabilities.steering': {
+    en: ['steering files'],
+  },
   // Settings > Developer holds the internals pages (logs, system metrics,
   // memory graph, MCP pool) and the feature previews.
   'settings.tab.developer': {

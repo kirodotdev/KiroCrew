@@ -61,3 +61,8 @@ def current_boot_id() -> str:
         if _boot_id is None:
             _boot_id = secrets.token_hex(16)
         return _boot_id
+
+
+#: App key: when true, every token that app's ``/api/token/local`` mints carries
+#: the ``boot`` claim, so it ends with the process (the LTS sign-in app).
+BOOT_BOUND_LOCAL_MINTS_KEY = "boot_bound_local_mints"

@@ -107,17 +107,14 @@ def test_aws_profile_questions_find_the_project_picker_row(query: str, lang: str
 
 
 @pytest.mark.parametrize(("query", "lang"), [("how do I attach a file", "en"), ("附件", "zh-CN")])
-def test_attaching_names_the_desktop_menu_and_the_phone_control(query: str, lang: str) -> None:
+def test_attaching_names_the_plus_menu_on_every_device(query: str, lang: str) -> None:
+    # "+" is one menu on every device, so it is the one answer.
     d = ui_index.find_ui(query, lang)
     assert d["status"] == "ok", d
-    assert {r["id"] for r in d["results"][:2]} == {"composer.add-menu", "composer.attach-files"}
-    by_id = _by_id(d)
-    (desk,) = by_id["composer.add-menu"]["placements"]
-    phone, touch = by_id["composer.attach-files"]["placements"]
-    assert _reqs(desk) == ["desktop", "mouse_input", "session_open", EXPAND]
-    assert _reqs(phone) == ["mobile", "session_open", EXPAND]
-    # A desktop-width touch device gets the direct picker, not the "+" menu.
-    assert _reqs(touch) == ["desktop", "touch_input", "session_open", EXPAND]
+    assert d["results"][0]["id"] == "composer.add-menu"
+    assert "composer.attach-files" not in {r["id"] for r in d["results"]}
+    (p,) = _by_id(d)["composer.add-menu"]["placements"]
+    assert _reqs(p) == ["session_open", EXPAND]
 
 
 def test_menu_items_walk_through_the_add_menu_in_both_languages() -> None:
@@ -126,11 +123,12 @@ def test_menu_items_walk_through_the_add_menu_in_both_languages() -> None:
     assert _path(p) == ["Sessions", "Add files & options", "Screenshot"]
     assert [s["role"] for s in p["path"]] == ["navigation", "navigation", "target"]
     assert p["route"] == "/chat" and p["entry"] == "menu"
+    # attach.tsx leaves the Screenshot tile out on a phone or a touch device.
     assert _reqs(p) == [
-        "desktop",
-        "mouse_input",
         "session_open",
         EXPAND,
+        "desktop",
+        "mouse_input",
         "screen_capture_available",
     ]
     zh = _by_id(ui_index.find_ui("画草图", "zh-CN"))["composer.add-menu.sketch"]
@@ -166,28 +164,28 @@ def test_menu_items_walk_through_the_add_menu_in_both_languages() -> None:
             "en",
             "composer.add-menu.upload",
             ["Sessions", "Add files & options", "Upload file"],
-            ["desktop", "mouse_input", "session_open", EXPAND],
+            ["session_open", EXPAND],
         ),
         (
             "slash commands",
             "en",
             "composer.add-menu.slash",
             ["Sessions", "Add files & options", "Slash command"],
-            ["desktop", "mouse_input", "session_open", EXPAND],
+            ["session_open", EXPAND],
         ),
         (
             "use a skill",
             "en",
             "composer.add-menu.skill",
             ["Sessions", "Add files & options", "Use a skill"],
-            ["desktop", "mouse_input", "session_open", EXPAND],
+            ["session_open", EXPAND],
         ),
         (
             "reference a file",
             "en",
             "composer.add-menu.reference-file",
             ["Sessions", "Add files & options", "Reference a file"],
-            ["desktop", "mouse_input", "session_open", EXPAND],
+            ["session_open", EXPAND],
         ),
         (
             "发送消息",

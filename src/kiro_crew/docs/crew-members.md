@@ -60,7 +60,10 @@ Other chats and the sessions the Bot starts keep their own picks.
 
 ## The roster
 
-The member list on the left is ordered by most recent activity, or by name. It
+The member list on the left is ordered by most recent activity, or by name.
+Under either sort your starred Bots come first, under a small **Starred**
+label, in the same order as the left dock. Drag a starred row (on a wider
+screen) or press Alt+ArrowUp/Down to move it among the starred rows. It
 lists the Bots whose thread holds a message, the ones you starred, and Bot;
 every other Bot stays one search away, and the list ends by naming the ones
 it hides (up to three, the ones you made first, then how many more), which the
@@ -90,6 +93,13 @@ is the first switch under [Proactive](#proactive) on the Bot's
 **Colored dot**: one still dot on the face's corner whose color says what the Bot
 is doing (working, needs you, last turn failed, on watch), with the state named
 when you point at it. The choice is saved on this browser only.
+
+On a wide screen, opening a chat on the Bots page folds the roster into the
+switcher at the top of the thread. **Show the full roster** in that switcher
+brings the column back beside the chat for that browser tab. To keep it open in
+every tab and window of the browser, choose **Always keep it open** under it. It
+turns on Settings → Display → Sidebar →
+**Keep the roster open on the Bots page**, where you can turn it off again.
 
 ## The standing thread
 
@@ -349,11 +359,9 @@ Bot's own settings only, not to your MCP config. A worker that is already
 running is reloaded with it, keeping its conversation, as soon as it is idle;
 adding one yourself in the Bot's advanced settings does the same.
 
-Asking for tools this way is a preview, off by default for each Bot. While
-it is off, the Bot asks you once, on a card marked **Preview**, whether it
-may ask you for tools its worker needs. Turning it on only lets it ask: each tool
-still needs your approval on its own card. If you decline, it does not ask again,
-and you add what its worker needs in its advanced settings.
+Every Bot can ask for tools this way; there is no switch to turn on first.
+Each tool still needs your approval on its own card, and you can always add
+what its worker needs in its advanced settings instead.
 
 ### Conversation starters
 
@@ -459,9 +467,13 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
   now. When it has nothing to move, it ends the wake without a word. Anything
   it does write during a wake shows in the chat. A wake is skipped while the chat is busy or a monitor loop is running in it. Each run uses credits. The
   Bot can suggest turning it on with a card; only you can press it.
-  A wake cannot reset the bot's conversation, because no person sent it; to keep
-  a long chat small, set **Summarize old messages at** under **Settings** on the
-  bot's **Profile** tab.
+  A wake cannot reset the bot's conversation, because no person sent it. A long
+  chat is still kept small: when it is over 200K tokens and idle for 5 minutes
+  or more, its next turn starts on a new session with its newest messages, the
+  same context cap a goal conductor has (`session.context_cap`, on by default).
+  Its Soul, rules, goals, memory and schedules stay. To keep it smaller still,
+  set **Summarize old messages at** under **Settings** on the bot's **Profile**
+  tab.
 - **Check-ins.** The card under the Heartbeat shows three tiles, each saying
   on or off and when it runs; tap them to open the **Check-ins** page with the
   three switches, each off by default and only available once a goal is set,
@@ -540,6 +552,10 @@ its own memory;
 `!ta <name>` (`!ta off` clears it), resolves the name against the agent spec
 files in `~/.kiro/agents/`, not against your roster, so it picks a **template**.
 A Bot whose name has no spec file of its own comes back as `Unknown agent`.
+
+On Telegram, `/bots` lists your Bots, marked 🤖, and a pick runs that DM or
+forum Topic as the Bot, as Slack's `!bot` does, so each Topic of one forum
+can talk to its own Bot ([telegram-integration.md](telegram-integration.md)).
 
 ## Routing work to a Bot
 

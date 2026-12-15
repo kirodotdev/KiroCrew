@@ -177,7 +177,9 @@ answer the `ask_question` card on a slot it owns, and only there
 gets the same `404 slot_not_found` a missing slot gets, and a refusal for a slot
 that exists is recorded in the security-event log. The decision is keyed by the
 slot in the path. The `/api/approvals` and `/api/sessions` families and
-`POST /v1/chat/completions` are outside it. A request to `POST /api/chat`,
+`POST /v1/chat/completions` are outside it for apps; a dashboard session that is
+neither the owner nor an admitted teammate is refused `403 owner_only` on
+`POST /v1/chat/completions`, as on `POST /api/chat`. A request to `POST /api/chat`,
 `POST /api/chat/slots` or the resume route that names a slot to create is
 decided the same way before anything is created. A persisted transcript that
 records a different app, or none, counts as not owned, and so do member, cron and

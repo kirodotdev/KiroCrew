@@ -3,7 +3,9 @@
 ``POST /api/redaction/allowed-hosts`` / ``DELETE`` / ``GET`` manage the hosts a
 reader allowed long queries for in one workspace (``security.redaction_allow``).
 Only these routes write that list, never an agent: an agent able to add a host
-could allow the destination it wants to send conversation data to.
+could allow the destination it wants to send conversation data to. An Allow
+while the list file is there but does not load answers 503 and leaves the file
+as it is.
 
 A false-positive report is not a route: the card opens a prefilled issue on the
 project tracker that names the rule, and the reader reviews it before sending.
@@ -21,6 +23,7 @@ from kiro_crew.dashboard.handlers._shared import (
     require_owner_dashboard_request,
 )
 from kiro_crew.security.redaction_allow import (
+    ListUnreadable,
     allow_host,
     list_allowed,
     normalize_workspace,
@@ -85,7 +88,14 @@ async def api_redaction_allow_host(request: web.Request) -> web.Response:
         return _bad(
             "this conversation's workspace name cannot hold allowed hosts", "unsupported_workspace"
         )
-    ok = await asyncio.to_thread(allow_host, workspace, host)
+    try:
+        ok = await asyncio.to_thread(allow_host, workspace, host)
+    except ListUnreadable:
+        _audit("redaction.allowed_hosts.add", "refused", request, host.lower())
+        return web.json_response(
+            {"error": "the allowed-host list could not be read", "code": "allow_list_unreadable"},
+            status=503,
+        )
     _audit("redaction.allowed_hosts.add", "allowed" if ok else "refused", request, host.lower())
     if not ok:
         return _bad("the allowed-host list is full", "allow_list_full")
