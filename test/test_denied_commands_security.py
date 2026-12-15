@@ -742,7 +742,8 @@ class TestSelfProtectionFlagInterposition:
             "python3.12 -X dev -m kiro_crew",
             "py -3.12 -m kiro_crew",
             "python -mkiro_crew",
-            # The windowed Windows twins take the same -m command line (#52835).
+            # The windowed Windows twins (pythonw, pyw) take the same -m command
+            # line, so the floor must read them as Python interpreters too.
             "pythonw -m kiro_crew",
             "pythonw.exe -m kiro_crew",
             "pyw -3.12 -m kiro_crew",
