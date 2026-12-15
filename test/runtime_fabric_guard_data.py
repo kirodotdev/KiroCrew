@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "0fb48fdc602"
+MAIN_BASE = "b355acc73b7"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -406,6 +406,12 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.mcp_start_wait", "_moved_onto_session"),
         ("kiro_crew.acp.session_mcp_crewmate", "_crewmate_worker_spec"),
         ("kiro_crew.acp.session_provider_new_conversation", "new_conversation"),
+        # The ungated-edit fixes (rf/rw-ungated F1, F2, F4, F5a, F6): each reads the switch.
+        ("kiro_crew._durable_vouch", "forget_durable_vouch"),
+        ("kiro_crew.crew_log.projection_readers", "_read_workers_locked"),
+        ("kiro_crew.dashboard.chat_turn.native_cards", "_on_subagent_list"),
+        ("kiro_crew.kiro_prerequisite_identity_tracking", "read_spawn_identity"),
+        ("kiro_crew.messaging.dispatch_admission", "person_turn_kwargs"),
         ("kiro_crew.acp.session_provider_mcp_reinject", "_apply_pending_mcp_reinjection"),
         (
             "kiro_crew.acp.session_provider_mcp_reinject",
@@ -612,6 +618,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ),
         ("kiro_crew.crew_log.session_tree_projection_seed", "_fabric_on"),
         # Callers of the switch proxy _fabric_on (SWITCH_PROXIES): Guard 1 reads each call.
+        ("kiro_crew.crew_log.session_tree_projection", "SessionTreeProjection.created"),
         ("kiro_crew.crew_log.session_tree_projection", "SessionTreeProjection._reconcile_spawned"),
         ("kiro_crew.crew_log.session_tree_projection", "creator_of"),
         ("kiro_crew.crew_log.session_tree_projection", "created_children"),
