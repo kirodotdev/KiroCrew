@@ -1885,7 +1885,7 @@ no longer destroy older turns.
   rather than minting an in-memory-only identity that full-history operations cannot
   resolve. The index and the cut count only user and assistant rows; an ordinary fork also copies, in place with its stored `cls`,
   each row `chat_regenerate.opens_turn_without_person` names (a sub-agent report, a wake, a turn-opening `inject` row; past the
-  slot's row cap the oldest give way, counted as the fork's `openers_omitted`). The child's first cold start replays the copied `inject` rows, as the source's does; neither replays a `subagent` or `nudge` row.
+  slot's row cap the oldest give way, counted as the fork's `openers_omitted`). The child's first cold start replays the copied openers in place, as the source's does.
 - **Fork point record**: the child keeps where it was cut on its own metadata line:
   `fork_point_mid` and `fork_point_ts` (the `meta.mid` and `ts` of the parent row the
   cut sits after — the selected row, or the last user or assistant row of a whole-transcript fork that is
