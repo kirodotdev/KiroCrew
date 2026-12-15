@@ -3,24 +3,48 @@
  * crew and says why the pane cannot load, and the reconnect bar leaves the pane
  * in place and starts it over only when the person presses Reconnect.
  */
-import { describe, it, expect, vi } from 'vitest'
-import { fireEvent, screen } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 
 import { renderWithProviders } from './helpers'
 import { NonLoopbackCard, RelayMintErrorCard, RelayReconnectBar } from '../components/PaneRelayCards'
 import { i18nT } from '../i18n/t'
 
+const COMMAND = 'kirocrew config set instances.pane_relay true'
+const SIGNS_IN = 'components.instancesViewport.relay_front_signs_in'
+
+/** What the front answers the card's one probe of `/api/health`; every other request goes on as before. */
+function frontAnswers(answer: () => Promise<Response>) {
+  const realFetch = globalThis.fetch
+  const probe = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => answer())
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => (
+    input === '/api/health' ? probe(input, init) : realFetch(input, init)
+  ))
+  return probe
+}
+
+/** Render the non-loopback card and wait for its probe of the front to settle. */
+async function renderNonLoopbackCard() {
+  const view = renderWithProviders(<NonLoopbackCard name="devbox" dragStrip={null} />)
+  await waitFor(() => expect(view.queryClient.getQueryState(['pane-relay-front'])?.status).toBe('success'))
+  return view
+}
+
 describe('PaneRelayCards', () => {
-  it('names the crew and why its pane needs a local address', () => {
-    renderWithProviders(<NonLoopbackCard name="devbox" dragStrip={null} />)
+  // The front is unreachable unless a test says otherwise: the verdict is unknown.
+  beforeEach(() => { frontAnswers(() => Promise.reject(new TypeError('Failed to fetch'))) })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('names the crew and why its pane needs a local address', async () => {
+    await renderNonLoopbackCard()
     expect(screen.getByText('devbox')).toBeInTheDocument()
     expect(screen.getByText(i18nT('components.instancesViewport.pane_needs_loopback_origin'))).toBeInTheDocument()
     // The card shows the command that turns the relay on, ready to copy.
     expect(screen.getByText('kirocrew config set instances.pane_relay true')).toBeInTheDocument()
   })
 
-  it('says what the command turns on, then numbers the steps on the gateway machine', () => {
-    renderWithProviders(<NonLoopbackCard name="devbox" dragStrip={null} />)
+  it('says what the command turns on, then numbers the steps on the gateway machine', async () => {
+    await renderNonLoopbackCard()
     expect(screen.getByText(i18nT('components.instancesViewport.pane_relay_enable_what'))).toBeInTheDocument()
     const steps = screen.getAllByRole('listitem')
     expect(steps).toHaveLength(2)
@@ -28,6 +52,43 @@ describe('PaneRelayCards', () => {
     expect(steps[0]).toHaveTextContent(i18nT('components.instancesViewport.pane_relay_enable_step_run'))
     expect(steps[0]).toHaveTextContent('kirocrew config set instances.pane_relay true')
     expect(steps[1]).toHaveTextContent(i18nT('components.instancesViewport.pane_relay_enable_step_reload'))
+  })
+
+  it('probes the front once, with no credentials and without following a redirect', async () => {
+    const fetchMock = frontAnswers(() => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })))
+    await renderNonLoopbackCard()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith('/api/health', { credentials: 'omit', cache: 'no-store', redirect: 'manual' })
+  })
+
+  it.each([
+    ['the gateway\'s health JSON', () => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }))],
+    ['a 2xx that is not the health JSON', () => Promise.resolve(new Response('<html>Sign in</html>', { status: 200 }))],
+    ['a network error', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['another status', () => Promise.resolve(new Response('bad gateway', { status: 502 }))],
+  ])('keeps the enable steps when the front answers the probe with %s', async (_what, answer) => {
+    frontAnswers(answer)
+    await renderNonLoopbackCard()
+    expect(screen.getByText(i18nT('components.instancesViewport.pane_needs_loopback_origin'))).toBeInTheDocument()
+    expect(screen.getByText(COMMAND)).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem')).toHaveLength(2)
+    expect(screen.queryByText(i18nT(SIGNS_IN))).toBeNull()
+  })
+
+  it.each([
+    ['a 401', () => Promise.resolve(new Response('', { status: 401 }))],
+    ['a 403', () => Promise.resolve(new Response('', { status: 403 }))],
+    ['a redirect to its sign-in page', () => Promise.resolve({ type: 'opaqueredirect', status: 0, ok: false } as Response)],
+  ])('says the relay cannot work here, with the localhost route, when the front answers the probe with %s', async (_what, answer) => {
+    frontAnswers(answer)
+    await renderNonLoopbackCard()
+    expect(screen.getByText('devbox')).toBeInTheDocument()
+    const text = screen.getByText(i18nT(SIGNS_IN))
+    expect(text).toHaveTextContent('http://localhost:<port>')
+    // The steps that turn the relay on are gone: behind this front they are a dead end.
+    expect(screen.queryByText(i18nT('components.instancesViewport.pane_needs_loopback_origin'))).toBeNull()
+    expect(screen.queryByText(COMMAND)).toBeNull()
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0)
   })
 
   it('shows a refused mint with its reason and a Retry', () => {

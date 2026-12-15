@@ -4102,6 +4102,8 @@
       "pane_relay_enable_what": "Você pode conversar com elas; o terminal e as configurações delas continuam fechados.",
       "pane_relay_enable_step_run": "No computador onde você iniciou o {{productName}}, abra um terminal e execute o comando abaixo. Assim as crews remotas abrem aqui, neste endereço.",
       "pane_relay_enable_step_reload": "Recarregue esta página.",
+      "relay_front_signs_in": "As crews remotas não podem ser abertas a partir deste endereço, porque ele pede login a cada solicitação. Abra o {{productName}} no computador em que ele roda, ou encaminhe por SSH a porta do painel e a porta da crew e abra http://localhost:<port>.",
+      "relay_pane_never_loaded": "O túnel parece conectado, mas o painel da crew nunca carregou. Ele pode estar reiniciando — tente novamente ou troque de aba acima. Se este endereço estiver atrás de uma página de login, a crew não consegue carregar aqui: abra o {{productName}} em localhost.",
       "relay_pane_remote_version": "A crew remota usa outra versão do {{productName}}. Atualize o {{productName}} para a mesma versão nos dois computadores e selecione Tentar novamente.",
       "relay_pane_expired": "A conexão com esta crew expirou",
       "relay_pane_expired_how": "Uma conexão termina uma hora depois de aberta. Reconectar recarrega a tela desta crew, e o texto que você não enviou é mantido.",

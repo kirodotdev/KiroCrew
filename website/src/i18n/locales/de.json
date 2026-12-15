@@ -4018,6 +4018,8 @@
       "pane_relay_enable_what": "Du kannst mit ihnen chatten; ihr Terminal und ihre Einstellungen bleiben gesperrt.",
       "pane_relay_enable_step_run": "Öffne auf dem Computer, auf dem du {{productName}} gestartet hast, ein Terminal und führe den Befehl unten aus. Damit öffnen sich entfernte Crews hier, unter dieser Adresse.",
       "pane_relay_enable_step_reload": "Lade diese Seite neu.",
+      "relay_front_signs_in": "Entfernte Crews lassen sich von dieser Adresse aus nicht öffnen, weil sie bei jeder Anfrage eine Anmeldung verlangt. Öffne {{productName}} auf dem Computer, auf dem es läuft, oder leite den Dashboard-Port und den Port der Crew per SSH weiter und öffne http://localhost:<port>.",
+      "relay_pane_never_loaded": "Der Tunnel scheint verbunden zu sein, aber das Dashboard der Crew wurde nie geladen. Es startet möglicherweise neu — versuche es erneut oder wechsle oben die Tabs. Wenn diese Adresse hinter einer Anmeldeseite liegt, kann die Crew hier nicht geladen werden: Öffne {{productName}} auf localhost.",
       "relay_pane_remote_version": "Die entfernte Crew nutzt eine andere Version von {{productName}}. Aktualisiere {{productName}} auf beiden Computern auf dieselbe Version und wähle dann „Erneut versuchen“.",
       "relay_pane_expired": "Die Verbindung zu dieser Crew ist abgelaufen",
       "relay_pane_expired_how": "Eine Verbindung endet eine Stunde nach dem Öffnen. Neu verbinden lädt die Ansicht dieser Crew neu, und nicht gesendeter Text bleibt erhalten.",

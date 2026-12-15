@@ -53,6 +53,8 @@ import InstanceTabBar, { visibleInstanceTabs, chainRows, useCrewPins, toggleCrew
 import { crewIconOf, useCrewIcons } from './crewIcons'
 import { isEmbeddableLoopbackOrigin, parseLoopbackOriginPort, resolvePaneBySource, resolveTunnelOrigin } from '../lib/tunnelOrigin'
 import { usePaneRelayCapability } from './usePaneRelayCapability'
+import { useRelayFrontProbe } from './useRelayFrontProbe'
+import { panePortUnreachableMessage, relayPaneLoadFailedMessage } from './paneLoadFailedMessages'
 // Lazy: these cards show only for a pane the relay serves or refuses, which most
 // dashboards never open, so they stay out of the first-load chunk.
 const NonLoopbackCard = lazy(() => import('./PaneRelayCards').then(m => ({ default: m.NonLoopbackCard })))
@@ -100,7 +102,7 @@ import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
 import { instancesPollInterval } from '../utils/instancesDisabled'
-import { canProbePanePort, panePortUrl, probePanePort, sshForwardCommand, type PanePortProbe } from '../utils/panePortProbe'
+import { canProbePanePort, panePortUrl, probePanePort, type PanePortProbe } from '../utils/panePortProbe'
 import { RELAY_PANE_SANDBOX, loopbackPaneUrl, relayPaneUrl } from '../utils/instancePaneRelayUrl'
 import type { ErrorReport } from '../utils/errorReport'
 import type { DragGap } from '../lib/dragGaps'
@@ -133,16 +135,6 @@ const REFRESH_MIN_INTERVAL_MS = 10_000
 // deps below precisely so that a re-mint arriving inside the window cannot
 // postpone it.
 const PANE_LOAD_TIMEOUT_MS = 15_000
-// What the panel says when this browser cannot reach the pane's port. Worded as
-// the likely cause next to the restart one, because a same-host forward whose
-// far end is down fails the probe the same way. The command forwards every
-// crew's pane port, so one paste fixes every pane.
-function panePortUnreachableMessage(port: number, forwardPorts: number[]): string {
-  return i18nT('components.instancesViewport.pane_port_unreachable', {
-    port,
-    command: sshForwardCommand([...forwardPorts, port]),
-  })
-}
 // Gap between successive auto-warm iframe mounts on first load (see the
 // auto-warm effect). Long enough for a tunnel's shell + entry bundle to land
 // before the next pane starts pulling its own; short enough that four panes
@@ -319,6 +311,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   )
   const paneRelayEnabled = instancesQuery.data?.pane_relay === true
   const paneRelayAvailable = nonLoopbackOrigin && paneRelayEnabled
+  // Whether this address signs in every request, which the relay cannot pass (useRelayFrontProbe).
+  const relayFront = useRelayFrontProbe(nonLoopbackOrigin && !!instancesQuery.data)
   // Mint/renew capabilities and get the relay handles (identity + downward
   // targetOrigin). The hook owns the per-attempt, generation-binding and renewal
   // logic; see usePaneRelayCapability.
@@ -1929,7 +1923,9 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
                   className="w-full text-left text-xs"
                   message={panePortUnreachable && activeWarmPort !== undefined
                     ? panePortUnreachableMessage(activeWarmPort, forwardPorts)
-                    : i18nT('components.instancesViewport.the_tunnel_looks_connected_but_the_remote_dashbo')}
+                    : activeHasRelayPane
+                      ? relayPaneLoadFailedMessage(relayFront)
+                      : i18nT('components.instancesViewport.the_tunnel_looks_connected_but_the_remote_dashbo')}
                   report={panelReport ?? undefined}
                   askAgent={!!panelReport}
                   onHandoff={() => dispatch(setActiveId(null))}

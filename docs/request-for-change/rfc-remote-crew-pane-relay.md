@@ -463,6 +463,26 @@ Phase 1a lists every dropped header in its PR body.
 - **Only native chat (#6180).** Kept as a separate path. It covers chatting from a
   phone, not the rest of the remote dashboard, which is what #28937 asks for.
 
+## Known limitations
+
+- **A front that signs in every request.** Some dashboards are reached through a
+  front that authenticates each request by its own browser cookie: an SSO-gated
+  HTTPS tunnel, an authenticating reverse proxy. The relay cannot work there. The
+  relayed pane is an opaque origin by design (§5: the pane CSP's `sandbox` has no
+  `allow-same-origin`, and the frame carries `RELAY_PANE_SANDBOX`), so its module
+  scripts, CSS and `fetch` calls go out with no cookies and with `Origin: null`,
+  and the front refuses them before they reach the hub. Only the frame navigation
+  carries the cookie, so the mint succeeds and the pane document loads, but the
+  pane never announces readiness. This is a limit of the design, not a relay bug,
+  and the design is not changed for it. The dashboard detects it instead
+  ([#53552](https://github.com/kirodotdev/KiroCrew/issues/53552)): once per page
+  load on a non-loopback origin it sends an anonymous
+  `GET /api/health` (`credentials: 'omit'`, `redirect: 'manual'`). A 401, a 403 or
+  a redirect means the front signs in every request, and the needs-a-local-address
+  card then gives the loopback route (the dashboard on the gateway machine, or an
+  SSH forward of the dashboard port and the crew's forward port opened as
+  `http://localhost:<port>`) instead of the steps that turn the relay on.
+
 ## Open questions
 
 1. **Does the remote accept the relayed session on every route kind?** Phase 1a

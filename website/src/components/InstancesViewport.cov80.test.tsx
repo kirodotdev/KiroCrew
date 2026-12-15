@@ -296,10 +296,17 @@ describe('InstancesViewport origin embeddability', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(isEmbeddedPane).mockReturnValue(false)
+    // A non-loopback viewport probes its front once (useRelayFrontProbe). No
+    // answer here, so the verdict is unknown and the card reads as before.
+    const realFetch = globalThis.fetch
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => (
+      input === '/api/health' ? Promise.reject(new TypeError('Failed to fetch')) : realFetch(input, init)
+    ))
   })
 
   afterEach(() => {
     Object.defineProperty(window, 'location', { configurable: true, value: realLocation })
+    vi.unstubAllGlobals()
   })
 
   it('mounts no pane iframe on a non-loopback origin and shows the honest card', async () => {

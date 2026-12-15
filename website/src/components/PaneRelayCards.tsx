@@ -13,11 +13,15 @@ import ErrorNotice from './ErrorNotice'
 import InstanceTabBar from './InstanceTabBar'
 import { Btn } from './ui'
 import { ConfigSetCommandRow } from './settingRef/CopyCommandButton'
+import { useRelayFrontProbe } from './useRelayFrontProbe'
 
 /** Full-pane card: this pane needs a loopback dashboard address. */
 export function NonLoopbackCard(
   { name, dragStrip, stripInsetStyle }: { name: string; dragStrip: ReactNode; stripInsetStyle?: CSSProperties },
 ) {
+  // Behind a front that signs in every request the relay cannot load a pane
+  // (useRelayFrontProbe), so the steps that turn it on would be a dead end.
+  const frontSignsIn = useRelayFrontProbe(true) === 'signs-in'
   return (
     <div className="absolute inset-0 flex flex-col bg-bg">
       {dragStrip}
@@ -29,25 +33,33 @@ export function NonLoopbackCard(
         <div className="max-w-md w-full flex flex-col items-center gap-3 text-center">
           <AlertTriangle size={28} className="text-[var(--danger)]" />
           <div className="text-sm font-medium text-text">{name}</div>
-          <div className="text-xs text-muted">
-            {i18nT('components.instancesViewport.pane_needs_loopback_origin')}
-          </div>
-          <div className="text-xs text-muted">
-            {i18nT('components.instancesViewport.pane_relay_enable_what')}
-          </div>
-          {/* Two steps, named for the machine they run on: the card is often read
-              on a phone, so "this computer" would point at the wrong one. The
-              setting is set from the command line (Settings lists it read-only),
-              so the first step carries the command itself, with its copy button. */}
-          <ol className="w-full text-left text-xs text-muted list-decimal pl-5 flex flex-col gap-2">
-            <li>
-              <div>{i18nT('components.instancesViewport.pane_relay_enable_step_run')}</div>
-              <div className="mt-1.5 text-text">
-                <ConfigSetCommandRow configKey="instances.pane_relay" schemaType="boolean" />
+          {frontSignsIn ? (
+            <div className="text-xs text-muted">
+              {i18nT('components.instancesViewport.relay_front_signs_in')}
+            </div>
+          ) : (
+            <>
+              <div className="text-xs text-muted">
+                {i18nT('components.instancesViewport.pane_needs_loopback_origin')}
               </div>
-            </li>
-            <li>{i18nT('components.instancesViewport.pane_relay_enable_step_reload')}</li>
-          </ol>
+              <div className="text-xs text-muted">
+                {i18nT('components.instancesViewport.pane_relay_enable_what')}
+              </div>
+              {/* Two steps, named for the machine they run on: the card is often read
+                  on a phone, so "this computer" would point at the wrong one. The
+                  setting is set from the command line (Settings lists it read-only),
+                  so the first step carries the command itself, with its copy button. */}
+              <ol className="w-full text-left text-xs text-muted list-decimal pl-5 flex flex-col gap-2">
+                <li>
+                  <div>{i18nT('components.instancesViewport.pane_relay_enable_step_run')}</div>
+                  <div className="mt-1.5 text-text">
+                    <ConfigSetCommandRow configKey="instances.pane_relay" schemaType="boolean" />
+                  </div>
+                </li>
+                <li>{i18nT('components.instancesViewport.pane_relay_enable_step_reload')}</li>
+              </ol>
+            </>
+          )}
         </div>
       </div>
     </div>

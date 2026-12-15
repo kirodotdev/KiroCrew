@@ -4102,6 +4102,8 @@
       "pane_relay_enable_what": "Potrai chattare con loro; il loro terminale e le loro impostazioni restano chiusi.",
       "pane_relay_enable_step_run": "Sul computer dove hai avviato {{productName}}, apri un terminale ed esegui il comando qui sotto. Così le crew remote si aprono qui, a questo indirizzo.",
       "pane_relay_enable_step_reload": "Ricarica questa pagina.",
+      "relay_front_signs_in": "Le crew remote non si possono aprire da questo indirizzo, perché richiede l’accesso a ogni richiesta. Apri {{productName}} sul computer su cui è in esecuzione, oppure inoltra via SSH la porta della dashboard e la porta della crew e apri http://localhost:<port>.",
+      "relay_pane_never_loaded": "Il tunnel sembra connesso ma la dashboard della crew non si è mai caricata. Potrebbe essere in fase di riavvio — riprova oppure cambia scheda qui sopra. Se questo indirizzo è dietro una pagina di accesso, la crew non può caricarsi qui: apri {{productName}} su localhost.",
       "relay_pane_remote_version": "La crew remota usa un’altra versione di {{productName}}. Aggiorna {{productName}} alla stessa versione su entrambi i computer, poi seleziona Riprova.",
       "relay_pane_expired": "La connessione a questa crew è scaduta",
       "relay_pane_expired_how": "Una connessione termina un’ora dopo l’apertura. Riconnettersi ricarica la schermata di questa crew, e il testo non inviato viene conservato.",

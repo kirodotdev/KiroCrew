@@ -3934,6 +3934,8 @@
       "pane_relay_enable_what": "你可以和它们聊天；它们的终端和设置保持关闭。",
       "pane_relay_enable_step_run": "在你启动 {{productName}} 的那台电脑上打开终端，运行下面这条命令。这样远程 Crew 就会在这里、通过此地址打开。",
       "pane_relay_enable_step_reload": "重新加载此页面。",
+      "relay_front_signs_in": "无法从此地址打开远程 Crew，因为它的每个请求都要求登录。请在运行 {{productName}} 的电脑上打开它，或通过 SSH 转发仪表板端口和该 Crew 的端口，然后打开 http://localhost:<port>。",
+      "relay_pane_never_loaded": "隧道看起来已连接，但该 Crew 的仪表板始终未加载。它可能正在重启 — 请重试，或切换上方的标签页。如果此地址位于登录页面之后，该 Crew 就无法在这里加载：请在 localhost 上打开 {{productName}}。",
       "relay_pane_remote_version": "远程 Crew 运行的是另一个版本的 {{productName}}。请把两台电脑上的 {{productName}} 更新到同一版本，然后选择重试。",
       "relay_pane_expired": "与这个 Crew 的连接已过期",
       "relay_pane_expired_how": "连接在打开一小时后结束。重新连接会重新加载这个 Crew 的界面，未发送的文字会保留。",

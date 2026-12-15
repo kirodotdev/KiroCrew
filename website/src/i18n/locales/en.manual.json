@@ -2021,6 +2021,8 @@
       "pane_relay_enable_what": "You can chat with them; their terminal and settings stay closed.",
       "pane_relay_enable_step_run": "On the computer where you started {{productName}}, open a terminal and run the command below. It lets remote crews open here, on this address.",
       "pane_relay_enable_step_reload": "Reload this page.",
+      "relay_front_signs_in": "Remote crews cannot open from this address, because it asks for a sign-in on every request. Open {{productName}} on the computer that runs it, or forward the dashboard port and the crew's port over SSH and open http://localhost:<port>.",
+      "relay_pane_never_loaded": "The tunnel looks connected but the crew's dashboard never loaded. It may be restarting — retry, or switch tabs above. If this address is behind a sign-in page, the crew cannot load here: open {{productName}} on localhost.",
       "relay_pane_remote_version": "The remote crew runs a different version of {{productName}}. Update {{productName}} on both computers to the same version, then select Retry.",
       "relay_pane_expired": "The connection to this crew expired",
       "relay_pane_expired_how": "A connection ends one hour after it opens. Reconnecting reloads this crew's screen, and text you have not sent comes back.",

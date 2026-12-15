@@ -4975,6 +4975,8 @@
       "pane_needs_loopback_origin": "Uzak ekiplerin bu adresten açılmasına izin ver",
       "pane_port_unreachable": "Bu tarayıcı {{port}} numaralı bağlantı noktasına ulaşamıyor. Büyük olasılıkla tarayıcı ve ağ geçidi farklı makinelerde: o bağlantı noktasını da yönlendirin ({{command}}) veya panoyu ağ geçidi ana makinesinde açın. Aynı makinedeyseler ekibin panosu yeniden başlatılıyor olabilir; yeniden deneyin.",
       "pane_relay_enable_step_reload": "Bu sayfayı yeniden yükleyin.",
+      "relay_front_signs_in": "Uzak ekipler bu adresten açılamaz, çünkü bu adres her istekte oturum açılmasını istiyor. {{productName}} uygulamasını çalıştığı bilgisayarda açın veya panonun bağlantı noktasını ve ekibin bağlantı noktasını SSH üzerinden yönlendirip http://localhost:<port> adresini açın.",
+      "relay_pane_never_loaded": "Tünel bağlı görünüyor ancak ekibin panosu hiç yüklenmedi. Yeniden başlatılıyor olabilir — yeniden deneyin veya yukarıdan sekme değiştirin. Bu adres bir oturum açma sayfasının arkasındaysa ekip burada yüklenemez: {{productName}} uygulamasını localhost üzerinde açın.",
       "pane_relay_enable_step_run": "{{productName}} uygulamasını başlattığınız bilgisayarda bir terminal açın ve aşağıdaki komutu çalıştırın. Bu komut, uzak ekiplerin burada, bu adreste açılmasını sağlar.",
       "pane_relay_enable_what": "Onlarla sohbet edebilirsiniz; terminalleri ve ayarları kapalı kalır.",
       "relay_pane_expired": "Bu ekiple bağlantının süresi doldu",

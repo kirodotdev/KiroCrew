@@ -3934,6 +3934,8 @@
       "pane_relay_enable_what": "채팅은 할 수 있지만 터미널과 설정은 닫힌 채로 유지됩니다.",
       "pane_relay_enable_step_run": "{{productName}}을(를) 시작한 컴퓨터에서 터미널을 열고 아래 명령을 실행하세요. 그러면 원격 크루가 이 주소의 여기에서 열립니다.",
       "pane_relay_enable_step_reload": "이 페이지를 새로 고치세요.",
+      "relay_front_signs_in": "이 주소는 요청마다 로그인을 요구하므로 여기에서는 원격 크루를 열 수 없습니다. {{productName}}이(가) 실행 중인 컴퓨터에서 열거나, SSH로 대시보드 포트와 크루의 포트를 포워딩한 다음 http://localhost:<port> 주소를 여세요.",
+      "relay_pane_never_loaded": "터널은 연결된 것처럼 보이지만 크루의 대시보드가 끝내 로드되지 않았습니다. 다시 시작하는 중일 수 있습니다 — 다시 시도하거나 위의 탭을 전환하세요. 이 주소가 로그인 페이지 뒤에 있으면 크루를 여기에서 로드할 수 없습니다. localhost에서 {{productName}}을(를) 여세요.",
       "relay_pane_remote_version": "원격 크루가 다른 버전의 {{productName}}을(를) 실행하고 있습니다. 두 컴퓨터의 {{productName}}을(를) 같은 버전으로 업데이트한 다음 다시 시도를 선택하세요.",
       "relay_pane_expired": "이 크루와의 연결이 만료되었습니다",
       "relay_pane_expired_how": "연결은 열린 지 1시간 후에 끝납니다. 다시 연결하면 이 크루의 화면이 다시 로드되고, 보내지 않은 텍스트는 그대로 남습니다.",

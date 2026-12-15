@@ -69,8 +69,34 @@ function storeWithWarmCd1() {
 
 const origLocation = window.location
 
+/** What the front answers the viewport's one probe of `/api/health`; every other request goes on as before. */
+function frontAnswers(answer: () => Promise<Response>) {
+  const realFetch = globalThis.fetch
+  const probe = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => answer())
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => (
+    input === '/api/health' ? probe(input, init) : realFetch(input, init)
+  ))
+  return probe
+}
+
+/** Mount a relayed pane that never announces readiness and let its watchdog fire. */
+async function timedOutRelayPane() {
+  setHostname(TUNNEL_HOST)
+  vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(true))
+  // Fake timers from the start, so the watchdog armed when the frame mounts is
+  // one this test can advance; shouldAdvanceTime lets the query and mint settle.
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const view = renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
+  await waitFor(() => expect(document.querySelector('iframe[src^="/instance-pane/"]')).not.toBeNull(), MINT_WAIT)
+  await waitFor(() => expect(view.queryClient.getQueryState(['pane-relay-front'])?.status).toBe('success'), MINT_WAIT)
+  await act(async () => { vi.advanceTimersByTime(15_000) })
+  return screen.getByTestId('instances-viewport-timeout-error')
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
+  // The front is unreachable unless a test says otherwise: the verdict is unknown.
+  frontAnswers(() => Promise.reject(new TypeError('Failed to fetch')))
   // A reset, not a clear: a one-shot answer a test left queued must not reach the next.
   vi.mocked(api.mintPaneRelayCapability).mockReset()
   vi.mocked(api.mintPaneRelayCapability).mockResolvedValue({
@@ -80,6 +106,7 @@ beforeEach(() => {
 
 afterEach(() => {
   Object.defineProperty(window, 'location', { configurable: true, value: origLocation })
+  vi.unstubAllGlobals()
 })
 
 describe('InstancesViewport pane relay consumer', () => {
@@ -100,6 +127,62 @@ describe('InstancesViewport pane relay consumer', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it.each([
+    ['the gateway\'s health JSON', () => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }))],
+    ['a 2xx that is not the health JSON', () => Promise.resolve(new Response('<html>Sign in</html>', { status: 200 }))],
+    ['a network error', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('keeps the timeout text and adds the sign-in line when the front answers the probe with %s', async (_what, answer) => {
+    const fetchMock = frontAnswers(answer)
+    try {
+      const notice = await timedOutRelayPane()
+      // Today's text, then the one conditional line. It never claims the pane's page loaded.
+      const text = i18nT('components.instancesViewport.relay_pane_never_loaded')
+      expect(text.startsWith(i18nT('components.instancesViewport.the_tunnel_looks_connected_but_the_remote_dashbo'))).toBe(true)
+      expect(notice).toHaveTextContent(text)
+      expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledWith('/api/health', { credentials: 'omit', cache: 'no-store', redirect: 'manual' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['a 401', () => Promise.resolve(new Response('', { status: 401 }))],
+    ['a 403', () => Promise.resolve(new Response('', { status: 403 }))],
+    ['a redirect to its sign-in page', () => Promise.resolve({ type: 'opaqueredirect', status: 0, ok: false } as Response)],
+  ])('says the relay cannot work here when the front answers the probe with %s', async (_what, answer) => {
+    frontAnswers(answer)
+    try {
+      const notice = await timedOutRelayPane()
+      // The non-loopback card's own text, not the generic "it may be restarting".
+      expect(notice).toHaveTextContent(i18nT('components.instancesViewport.relay_front_signs_in'))
+      expect(notice).not.toHaveTextContent(i18nT('components.instancesViewport.the_tunnel_looks_connected_but_the_remote_dashbo'))
+      expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('offers no enable steps behind a front that signs in every request, with the relay off', async () => {
+    frontAnswers(() => Promise.resolve(new Response('', { status: 403 })))
+    setHostname(TUNNEL_HOST)
+    vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(false))
+    renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
+    await waitFor(() => expect(screen.getByText(i18nT('components.instancesViewport.relay_front_signs_in'))).toBeInTheDocument(), MINT_WAIT)
+    expect(screen.queryByText('kirocrew config set instances.pane_relay true')).toBeNull()
+    expect(document.querySelector('iframe')).toBeNull()
+  })
+
+  it('does not probe the front on a loopback origin', async () => {
+    const fetchMock = frontAnswers(() => Promise.resolve(new Response('', { status: 403 })))
+    setHostname('localhost', 'http:')
+    vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(true))
+    renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
+    await waitFor(() => expect(document.querySelector('iframe')).not.toBeNull(), MINT_WAIT)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('loads the pane through the relay path on a non-loopback origin with the relay on', async () => {
