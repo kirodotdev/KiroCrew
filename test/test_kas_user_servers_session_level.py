@@ -96,7 +96,6 @@ def test_a_user_stdio_server_moves_pinned_to_legacy_with_the_block_budget():
         ({"command": "u"}, "caller", {}, "a name the caller's array carries"),
         ({"command": "u"}, "unstamped", {}, "no stamp to tell a same-named mcp.json server"),
         ({"command": "u"}, None, {"tools": ["@u/one"]}, "the agent mounts one tool of it"),
-        ({"command": "u"}, None, {"excludedTools": ["@u/two"]}, "the agent holds a tool back"),
         ({"command": "u"}, None, {"excludedTools": ["@mcp", "@powers"]}, "every MCP tool held"),
         ({"command": "u"}, None, {"excludedTools": ["@*/two"]}, "a glob may cover a tool"),
         ({"command": "u"}, None, {"excludedTools": ["@u*"]}, "a glob may cover the server"),
@@ -119,6 +118,16 @@ def test_a_user_server_keeps_the_block_when_it_cannot_move_exactly(entry, batch,
     agents, array = hoist_servers_for_session(custom, "kirocrew", caller, user_servers=True)
     assert agents[0]["mcpServers"] == {"u": entry}, why
     assert [e for e in array if e not in caller] == [], why
+
+
+def test_a_tool_the_agent_holds_back_by_name_moves_with_the_server_switched_off():
+    # A disabledTools list lands in excludedTools as @<server>/<tool>; the moved
+    # element carries it where KAS applies it to every agent, sub-agents included.
+    active = _active({"u": {"command": "u"}}, excludedTools=["@u/two", "@other/x"])
+    agents, array = hoist_servers_for_session([active], "kirocrew", [], user_servers=True)
+    assert "mcpServers" not in agents[0]
+    assert _element(array, "u")["_meta"]["kiro"]["disabledTools"] == ["two"]
+    assert agents[0]["excludedTools"] == ["@u/two", "@other/x"]
 
 
 def test_an_exclusion_of_another_server_or_a_built_in_still_moves_it():
