@@ -121,8 +121,9 @@ export function useTeamAttributionState(): boolean | null {
   })
   if (showsTeamAttribution({ previewOn, relayTeam, attributes, mode, joined: someoneJoined(rows) })) return true
   if (answered === undefined) return null
-  // Whether this is a relay team Crew is not known until the mode answers.
-  if (usable && modeQuery.data === undefined && !modeQuery.isError) return null
+  // Whether this is a relay team Crew is not known until the mode answers, and a
+  // failed read leaves it unknown: `false` would draw a teammate's message as the reader's own.
+  if (usable && modeQuery.data === undefined) return null
   if (attributes && (modeQuery.data === undefined || people.data === undefined)) return null
   return false
 }

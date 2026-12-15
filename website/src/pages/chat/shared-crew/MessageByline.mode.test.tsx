@@ -4,8 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { api } from '../../../api/client'
 import { ALL_UNAVAILABLE } from '../../../api/sharedCrewUi'
 import type { CrewModeResponse } from '../../../api/sharedCrewMode'
-import { useSharedCrewCapabilities, useSharedCrewMode, useSharedCrewPeople, useSharedCrewViewer } from '../../../hooks/sharedCrew/useSharedCrew'
-import { AppSenderByline, MessageByline } from './MessageByline'
+import { useSharedCrewCapabilities, useSharedCrewMode, useSharedCrewPeople, useSharedCrewViewer, useTeamAttributionState } from '../../../hooks/sharedCrew/useSharedCrew'
+import { AppSenderByline, MessageByline, useOwnMessage } from './MessageByline'
 
 vi.mock('../../../api/client', () => ({
   api: { sharedCrewViewer: vi.fn(), sharedCrewCapabilities: vi.fn(), sharedCrewMode: vi.fn(), sharedCrewPeople: vi.fn(), listApps: vi.fn() },
@@ -111,6 +111,28 @@ describe('MessageByline follows the Crew mode', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={qc}><MessageByline meta={{ author: TEAMMATE.principal }} /></QueryClientProvider>)
     expect((await screen.findByTestId('message-byline', {}, { timeout: CHAIN_TIMEOUT_MS })).textContent).toContain('Tam')
+  })
+
+  it.each([
+    ['the viewer read answers', true],
+    ['the viewer read fails too', false],
+  ])('never draws a teammate message as the reader\'s own when the mode read fails and %s', async (_case, viewerAnswers) => {
+    // The preview off and no remembered relay team Crew: only the mode read could say
+    // this is a relay team Crew, and it fails.
+    caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
+    modeApi.mockRejectedValue(new Error('mode unreadable'))
+    if (!viewerAnswers) viewer.mockRejectedValue(new Error('viewer unreadable'))
+    function Own() {
+      const team = useTeamAttributionState()
+      const own = useOwnMessage({ author: TEAMMATE.principal })
+      const mode = useSharedCrewMode(false)
+      return mode.isError ? <span data-testid="own" data-team={String(team)}>{String(own)}</span> : null
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><Own /></QueryClientProvider>)
+    const el = await screen.findByTestId('own', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(el.dataset.team).toBe('null')
+    expect(el.textContent).toBe('false')
   })
 
   it.each([
