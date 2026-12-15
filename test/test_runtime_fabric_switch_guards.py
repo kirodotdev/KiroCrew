@@ -947,3 +947,16 @@ def test_every_main_function_this_branch_edits_is_a_pinned_row() -> None:
     found = gu.edited_main_functions(g, DATA, REPO, DATA.MAIN_BASE)
     rows = {k: r.digest for k, r in g.read_rows().items() if r.kind == gu.UNGATED}
     assert sorted(set(found) - set(rows)) == [] and sorted(set(rows) - set(found)) == []
+
+
+def test_a_copy_name_id_is_an_artifact_only_with_its_failure_text() -> None:
+    known = (
+        ("test/t.py::e", "COPY-NAME", "L10", 'renamed copy; failure text: "frame names the copy"'),
+    )
+    seen = {"test/t.py::e": "AssertionError: frame names the copy (t__on_main.py)"}
+    assert g.judge_main_tests(seen, {"test/t.py"}, known, DATA.MUST_BE_ZERO)["artifact"] == [
+        "test/t.py::e"
+    ]
+    other = {"test/t.py::e": "KeyError: 'owner' in a real capture"}
+    out = g.judge_main_tests(other, {"test/t.py"}, known, DATA.MUST_BE_ZERO)
+    assert out["artifact"] == [] and out["new"][0].startswith("test/t.py::e [COPY-NAME")

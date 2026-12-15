@@ -641,7 +641,7 @@ judge_main_tests = _g3.judge_main_tests
 
 def run_main_tests(
     files: Sequence[str], workers: str, extra: Sequence[str]
-) -> tuple[set[str], int]:
+) -> tuple[dict[str, str], int]:
     """Write main's copy beside each file, run only the copies switch off, remove them.
 
     Main's copy sits next to the head's file under a new name, so the head's
@@ -675,7 +675,7 @@ def run_main_tests(
             if workers != "0":
                 cmd += ["-n", workers, "--dist", "loadgroup", "--max-worker-restart=2"]
             proc = subprocess.run([*cmd, *extra], cwd=str(REPO), env=env, check=False, timeout=7200)
-            return (failed_ids(junit) if junit.is_file() else set()), proc.returncode
+            return (_g3.failure_messages(junit) if junit.is_file() else {}), proc.returncode
         finally:
             for dest in created:
                 dest.unlink(missing_ok=True)

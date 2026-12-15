@@ -8,6 +8,7 @@ here, so callers keep using ``rf_switch_guards.<name>``.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Sequence
@@ -87,9 +88,16 @@ def original_id(test_id: str) -> str:
 
 def failed_ids(junit: Path, root: Path = REPO) -> set[str]:
     """Failed or errored ids from pytest's junit xml, as ``path::Class::name``."""
-    out: set[str] = set()
+    return set(failure_messages(junit, root))
+
+
+def failure_messages(junit: Path, root: Path = REPO) -> dict[str, str]:
+    """Each failed or errored id (``path::Class::name``) -> its failure text."""
+    out: dict[str, str] = {}
     for case in ET.parse(junit).getroot().iter("testcase"):
-        if case.find("failure") is None and case.find("error") is None:
+        bad = case.find("failure")
+        bad = case.find("error") if bad is None else bad
+        if bad is None:
             continue
         classname, name = case.get("classname", ""), case.get("name", "")
         # ``--dist loadgroup`` appends ``@<xdist group>`` to the reported name.
@@ -100,9 +108,10 @@ def failed_ids(junit: Path, root: Path = REPO) -> set[str]:
         for cut in range(len(parts), 0, -1):
             if (root / Path(*parts[:cut])).with_suffix(".py").is_file():
                 rel = "/".join(parts[:cut]) + ".py"
-                out.add("::".join([rel, *parts[cut:], name]))
+                text = (bad.get("message") or "") + "\n" + (bad.text or "")
+                out[original_id("::".join([rel, *parts[cut:], name]))] = text
                 break
-    return {original_id(i) for i in out}
+    return out
 
 
 #: The Guard 3 class of an id that is red only as main's renamed copy and green with
@@ -110,8 +119,15 @@ def failed_ids(junit: Path, root: Path = REPO) -> set[str]:
 RUN_ARTIFACT = "COPY-NAME"
 
 
+def artifact_text(why: str) -> str:
+    """The failure text a COPY-NAME row expects, written in its reason as
+    ``failure text: "<text>"``; empty when the row names none."""
+    found = re.search(r'failure text: "([^"]+)"', why)
+    return found.group(1) if found else ""
+
+
 def judge_main_tests(
-    failing: set[str],
+    failing: set[str] | dict[str, str],
     ran_files: set[str],
     known: Sequence[tuple[str, str, str, str]],
     must_be_zero: frozenset[str],
@@ -130,8 +146,13 @@ def judge_main_tests(
         if row is None:
             out["new"].append(tid)
         elif row[1] == RUN_ARTIFACT:
-            # Red only because main's copy runs under another file name: counted, not listed.
-            out["artifact"].append(tid)
+            # Red only because main's copy runs under another file name: counted, not
+            # listed, when its failure carries the row's text (a real red is new).
+            text = failing.get(tid, "") if isinstance(failing, dict) else None
+            if text is None or artifact_text(row[3]) in text and artifact_text(row[3]):
+                out["artifact"].append(tid)
+            else:
+                out["new"].append(f"{tid} [COPY-NAME, failure text differs: {text[:300]!r}]")
         elif row[1] in must_be_zero:
             out["must_be_zero"].append(f"{tid} [{row[2]} {row[1]}]")
         else:
