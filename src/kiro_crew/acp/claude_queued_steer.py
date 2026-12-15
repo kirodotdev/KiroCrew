@@ -1,0 +1,182 @@
+"""A claude steer sent as a second ``session/prompt`` into the running turn.
+
+claude-agent-acp advertises ``agentCapabilities._meta.claudeCode.promptQueueing``
+(every release from 0.24.0, read from each release's ``dist``). Its
+``session/prompt`` handler does not refuse a prompt while a turn runs: it queues
+the prompt as a turn of its own and pushes the user message onto the streaming
+input of the running Agent SDK query with no ``priority``, which Claude Code
+reads as ``next``. Claude Code drains a ``next`` message at its next step, beside
+the next tool result, without cutting or backgrounding the tool that runs. That
+is the difference from ``_session/steering``, which the adapter writes at
+priority ``now``: a ``now`` message during a running tool moves the tool to the
+background and ends the turn early, which is why the steering path holds a steer
+while a tool call is open, and a call that never reaches a terminal status holds
+it for the rest of the turn.
+
+When Claude Code takes the queued message in, the adapter settles the turn that
+was running with ``end_turn`` at the message's echo, and the queued prompt's turn
+owns the rest of the work (the echo hand-off, in the adapter from 0.55.0). A
+message sent as the running turn writes its last answer is not folded: that turn
+ends at its own result and the queued prompt runs next. In both cases the answer
+to the turn's own ``session/prompt`` arrives while the steer's is outstanding,
+and every frame after it is the steer's. So the turn goes on: this module keeps
+it open past its own answer until every steer it accepted is answered, and the
+last answer is the turn's terminal.
+
+A steer is reported consumed as soon as the turn has read it:
+
+* its own answer is ``end_turn`` (the adapter settled it at its result, or at the
+  echo of a later steer, so Claude Code had it either way); or
+* it is the oldest steer still outstanding after a hand-off, and the session's own
+  model then sends cycle output (text, a thought or a tool call). Claude Code took
+  it in at the hand-off or started its turn on it, and ``session/cancel`` keeps it
+  in the conversation, so a Stop after this point does not queue it to run twice.
+
+A steer answered otherwise is not reported, and the caller's pending entry for
+it is queued by the turn's teardown, as for every concurrent-prompt steer.
+
+Spoken only by ``AcpClient``; ``client_turn_control.steer`` routes a claude steer
+here when :func:`ready` holds, and ``client_turn._dispatch_events`` hands every
+frame of a prompt turn to :func:`read`.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+
+from kiro_crew.acp.steering_wire import claude_cycle_output, prompt_queueing_advertised
+from kiro_crew.acp.types import (
+    ACP_BACKEND_CLAUDE,
+    EVENT_STEER_CONSUMED,
+    METHOD_SESSION_UPDATE,
+    STOP_REASON_END_TURN,
+    AcpEvent,
+    JsonRpcMessage,
+)
+
+if TYPE_CHECKING:
+    from kiro_crew.acp.client import AcpClient
+    from kiro_crew.acp.client_turn_control import _ConcurrentSteerTurn
+
+#: The client's own logger, as the steer paths in ``client_turn_control`` use.
+logger = logging.getLogger("kiro_crew.acp.client")
+
+_NO_EVENTS: tuple[AcpEvent, ...] = ()
+
+
+def ready(client: AcpClient) -> bool:
+    """Whether a claude steer goes out as a queued ``session/prompt``.
+
+    Needs the ``_session/steering`` readiness that ``supports_steer`` reads (the
+    advertisement and :data:`CLAUDE_ACP_STEERING_MIN_VERSION`, 0.65.0, which also
+    has the echo hand-off) and the prompt-queue advertisement. An adapter without
+    the latter keeps the ``_session/steering`` path and its hold.
+    """
+    return (
+        client.backend == ACP_BACKEND_CLAUDE
+        and client._steering_request_ready()
+        and prompt_queueing_advertised(getattr(client, "_initialize_result", None))
+    )
+
+
+def _outstanding(turn: _ConcurrentSteerTurn) -> list[int]:
+    """The accepted steers not answered yet, oldest first."""
+    return sorted(rid for rid in turn.accepted if rid not in turn.answers)
+
+
+def _result(msg: JsonRpcMessage) -> dict[str, Any]:
+    return msg.result if isinstance(msg.result, dict) else {}
+
+
+def _report(turn: _ConcurrentSteerTurn, rid: int) -> tuple[AcpEvent, ...]:
+    if rid in turn.reported or rid not in turn.steers:
+        return _NO_EVENTS
+    turn.reported.add(rid)
+    return (AcpEvent(kind=EVENT_STEER_CONSUMED, text=turn.steers[rid]),)
+
+
+def read(
+    client: AcpClient, action: str, msg: JsonRpcMessage, req_id: int
+) -> tuple[str, JsonRpcMessage, tuple[AcpEvent, ...]]:
+    """Read one classified frame of prompt turn *req_id* for its queued claude steers.
+
+    Returns the action and message the turn goes on with, and the steer events to
+    yield before them. Every frame of any other turn passes through unchanged.
+
+    * The turn's own ``end_turn`` answer while an accepted steer is outstanding is
+      a hand-off: its usage is counted here and the action becomes ``skip``.
+    * A steer's answer after the hand-off reports the steer when it is
+      ``end_turn``; the last one outstanding becomes the turn's ``complete``,
+      carrying its own result, or the last clean stop reason when it failed.
+    * A frame of the session's own model cycle after a hand-off reports the
+      oldest outstanding steer.
+    """
+    turn = getattr(client, "_steer_turn", None)
+    if turn is None or client.backend != ACP_BACKEND_CLAUDE:
+        return action, msg, _NO_EVENTS
+    if action == "complete":
+        return _own_answer(client, turn, action, msg, req_id)
+    if not turn.handed_off:
+        return action, msg, _NO_EVENTS
+    if action == "steer_answer":
+        return _steer_answer(client, turn, action, msg, req_id)
+    if (
+        action == "update"
+        and turn.next_unreported
+        and msg.is_method(METHOD_SESSION_UPDATE)
+        and claude_cycle_output(msg.params, client._session_id or "")
+    ):
+        turn.next_unreported = False
+        waiting = [rid for rid in _outstanding(turn) if rid not in turn.reported]
+        if waiting:
+            return action, msg, _report(turn, waiting[0])
+    return action, msg, _NO_EVENTS
+
+
+def _own_answer(
+    client: AcpClient,
+    turn: _ConcurrentSteerTurn,
+    action: str,
+    msg: JsonRpcMessage,
+    req_id: int,
+) -> tuple[str, JsonRpcMessage, tuple[AcpEvent, ...]]:
+    result = _result(msg)
+    reason = result.get("stopReason")
+    if client._cancelled or reason != STOP_REASON_END_TURN or not _outstanding(turn):
+        return action, msg, _NO_EVENTS
+    client._track_prompt_usage(result)
+    turn.handed_off = True
+    turn.next_unreported = True
+    turn.end_reason = STOP_REASON_END_TURN
+    logger.info("claude turn %s goes on as %d queued steer(s)", req_id, len(_outstanding(turn)))
+    return "skip", msg, _NO_EVENTS
+
+
+def _steer_answer(
+    client: AcpClient,
+    turn: _ConcurrentSteerTurn,
+    action: str,
+    msg: JsonRpcMessage,
+    req_id: int,
+) -> tuple[str, JsonRpcMessage, tuple[AcpEvent, ...]]:
+    rid = msg.id
+    if not isinstance(rid, int) or rid not in turn.accepted or rid in turn.answers:
+        return action, msg, _NO_EVENTS
+    turn.answers[rid] = (msg, False)
+    result = _result(msg)
+    reason = result.get("stopReason") if msg.error is None else None
+    events = _report(turn, rid) if reason == STOP_REASON_END_TURN else _NO_EVENTS
+    if _outstanding(turn):
+        if isinstance(reason, str) and reason:
+            # Not the terminal: its usage is counted here, the terminal's below.
+            client._track_prompt_usage(result)
+            turn.end_reason = reason
+            if reason == STOP_REASON_END_TURN:
+                # A later steer now owns the adapter's turn.
+                turn.next_unreported = True
+        return "skip", msg, events
+    if isinstance(reason, str) and reason:
+        return "complete", JsonRpcMessage(id=req_id, result=result), events
+    # The last steer failed: the turn ends as its last clean answer said.
+    return "complete", JsonRpcMessage(id=req_id, result={"stopReason": turn.end_reason}), events

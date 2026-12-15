@@ -160,6 +160,19 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``injected``; the model's next request carried the tool result and then the steered
 # text, and the turn ended ``end_turn``.
 #
+# That hold is the fallback. claude-agent-acp also advertises
+# ``agentCapabilities._meta.claudeCode.promptQueueing`` (every release from 0.24.0),
+# and then ``AcpClient`` sends a claude steer as a second ``session/prompt`` instead
+# (``acp.claude_queued_steer``), with no hold: the adapter pushes it onto the
+# running query with no priority, Claude Code reads that as ``next`` and drains it
+# at its next step, beside the next tool result, without backgrounding the running
+# tool, so no steer waits behind a call that never gets a terminal update. The
+# adapter answers the running prompt ``end_turn`` when
+# Claude Code takes the steer in, and the steer's prompt owns the rest of the work,
+# so the turn goes on until that answer. claude stays out of
+# ``ACP_BACKENDS_STEER_CONCURRENT_PROMPT``: the verb is chosen per session, by the
+# advertisement, and the steer keeps this set's capability rows.
+#
 # pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.7.0, driven through
 # Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
 # has no steer verb, and a second ``session/prompt`` lands in its turn queue as a new

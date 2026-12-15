@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, AsyncGenerator, AsyncIterator, Callable
 
 from kiro_crew.acp import (
     batch_guard,
+    claude_queued_steer,
     disposed_session,
     harness_notices,
     launch_tuning,
@@ -1199,6 +1200,10 @@ async def _dispatch_events(
             raw_sdk_tasks.pending_events(self) if _draws_background else []
         ):
             yield _raw_event
+        # A claude turn goes on as the steers it queued (``claude_queued_steer``).
+        action, msg, _queued_steer_events = claude_queued_steer.read(self, action, msg, req_id)
+        for _queued_steer_event in _queued_steer_events:
+            yield _queued_steer_event
         if action != "update":
             logger.debug(
                 "ACP event: method=%s id=%s action=%s",
