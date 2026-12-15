@@ -2633,7 +2633,13 @@ failure cannot fail a write. Until the first build finishes every route answers
 `{"status": "building"}`; when it failed and no new one runs, `{"status": "failed"}`
 (`StoreGraph._unbuilt_status`), and the tab shows "The graph could not be built."
 with Retry. The next build starts at the first graph read after `BUILD_RETRY_SECS`,
-or at once on a forced read (Retry). The build child keeps its progress in a status file
+or at once on a forced read (Retry). A build that exits 0 with a file whose meta this
+process cannot read (another `LAYOUT_VERSION`, as when an update changed it and the
+gateway has not restarted) is a failed build too: its file is removed with a WARNING
+naming the store, a layout that serves keeps serving, and until a restart a full build
+starts at most once per store per `BUILD_RETRY_SECS`, at a graph read or a background
+pass (Retry still starts one at once), never once per read.
+The build child keeps its progress in a status file
 named after that attempt's work file (`.graph_layout.sqlite.<pid>.<random>.building-progress`,
 `memory_graph_progress`), staged under `<status file>.tmp` (created new, never through
 a link) and renamed over it at each phase change, at most every 0.25 s inside a phase,
@@ -3411,8 +3417,9 @@ opened. The child ends within moments of the gateway going away (a child the OS
 has suspended, when it runs again). The worst case: one build child is left behind, finishing the one build it was started for: 10.9 s for 23,015 memories of short text, 19.1 s at 600 characters a memory and 47.7 s at 2,500 (three runs each on one core, synthetic stores; longer for a larger store), with a peak resident size of 287 MB to 394 MB on those stores. Nobody adopts its result, and the next build's start tries to remove its work file. It can happen only while a forked copy of the gateway that has not yet closed its descriptors holds the pipe's write end across an in-place restart, which keeps the pid the child was given, so neither watcher fires. Each build attempt
 writes its own work file, `.graph_layout.sqlite.<pid>.<random>.building` (64 random
 bits), and only a
-live gateway renames its own attempt's file over the served one, after exit 0
-(`_finish_build`, `LayoutSidecar.adopt`): its `version` row is committed before its
+live gateway renames its own attempt's file over the served one, after exit 0 and
+only when this process can read that file's meta (`_finish_build`, `LayoutSidecar.adopt`,
+`LayoutSidecar.meta`): its `version` row is committed before its
 labels, so the file alone never proves it is complete, and a work file another
 attempt left, even one of the same pid before an in-place restart, is never
 adopted; the next build's start tries to remove every such file, whatever its
