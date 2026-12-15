@@ -528,12 +528,18 @@ class WebSocketHub:
         snapshot: frozenset[str] = ws.get("_allowed_events", frozenset())
         data_dict: dict[Any, Any] = data if isinstance(data, dict) else {}
         try:
+            from kiro_crew.dashboard.app_credential_cutoff import socket_credential_lapsed
             from kiro_crew.dashboard.ws_event_scope import (
                 _audit_deny,
                 effective_allowed_events,
                 ws_event_allowed,
             )
 
+            # Opened with a credential from before the app's last disable or install:
+            # nothing goes out, Tier 0 included, and ``api_ws`` closes the socket.
+            if socket_credential_lapsed(ws):
+                _audit_deny(ws_app, msg_type, "app_token_revoked")
+                return False
             allowed = effective_allowed_events(ws_app, snapshot)
             return ws_event_allowed(
                 msg_type,

@@ -14,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.atomic_write import atomic_write
 from kiro_crew.mcp_gateway import backend_record, http_front, http_listener, per_chat_copy
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.sandbox import (
@@ -84,7 +85,7 @@ async def stop() -> None:
 
 
 def drop_record_target(pool: Any) -> None:
-    """Stop the heartbeat writing the record for *pool*."""
+    """No later copy start asks for a record of *pool* (``backend_record.publish``)."""
     backend_record.set_target(None, pool)
 
 
@@ -98,8 +99,9 @@ async def finish_scope_stops(socket_path: Any, budget_secs: float) -> bool:
     if not left:
         return False
     with contextlib.suppress(OSError):
+        # After run_gatewayd has awaited the record writer's end (``_retire_task``).
         await asyncio.to_thread(
-            backend_record.write, Path(f"{socket_path}.backends"), backend_record.render_units(left)
+            atomic_write, Path(f"{socket_path}.backends"), backend_record.render_units(left)
         )
     return True
 

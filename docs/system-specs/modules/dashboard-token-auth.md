@@ -1795,8 +1795,10 @@ The steps and their outcomes are unchanged by the pool they run on.
    `.txt` is same-uid agent-writable and MUST NOT authorize: an unsigned
    mapping counts as unresolvable, so a planted
    `session_pid_<own_pid>.txt` cannot mint a verified identity (the sidecar
-   is keyed by the agent-unreadable SEL trust root with the pid bound into
-   the MAC).
+   is keyed by a subkey of the SEL trust root with the pid bound into the
+   MAC). That holds against the agent's file tools, which cannot read the
+   root key; the leaf is `VISIBLE` inside the sandbox, so it does not hold
+   against a sandboxed shell, the residual `AGENTS.md` carries.
 4. Resolved key **differs** from the declared header → **403** + SEL
    `dashboard.peer-identity-mismatch` (outcome=denied, peer pid recorded).
    One exception: a complete roster that omits the declared key while the
@@ -1819,9 +1821,9 @@ The steps and their outcomes are unchanged by the pool they run on.
    could read a sibling's key out of it and declare that. Such a request
    additionally requires an `X-Session-Token` that
    `session_token_sig.verify_session_token` resolves to exactly the declared
-   key — the token's MAC is keyed by the agent-unreadable SEL trust root and
-   names ONE session, which peer credentials cannot distinguish on a shared
-   runtime. No token, or a token naming another session → **403**
+   key — the token's MAC is keyed by the SEL trust root (refused to the file
+   tools, `VISIBLE` to a sandboxed shell) and names ONE session, which peer
+   credentials cannot distinguish on a shared runtime. No token, or a token naming another session → **403**
    `peer_session_unattested`, and so does a token this resolver cannot even
    name: the header arrives decoded with `surrogateescape`, so the resolver
    compares the MAC as BYTES and answers an ordinary refusal for a token whose

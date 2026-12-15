@@ -22,6 +22,10 @@ from kiro_crew.dashboard import redaction_audience as _redaction_audience
 from kiro_crew.dashboard import websocket_hub as _ws_hub
 from kiro_crew.dashboard import ws_chunk_scope as _ws_chunk_scope
 from kiro_crew.dashboard import ws_slot_diff as _ws_slot_diff
+from kiro_crew.dashboard.app_credential_cutoff import (
+    closed_for_lapsed_credential,
+    remember_socket_credential,
+)
 from kiro_crew.dashboard.chat_utils import effective_session_key, subagent_event_slot
 from kiro_crew.dashboard.origin import check_ws_origin as _check_ws_origin
 from kiro_crew.dashboard.skill_read_ahead import read_ahead as read_skills_ahead
@@ -728,6 +732,8 @@ async def _serve_ws(
     # ``api_ws`` without passing through that middleware, the flag defaults to
     # False and ``_send_ws_all`` keeps its deny-by-default behaviour.
     ws["_app"] = ws_app
+    # Never re-authenticated: judged against the app's token cutoff from here on.
+    remember_socket_credential(ws, request, ws_app)
     log_open(ws, state.ws_client_count())
     ws["_is_dashboard_user"] = request.get("is_dashboard_user", False)
     # Shared Crew: the socket's trusted actor is the upgrade request's, as the
@@ -1006,6 +1012,9 @@ async def _serve_ws(
                     # tokens and keeps the full snapshot; the SSE stream strips
                     # the same fields for its app readers with this helper.
                     strip_owner_only_status(data)
+                # Judged after the frame's await: a lapsed credential gets no Tier 0 either.
+                if await closed_for_lapsed_credential(ws):
+                    break
                 # Tier 0 admits every socket unconditionally, but the decision
                 # is still a grant per ``AUTOSDE.yaml`` -- this frame is sent
                 # directly rather than through the broadcast chokepoint, so
@@ -1198,6 +1207,9 @@ async def _serve_ws(
     _replay_queue: SubagentReplayQueue | None = None
     try:
         async for msg in ws:
+            # Every reply below goes to this socket without the broadcast chokepoint.
+            if await closed_for_lapsed_credential(ws):
+                break
             if msg.type == WSMsgType.TEXT:
                 try:
                     data = json.loads(msg.data)
@@ -1246,6 +1258,9 @@ async def _serve_ws(
                         state.subscribe_logs(ws)
                         # Replay log ring buffer
                         for entry in list(_log_ring):
+                            # Judged per entry, as each send yields; the close ends the loop.
+                            if await closed_for_lapsed_credential(ws):
+                                break
                             try:
                                 parsed = json.loads(entry)
                                 await ws.send_json({"type": "log", "data": parsed})

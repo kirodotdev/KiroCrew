@@ -325,6 +325,32 @@ and uses the flag, so the key changes nothing there.
 - Settings past `_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without the key: one argument
   that long can fail the spawn, so the adapter's own choice stands, which on 0.114.0 is
   stdin and has no such limit. Behind such a launcher that session is still refused.
+  The exclusion's envelope grows past the budget when a project file's own
+  `permissions.deny`/`permissions.ask` rules are long. Those rules cannot be dropped,
+  so such a session sends them over stdin, which a plain `claude` takes: the exclusion
+  and Crew's tools stay. Whether the launcher adds its own `--settings` is not
+  detected up front, since it can be any wrapper script; Claude Code's refusal names
+  it. When a start fails with that refusal and the project's rules alone were past the
+  budget (`_claude_rules_past_budget`), the Claude client's `ensure_ready` starts once
+  more with `_claude_stdin_settings_refused` set, kept for the client's life
+  (`client_claude_mode_seams._start_again_with_project_rules_loaded`). On that start
+  `_exclude_foreign_local_settings` declines and the session runs without Crew's MCP
+  tools, `settings_withheld_reason` naming the rules (`_CLAUDE_WITHHELD_RULES_TOO_LONG`).
+  It declines only when the rules the folder's settings hold would carry inline for
+  those files fit the budget (`_held_rules_fit_argv_budget`): the hold then decides
+  them as for any folder, so a file that grants nothing (rules only) loads and one
+  that grants stays held. When the hold would carry rules as long, declining gains
+  nothing, so the exclusion is taken again and the refusal stands. The probe measures
+  only what the exclusion carries, so the keys the envelope adds after it can still
+  take one just under the budget past it. Pinned by
+  `test_project_rules_past_the_budget_keep_the_tools_until_stdin_is_refused`,
+  `test_project_rules_past_the_budget_keep_the_project_file_in_once_refused`,
+  `test_an_oversized_unowned_file_that_grants_is_left_out_with_the_tools_kept` and
+  `TestStdinSettingsRefusal`.
+- A start that Claude Code refuses with that `--initialize-fields=settings` message is
+  named as that refusal (`client_turn_control.startup_failure_hint`), not as an adapter
+  release outside the tested range, whatever release answered the handshake. Pinned by
+  `test/test_startup_failure_untested_release.py`.
 - A model probe or a parking load builds no session envelope. When its project MCP hold
   sends `settings.disabledMcpjsonServers` (`project_mcp_holds._apply_session_hold`), the
   hold names the delivery the same way. A probe that sends no settings sends no key, so

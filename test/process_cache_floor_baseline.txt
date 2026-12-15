@@ -420,7 +420,6 @@ dashboard/warm_task_brief.py::_skips_logged
 dashboard/warm_task_brief_inputs.py::_observed
 dashboard/wire_render.py::_memo
 dashboard/wire_render.py::_scopes
-dashboard/ws_event_scope.py::_declared_cache
 dashboard/ws_event_scope.py::_exposeto_cache
 dashboard/ws_event_scope.py::_sel_last_audit
 dashboard_agentic.py::_UNSEEN_SINCE

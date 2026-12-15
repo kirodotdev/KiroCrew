@@ -109,6 +109,12 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # ``_claude_inline_settings`` instead -- see _exclude_foreign_local_settings.
         self._claude_local_settings_excluded = False
         self._claude_inline_settings: dict[str, Any] | None = None
+        # Whether the last exclusion's project rules were past the argv budget even
+        # without Crew's own file asks, and whether a start was refused for sending
+        # such settings over stdin beside the launcher's own ``--settings``. The
+        # refusal is kept for the client's life: the launcher does not change.
+        self._claude_rules_past_budget = False
+        self._claude_stdin_settings_refused = False
         # Whether the last session envelope sent left the project tier in, so
         # Claude Code loads the project's own memory files (_claude_session_meta).
         self._claude_project_memory_loaded = False

@@ -155,8 +155,11 @@ async def test_a_copy_s_unit_is_on_disk_as_soon_as_it_starts_and_gone_when_it_en
     )
     pool = MagicMock()
     pool.live_backend_identities = MagicMock(return_value=[])
+    pool.live_set_changed = asyncio.Event()
     record = tmp_path / "gw.sock.backends"
     backend_record.set_target(record, pool)
+    writer = asyncio.ensure_future(backend_record.write_loop(pool, record, 3600.0))
+    await async_wait_until(lambda: backend_record._WRITER.get("task") is writer)
     launch = per_chat_copy.parse_launch(
         {
             "wrap": {"mode": "standard"},
@@ -194,6 +197,8 @@ async def test_a_copy_s_unit_is_on_disk_as_soon_as_it_starts_and_gone_when_it_en
     pool.live_backend_identities = MagicMock(return_value=[])
     await backend_record.publish()
     assert record.read_text(encoding="utf-8") == ""
+    writer.cancel()
+    await finished(writer, "the writer ends")
 
 
 def test_every_unit_gets_its_own_line_whatever_its_pid_or_start_id() -> None:
@@ -289,56 +294,46 @@ async def test_a_start_cancelled_at_its_record_write_leaves_nothing(
 
 
 @pytest.mark.asyncio
-async def test_the_heartbeat_wires_the_record_a_copy_start_writes(
+async def test_the_record_writer_writes_the_unit_a_copy_start_asks_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Through ``_heartbeat_sweeper``'s own wiring, not ``set_target``."""
+    """Through ``sweepers._backend_record_writer``, the daemon's one record writer."""
     from kiro_crew.mcp_gateway.daemon import sweepers
 
     record = tmp_path / "gw.sock.backends"
     pool = MagicMock()
     pool.live_backend_identities = MagicMock(return_value=[])
-    stop = asyncio.Event()
-    heartbeat = asyncio.ensure_future(
-        sweepers._heartbeat_sweeper(pool, 3600.0, stop, backends_pidfile=record)
-    )
+    pool.live_set_changed = asyncio.Event()
+    backend_record.set_target(record, pool)
+    writer = asyncio.ensure_future(sweepers._backend_record_writer(pool, record, 3600.0))
     try:
-        await async_wait_until(lambda: backend_record._TARGET.get("path") == record)
+        await async_wait_until(lambda: backend_record._WRITER.get("task") is not None)
         per_chat_copy._LIVE_SCOPES[UNIT_A] = (0, None)
-        await backend_record.publish()
+        assert await backend_record.publish() is True
         assert backend_record.parse_units(record.read_text(encoding="utf-8")) == [UNIT_A]
     finally:
-        stop.set()
-        await finished(heartbeat, "the heartbeat ends")
-
-
-def test_a_record_write_that_fails_midway_leaves_the_old_record_whole(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A temp file and ``os.replace``, never a truncate in place."""
-    import os
-
-    record = tmp_path / "gw.sock.backends"
-    record.write_text(f"- - {UNIT_A}", encoding="utf-8")
-
-    def _killed(src: Any, dst: Any) -> None:
-        raise OSError("killed between the write and the replace")
-
-    monkeypatch.setattr(os, "replace", _killed)
-    with pytest.raises(OSError):
-        backend_record.write(record, f"- - {UNIT_B}")
-    assert record.read_text(encoding="utf-8") == f"- - {UNIT_A}"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["gw.sock.backends"]
+        writer.cancel()
+        await finished(writer, "the writer ends")
 
 
 @pytest.mark.asyncio
 async def test_publish_writes_through_the_one_writer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from kiro_crew.mcp_gateway.daemon import sweepers
+
     written: list[str] = []
-    monkeypatch.setattr(backend_record, "write", lambda path, record: written.append(record))
+    monkeypatch.setattr(sweepers, "atomic_write", lambda path, record: written.append(record))
+    record = tmp_path / "gw.sock.backends"
     pool = MagicMock()
     pool.live_backend_identities = MagicMock(return_value=[(1234, "s")])
-    backend_record.set_target(tmp_path / "gw.sock.backends", pool)
-    await backend_record.publish()
+    pool.live_set_changed = asyncio.Event()
+    backend_record.set_target(record, pool)
+    writer = asyncio.ensure_future(sweepers._backend_record_writer(pool, record, 3600.0))
+    try:
+        await async_wait_until(lambda: backend_record._WRITER.get("task") is not None)
+        assert await backend_record.publish() is True
+    finally:
+        writer.cancel()
+        await finished(writer, "the writer ends")
     assert written == ["1234 s"]

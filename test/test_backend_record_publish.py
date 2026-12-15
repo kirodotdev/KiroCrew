@@ -1,18 +1,20 @@
 """A per-chat copy starts only once its scope unit is on disk.
 
-``backend_record.publish`` says whether it wrote the record, and the copy's start
-refuses the copy when it did not: unrecorded, a gatewayd that died would leave the
-copy's scope to no reap.
+``backend_record.publish`` asks the daemon's one record writer (``write_loop``, the
+fabric's half of ``sweepers._backend_record_writer``) for a write and says whether it
+was written, and the copy's start refuses the copy when it was not: unrecorded, a
+gatewayd that died would leave the copy's scope to no reap.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -38,6 +40,7 @@ def _clean() -> Iterator[None]:
 def _pool(identities: list[tuple[int, Any]]) -> MagicMock:
     pool = MagicMock()
     pool.live_backend_identities = MagicMock(return_value=identities)
+    pool.live_set_changed = asyncio.Event()
     return pool
 
 
@@ -45,12 +48,27 @@ def _disk_full(path: Path, record: str) -> None:
     raise OSError(errno.ENOSPC, "No space left on device")
 
 
+@contextlib.asynccontextmanager
+async def _writer(record: Path, pool: Any) -> AsyncIterator["asyncio.Task[None]"]:
+    """The record writer running for *pool*, with *record* as its target."""
+    backend_record.set_target(record, pool)
+    task = asyncio.ensure_future(backend_record.write_loop(pool, record, 3600.0))
+    await async_wait_until(lambda: backend_record._WRITER.get("task") is task)
+    try:
+        yield task
+    finally:
+        task.cancel()
+        with contextlib.suppress(BaseException):
+            await task
+
+
 @pytest.mark.asyncio
 async def test_a_good_write_is_on_disk_and_says_so(tmp_path: Path) -> None:
     record = tmp_path / "gw.sock.backends"
     per_chat_copy._LIVE_SCOPES[UNIT_A] = (0, None)
-    backend_record.set_target(record, _pool([(1234, "s")]))
-    assert await backend_record.publish() is True
+    pool = _pool([(1234, "s")])
+    async with _writer(record, pool):
+        assert await backend_record.publish() is True
     assert record.read_text(encoding="utf-8") == f"1234 s\n- - {UNIT_A}"
 
 
@@ -60,10 +78,127 @@ async def test_a_failed_write_says_so_and_leaves_the_old_record(
 ) -> None:
     record = tmp_path / "gw.sock.backends"
     record.write_text("1234 s", encoding="utf-8")
-    monkeypatch.setattr(backend_record, "write", _disk_full)
-    backend_record.set_target(record, _pool([(1234, "s"), (5678, "t")]))
-    assert await backend_record.publish() is False
+    monkeypatch.setattr(backend_record, "atomic_write", _disk_full)
+    async with _writer(record, _pool([(1234, "s"), (5678, "t")])):
+        assert await backend_record.publish() is False
     assert record.read_text(encoding="utf-8") == "1234 s"
+
+
+@pytest.mark.asyncio
+async def test_with_no_target_nothing_is_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backend_record, "PUBLISH_WAIT_SECS", 3600.0)
+    async with _writer(tmp_path / "gw.sock.backends", _pool([])):
+        backend_record.set_target(None, None)
+        assert await finished(backend_record.publish(), "the ask is refused") is False
+        assert backend_record._ASKS == []
+
+
+@pytest.mark.asyncio
+async def test_an_ask_before_the_writer_starts_is_answered_once_it_runs(tmp_path: Path) -> None:
+    """``run_gatewayd`` starts the writer after the front: a copy that starts first waits."""
+    record, pool = tmp_path / "gw.sock.backends", _pool([(1234, "s")])
+    backend_record.set_target(record, pool)
+    asked = asyncio.ensure_future(backend_record.publish())
+    await async_wait_until(lambda: len(backend_record._ASKS) == 1)
+    assert not asked.done()
+    async with _writer(record, pool):
+        assert await finished(asked, "the ask is answered") is True
+    assert record.read_text(encoding="utf-8") == "1234 s"
+
+
+@pytest.mark.asyncio
+async def test_once_the_writer_has_ended_the_ask_is_refused_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No wait at all: the bound would otherwise hold every copy start for its length."""
+    monkeypatch.setattr(backend_record, "PUBLISH_WAIT_SECS", 3600.0)
+    record, pool = tmp_path / "gw.sock.backends", _pool([])
+    async with _writer(record, pool):
+        pass
+    assert backend_record._WRITER == {"ended": True}
+    assert await finished(backend_record.publish(), "the ask is refused") is False
+    assert backend_record._ASKS == []
+
+
+@pytest.mark.asyncio
+async def test_a_writer_that_ends_while_an_ask_waits_answers_it_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only the writer's own last answer can end this wait, not the bound.
+    monkeypatch.setattr(backend_record, "PUBLISH_WAIT_SECS", 3600.0)
+    entered, release = threading.Event(), threading.Event()
+
+    def _held(path: Path, record: str) -> None:
+        entered.set()
+        assert release.wait(30), "the test never let the write go on"
+
+    monkeypatch.setattr(backend_record, "atomic_write", _held)
+    try:
+        async with _writer(tmp_path / "gw.sock.backends", _pool([])) as task:
+            asked = asyncio.ensure_future(backend_record.publish())
+            await async_wait_until(entered.is_set)
+            task.cancel()
+            assert await finished(asked, "the ask is answered") is False
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_a_writer_that_never_starts_is_waited_for_only_so_long(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One bound for the whole wait, the writer's start and its answer together."""
+    monkeypatch.setattr(backend_record, "PUBLISH_WAIT_SECS", 0.0)
+    backend_record.set_target(tmp_path / "gw.sock.backends", _pool([]))
+    assert await backend_record.publish() is False
+    assert backend_record._ASKS == []
+
+
+@pytest.mark.asyncio
+async def test_a_copy_start_cancelled_while_it_waits_leaves_no_ask_and_no_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import sandbox
+
+    monkeypatch.setattr(
+        per_chat_copy,
+        "wrap_argv_for_copy",
+        lambda launch, cmd, args, **kw: (["systemd-run", "--unit", UNIT_A, "--", cmd], None),
+    )
+    spawned = AsyncMock(side_effect=AssertionError("the copy was started unrecorded"))
+    monkeypatch.setattr(sandbox, "create_subprocess_limited", spawned)
+    backend_record.set_target(tmp_path / "gw.sock.backends", _pool([]))  # no writer yet
+    start, _on_disk = _copy_start(tmp_path, monkeypatch, tmp_path / "gw.sock.backends")
+    task = asyncio.ensure_future(start())
+    await async_wait_until(lambda: len(backend_record._ASKS) == 1)
+    assert UNIT_A in per_chat_copy._LIVE_SCOPES
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert backend_record._ASKS == []
+    assert UNIT_A not in per_chat_copy._LIVE_SCOPES
+    spawned.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_fails_with_a_bug_ends_the_writer_and_refuses_the_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _bug(path: Path, record: str) -> None:
+        raise ValueError("bug")
+
+    monkeypatch.setattr(backend_record, "atomic_write", _bug)
+    pool = _pool([])
+    backend_record.set_target(tmp_path / "gw.sock.backends", pool)
+    task = asyncio.ensure_future(
+        backend_record.write_loop(pool, tmp_path / "gw.sock.backends", 3600.0)
+    )
+    await async_wait_until(lambda: backend_record._WRITER.get("task") is task)
+    assert await backend_record.publish() is False
+    with pytest.raises(ValueError):
+        await finished(task, "the writer ends on the bug")
 
 
 @pytest.mark.asyncio
@@ -85,8 +220,7 @@ async def test_a_failed_write_starts_no_copy_and_the_chat_gets_the_error(
     )
     spawned = AsyncMock(side_effect=AssertionError("the copy was started unrecorded"))
     monkeypatch.setattr(sandbox, "create_subprocess_limited", spawned)
-    monkeypatch.setattr(backend_record, "write", _disk_full)
-    backend_record.set_target(tmp_path / "gw.sock.backends", _pool([]))
+    monkeypatch.setattr(backend_record, "atomic_write", _disk_full)
     launch = per_chat_copy.parse_launch(
         {
             "wrap": {"mode": "standard"},
@@ -109,10 +243,11 @@ async def test_a_failed_write_starts_no_copy_and_the_chat_gets_the_error(
         binary_version="1",
         os_uid=1000,
     )
-    with pytest.raises(RuntimeError) as refused:
-        await per_chat_copy.spawn_copy(
-            key, launch, "node", ["s.js"], {}, str(tmp_path), 10.0, "g", "a"
-        )
+    async with _writer(tmp_path / "gw.sock.backends", _pool([])):
+        with pytest.raises(RuntimeError) as refused:
+            await per_chat_copy.spawn_copy(
+                key, launch, "node", ["s.js"], {}, str(tmp_path), 10.0, "g", "a"
+            )
     spawned.assert_not_awaited()
     assert UNIT_A not in per_chat_copy._LIVE_SCOPES
     assert not wrap_file.exists()
@@ -143,68 +278,6 @@ async def test_a_failed_write_starts_no_copy_and_the_chat_gets_the_error(
     ]
 
 
-@pytest.mark.asyncio
-async def test_a_write_that_fails_with_a_bug_is_raised_not_read_as_a_full_disk(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def _bug(path: Path, record: str) -> None:
-        raise ValueError("bug")
-
-    monkeypatch.setattr(backend_record, "write", _bug)
-    backend_record.set_target(tmp_path / "gw.sock.backends", _pool([]))
-    with pytest.raises(ValueError):
-        await backend_record.publish()
-
-
-@pytest.mark.parametrize("every_task", [False, True], ids=["the_caller", "every_task"])
-@pytest.mark.asyncio
-async def test_a_cancel_during_the_write_cannot_let_an_older_record_land_last(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, every_task: bool
-) -> None:
-    """A second publish waits for the cancelled one's write thread to end, also when
-    the cancel reaches every task, as a loop's teardown sends it."""
-    record = tmp_path / "gw.sock.backends"
-    real_write = backend_record.write
-    entered, release = threading.Event(), threading.Event()
-    landed: list[str] = []
-
-    def _write(path: Path, text: str) -> None:
-        if not entered.is_set():  # the first, older write is held mid-way
-            entered.set()
-            assert release.wait(30), "the test never let the older write go on"
-        real_write(path, text)
-        landed.append(text)
-
-    monkeypatch.setattr(backend_record, "write", _write)
-    identities: list[tuple[int, Any]] = [(1111, "old")]
-    pool = MagicMock()
-    pool.live_backend_identities = MagicMock(side_effect=lambda: list(identities))
-    backend_record.set_target(record, pool)
-    before = asyncio.all_tasks()
-    older = asyncio.ensure_future(backend_record.publish())
-    newer = None
-    try:
-        await async_wait_until(entered.is_set)
-        for task in asyncio.all_tasks() - before if every_task else {older}:
-            task.cancel()
-        per_chat_copy._LIVE_SCOPES[UNIT_A] = (0, None)
-        identities.append((2222, "new"))
-        newer = asyncio.ensure_future(backend_record.publish())
-        lock = backend_record._PUBLISH_LOCK
-        assert lock is not None
-        # The newer publish is either done (the lock was let go) or queued on it.
-        await async_wait_until(lambda: newer.done() or bool(lock._waiters))
-    finally:
-        release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await finished(older, "the cancelled publish ends")
-    assert newer is not None
-    assert await finished(newer, "the newer publish ends") is True
-    await async_wait_until(lambda: len(landed) == 2)  # both threads have written
-    assert record.read_text(encoding="utf-8") == f"1111 old\n2222 new\n- - {UNIT_A}"
-    assert landed == ["1111 old", f"1111 old\n2222 new\n- - {UNIT_A}"]
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="a copy's scope unit is systemd's")
 @pytest.mark.asyncio
 async def test_a_copy_the_http_front_starts_before_the_first_heartbeat_is_recorded(
@@ -233,7 +306,9 @@ async def test_a_copy_the_http_front_starts_before_the_first_heartbeat_is_record
         raise OSError(errno.EAGAIN, "stop here")
 
     monkeypatch.setattr(sandbox, "create_subprocess_limited", _process_starts)
-    real_detach, real_write = backend_record.detach, backend_record.write
+    from kiro_crew.mcp_gateway.daemon import sweepers
+
+    real_detach, real_write = backend_record.detach, sweepers.atomic_write
 
     def _detach(path: Path) -> list[Path]:
         aside = real_detach(path)
@@ -245,7 +320,7 @@ async def test_a_copy_the_http_front_starts_before_the_first_heartbeat_is_record
         on_disk.append("written")
 
     monkeypatch.setattr(backend_record, "detach", _detach)
-    monkeypatch.setattr(backend_record, "write", _write)
+    monkeypatch.setattr(sweepers, "atomic_write", _write)
     launch = per_chat_copy.parse_launch(
         {
             "wrap": {"mode": "standard"},
@@ -269,13 +344,19 @@ async def test_a_copy_the_http_front_starts_before_the_first_heartbeat_is_record
         os_uid=1000,
     )
     stop = asyncio.Event()
+    copies: list[asyncio.Future[None]] = []
 
-    async def _front_starts(*_a: Any) -> None:
+    async def _copy() -> None:
+        # The front hands a request on and returns; the copy starts on its own task,
+        # here before run_gatewayd has started the record writer.
         with pytest.raises(OSError):
             await per_chat_copy.spawn_copy(
                 key, launch, "node", [], {}, str(tmp_path), 10.0, "g", "a"
             )
         stop.set()
+
+    async def _front_starts(*_a: Any) -> None:
+        copies.append(asyncio.ensure_future(_copy()))
 
     monkeypatch.setattr(http_listener, "adopt_handed", lambda fd: object())
     monkeypatch.setattr(http_front, "start", _front_starts)
@@ -284,6 +365,7 @@ async def test_a_copy_the_http_front_starts_before_the_first_heartbeat_is_record
         sock, max_backends=1, idle_timeout_secs=60, stop_event=stop
     )
     await finished(daemon, "the daemon serves, its front starts a copy, and it stops")
+    await finished(copies[0], "the copy start ends")
     assert on_disk == ["moved aside: 222 b\n", "written", f"- - {UNIT_A}"]
     assert backend_record._TARGET == {}
 
