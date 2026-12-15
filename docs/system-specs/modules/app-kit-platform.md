@@ -578,7 +578,8 @@ and runtime execution checks remain required.
 
 `CronSDK.run_job_async(job_id)` starts a manual run of an owned job now and leaves
 its schedule as it is. It shares `CronService.trigger_run` with the dashboard Run
-route: `False` when a run of the job is already in flight, `True` once the run is
+route: `False` when a run of the job is already in flight or the gateway is
+restarting (a restart's claim hold), `True` once the run is
 dispatched, which does not promise that it executes. Ownership is checked against
 the cache first (`PermissionError`, SEL-audited), then, as `set_enabled` does,
 against the store: the run does not start for a job gone or owned by another app
