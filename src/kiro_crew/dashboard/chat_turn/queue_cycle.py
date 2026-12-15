@@ -1003,6 +1003,17 @@ async def _end_turn_tail(
         from kiro_crew.dashboard import crew_api_chat_turn_events
 
         crew_api_chat_turn_events.publish_chat_turn_end(state, slot, turn_exit.turn_no, result)
+        # The chat's own stream: ``message.created`` when the turn wrote a reply,
+        # then ``turn.completed``, after the instance stream's end on the same chain.
+        from kiro_crew.dashboard import crew_api_chat_events
+
+        crew_api_chat_events.turn_ended(
+            state,
+            slot,
+            turn_exit.turn_no,
+            result,
+            replied=bool((_mate_report_text(turn_exit.outcome) or "").strip()),
+        )
     await _hand_off_queue(
         state,
         slot,
