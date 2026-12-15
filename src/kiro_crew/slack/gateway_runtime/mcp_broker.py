@@ -225,7 +225,8 @@ async def _watch_mcp_declarations(
     so an edited command or args takes effect, as the next start would), which
     also resets the open chats so they pick the new stubs up. A routed server
     that only moved between declaring files (the same launch in one more agent
-    spec, or one fewer) has its overlays rewritten in place
+    spec, or one fewer), or whose per-tool grant in a spec's ``tools`` changed
+    (its stub's ``--granted-tools``), has its overlays rewritten in place
     (:func:`_refresh_mcp_overlays`) and restarts nothing, unless that refresh
     says a restart is needed. An unrelated spec
     edit leaves the broker alone. It runs for the gateway's lifetime: while
@@ -345,7 +346,8 @@ async def _watch_mcp_declarations(
             if not why and (
                 moved := _routed_among(changed_launch_names(launches, current), routed)
             ):
-                # Only WHICH agents declare a routed server moved: the daemon
+                # Only WHICH agents declare a routed server, or which of its
+                # tools their ``tools`` grant one by one, moved: the daemon
                 # already holds that launch, so the overlays are rewritten in
                 # place and no chat is reset. Another program that takes turns
                 # with the rebuild on a spec would otherwise restart the broker
@@ -357,7 +359,8 @@ async def _watch_mcp_declarations(
                     why.append(f"overlays not refreshed in place for: {', '.join(moved)}")
                 else:
                     logger.info(
-                        "mcp auto-share: %s moved between agent specs; no broker restart",
+                        "mcp auto-share: %s moved between agent specs or changed its "
+                        "per-tool grant; no broker restart",
                         ", ".join(moved),
                     )
                     # An open chat whose backend applies an MCP change at its

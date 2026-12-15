@@ -169,6 +169,17 @@ def _flag_parser(
              "(/proc/<pid>/cmdline).",
     )
     p.add_argument("--auto-approve", default="", dest="auto_approve")
+    p.add_argument(
+        "--granted-tools",
+        default=None,
+        dest="granted_tools",
+        help=(
+            "JSON list of the tools of this server the agent spec's tools "
+            "grants one by one (@server/<tool>). Absent when it grants the "
+            "whole server. The session's tools/list answers are narrowed to "
+            "these names, the list a spec-declared server gives the same spec."
+        ),
+    )
     p.add_argument("--approval-mode", default="interactive", dest="approval_mode")
     p.add_argument("--trust-all", action="store_true", dest="trust_all")
     p.add_argument(
@@ -347,6 +358,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FALLBACK_COUNT_WINDOW_SECS,
         _FALLBACK_LOG_MAX_BYTES,
         _child_exit_status,
+        _fallback_filtered_child,
         _fallback_log_path,
         _fallback_spawn_child,
         _fallback_target_is_own_control_plane,
@@ -807,6 +819,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     # captured handshake and the ending reason all live here precisely because a
     # connection dies with the daemon and the stub does not.
     session = StubSession()
+    session.granted_tools = StubSession.read_granted_tools(args.granted_tools, server=args.server)
     peer_supports_ping = bool(
         isinstance(capabilities, list) and "bridge_ping" in capabilities
     )
