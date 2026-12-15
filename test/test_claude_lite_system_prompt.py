@@ -1,9 +1,9 @@
-"""Crew's tool-less background agent replaces Claude Code's coding preset on claude.
+"""A tool-less claude session replaces Claude Code's coding preset.
 
 Without a ``systemPrompt`` the adapter runs the ``claude_code`` preset, which tells
-the model to read files and run commands. A ``kirocrew-lite`` session mounts no
-tool, so a request that names a file is answered with tool-call markup written as
-text until the caller's timeout.
+the model to read files and run commands. A session whose spec declares
+``"tools": []`` mounts no tool, so a request that names a file is answered with
+tool-call markup written as text until the caller's timeout.
 """
 
 from __future__ import annotations
@@ -25,11 +25,18 @@ def test_the_lite_agent_sends_the_text_only_brief_in_place_of_the_preset(tmp_pat
     assert meta["claudeCode"]["options"]["tools"] == []
 
 
-def test_another_zero_tool_agent_keeps_the_adapters_default(tmp_path):
+def test_another_zero_tool_agent_gets_a_text_only_prompt_in_place_of_the_preset(tmp_path):
     meta = _client(tmp_path, "auto-improvement-pr-author", zero_tools=True)._claude_session_meta()
-    assert "systemPrompt" not in meta
+    prompt = meta.get("systemPrompt")
+    assert isinstance(prompt, str) and "You have no tools" in prompt, prompt
+    assert meta["claudeCode"]["options"]["tools"] == []
 
 
 def test_a_lite_spec_given_tools_is_not_told_it_has_none(tmp_path):
     meta = _client(tmp_path, "kirocrew-lite", zero_tools=False)._claude_session_meta()
+    assert "systemPrompt" not in meta
+
+
+def test_an_agent_with_tools_keeps_the_adapters_default(tmp_path):
+    meta = _client(tmp_path, "auto-improvement-pr-author", zero_tools=False)._claude_session_meta()
     assert "systemPrompt" not in meta
