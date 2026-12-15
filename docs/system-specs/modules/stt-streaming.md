@@ -358,7 +358,17 @@ Every actual capture end, including a fatal server frame, fires the composer's
 once-only capture-stop protection before deferred socket-close transcript delivery.
 During an open IME composition, that protection waits for the composition to commit
 before it snapshots the composer and replays held words. Explicit cancel and unmount
-remain discard-only and do not fire it.
+remain discard-only and do not fire it, with one exception: a chat composer that
+unmounts while its stopped capture is still draining (the user opened another
+page after Stop) keeps the socket, whose microphone is already released, and its
+final transcript settles through `hooks/voiceTranscriptInbox.ts` like a batch one
+(`useStreamingStt`'s `keepDrainOnUnmount`, `useVoiceInput`'s `handOffStream`). A
+final that arrives after the user opened another chat in the same composer goes
+to the chat it was dictated in. Either way it replaces the live words that chat's
+draft already holds, at the offset the stream wrote them, while the draft is still
+exactly what the stream left; once anything changed it, it is appended and
+nothing is removed. A comment box passes no
+`handOffStream`, so its drain still ends with the box.
 
 Audio start-up has two failure messages, one per step. A rejected
 `audioWorklet.addModule` load of `/pcm-worklet.js` reports that dictation could

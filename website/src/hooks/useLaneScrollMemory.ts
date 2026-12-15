@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Row-anchored scroll memory for the ChatSidebar session lane.
@@ -49,6 +50,7 @@ const SETTLE_FRAMES = 12
 export function _resetLaneScrollMemory(): void {
   anchors.clear()
 }
+registerModuleStateReset(_resetLaneScrollMemory)
 
 /** Test-only: read what the lane recorded. */
 export function _laneScrollAnchor(key: string): Anchor | undefined {

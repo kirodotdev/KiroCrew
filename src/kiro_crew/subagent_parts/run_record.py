@@ -392,6 +392,12 @@ class SubagentInfo:
     # (``kiro_crew.parent_turns``).
     _inline_state: str = ""
     _inline_token: tuple[str, Any, int] | None = None
+    # A pending mark a pooled ``kirocrew-core`` relayed (``relayed_ids``): the
+    # parent's ACP session and the digest of the reply. Its turn's landing confirms
+    # it only when kiro-cli reported, in that session, a completed call with that
+    # reply (``kiro_crew.spawn_call_receipts``). None for a written mark, which a
+    # later relayed one in the same attempt does not replace.
+    _inline_relay: tuple[str, str] | None = None
     # The attempt holding the parent's turn permit, with its prompt in flight, when
     # the parent's own tool's spawn request arrived (``POST /api/spawn``), or None
     # when no such turn held it then, that attempt did not hold it when the spawn
@@ -782,6 +788,11 @@ class SubagentInfo:
     # stored ``parent_policy=auto`` rests on (``turn_session.resolve_parent_policy``);
     # a child of this run inherits them. ``None`` while the run holds no "auto".
     _approval_lineage: tuple[tuple[str, int], ...] | None = None
+    # Whether this run's unlocked deny-rule hits follow the mode of the chat its
+    # spawn tree started from, read once from ``deny_override.SPAWN_FOLLOWS_CHAT_MODE``
+    # when the run's permission ladder is first built; a member started from the
+    # queue is admitted with False. Never persisted, so a restored run reads False.
+    _deny_follows_chat_mode: bool | None = None
     # Set only on the synthetic marker `_conversation_busy` returns for a
     # conversation held by an abandoned state writer, so the two
     # retention callers can say "still settling a state write" instead of

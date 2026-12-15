@@ -44,6 +44,7 @@ from kiro_crew.apps.routes_lifecycle import (
     _deregister_app_off_loop,
     _prune_dropped_resources,
     _record_damaged_error,
+    _redact_warning,
     _refuse_while_startup_hook_runs,
     _register_app_off_loop,
     _reinstall_from_registry,
@@ -125,6 +126,10 @@ async def _update_app(request: web.Request) -> web.Response:
         reach_sessions=_reach_open_chats,
     )
     if status < 400:
+        # A committed update can revoke its grant by dropping its last scope.
+        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+        await stop_ended_grant_turns_after(request.app.get("state"), "app update", request)
         _announce_app_ui_changed(request, request.match_info["name"])
         return web.json_response(payload)
     # Every refusal carries a machine-readable ``code``; a manager error with
@@ -481,7 +486,8 @@ async def _update_from_registry(
             # Same promotion as the local-source branch: the re-install
             # rewrote app-crons.json, and only this call carries a changed
             # cron field into the RUNNING scheduler before the next start.
-            await _resync_app_crons_after_update(cron_service, name, caller)
+            if refused := await _resync_app_crons_after_update(cron_service, name, caller):
+                reg_install["warnings"] = refused
             backend = await asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(), start_app_backend, name
             )
@@ -490,6 +496,8 @@ async def _update_from_registry(
             if backend_refused:
                 reg_install["backend_refused"] = backend_refused
             reg_install.update(await _rerun_on_enable_after_update_to(state, name))
+            for line in reg_result.left_out:
+                reg_install.setdefault("warnings", []).append(_redact_warning(line))
     sel().log_api_access(caller=caller, operation="app_update", outcome="completed", resources=name)
     return 200, reg_install
 
@@ -555,6 +563,7 @@ async def _update_from_path(
         # would start a backend the user has not re-consented to.
         up_reg = None
         backend_refused = None
+        cron_refused: list[str] = []
         on_enable: dict[str, Any] = {}
         still_enabled = await _app_may_run_after_install(name)
         if not still_enabled:
@@ -573,7 +582,7 @@ async def _update_from_path(
             # failure is logged and audited, never a failed update: the files
             # and registry are already current, and the next registration
             # pass applies the same definitions.
-            await _resync_app_crons_after_update(cron_service, name, caller)
+            cron_refused = await _resync_app_crons_after_update(cron_service, name, caller)
             backend = await asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(), start_app_backend, name
             )
@@ -586,11 +595,16 @@ async def _update_from_path(
         resp["registration"] = up_reg.to_dict()
     if backend_refused:
         resp["backend_refused"] = backend_refused
+    if cron_refused:
+        resp["warnings"] = cron_refused
     resp.update(on_enable)
+    if up_reg:
+        for line in up_reg.left_out:
+            resp.setdefault("warnings", []).append(_redact_warning(line))
     return 200, resp
 
 
-async def _resync_app_crons_after_update(cron_service: Any, name: str, caller: str) -> None:
+async def _resync_app_crons_after_update(cron_service: Any, name: str, caller: str) -> list[str]:
     """Bring the running scheduler's jobs for *name* in line with its updated manifest.
 
     Every path that replaces an installed, still-enabled app's files calls it
@@ -602,11 +616,15 @@ async def _resync_app_crons_after_update(cron_service: Any, name: str, caller: s
     the audit shape stay readable at each caller. Mirrors
     ``hooks_integration.on_app_enable``: the same bridge call, the same
     ``app_crons_register`` SEL rows.
+
+    Returns one redacted line per cron entry the pass refused, which an update
+    answers as ``warnings`` so Sync and ``kirocrew app update`` show them.
     """
     if cron_service is None:
-        return
+        return []
+    refused: list[str] = []
     try:
-        registered = await register_app_crons_with_service(name, cron_service)
+        registered = await register_app_crons_with_service(name, cron_service, refused)
         sel().log_api_access(
             caller=caller,
             operation="app_crons_register",
@@ -622,6 +640,7 @@ async def _resync_app_crons_after_update(cron_service: Any, name: str, caller: s
             resources=name,
             error=str(exc),
         )
+    return [_redact_warning(line) for line in refused]
 
 
 async def handle_register_external(request: web.Request) -> web.Response:
@@ -696,6 +715,12 @@ async def handle_register_external(request: web.Request) -> web.Response:
             ),
         )
         if result.ok:
+            # The manager has committed the manifest and narrowed its grant.
+            from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+            await stop_ended_grant_turns_after(
+                request.app.get("state"), "external registration", request
+            )
             # The manifest just written can declare config_keys; republish the
             # snapshot config validation reads, as install and update do. A
             # directory scan, so it runs in the same executor.

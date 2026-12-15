@@ -400,6 +400,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           unreadRootIds={layer.unreadRootIds}
           flush={flush}
           scrollMemoryKey={bodyScrollMemoryKey}
+          headingRail
         />
       )}
     </div>

@@ -24,7 +24,7 @@
  * (the technique ChatPageCoverage.test.tsx uses). Nothing else about the page
  * is faked: the handlers, the store wiring and the render dispatch run for real.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -320,6 +320,17 @@ function renderChatPage(messages: ChatMessage[], opts: RenderOpts = {}) {
 }
 
 let fetchMock: ReturnType<typeof vi.fn>
+
+// ChatPage lazy-loads these three parts. A chunk's first load is a transform that can
+// outlast the test that asked for it, and its late resolve is an update outside act in
+// whichever test is running then. Loaded once here, a part resolves within a few ticks;
+// a test whose first wait passes at once settles them inside act with this same call.
+const loadLazyParts = () => Promise.all([
+  import('../pages/chat/page/UnrestoredTabsNotice'),
+  import('../pages/chat/TurnClock'),
+  import('../pages/chat/ThinkingTip'),
+])
+beforeAll(async () => { await loadLazyParts() })
 
 beforeEach(() => {
   // Module-level store shared by every host: entries would otherwise leak
@@ -852,7 +863,8 @@ describe('ChatPage — queued message actions', () => {
 
   it('interrupting a queued card asks the server to interrupt that entry only', async () => {
     await renderWithQueue()
-    act(() => { queueProps!.onInterrupt('q2') })
+    // Async act: the interrupt receipt's handler latches the card after the call resolves.
+    await act(async () => { queueProps!.onInterrupt('q2') })
     expect(apiMocks.interruptSlot).toHaveBeenCalledWith('chat-1', 'q2')
     expect(apiSpy('cancelQueuedMessage')).not.toHaveBeenCalled()
   })
@@ -956,6 +968,7 @@ describe('ChatPage — composer screenshot', () => {
   it('stages the captured file on the slot that asked for it', async () => {
     renderChatPage([msg('user', 'see this', { ts: '2026-08-12T07:00:00Z' })])
     await waitFor(() => expect(inputProps).not.toBeNull())
+    await act(async () => { await loadLazyParts() })
     apiSpy('screenshot').mockResolvedValue({ path: '/tmp/shot.png' })
     await act(async () => { inputProps!.onScreenshot!() })
     await waitFor(() => expect(inputProps!.pendingFiles).toContain('/tmp/shot.png'))
@@ -965,6 +978,7 @@ describe('ChatPage — composer screenshot', () => {
   it('leaves the composer untouched when the capture is cancelled', async () => {
     renderChatPage([msg('user', 'see this', { ts: '2026-08-12T07:00:00Z' })])
     await waitFor(() => expect(inputProps).not.toBeNull())
+    await act(async () => { await loadLazyParts() })
     apiSpy('screenshot').mockRejectedValue(new Error('user cancelled'))
     await act(async () => { inputProps!.onScreenshot!() })
     await waitFor(() => expect(inputProps!.uploading).toBe(false))
@@ -974,6 +988,7 @@ describe('ChatPage — composer screenshot', () => {
   it('stages nothing when the capture returns no path', async () => {
     renderChatPage([msg('user', 'see this', { ts: '2026-08-12T07:00:00Z' })])
     await waitFor(() => expect(inputProps).not.toBeNull())
+    await act(async () => { await loadLazyParts() })
     apiSpy('screenshot').mockResolvedValue({ path: '' })
     await act(async () => { inputProps!.onScreenshot!() })
     await waitFor(() => expect(inputProps!.uploading).toBe(false))

@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+# 77 is the first setuptools that accepts the PEP 639 license expression below.
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,6 +9,12 @@ name = "kirocrew-client"
 # preview with no compatibility promise.
 version = "1.0.0a0"
 description = "Python clients for a Kiro Crew gateway: the Crew API (preview) and the App Kit client"
+readme = "README.md"
+license = "Apache-2.0"
+# No license-files: .github/workflows/publish-client-py.yml copies the
+# repository's LICENSE and NOTICE in before it builds, and setuptools' default
+# patterns pick them up. A build from a plain checkout has neither file, and the
+# default patterns, unlike an explicit license-files entry, accept that.
 requires-python = ">=3.10"
 dependencies = [
     "aiohttp>=3.9",

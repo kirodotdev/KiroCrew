@@ -12,11 +12,13 @@ merged result.
 from __future__ import annotations
 
 import json
+import os
+import stat
 from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import agent, mate_worker
+from kiro_crew import agent, mate_worker, platform_compat
 from kiro_crew.agent_files import (
     MATE_WORKER_AGENT_FILENAME,
     OWNED_KIRO_AGENT_FILES,
@@ -434,6 +436,29 @@ class TestMateFileForMember:
         with pytest.raises(revocations.RevocationsUnreadable):
             revocations.record("pixel", ["@kirocrew-core"], [])
         assert ledger.read_text(encoding="utf-8") == "{torn"
+
+    def test_a_revocation_is_on_disk_with_its_folder_entry_when_record_returns(
+        self, monkeypatch, tmp_path
+    ):
+        from kiro_crew import mate_approval_revocations as revocations
+
+        self._home(monkeypatch, tmp_path)
+        real_fsync = os.fsync
+        synced: list[tuple[bool, int, int]] = []
+
+        def _fsync(fd: int) -> None:
+            st = os.fstat(fd)
+            synced.append((stat.S_ISDIR(st.st_mode), st.st_dev, st.st_ino))
+            real_fsync(fd)
+
+        monkeypatch.setattr(os, "fsync", _fsync)
+        revocations.record("pixel", ["@kirocrew-core"], [])
+        ledger = revocations._path()
+        assert revocations.revoked("pixel") == ["@kirocrew-core"]
+        written, folder = ledger.stat(), ledger.parent.stat()
+        assert (False, written.st_dev, written.st_ino) in synced
+        if not platform_compat.IS_WINDOWS:  # Windows has no directory to sync.
+            assert (True, folder.st_dev, folder.st_ino) in synced
 
 
 @pytest.fixture

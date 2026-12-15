@@ -31,6 +31,11 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from kiro_crew.autonudge_service.model import (
+    UNVERIFIED_ROW_HOLD_DETAIL,
+    UNVERIFIED_ROW_REASON,
+    UNVERIFIED_WATCH_HOLD_DETAIL,
+)
 from kiro_crew.jsonl_util import rotate_jsonl_at
 from kiro_crew.owner_only_files import ensure_directory, owner_only_opener_for
 from kiro_crew.platform import redact_log_via_context
@@ -105,14 +110,25 @@ def active_summaries(rows: Iterable[Any]) -> dict[str, dict[str, Any]]:
 
 
 def _stored_reason(row: Mapping[str, Any]) -> tuple[str, str]:
-    """(reason, detail) a stopped row carries in its own fields."""
+    """(reason, detail) a stopped row carries in its own fields.
+
+    A load-time hold stores no detail of its own, so its record says why it was held
+    and how to clear it: otherwise ``unverified_row`` is all its owner reads. Only a
+    structured watch's hold writes the reason into its monitor record, and it clears
+    another way than a plain loop does.
+    """
+    reason, detail = str(row.get("stopped_reason") or ""), ""
+    hold_detail = UNVERIFIED_ROW_HOLD_DETAIL
     monitor = row.get("monitor")
     if isinstance(monitor, Mapping):
-        reason = str(monitor.get("stopped_reason") or monitor.get("outcome") or "")
-        detail = str(monitor.get("user_stop_reason") or "")
-        if reason:
-            return reason, detail
-    return str(row.get("stopped_reason") or ""), ""
+        monitor_reason = str(monitor.get("stopped_reason") or monitor.get("outcome") or "")
+        if monitor_reason:
+            reason = monitor_reason
+            detail = str(monitor.get("user_stop_reason") or "")
+            hold_detail = UNVERIFIED_WATCH_HOLD_DETAIL
+    if not detail and reason == UNVERIFIED_ROW_REASON:
+        detail = hold_detail
+    return reason, detail
 
 
 def stop_records(

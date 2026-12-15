@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         PAGING_GRACE_MAX_SECS_MACOS,
         DashboardState,
         LoopStallWatchdog,
+        TreeHold,
         attribute_dump,
         claim_dump_notification,
         data_home,
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
         resolve_loop_stall_exit_after,
         rotate_dumps,
         sweep_stale_dumps,
+        watchdog_reasons,
     )
 
 
@@ -87,6 +89,15 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
     # The desktop app's own liveness probe ends a silent gateway about a minute in, so
     # a gateway it hosts keeps the exact alarm through a host memory stall too.
     desktop_hosted = hosted_by_desktop()
+    # Through a host memory stall the watchdog asks the memory guard, off the loop,
+    # to stop trees before it exits, and writes why it held or exited
+    # (rfc-host-memory-guard.md §4.7).
+    _reasons_path = await asyncio.to_thread(watchdog_reasons.reasons_path)
+    tree_hold = TreeHold()
+
+    def _reasons(record: dict[str, object]) -> bool:
+        return watchdog_reasons.append(record, _reasons_path)
+
     # On macOS the Linux per-thread major-fault reader returns None, so the
     # paging deferral never fires. Swap in the process-wide page-in reader
     # (gated on memory pressure) with a shorter grace cap, since that signal
@@ -99,6 +110,8 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
             paging_grace_max=PAGING_GRACE_MAX_SECS_MACOS,
             desktop_hosted=desktop_hosted,
             host_stalled=host_memory_stalled,
+            tree_hold=tree_hold,
+            reasons=_reasons,
         )
     else:
         watchdog = LoopStallWatchdog(
@@ -106,6 +119,8 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
             exit_after=_exit_after,
             desktop_hosted=desktop_hosted,
             host_stalled=host_memory_stalled,
+            tree_hold=tree_hold,
+            reasons=_reasons,
         )
 
     async def _stop_before_exec() -> None:
@@ -168,6 +183,9 @@ def _start_loop_heartbeat(
             # workers are all wedged, every to_thread call stops with this loop live.
             if _loop_watchdog.default_executor_live(asyncio.get_running_loop()):
                 _loop_watchdog.beat()
+                # The loop is back from a silence the watchdog held: tell its records.
+                if _loop_watchdog.take_reasons_pending():
+                    _spawn_watchdog_reasons(state)
             # Resource-pressure notifications ride the heartbeat cadence
             # rather than owning a task: the notifier self-gates to its own
             # sample interval, never raises, and off-loads its synchronous
@@ -306,6 +324,17 @@ async def _report_prior_crash_dump(state: DashboardState) -> None:
                 )
             except Exception:
                 logger.debug("stall-exit notification failed", exc_info=True)
+
+
+def _spawn_watchdog_reasons(state: DashboardState) -> None:
+    """Tell the loop watchdog's pending reason records once, in a tracked task.
+
+    At boot that is the exit that ended the previous gateway; after a held silence,
+    the trees the guard stopped meanwhile (``watchdog_reasons.deliver``).
+    """
+    task = asyncio.create_task(watchdog_reasons.deliver(state), name="watchdog-reasons")
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
 
 
 def _dispatch_healthy_boot_marker(state: DashboardState) -> None:

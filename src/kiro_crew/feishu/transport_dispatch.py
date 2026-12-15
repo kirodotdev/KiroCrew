@@ -574,8 +574,10 @@ class FeishuDispatcher:
                         ack = _STOPPING
                         arm_cancelled_turn(self.sessions, session_key, outcome)
                     elif outcome == "no_turn":
-                        # The turn finished between is_busy and the cancel.
-                        ack = _NOTHING_RUNNING
+                        # No provider turn. A session still held is most often a turn
+                        # still building its prompt, which the Stop recorded above
+                        # ends unprompted; a released one finished in between.
+                        ack = _STOPPING if self.sessions.is_busy(session_key) else _NOTHING_RUNNING
                     else:
                         logger.warning(
                             "feishu /stop: cancel returned %r for %s", outcome, session_key

@@ -36,6 +36,10 @@ export interface SessionRow {
   cpuCores: number | null
   procs: number | null
   mcp: number | null
+  /** MCP servers the harness starts from its own config for this runtime, by name; the `procs` and memory figures count them. */
+  configMcp?: readonly string[]
+  /** How many more such servers the runtime starts than `configMcp` names. */
+  configMcpMore?: number
   credits: number | null
   /** The Credits figure: `credits` plus its tasks' figures, at any depth; a created session under it adds nothing. */
   creditsTotal: number | null
@@ -231,6 +235,8 @@ function sessionRow(s: SessionPayloadRow): SessionRow {
     cpuCores: s.cpu_cores,
     procs: s.procs,
     mcp: s.mcp,
+    configMcp: s.config_mcp ?? [],
+    configMcpMore: s.config_mcp_more ?? 0,
     credits: s.credits ?? null,
     creditsTotal: null,
     turns: s.turns ?? null,

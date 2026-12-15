@@ -10,8 +10,8 @@ A rule an enterprise governance policy force-pins is never waivable:
 :func:`deny_key_is_pinned` maps a key to its rule id and checks it against the
 pinned ids. A companion ``SecurityOverlay`` pattern is never waivable either
 (:func:`deny_key_is_overlay`), and neither is a rule that guards the agent's own
-controls (:func:`deny_key_is_self_guard`). Only a backend whose sub-agent calls
-the transport can tell apart is offered an override at all
+controls (:func:`deny_key_is_self_guard`). Only on a backend whose sub-agent calls
+the transport can tell apart does "Trust all tools" answer an override card
 (:func:`child_calls_marked`).
 Design: ``docs/request-for-change/rfc-deny-session-override.md``.
 """
@@ -73,10 +73,13 @@ def deny_key_description(key: str) -> str:
     travels on the refusal's second line.
     """
     from kiro_crew.security import denied_rules as _rules
+    from kiro_crew.security import rm_floor as _rm
 
     for rule in _rules.BUILTIN_DENIED_RULES:
         if key in (rule.id, rule.pattern):
             return rule.description
+    if key in _rm.RM_UNGATED_FLOOR_IDS.values():
+        return _rm._RM_UNGATED_FLOOR_NOTE
     return _rules._SELF_PROTECTION_FLOOR_NOTES.get(key, "")
 
 
@@ -86,7 +89,8 @@ _SELF_GUARD_FAMILIES = ("self-protection", "credential-exfil")
 def deny_key_is_self_guard(key: str) -> bool:
     """Whether *key* names a rule that stops the agent disabling its own controls.
 
-    Every self-protection floor (the ungated ones included), the git-publish
+    Every self-protection floor (the ungated ones included), the always-on rm floor
+    against the root or home directory itself, the git-publish
     floor's unverifiable-target key, the substitution-depth cap's key (past it no
     floor can read the command, so a waiver would only refuse again), the substitution
     budget's key (past it the floors read less than the shell runs), and every rule of
@@ -101,6 +105,7 @@ def deny_key_is_self_guard(key: str) -> bool:
         _DEPTH_REFUSAL,
         _UNCHECKABLE_REFUSAL,
     )
+    from kiro_crew.security.rm_floor import RM_UNGATED_FLOOR_IDS
 
     rule_id = _rule_id_for_pattern(key) or key
     rule = _RULES_BY_ID.get(rule_id)
@@ -108,6 +113,7 @@ def deny_key_is_self_guard(key: str) -> bool:
         key in (_UNVERIFIABLE_PUSH_KEY, _DEPTH_REFUSAL, _SUBSTITUTION_REFUSAL, _UNCHECKABLE_REFUSAL)
         or rule_id in _SELF_PROTECTION_UNGATED_FLOOR_IDS
         or rule_id in _SELF_PROTECTION_FLOOR_RULE_IDS
+        or rule_id in RM_UNGATED_FLOOR_IDS.values()
         or (rule is not None and rule.category in _SELF_GUARD_FAMILIES)
         or rule_id.startswith(tuple(f + "-" for f in _SELF_GUARD_FAMILIES))
     )
@@ -138,10 +144,10 @@ def deny_key_is_overlay(key: str, overlay_patterns: Iterable[str]) -> bool:
 
 # ── Backends whose sub-agent calls are told apart ──
 #
-# An override and a session waiver belong to the person's own agent, never to a
-# sub-agent it started. A backend qualifies only where the transport that reads
-# its permission frames has a proven mark for a child's call; every other backend
-# gets no card and no waiver (fail closed). The two transports mark different
+# A deny refusal follows the chat's mode for the agent and its sub-agents alike, but
+# "Trust all tools" answers a card unasked only for the agent's own call, on a backend
+# whose transport has a proven mark for a child's call; elsewhere the card goes to a
+# person (fail closed). The two transports mark different
 # things, so each has its own harness capability set:
 # ``ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED`` and
 # ``ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED`` (``agent_sdk.backends``).

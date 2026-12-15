@@ -443,7 +443,8 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_wecom_config_save,
 )
 
-# ── Rendered slides for the file panel (handlers/office_slides.py) ──
+# ── Rendered slides for the file panel (handlers/office_slides.py, office_deck.py) ──
+from kiro_crew.dashboard.handlers.office_deck import api_file_office_deck  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.office_slides import (  # noqa: E402, F401
     api_file_office_slide,
     api_file_office_slides,
@@ -469,6 +470,7 @@ from kiro_crew.dashboard.handlers.prompts import (  # noqa: E402, F401
     api_skill_pending_detail,
     api_skill_pending_dismiss,
     api_skill_pin,
+    api_skill_restore_builtin,
     api_skill_tree,
     api_skills,
     api_skills_create,
@@ -477,6 +479,7 @@ from kiro_crew.dashboard.handlers.prompts import (  # noqa: E402, F401
     api_skills_trust,
     api_skills_trust_grant,
     api_skills_trust_revoke,
+    api_skills_uninstalled,
 )
 
 # ── Session work ledger (handlers/session_ledger.py) ──
@@ -687,6 +690,7 @@ from kiro_crew.dashboard.handlers.usage import (  # noqa: E402, F401
     api_usage,
 )
 from kiro_crew.dashboard.handlers.usage_series import api_usage_series  # noqa: E402, F401
+from kiro_crew.dashboard.handlers.usage_wrapped import api_usage_wrapped  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.wakatime import (  # noqa: E402, F401
     api_wakatime_export,
     api_wakatime_oauth_authorize,

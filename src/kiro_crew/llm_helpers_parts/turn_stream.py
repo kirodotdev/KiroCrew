@@ -166,6 +166,21 @@ def _join_continued(before: str, after: str) -> str:
     return f"{before}\n\n{after}" if before and after else before + after
 
 
+async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> None:
+    """Drop a prompt that failed before any output from the backend's history before
+    it is re-sent, as the dashboard's retry does, so the model does not read every
+    attempt as another request. Fail-soft: the re-send goes out either way. *who*
+    names the retrying turn in the log line.
+    """
+    try:
+        discarded = await provider.discard_unanswered_prompt() is True
+    except Exception:
+        logger.info("%s: could not drop the failed prompt", who, exc_info=True)
+        return
+    if discarded:
+        logger.info("%s: dropped the failed prompt before re-sending it", who)
+
+
 async def stream_and_collect(
     provider: LLMProvider,
     message: str,
@@ -187,6 +202,7 @@ async def stream_and_collect(
     unattended: bool = False,
     model_fallback: bool = False,
     fallback_models: Sequence[str] = (),
+    probe_restore: bool = True,
     allow_image: bool = True,
     undelivered_watch_key: str = "",
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
@@ -298,6 +314,12 @@ async def stream_and_collect(
             Every swap is logged at warning and published on the provider via
             :data:`TURN_FALLBACK_ATTR`; the swap is sticky for the session and
             a later call on the same provider probes one primary restore.
+        probe_restore: ``False`` skips that start-of-call restore probe. For a
+            call that continues the SAME turn on a session the caller has just
+            moved off a throttled primary (cron's post-token continue): probing
+            the primary there would send the continuation straight back to the
+            model that failed moments ago. ``True`` (the default) keeps the
+            probe for every call that starts a turn.
         allow_image: ``False`` sends every attempt text-only (see
             ``LLMProvider.stream``), for a prompt that is text ABOUT a session.
         undelivered_watch_key: The session key the caller authenticated for this
@@ -362,7 +384,7 @@ async def stream_and_collect(
     # provider fell back, try ONCE to move back to the primary before this
     # turn streams. Quiet on success (log only); a still-throttled primary
     # keeps the fallback for this turn.
-    if getattr(provider, TURN_FALLBACK_ATTR, None) is not None:
+    if probe_restore and getattr(provider, TURN_FALLBACK_ATTR, None) is not None:
         await probe_fallback_restore(provider, surface="stream_and_collect")
     # Accumulates across attempts, so it lives OUTSIDE the retry loop: a turn that
     # was billed and then retried must report the sum, not the last attempt.
@@ -700,6 +722,7 @@ async def stream_and_collect(
                     exc,
                 )
                 await asyncio.sleep(delay)
+                await _discard_failed_prompt(provider)
                 retrying = True
                 continue
 
@@ -744,6 +767,7 @@ async def stream_and_collect(
                         exc,
                     )
                     await asyncio.sleep(delay)
+                    await _discard_failed_prompt(provider)
                     retrying = True
                     continue
                 # Advance to the next usable candidate via the shared walk
@@ -754,6 +778,7 @@ async def stream_and_collect(
                 )
                 if _cand is not None:
                     await asyncio.sleep(transient_retry_delay(1))
+                    await _discard_failed_prompt(provider)
                     retrying = True
                     continue
                 _story = _fb_state.exhaustion_story()

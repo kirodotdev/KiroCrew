@@ -32,9 +32,16 @@ if TYPE_CHECKING:
 # ── Slack thread linking (persisted via SessionMap) ──
 
 
-def set_slack_link(self: SessionManager, key: str, thread_ts: str, channel_id: str | None) -> None:
+def set_slack_link(
+    self: SessionManager,
+    key: str,
+    thread_ts: str,
+    channel_id: str | None,
+    *,
+    owner_dm_mark: str = "",
+) -> None:
     """Link a session to a Slack thread. Persists to session map."""
-    self._session_map.set_slack_link(key, thread_ts, channel_id)
+    self._session_map.set_slack_link(key, thread_ts, channel_id, owner_dm_mark=owner_dm_mark)
 
 
 def get_slack_link(self: SessionManager, key: str) -> tuple[str | None, str | None]:
@@ -60,6 +67,11 @@ def drop_slack_link_claim(self: SessionManager, key: str, nonce: str) -> None:
 def clear_slack_link(self: SessionManager, key: str) -> bool:
     """Remove a session's Slack link (stop mirroring). Returns True if one was present."""
     return self._session_map.clear_slack_link(key)
+
+
+def slack_owner_dm_mark(self: SessionManager, key: str) -> str:
+    """The gateway's owner-DM mark on a session's Slack link; see ``SessionMap``."""
+    return self._session_map.slack_owner_dm_mark(key)
 
 
 def set_slack_paused(self: SessionManager, key: str, paused: bool) -> bool:
@@ -175,12 +187,13 @@ def set_mirror_opt_out(self: SessionManager, key: str, opted_out: bool) -> None:
     dashboard link is a direct instruction and :meth:`set_mirror_link` never
     reads it.
     """
+    bucket = _opt_out_key(key)
     with self._session_map.batched_save():
-        self._session_map.set_flag(_opt_out_key(key), MIRROR_OPT_OUT_FLAG, opted_out)
+        self._session_map.set_flag(bucket, MIRROR_OPT_OUT_FLAG, opted_out)
         # Retire a refusal an earlier build stored under the generation key,
         # so it cannot outlive a withdrawal made through the bucket.
         legacy = canonical_key(key)
-        if legacy != _opt_out_key(key):
+        if legacy != bucket:
             self._session_map.set_flag(legacy, MIRROR_OPT_OUT_FLAG, False)
 
 
@@ -203,9 +216,7 @@ def mirror_opt_out(self: SessionManager, key: str) -> bool:
     if self._session_map.get_flag(bucket, MIRROR_OPT_OUT_FLAG):
         return True
     legacy = canonical_key(key)
-    if legacy == bucket:
-        return False
-    if not self._session_map.get_flag(legacy, MIRROR_OPT_OUT_FLAG):
+    if legacy == bucket or not self._session_map.get_flag(legacy, MIRROR_OPT_OUT_FLAG):
         return False
     with self._session_map.batched_save():
         self._session_map.set_flag(bucket, MIRROR_OPT_OUT_FLAG, True)

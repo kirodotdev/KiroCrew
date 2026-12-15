@@ -200,7 +200,6 @@ export type BotRosterRow = {
     dashboard_created?: boolean;
     description?: string;
     display_name?: string;
-    dynamic_capabilities?: boolean;
     has_dm_message?: boolean;
     kiro_agent?: string;
     last_active_ts?: number;
@@ -239,6 +238,52 @@ export type BotRosterRow = {
     worker_reasoning_effort?: string;
     workspace?: string;
     [key: string]: unknown;
+};
+
+export type BotWake = {
+    bot: string;
+    id: string;
+    object: 'bot.wake';
+    /**
+     * This wake's ref. After a merge, the Bot sees the latest ref when it wakes.
+     */
+    ref: string;
+    /**
+     * started: the Bot was idle and the turn is already running; queued: a new turn was queued and waits for the Bot's current turn to end; coalesced: merged into a turn already queued; deferred: the Bot is not online and runs it when it is back. started and queued mean the same as in the App SDK's wake.
+     */
+    status: 'started' | 'queued' | 'coalesced' | 'deferred';
+    usage: BotWakeUsage;
+};
+
+/**
+ * Only ref. There is no text field: the gateway writes the reminder.
+ */
+export type BotWakeRequest = {
+    /**
+     * The number of that message in the app's own ledger: 1 to 64 letters, digits, _, ., : or -, the same as the App SDK's wake. This character set cannot hold a sentence.
+     */
+    ref: string;
+};
+
+/**
+ * Usage at the time of the wake, without this turn itself (that arrives with bot.turn.completed). Phase 1 has no grant quota, so credits_used_today and daily_credits are null.
+ */
+export type BotWakeUsage = {
+    /**
+     * 20 by default (a proposal); the user can lower it.
+     */
+    bot_wake_limit_per_hour: number;
+    /**
+     * How many times this grant woke this Bot in this hour, including this one.
+     */
+    bot_wakes_this_hour: number;
+    credits_used_today?: number | null;
+    daily_credits?: number | null;
+    /**
+     * 120 by default (a proposal); the user can lower it.
+     */
+    grant_wake_limit_per_hour: number;
+    grant_wakes_this_hour: number;
 };
 
 /**
@@ -626,7 +671,7 @@ export type Event = {
     /**
      * Open enum.
      */
-    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed';
+    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed';
 };
 
 export type EventPage = {
@@ -692,15 +737,15 @@ export type Grant = {
      */
     entitlements?: Array<Entitlement>;
     /**
-     * A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused.
+     * A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10).
      */
-    expires_at?: number;
+    expires_at?: number | null;
     grant_type?: 'backend' | 'embed';
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name.
      */
-    kind?: 'remote' | 'local';
+    kind?: 'remote' | 'local' | 'installed';
     last_used_at?: number | null;
     /**
      * Team Crew: the member who granted it.
@@ -729,9 +774,9 @@ export type Grant = {
     pause?: {
         at?: Timestamp;
         /**
-         * entitlement: the app's entitlement was withdrawn; the grant resumes by itself when the entitlement is back.
+         * entitlement: the app's entitlement was withdrawn; the grant resumes by itself when the entitlement is back. app_off (installed Apps amendment, accepted 2026-12-10): an installed App's grant while the owner has the App turned off; only turning the App on resumes it.
          */
-        by?: 'monitor' | 'user' | 'reconsent' | 'entitlement';
+        by?: 'monitor' | 'user' | 'reconsent' | 'entitlement' | 'app_off';
         reason?: string;
         signals?: {
             [key: string]: unknown;
@@ -850,7 +895,7 @@ export type GrantRequest = {
      */
     sample_titles?: Array<string>;
     /**
-     * What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat and chats:list when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed).
+     * What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed).
      */
     scope_notices?: {
         [key: string]: string;
@@ -920,9 +965,9 @@ export type GrantSelf = {
     entitlements?: Array<Entitlement>;
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it.
      */
-    kind: 'remote' | 'local';
+    kind: 'remote' | 'local' | 'installed';
     memory_global?: boolean;
     object: 'grant';
     /**
@@ -930,7 +975,7 @@ export type GrantSelf = {
      */
     pause?: {
         at?: Timestamp;
-        by?: 'monitor' | 'user' | 'reconsent' | 'entitlement';
+        by?: 'monitor' | 'user' | 'reconsent' | 'entitlement' | 'app_off';
         reason?: string;
     } | null;
     quota?: Quota;
@@ -1023,6 +1068,23 @@ export type KeyResult = {
     target: string;
     text: string;
     updated_at?: number | null;
+};
+
+export type KnowledgeResult = {
+    results: Array<{
+        score?: number;
+        snippet?: string;
+        source_id?: string;
+        title?: string;
+    }>;
+};
+
+export type KnowledgeSearchRequest = {
+    limit?: number;
+    /**
+     * Search query.
+     */
+    query: string;
 };
 
 /**
@@ -1161,11 +1223,22 @@ export type OutputText = {
 };
 
 export type OwnerApproval = {
+    /**
+     * input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.
+     */
     arguments?: {
         /**
-         * The tool call's input as the approval card shows it, redacted and cut short.
+         * The tool call's input as the approval card shows it, redacted. While the approval is pending, its first 1,000,000 characters (the whole input for every input shorter than that); once it has ended, its first 2,000 characters. Proposed, not accepted.
          */
         input: string;
+        /**
+         * The whole input's length in characters. Proposed, not accepted.
+         */
+        length: number;
+        /**
+         * Whether input is shorter than the whole input. A client shows a pending approval whose input is truncated as cut before it offers allow. Proposed, not accepted.
+         */
+        truncated: boolean;
     };
     /**
      * The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk).
@@ -2701,6 +2774,74 @@ export type ListBotReportsResponses = {
 
 export type ListBotReportsResponse = ListBotReportsResponses[keyof ListBotReportsResponses];
 
+export type CreateBotWakeData = {
+    body: BotWakeRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * Bot id; must be in the grant's Bot range.
+         */
+        bot_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/bots/{bot_id}/wake';
+};
+
+export type CreateBotWakeErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CreateBotWakeError = CreateBotWakeErrors[keyof CreateBotWakeErrors];
+
+export type CreateBotWakeResponses = {
+    /**
+     * Accepted. status says whether the turn already started, a new turn was queued, the wake was merged into a turn already queued, or it waits until the Bot is back
+     */
+    202: BotWake;
+};
+
+export type CreateBotWakeResponse = CreateBotWakeResponses[keyof CreateBotWakeResponses];
+
 export type GetCapabilitiesData = {
     body?: never;
     headers?: {
@@ -2924,6 +3065,91 @@ export type ListEventsResponses = {
 
 export type ListEventsResponse = ListEventsResponses[keyof ListEventsResponses];
 
+export type RunGithubCommandData = {
+    body: {
+        args: Array<string>;
+        host?: string;
+        input?: string | null;
+        timeout_seconds?: number;
+    };
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The id of one command in the gateway's fixed gh catalog, as the App's manifest names it in permissions.githubCli (for example GET repos/{owner}/{repo}/pulls/{number}), percent-encoded: every / is sent as %2F. An id the catalog does not hold is 404 not_found.
+         */
+        command_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/github/commands/{command_id}';
+};
+
+export type RunGithubCommandErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type RunGithubCommandError = RunGithubCommandErrors[keyof RunGithubCommandErrors];
+
+export type RunGithubCommandResponses = {
+    /**
+     * gh started. exit_code is its exit code, or null when error says it did not finish.
+     */
+    200: {
+        command_id: string;
+        /**
+         * Why gh did not finish, or null. gh may have reached GitHub in each case, so a client does not send the call again on its own.
+         */
+        error: 'timeout' | 'not_started' | 'undecodable_output' | null;
+        exit_code: number | null;
+        object: 'crew.github.command_result';
+        /**
+         * gh's standard error, redacted and cut the same way.
+         */
+        stderr: string;
+        /**
+         * gh's standard output, with every credential the gateway recognizes replaced, then cut to 1 MiB of UTF-8.
+         */
+        stdout: string;
+        /**
+         * Whether either stream was cut.
+         */
+        truncated: boolean;
+    };
+};
+
+export type RunGithubCommandResponse = RunGithubCommandResponses[keyof RunGithubCommandResponses];
+
 export type GetGrantData = {
     body?: never;
     headers?: {
@@ -3029,6 +3255,69 @@ export type GetInfoResponses = {
 };
 
 export type GetInfoResponse = GetInfoResponses[keyof GetInfoResponses];
+
+export type SearchKnowledgeData = {
+    body: KnowledgeSearchRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/knowledge/search';
+};
+
+export type SearchKnowledgeErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type SearchKnowledgeError = SearchKnowledgeErrors[keyof SearchKnowledgeErrors];
+
+export type SearchKnowledgeResponses = {
+    /**
+     * Success
+     */
+    200: KnowledgeResult;
+};
+
+export type SearchKnowledgeResponse = SearchKnowledgeResponses[keyof SearchKnowledgeResponses];
 
 export type ListOwnerApprovalsData = {
     body?: never;

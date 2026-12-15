@@ -447,6 +447,145 @@ class TestNarrationImages:
         assert "not sent" in streamed, streamed
 
 
+#: Text holding an image opener that never closes, by the shape of the opener.
+_UNCLOSED_OPENERS = {
+    "bang-before-a-citation": "Great news![1] The migration finished and all 214 tests pass.",
+    "reference-style-image": "See ![flow][fig1] below for the order the jobs run in.",
+    "space-before-the-paren": "Chart: ![chart] (/srv/chart.png) shows the last week.",
+}
+
+
+class _UploadNames(_RecSlack):
+    """The recording client, noting the name of each file uploaded."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.uploads: list[str] = []
+
+    async def upload_file(self, channel, thread_ts, file, filename, title):
+        self.uploads.append(filename)
+
+
+class TestAnImageOpenerThatNeverCloses:
+    """A step's narration and a dying turn's released reply are each shown
+    once, so an image opener in them that never closed is prose or malformed
+    markup: the words after it stay, as the sealed reply keeps them. A text
+    that ends inside markup a later text can still complete, or holds a
+    ``![...](`` with no valid destination, takes the live-frame cut instead."""
+
+    @pytest.mark.parametrize(
+        ("text", "shown"),
+        [
+            ("Great news![1] The end.", "Great news![1] The end."),
+            ("See ![flow][fig1] below.", "See ![flow][fig1] below."),
+            ("Here is ![c", "Here is "),
+            ("Here is ![c]", "Here is "),
+            ("Here is ![c](/srv/c.png", "Here is "),
+            ('Here is ![c](/srv/c.png "title', "Here is "),
+            ("Here is ![c](/srv/c.png) for the week.", "Here is  for the week."),
+            ("Here is ![c]() more", "Here is "),
+            ("Chart: ![chart] (/srv/c.png) x", "Chart: ![chart] (/srv/c.png) x"),
+            ("Great news![1] Type `![c](` here.", "Great news![1] Type `![c](` here."),
+            ("Great news![1] Use `![`", "Great news![1] Use `![`"),
+            ("`![a` ![b](/srv/c.png", "`![a` "),
+        ],
+    )
+    def test_the_part_cut_cuts_complete_refs_and_what_later_text_can_complete(self, text, shown):
+        from kiro_crew.messaging.part_local_refs import hide_part_local_refs
+
+        assert hide_part_local_refs(text) == shown
+
+    @pytest.mark.parametrize("text", list(_UNCLOSED_OPENERS.values()), ids=list(_UNCLOSED_OPENERS))
+    def test_step_narration_keeps_the_text_after_an_unclosed_opener(self, text):
+        rec = _RecSlack()
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+        events = [
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text=text),
+            AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="a", title="run tests"),
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
+            AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+        ]
+        asyncio.run(TurnDriver(_Provider(events), renderer, approval_mode="auto").run("x"))
+        details = "".join(kw["details"] for m, kw in rec.calls if m == "append_task")
+        assert text in details, rec.calls
+
+    @pytest.mark.parametrize("text", list(_UNCLOSED_OPENERS.values()), ids=list(_UNCLOSED_OPENERS))
+    def test_released_held_reply_keeps_the_text_after_an_unclosed_opener(self, text):
+        rec = _RecSlack()
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+        provider = _Provider([AcpEvent(kind=EVENT_TEXT_CHUNK, text=text + " ")])
+        asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("x"))
+        asyncio.run(renderer.release_held_text())
+        streamed = "".join(kw["text"] for m, kw in rec.calls if m == "append_stream")
+        assert streamed.strip() == text, rec.calls
+        # The partial-progress rescue persists this ledger.
+        assert renderer.delivered_text == streamed
+
+    def test_a_complete_local_image_is_still_cut_from_the_narration(self, tmp_path):
+        dest = md_image_dest(tmp_path / "chart.png")
+        rec = _RecSlack()
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+        events = [
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text=f"Here is the chart ![c]({dest}) for the week."),
+            AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="a", title="run tests"),
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
+            AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+        ]
+        asyncio.run(TurnDriver(_Provider(events), renderer, approval_mode="auto").run("x"))
+        details = "".join(kw["details"] for m, kw in rec.calls if m == "append_task")
+        assert "Here is the chart" in details and "for the week." in details, rec.calls
+        assert "chart.png" not in details and "![c]" not in details, rec.calls
+
+    def test_an_approval_preview_hides_a_picture_its_held_end_completes(self, tmp_path):
+        # A detector can hold the end of a reference (``title")``), so the preview
+        # ends inside it and cuts it whole: the path never shows, the picture goes.
+        chart = tmp_path / "chart.png"
+        chart.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+
+        async def scenario():
+            rec = _UploadNames()
+            renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+            renderer.authorize_upload_root(str(tmp_path))
+            await renderer.on_text_chunk(f'Here is ![c]({md_image_dest(chart)} "title ')
+            renderer.tool_text_held = True
+            await renderer.on_tool_call("a", "Running: npm test")
+            await renderer.on_prompt_choice([{"id": "allow", "label": "Allow"}], 1, "npm")
+            renderer.tool_text_held = False
+            await renderer.on_text_continuation('here")')
+            await renderer.on_done("end_turn")
+            return rec
+
+        rec = asyncio.run(scenario())
+        details = "".join(kw.get("details", "") for m, kw in rec.calls if m == "append_task")
+        assert "Here is" in details and "chart.png" not in details, rec.calls
+        assert rec.uploads == ["chart.png"], rec.calls
+
+    def test_a_picture_the_next_step_completes_is_cut_from_the_first(self, tmp_path):
+        # A tool call (a background agent's, unheld) can land inside the
+        # destination: the next step's text closes it, and the turn's joined
+        # narration then uploads the picture, so the first step must not show it.
+        chart = tmp_path / "chart.png"
+        chart.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+
+        async def scenario():
+            rec = _UploadNames()
+            renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+            renderer.authorize_upload_root(str(tmp_path))
+            await renderer.on_text_chunk(f"Here is ![c]({md_image_dest(chart)}")
+            await renderer.on_tool_call("a", "Running: ls")
+            await renderer.on_text_chunk(") for the week.")
+            await renderer.on_tool_call("b", "Running: ls")
+            await renderer.on_text_chunk("Done.")
+            await renderer.on_done("end_turn")
+            return rec
+
+        rec = asyncio.run(scenario())
+        details = "".join(kw.get("details", "") for m, kw in rec.calls if m == "append_task")
+        assert "Here is" in details and "for the week." in details, rec.calls
+        assert "chart.png" not in details, rec.calls
+        assert rec.uploads == ["chart.png"], rec.calls
+
+
 class TestTheHeldEndOfAStepsNarration:
     """The driver holds the last run of the text before a tool call until it sees
     what follows; these pin what the renderer does with it."""

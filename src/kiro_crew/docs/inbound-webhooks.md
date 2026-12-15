@@ -133,7 +133,9 @@ This unsigned request works only with a bearer-only source (`require_signature: 
 | `timeoutSeconds` | integer-coercible value | `599` | Converted with `int()`, then clamped to the range 60–3593. Values outside it are silently clamped, not rejected; a value `int()` rejects is a 400. |
 | `wait` | integer-coercible value | none | Seconds to hold the request for the answer, at most 300. Honoured only while `hooks.return_answer` is on; see [Waiting for the answer](#waiting-for-the-answer). Never a 400: a value that cannot be honoured is dropped and named in `warning`. |
 
-The `Authorization: Bearer <token>` header is the documented form.
+The `Authorization: Bearer <token>` header is the documented form. The scheme
+word is read in any letter case and with any number of spaces before the token,
+as the rest of the gateway reads a bearer; the token itself must match exactly.
 `X-KiroCrew-Token: <token>` is accepted as an equivalent.
 
 ### Responses
@@ -193,9 +195,19 @@ breaking the others.
 - A source that keeps presenting bad tokens is throttled — 10 failures in a
   minute earns a `429` for five minutes. The source is the immediate TCP peer;
   untrusted forwarded-address headers are deliberately ignored. Consequently,
-  callers behind one reverse proxy share a throttle bucket. Configure a trusted
-  proxy's own per-client rate limit if that deployment needs isolation. This is
-  an abuse damper, not a security boundary; the boundary is the token itself.
+  every caller that reaches the gateway from the same address shares one
+  throttle bucket. That includes all callers behind one reverse proxy and all
+  callers through an SSH tunnel to a loopback-bound gateway, which all arrive
+  from `127.0.0.1`. The throttle is checked before the token is read, so while a
+  bucket is blocked every request from that address gets the same `429`,
+  including requests with a valid token and signature, until the five minutes
+  pass. A request that passes every check clears its address's failure count,
+  but it cannot lift a block that is already in place. A proxy's per-client rate
+  limit lowers how often a shared bucket trips but does not prevent it. If
+  integrations must not affect each other, each one must reach the gateway from
+  its own source address; a second SSH tunnel does not give one, because it
+  also arrives from `127.0.0.1`. This is an abuse damper, not a security boundary; the boundary is the
+  token itself.
 - A token can additionally **require a signed request**, which is the default for
   newly minted tokens. See [Request signing](#request-signing).
 

@@ -7,6 +7,40 @@
 
 import type { ClientTransport } from './transport'
 
+/** One soft-confirm row as returned by GET /api/security/soft-confirm: a cloud
+ *  CLI command that cannot be undone. `enabled` = it still asks before it runs. */
+export interface SoftConfirmRow {
+  id: string
+  cli: string
+  /** The program and service words, for example `aws s3`. */
+  command: string
+  /** The command paths after the service that cannot be undone. */
+  verbs: string[]
+  why: string
+  source: string
+  enabled: boolean
+}
+
+/** How far a narrower Always allow reaches: `exact` = this command as run,
+ *  `root` = the program, service and verb with any arguments. */
+export type SoftConfirmAllowScope = 'exact' | 'root'
+
+/** One narrower allow the owner made. `words` are the parser's; `label` is how it reads. */
+export interface SoftConfirmAllow {
+  scope: SoftConfirmAllowScope
+  rule: string
+  words: string[]
+  label: string
+}
+
+export interface SoftConfirmData {
+  rows: SoftConfirmRow[]
+  /** Settings' Turn all off is in force: every row is off unless turned back on one by one. */
+  all_off: boolean
+  /** The narrower allows the owner made from a card; absent reads as none. */
+  allows?: SoftConfirmAllow[]
+}
+
 /** A built-in denied-command rule as returned by GET /api/security/denied-commands. */
 export interface DeniedCommandRule {
   id: string
@@ -16,13 +50,16 @@ export interface DeniedCommandRule {
   enabled: boolean
   pinned: boolean
   /** Why the rule is locked (forced-on, non-toggleable): 'floor' = enforced by
-   *  an always-on floor built into Kiro Crew; 'policy' = governance-pinned;
-   *  null/absent = freely toggleable. Additive — `pinned` keeps its
-   *  governance-only meaning. */
-  lock_reason?: 'floor' | 'policy' | null
+   *  an always-on floor built into Kiro Crew; 'policy' = pinned for every
+   *  session by governance; 'profile' = pinned only by a governance profile, so
+   *  enforced only for sessions bound to it: `enabled` is the owner's own
+   *  choice, an off rule can be turned on, and an on one cannot be turned off;
+   *  null/absent = freely toggleable. Additive — `pinned` is true for any
+   *  governance pin, ceiling or profile. */
+  lock_reason?: 'floor' | 'policy' | 'profile' | null
   /** Where the rule came from: 'builtin' = shipped in Kiro Crew's catalog;
    *  'edition' = contributed by a composed edition through the `denied_rules`
-   *  seam. Edition rules are default-on and freely toggleable (never locked),
+   *  seam. Edition rules ship off like built-in ones and are freely toggleable (never locked),
    *  and are grouped by their own `category`, so the panel needs no special
    *  case. Optional so an older gateway's response still type-checks. */
   source?: 'builtin' | 'edition'
@@ -562,6 +599,19 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
     // Denied commands (Settings → Security). Every endpoint returns the full
     // refreshed snapshot so callers can seed their query cache from the response.
     deniedCommands: () => get('/api/security/denied-commands').then(j) as Promise<DeniedCommandsData>,
+    // Soft confirm (Settings → Security): irreversible cloud commands that ask once.
+    softConfirm: () => get('/api/security/soft-confirm').then(j) as Promise<SoftConfirmData>,
+    setSoftConfirmRow: (id: string, enabled: boolean) =>
+      patch('/api/security/soft-confirm/' + encodeURIComponent(id), { enabled }).then(j) as Promise<SoftConfirmData>,
+    /** Turn all on (`true`) or Turn all off (`false`) in one write. */
+    setSoftConfirmAll: (enabled: boolean) =>
+      patch('/api/security/soft-confirm-all', { enabled }).then(j) as Promise<SoftConfirmData>,
+    /** Always allow this exact command or this root command. The server parses
+     *  `command` itself; the stored words are never the caller's. */
+    addSoftConfirmAllow: (add: { scope: SoftConfirmAllowScope; rule: string; command: string }) =>
+      patch('/api/security/soft-confirm-allows', { add }).then(j) as Promise<SoftConfirmData>,
+    removeSoftConfirmAllow: (remove: { scope: SoftConfirmAllowScope; rule: string; words: string[] }) =>
+      patch('/api/security/soft-confirm-allows', { remove }).then(j) as Promise<SoftConfirmData>,
     toggleBuiltinDeniedCommand: (id: string, enabled: boolean) =>
       patch('/api/security/denied-commands/builtins/' + encodeURIComponent(id), { enabled }).then(j) as Promise<DeniedCommandsData>,
     setDeniedCommandsDisableAll: (value: boolean) =>
@@ -703,22 +753,48 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       fetch('/api/security/safety-switches').then(j) as Promise<SafetySwitchesState>,
     setSafetySwitch: (key: SafetySwitchKey, enabled: boolean) =>
       put('/api/security/safety-switches', { key, enabled }).then(j) as Promise<SafetySwitchesState>,
-    /** The owner's per-folder choice to run a folder agent's own hooks on KAS.
+    /** The owner's per-folder choice for one tier: a folder agent's own hooks on
+     *  KAS, or the folder's own Claude settings files. A yes covers only that tier.
      *  Owner only; the handler is the record's only dashboard writer. */
-    /** `chat` is the row's own chat, so that chat does not repeat the result as a row.
-     *  `fingerprint` is the row's own: a Turn on saves nothing (409
-     *  `project_hooks_consent_changed`) once the folder's hooks changed after the row was drawn. */
-    setProjectHooksConsent: (folder: string, enabled: boolean, chat?: string, fingerprint?: string) =>
+    setProjectHooksConsent: (
+      folder: string,
+      enabled: boolean,
+      tier: 'kas' | 'claude' | 'harness' = 'kas',
+      /** `prints`: the digests the card's row showed, so the yes covers only those bytes
+       *  (the gateway refuses a mismatch, 409). A Claude Turn on names its
+       *  ``{settings file: digest}`` entries, a harness Turn on its one
+       *  ``{backend: configDigest}`` entry; `backend` says which backend the card is for
+       *  (shape shared with the sibling Claude settings card). `chat`: the row's own
+       *  chat, so that chat does not repeat the result as a row. `fingerprint`: the KAS
+       *  row's hooks fingerprint, so a KAS Turn on saves nothing (409
+       *  `project_hooks_consent_changed`) once the folder's hooks changed after the row. */
+      opts: { prints?: Record<string, string>; backend?: string; chat?: string; fingerprint?: string } = {},
+    ) =>
       put('/api/project-hooks/consent', {
         folder,
         enabled,
-        ...(chat ? { chat } : {}),
-        ...(fingerprint ? { fingerprint } : {}),
+        tier,
+        ...(opts.prints ? { prints: opts.prints } : {}),
+        ...(opts.backend ? { backend: opts.backend } : {}),
+        ...(opts.chat ? { chat: opts.chat } : {}),
+        ...(opts.fingerprint ? { fingerprint: opts.fingerprint } : {}),
       }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
     /** One folder's current project-hooks state, read-only and owner only: the
      *  owner's Crew choice (`unset` when none) and whether the hooks run now. */
-    getProjectHooksConsent: (folder: string) =>
-      get(`/api/project-hooks/consent?folder=${encodeURIComponent(folder)}`).then(j) as Promise<{
+    /** `backend`: the harness card's backend. `files`: on the Claude card, the settings
+     *  file names its row listed; the read-back then answers for those files only. */
+    getProjectHooksConsent: (
+      folder: string,
+      tier?: 'kas' | 'claude' | 'harness',
+      backend?: string,
+      files?: string[],
+    ) =>
+      get(
+        `/api/project-hooks/consent?folder=${encodeURIComponent(folder)}` +
+          (tier ? `&tier=${tier}` : '') +
+          (backend ? `&backend=${encodeURIComponent(backend)}` : '') +
+          (tier === 'claude' && files && files.length ? `&files=${encodeURIComponent(files.join(','))}` : ''),
+      ).then(j) as Promise<{
         state: 'on' | 'off' | 'unset'
         enabled: boolean
         /** Turned on, but a hook file could not be read: the folder's tool calls are refused. */

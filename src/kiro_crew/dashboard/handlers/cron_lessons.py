@@ -305,6 +305,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         sk,
         "learn_add",
         blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
@@ -907,6 +908,7 @@ async def api_lessons_delete(request: web.Request) -> web.Response:
         sk,
         "lessons.delete",
         blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
@@ -1134,7 +1136,11 @@ async def api_lessons_update(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
     refusal = await _recognize_session(
-        state, sk, "lessons.update", blocks_persisted_mode=is_incognito_transcript
+        state,
+        sk,
+        "lessons.update",
+        blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
@@ -1754,8 +1760,37 @@ async def api_lessons(request: web.Request) -> web.Response:
         ]
     from kiro_crew.dashboard.handlers.cron_lesson_supersede import _take_contradiction_notices
 
+    await _stamp_agent_page(request, _lesson_silo, list_key, data)
     swept = _take_contradiction_notices(request, list_key)
     return _page_body(data, total, **(_redact_memory_field(swept) if swept else {}))
+
+
+async def _stamp_agent_page(
+    request: web.Request, store: str, session_key: str, data: list[dict]
+) -> None:
+    """Stamp *store* for Dreaming when an agent's own page lists a keyed lesson; never raises.
+
+    The page hands the agent every listed lesson's rule and no receipt line names
+    it, so the store is stamped (``injection_receipts.stamp_unreceipted``), as a
+    ``memory_recall`` answered in a mode other than auto is, and ``retire_unused``
+    holds the store's lessons rather than read them as unused. The owner's own
+    browser page, a page with no keyed row (past the end, or the JSONL tier) and a
+    caller with no session stamp nothing.
+
+    shortcut: the stamp holds every experience of the store for 30 days, as a
+    non-auto recall's does; naming the listed keys on a receipt line would hold
+    only those, once ``retire_unused`` needs to tell them apart.
+    """
+    if not (session_key and request.get("internal_auth") is True):
+        return
+    if not any(row.get("key") for row in data):
+        return
+    try:
+        from kiro_crew import injection_receipts
+
+        await asyncio.to_thread(injection_receipts.stamp_unreceipted, store or None)
+    except Exception:  # noqa: BLE001 -- an observation must never fail the page
+        logger.debug("lesson page not stamped", exc_info=True)
 
 
 # Every other api_* handler in this module is an owner surface, so a private

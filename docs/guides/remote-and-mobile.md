@@ -29,7 +29,7 @@ Four parts, in the order you will need them:
 - **RAM**: there is no single published floor, because the footprint scales with
   concurrent sessions, spawned subagents, and MCP servers. Two figures from the
   code give you the shape of it: `session_background.py` recycles the shared
-  background runtime once its process tree passes 1536 MiB RSS
+  background runtime once its process tree grows past 1536 MiB RSS
   (`BACKGROUND_RSS_FALLBACK_MB`), and the embedding model is loaded in-process
   from a ~610MB GGUF file. Measure your own steady state, then leave headroom:
   MCP cold starts and heavy tool calls spike well above it.
@@ -48,17 +48,18 @@ sudo apt-get update && sudo apt-get install -y git tmux python3 python3-pip pyth
 sudo dnf install -y git tmux python3.12 python3.12-pip
 
 # CentOS 7 / RHEL 7 (yum; base repos ship only Python 3.6, which is too old —
-# install a newer interpreter yourself first, e.g. mise; see below)
+# install a newer interpreter yourself first, e.g. with mise)
 sudo yum install -y git tmux
 curl https://mise.run | sh && mise use -g python@3.12
 ```
 
-The `curl … | sh` installer performs this distro Python bootstrap for you. On
-CentOS 7 and older Ubuntu, where no base-repo package supplies Python 3.12+, it
-uses an already-installed [mise](https://mise.jdx.dev/) if you have one and
-otherwise stops with instructions — the signed installer does not pipe an
-unsigned script into a shell, so install mise yourself first
-(`curl https://mise.run | sh`) if you want that path. Install Node.js from your
+The Python packages above, and the mise step on CentOS 7, are for the
+[from-source install](#install-kiro-crew) below; keep git and tmux either way.
+The one-line `curl … | sh` installer needs none of them: it provisions its own
+Python 3.12, with no package manager or sudo, and that interpreter runs on
+old-glibc distros such as CentOS 7. To run it on a system Python 3.12+ instead,
+pass `--system-python` (see
+[One-line install](install.md#a-one-line-install-fastest)). Install Node.js from your
 distro, [nodejs.org](https://nodejs.org/), or a
 version manager such as [nvm](https://github.com/nvm-sh/nvm). `tmux` is handy
 for a first smoke test before you install the service.

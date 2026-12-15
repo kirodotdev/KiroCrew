@@ -1358,7 +1358,7 @@ def test_every_reexport_src_reads_on_the_runtime_is_named_for_type_checkers() ->
         if isinstance(node, ast.ImportFrom)
         for alias in node.names
     }
-    readers = [_POD_DIR / "cli.py", *sorted(_DEV_FLEET_DIR.glob("*.py"))]
+    readers = [_POD_DIR / "cli.py", _POD_DIR / "cli_down.py", *sorted(_DEV_FLEET_DIR.glob("*.py"))]
     read: dict[str, set[str]] = {}
     for path in readers:
         for name in _names_read_through_rt(ast.parse(path.read_text(encoding="utf-8"))):

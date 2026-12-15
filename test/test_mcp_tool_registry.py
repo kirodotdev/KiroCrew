@@ -237,6 +237,8 @@ def test_the_dashboard_advertises_its_rows_in_order(monkeypatch) -> None:
     # Held on: with it off, `tools/list` drops `backend` from two rows on purpose
     # (test_session_harness_preview.py), which is not what this test compares.
     monkeypatch.setattr("kiro_crew.session_harness_preview.session_harness_enabled", lambda: True)
+    # Held on for the same reason: with it off, `work_dispatch` drops `guidance`.
+    monkeypatch.setattr("kiro_crew.worker_guidance.enabled", lambda cfg=None: True)
     # Held off, the default: `crew_list` is then the one row not listed.
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: False)
 

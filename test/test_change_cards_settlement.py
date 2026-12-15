@@ -858,6 +858,104 @@ def test_a_write_that_never_reports_back_goes_to_review_not_back_to_pending():
     assert again["replay"] is True
 
 
+def _stuck_between_two_writes(clock):
+    store = CardStore(None, clock=clock)
+    rec = _propose(store)
+    rec["plan"]["apply"] = [rec["plan"]["apply"][0]] * 2
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    assert rec["status"] == "applying"
+    return store, rec
+
+
+def test_a_card_stuck_between_two_writes_settles_partial_one_ttl_after_expiry():
+    clock = Clock()
+    store, rec = _stuck_between_two_writes(clock)
+    clock.now = rec["expires_at"] + 1
+    store.sweep()
+    assert rec["status"] == "applying"  # the next load may still continue
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "partial"
+    assert rec["error"]["code"] == cards.CODE_STOPPED
+    assert "may or may not" not in rec["error"]["message"]
+
+
+def test_a_card_stopped_after_only_a_preview_fails_retryably_not_partial():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    rec = _propose(store)
+    write = rec["plan"]["apply"][0]
+    preview = {"method": "POST", "path": "/api/crew/pixel/capabilities/preview"}
+    rec["plan"]["apply"] = [preview, write]
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    assert rec["status"] == "applying"
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "failed" and rec["evidence"] == []
+    assert rec["error"]["code"] == cards.CODE_STOPPED
+    assert rec["error"]["message"] == (
+        "This change stopped before it changed anything. Ask for it again."
+    )
+    assert rec["after"] is None and not store.holds_open_card(SLOT)
+
+
+def test_a_settled_stopped_apply_offers_no_undo_and_says_why():
+    clock = Clock()
+    store, rec = _stuck_between_two_writes(clock)
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["after"] is None
+    assert rec["plan"]["undo"] is None and rec["undo_unavailable_reason"] == cards.CODE_STOPPED
+    assert store.public(rec)["plan"]["undo"] is None
+    with pytest.raises(cards.CardError) as refused:
+        store.begin_step(rec, revision=rec["revision"], op="undo", index=0)
+    assert refused.value.code == "undo_unavailable"
+
+
+def test_a_crewmate_create_closed_after_the_bot_was_made_settles_without_undo():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    params = catalog.validate_params(catalog.KIND_CREWMATE_CREATE, {"name": "Rover", "goal": "g"})
+    before = {"exists": False}
+    preview = catalog.build_preview(catalog.KIND_CREWMATE_CREATE, params, before, {})
+    rec = store.propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind=catalog.KIND_CREWMATE_CREATE,
+        params=params,
+        reason="make rover",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    assert len(rec["plan"]["apply"]) > 1
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(
+        rec, op="apply", index=0, evidence={"name": "rover", "member_id": "m-rover01"}
+    )
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "partial" and rec["after"] is None
+    assert rec["plan"]["undo"] is None
+    assert rec["undo_unavailable_reason"] == cards.CODE_STOPPED
+
+
+def test_a_stopped_apply_settles_the_same_after_a_reload(tmp_path):
+    clock = Clock()
+    store = CardStore(tmp_path / "cards.json", clock=clock, key=lambda: b"k" * 32)
+    rec = _propose(store)
+    rec["plan"]["apply"] = [rec["plan"]["apply"][0]] * 2
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    again = store.public(store.get(rec["id"]))
+    assert again["status"] == "partial" and again["plan"]["undo"] is None
+    assert again["undo_unavailable_reason"] == cards.CODE_STOPPED
+
+
 def test_a_stale_poll_is_admitted_again():
     clock = Clock()
     store = CardStore(None, clock=clock)
@@ -868,6 +966,72 @@ def test_a_stale_poll_is_admitted_again():
     clock.now += cards.INFLIGHT_STALE_SECONDS + 1
     store.sweep()
     assert rec["status"] == "applying" and rec["inflight"] is None
+    assert "step_running" not in store.public(rec)
+
+
+def test_the_public_card_says_a_step_runs_only_while_it_is_in_flight():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    done = _propose(store)
+    stale = _propose(store, params={"path": "chat.verbosity", "value": "brief"})
+    assert "step_running" not in store.public(done)
+    for rec in (done, stale):
+        store.begin_step(rec, revision=rec["revision"], op="apply", index="0")  # a PATCH
+    shown = {c["id"]: c for c in store.pending(SLOT)}
+    assert shown[done["id"]].get("step_running") is True and "inflight" not in shown[done["id"]]
+    store.record_success(done, op="apply", index=0, evidence={})
+    assert "step_running" not in store.public(done)
+    # Past the stale window the write that never reported back goes to review.
+    clock.now += cards.INFLIGHT_STALE_SECONDS + 1
+    shown = {c["id"]: c for c in store.pending(SLOT)}
+    assert shown[stale["id"]]["status"] == "partial" and "step_running" not in shown[stale["id"]]
+
+
+def test_a_write_steps_start_reaches_every_view_before_its_route_runs(world, tmp_path):
+    store = CardStore(tmp_path / "c.json")
+    during: list[dict] = []
+
+    async def go(c):
+        card = await _propose_setting(c)
+        frames = c.server.app["state"].frames
+
+        async def look(_request):
+            during.extend(p["card"] for k, p in frames if k == "card_update")
+
+        world.after_write = look
+        r = await c.patch(
+            "/api/config/kirocrew",
+            json=card["plan"]["apply"][0]["body"],
+            headers=_card_headers(card),
+        )
+        return r.status, [p["card"] for k, p in frames if k == "card_update"]
+
+    status, frames = _run(world, store, go)
+    assert status == 200
+    assert (during[-1]["status"], during[-1].get("step_running")) == ("applying", True)
+    assert frames[-1]["status"] == "applied" and "step_running" not in frames[-1]
+
+
+@pytest.mark.parametrize("channel", ["none", "failing"])
+def test_a_write_step_runs_and_settles_when_no_tab_can_take_its_frames(world, tmp_path, channel):
+    store = CardStore(tmp_path / "c.json")
+
+    async def failing(_kind, _payload):
+        raise RuntimeError("socket gone")
+
+    async def go(c):
+        card = await _propose_setting(c)
+        c.server.app["state"].deliver_ws_owners = None if channel == "none" else failing
+        r = await c.patch(
+            "/api/config/kirocrew",
+            json=card["plan"]["apply"][0]["body"],
+            headers=_card_headers(card),
+        )
+        return r.status, store.get(card["id"])
+
+    status, rec = _run(world, store, go)
+    assert status == 200 and world.config["chat.verbosity"] == "ultra-brief"
+    assert rec["status"] == "applied" and not rec.get("inflight")
 
 
 def test_a_one_shot_card_carries_the_wall_time_and_its_instant_in_the_card_zone():

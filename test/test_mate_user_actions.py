@@ -580,7 +580,6 @@ def test_complete_marks_the_capabilities_wake_as_the_cards_note(monkeypatch, wok
     from types import SimpleNamespace
 
     from kiro_crew import change_card_catalog as catalog
-    from kiro_crew import crewmate_dynamic_capabilities as dyn
     from kiro_crew.dashboard import goal_setup
     from kiro_crew.dashboard.handlers import change_cards
 
@@ -594,7 +593,6 @@ def test_complete_marks_the_capabilities_wake_as_the_cards_note(monkeypatch, wok
     monkeypatch.setattr(change_cards.cards, "after_shows_the_write", lambda *a: True)
     monkeypatch.setattr(catalog, "applied_write_count", lambda *a: 1)
     monkeypatch.setattr(catalog, "build_undo", lambda *a: (None, "x"))
-    monkeypatch.setattr(dyn, "enabled_for", lambda member: True)
     monkeypatch.setattr(
         goal_setup, "schedule_capabilities_nudge", lambda s, k, t, *, card_member: woke
     )

@@ -61,13 +61,6 @@ alone while your claim lasts.
 
 - macOS, Linux, or Windows — Windows builds and runs natively from source, with
   the documented feature limits in the [Windows guide](docs/guides/windows-install.md)
-- Python ≥ 3.12
-- Node.js ≥ 22.12.0 (24 LTS recommended) and npm (for the frontend); the
-  [install guide](docs/guides/install.md#prerequisites) owns the floors
-- An authenticated ACP backend. Fresh setups use `kiro-cli` on `PATH` after
-  `kiro-cli login`; other verified harnesses are selected with `agent.acp_backend`
-  and have backend-specific prerequisites in the [install guide](docs/guides/install.md)
-- Nothing extra for embeddings — memory and the knowledge library embed in-process, so no daemon to install
 
 ## First-Time Setup
 
@@ -107,29 +100,6 @@ fetches a missing file on demand: `kirocrew update` (update the clone with
 `git pull` instead) and Dev Fleet's release worktree. If you need either, clone
 without the flag.
 
-Then, either way:
-
-```bash
-make build
-source .venv/bin/activate
-kirocrew setup               # configure the data home and default agent
-kirocrew doctor              # verify the install and backend
-kirocrew gateway             # start the dashboard and messaging gateway
-```
-
-The dashboard is at `http://localhost:5476`. The [install guide](docs/guides/install.md)
-owns the build targets, optional extras, and failure recovery.
-
-On Windows, `.\make.ps1 build` builds the frontend and backend; activate
-`.venv\Scripts\Activate.ps1` instead. Read the
-[Windows guide](docs/guides/windows-install.md) first because some execution
-paths require an explicit opt-in.
-
-**Messaging channels are optional**: the default `kirocrew setup` configures
-none, and the dashboard + CLI work without channel credentials. Connect a
-channel later from the dashboard, or run `kirocrew setup --slack` for the guided
-Slack path.
-
 ## Development Skills (agents and humans)
 
 The contributor workflow is codified as agent-loadable skills in
@@ -166,67 +136,21 @@ listed there only when you intentionally need one surface.
 Run a dev gateway alongside production without data or port conflicts.
 `./dev-fullstack.sh` starts the dev backend, the Vite dev server, and a dashboard
 token in one terminal; `./dev-backend.sh` starts the dev backend alone from live
-source. The manual steps:
-
-```bash
-# Copy your whole data home into .kirocrew-dev/ (optional; re-running replaces it)
-./dev-seed.sh
-
-# Start the dev backend (port 6777, isolated data)
-KIROCREW_HOME=.kirocrew-dev KIROCREW_PORT=6777 kirocrew gateway
-```
-
-Browse at `http://localhost:6777`. The backend serves the built frontend assets directly.
-When `src/kiro_crew/static/dist` links to `website/dist` (what `make build` and the
-gateway set up for a stock checkout), a hand-run `npm run build` is live as soon as it
-finishes, on a running gateway too; under an edition `static/dist` links to a private
-copy, which only the next stage replaces. See the runtime dist resolution notes in
-[learn-cron-dashboard](docs/system-specs/modules/learn-cron-dashboard.md).
+source.
 
 | Env var | Purpose | Default |
 |---------|---------|---------|
-| `KIROCREW_HOME` | Config/data directory override. Some folders stay under `~/.kiro` whatever it is set to (see [Folders beside the data home](docs/guides/install.md#folders-beside-the-data-home)) | `~/.kiro/crew` |
-| `KIROCREW_PORT` | Dashboard port override | `5476` |
-| `KIROCREW_KIRO_BIN` | Explicit path to the `kiro-cli` binary (overrides PATH auto-detection) | auto-detected |
 | `KIROCREW_ALLOWED_LOOPBACK_PORTS` | Extra loopback ports trusted as browser origins (comma-separated), e.g. `3000` for the Vite dev server. Every page served on a listed port can act as you in the dashboard | none |
-
-If you don't need to run production and dev side by side, omit `KIROCREW_PORT` —
-just stop your production gateway first.
 
 ### Full-Stack Dev Setup (Backend + Frontend Hot-Reload)
 
-When working on frontend changes, run the Vite dev server alongside the backend
-for instant hot-reload without rebuilding:
-
-```bash
-# Terminal 1: start the backend, trusting the Vite port as a browser origin
-KIROCREW_HOME=.kirocrew-dev KIROCREW_PORT=6777 KIROCREW_ALLOWED_LOOPBACK_PORTS=3000 kirocrew gateway
-
-# Terminal 2 — start the frontend dev server (hot-reloads .tsx changes)
-cd website
-KIROCREW_PORT=6777 npm run dev
-# → Vite starts at http://localhost:3000, proxies /api/* and /v1/crew/* to backend on port 6777
-
-# Terminal 3 — generate an auth token
-KIROCREW_HOME=.kirocrew-dev KIROCREW_PORT=6777 kirocrew token
-# → Outputs: http://localhost:6777?token=eyJ...
-
-# Open in browser — replace :6777 with :3000:
-# http://localhost:3000?token=eyJ...
-# Vite's token proxy plugin handles the auth handshake.
-```
-
 **Key points:**
 
-- The editable backend must be restarted after Python source changes
-- The frontend hot-reloads automatically — no rebuild for `.tsx`/`.ts`/`.css` changes
-- Always access via `localhost:3000` (Vite) during frontend dev, not `localhost:6777` directly
 - The gateway trusts `localhost:3000` only because `KIROCREW_ALLOWED_LOOPBACK_PORTS=3000` says so. Do
   not leave that set on a gateway you use while another app serves `:3000`: any page on a trusted
   port can act as you in the dashboard, terminal included. The variable is inherited by everything
   that gateway starts, its dashboard terminal included, so a gateway started from there trusts the
   port too
-- If the backend restarts, you may need a new token (sessions expire with the process)
 
 ## Releasing New Versions
 
@@ -238,32 +162,6 @@ commands from this guide; these details are coupled to the current workflows.
 Release changes land through normal pull requests—never push directly to
 `main` or a release branch. The release PR updates `CHANGELOG.md` according to
 the [changelog format](docs/build/changelog.md).
-
-## Project Structure
-
-Key entry points:
-
-| File | Purpose |
-|------|---------|
-| `src/kiro_crew/cli.py` | CLI entrypoint (argparse) |
-| `src/kiro_crew/session.py` | Conversation session management |
-| `src/kiro_crew/providers/` | LLM provider layer. ACP only — `agent.provider` is fixed to `acp` |
-| `src/kiro_crew/acp/client.py` | ACP JSON-RPC client (stdio) |
-| `src/kiro_crew/slack/gateway.py` | Slack Socket Mode gateway |
-| `src/kiro_crew/slack/handler.py` | Message handling, tool approval |
-| `src/kiro_crew/dashboard/` | Web dashboard (aiohttp backend) |
-| `src/kiro_crew/mcp_core.py` | `kirocrew-core` MCP server: answers `tools/list` and dispatches calls |
-| `src/kiro_crew/mcp_tools/` | `kirocrew-core` tools, one module per domain (`schemas()` + `HANDLERS`) |
-| `src/kiro_crew/mcp_cron.py` | MCP tools: cron scheduling |
-| `src/kiro_crew/context.py` | Context builder (memory, skills, history) |
-| `src/kiro_crew/subagent.py` | Subagent lifecycle and timeout |
-| `src/kiro_crew/autonudge.py` | Reactive same-session self-nudge service |
-| `src/kiro_crew/snapshot.py` | Portable snapshot and restore |
-| `src/kiro_crew/apps/` | App Kit platform (manifest, manager, registry, routes) |
-| `src/kiro_crew/eval/` | Multi-session eval harness |
-| `src/kiro_crew/config/` | Shipped agent config (`defaults.json`) and default system prompt (`prompt.md`); overrides are in [Agent Config Files](src/kiro_crew/docs/agents.md#agent-config-files) |
-| `skills/` | On-demand skill definitions (see [skills/README.md](skills/README.md)) |
-| `website/` | React + Vite frontend SPA |
 
 ## Code Style
 
@@ -285,7 +183,7 @@ index, no changelog narration, run `./scripts/docs-lint.sh` — plus the
 ## Extending Kiro Crew
 
 - **Skills** — a skill is a directory holding a `SKILL.md`. See [skills/README.md](skills/README.md) for the format and where skills are installed
-- **MCP tools** — a `kirocrew-core` tool is a `schemas()` descriptor plus a `HANDLERS` entry in `src/kiro_crew/mcp_tools/<domain>.py`; cron tools live in `mcp_cron.py` (their bodies) and `mcp_cron_tool_list.py` (their schemas). See [MCP](docs/architecture/mcp.md#a-kirocrew-core-tool-has-two-halves). Every LLM-facing command must have an MCP tool
+- **MCP tools** — see [MCP](docs/architecture/mcp.md#a-kirocrew-core-tool-has-two-halves). Every LLM-facing command must have an MCP tool
 - **Hooks** — see [Steering files, prompts and hooks](src/kiro_crew/docs/steering-and-hooks.md)
 - **Lessons** — self-learned from corrections and stored in the memory store (`lessons.jsonl` is a legacy fallback); see [Memory & Learning](src/kiro_crew/docs/memory-and-learning.md#lessons)
 
@@ -298,9 +196,7 @@ before a commit:
 python3 scripts/local-gate.py
 ```
 
-This is the test portion of the [gate before you commit](AGENTS.md#the-gate-before-you-commit),
-not a replacement for its static checks. The full test suite is CI's job unless
-a human explicitly requests `python3 scripts/local-gate.py --full`. Test
+Test
 structure, isolation, worker limits, frontend commands, and platform traps are
 canonical in [Testing conventions](docs/system-specs/common/testing-conventions.md)
 and [Frontend testing](website/docs/testing.md).
@@ -351,7 +247,10 @@ upstream before each run (`gh repo sync <your-username>/KiroCrew`, then
 against your fork's older `main`.
 
 PRs are squash-merged by default, and PR Hygiene does not count a branch's
-commits. If your branch falls behind the base while the PR is open, **Update branch**,
+commits. It does check the PR title and each commit subject on the branch against
+`<type>: <summary>`: a known type, a summary of at most 72 characters that does
+not start with a capital letter, and no final period (see
+[Commit Messages](#commit-messages)). If your branch falls behind the base while the PR is open, **Update branch**,
 a local `git merge main` or a rebase all work.
 
 ## Pull Request Workflow
@@ -449,42 +348,12 @@ wrap the body at 72 chars, and one logical change per commit.
 
 ## Recognizing Contributions
 
-There is one contributor list, the Contributors block in [README.md](README.md).
-Deliberately one: a second table for "other" contributions would rank one kind of
-help above another, and split recognition across two places nobody reads twice.
-
-Two things are credited automatically by a daily job: authoring a merged pull
-request, and reporting an issue that a merged pull request closed. The job also
-credits the linked authors and co-authors of a merged PR's commits, so work that
-lands under someone else's PR still reaches its real author. You do not need to
-ask for any of these.
-
 Superseding another contributor's PR: when you open a replacement PR that takes
 over someone else's work, keep their commits authored as-is (cherry-pick, do not
 re-author) and add `Co-authored-by: <login> <id+login@users.noreply.github.com>`
 to every commit you write. The daily job reads those trailers, so the original
 author is credited even though the replacement PR is authored by you.
 
-The second rule is deliberately about outcome, not volume. Credit follows a report
-that changed the product, which is why the job reads each merged PR's closing
-references rather than listing every issue — that keeps duplicates, invalid
-reports, and issues opened to farm a credit out of the list. It undercounts on
-purpose: if a pull request fixed your report without writing a closing keyword,
-the link does not exist and the job cannot see it. Ask, and it gets added by hand.
-
-Everything else is credited in the same block on request: a code review, a
-translation, an idea, a design, a private security report. Open an issue naming
-the person (yourself is fine), and a maintainer records it:
-
-```sh
-python3 scripts/update_contributors.py --login <github-login> --name "Display Name"
-```
-
-The daily job re-derives the full contributor set and rebuilds its branch
-from scratch, but it never rewrites or drops an existing line, so a
-manually-added entry survives every later run. A login listed in
-`.github/contributors-optout.txt` is never added by the job, which is how a
-removal request stays honored.
 
 ## Questions?
 

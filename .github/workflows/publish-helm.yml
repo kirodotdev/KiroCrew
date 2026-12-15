@@ -113,6 +113,23 @@ jobs:
           set -euo pipefail
           helm lint "$CHART_DIR"
           helm template kiro-crew-check "$CHART_DIR" --namespace kiro-crew-check > /dev/null
+          # Relay on: crew-hub names the lease host, and a lease URL on a port
+          # the client refuses fails the render.
+          RELAY="relay.enabled=true,relay.credential.source=secret,relay.credential.secretName=lease"
+          GAMMA="$(helm template kiro-crew-check "$CHART_DIR" --namespace kiro-crew-check \
+            --set "${RELAY},kiro.stage=gamma,kiro.region=us-east-1")"
+          # grep -c reads all its input, so pipefail sees no SIGPIPE.
+          HOSTS="$(grep -A1 'name: KIROCREW_RELAY_LEASE_HOSTS' <<< "$GAMMA" \
+            | grep -Fc 'value: "management.gamma-us-east-1.kiroservice.kiro.aws.dev"' || true)"
+          if [ "$HOSTS" != "1" ]; then
+            echo "::error::The relay-on gamma render does not set KIROCREW_RELAY_LEASE_HOSTS to the lease host."
+            exit 1
+          fi
+          if helm template kiro-crew-check "$CHART_DIR" --namespace kiro-crew-check \
+              --set "${RELAY},relay.leaseUrl=https://lease.example.com:8443" > /dev/null 2>&1; then
+            echo "::error::relay.leaseUrl on port 8443 rendered; it must fail the render."
+            exit 1
+          fi
 
       # helm push and the attestation's registry push both need credentials:
       # helm reads its own registry config, the attest action reads Docker's.

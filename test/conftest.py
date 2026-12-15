@@ -304,7 +304,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _boot_pacer_reads_an_ample_host,
     _cold_source_link_settings,
     _cold_vault_read_audit,
-    _crewmate_dynamic_capabilities_on,
     _disable_dev_fleet_background_tasks,
     _disarm_agent_slice_memory_high,
     _drop_live_config_snapshot,
@@ -315,6 +314,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_declared_mcp_not_ready_notes,
     _forget_enterprise_profile_pin,
     _forget_gatewayd_telemetry_override,
+    _forget_hook_tool_regex_answers,
     _forget_legacy_auth_sweep_clean_roots,
     _forget_mount_source_sweep_pacing,
     _forget_observed_people,
@@ -323,6 +323,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_pinned_gateway_spec_path,
     _forget_registry_ssh_sign_in_refusals,
     _forget_sandbox_launch_mark,
+    _forget_shared_crew_capability_sources,
     _forget_tracing_switch,
     _forget_usage_account,
     _fresh_aws_bin_dir_trust,
@@ -403,8 +404,10 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_reinject_load_timed_out,
     _reset_seed_provenance,
     _reset_user_rate_limit_pause,
+    _reset_verdict_log,
     _stop_frame_recorder_a_test_left,
 )
+from conftest_resets_agent_fields import _fresh_agent_field_warnings  # noqa: E402,F401
 from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_agent_turn_pool_bounds,
     _fresh_app_agent_bindings,
@@ -419,8 +422,10 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
 )
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_auto_update_state,
+    _forget_crew_api_stops_in_memory,
     _forget_hook_load_backoff,
     _forget_host_exec_grant_cards,
+    _forget_parsed_app_declarations,
 )
 from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_vend_state,
@@ -428,15 +433,22 @@ from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_bot_chat_app_tools_state,
 )
+from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
 )
 from conftest_resets_chat_slot_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_chat_slot_crew_log_budgets,
 )
+from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
+    _fresh_command_line_unread_warnings,
+)
 from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fake_computer_use_display_hold,
     _fresh_computer_use_driver_runtime,
+    _fresh_computer_use_gateway_facts,
     _fresh_computer_use_warning,
+    _fresh_windows_uia_client_facts,
 )
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
     _unset_published_config_timezone,
@@ -464,10 +476,16 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_cron_turn_agents,
 )
+from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _isolate_cron_auto_vouch_state,
+)
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
+    _forget_open_mcp_questions,
     _forget_seen_notifications_file,
+    _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
@@ -504,15 +522,20 @@ from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
 )
+from conftest_resets_identity_store import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_identity_store_reads,
+)
 from conftest_resets_injection_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_unreceipted_stamp_pacing,
 )
 from conftest_resets_kas_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_refused_refresh_tokens,
 )
+from conftest_resets_kas_workflows import _fresh_kas_workflow_state  # noqa: E402,F401
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
     _no_background_launcher_check,
+    _undecided_opt2_launch,
 )
 from conftest_resets_lesson_triggers import _reset_lesson_triggers  # noqa: E402,F401
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -540,6 +563,10 @@ from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytes
     _forget_memory_graph_redactions,
     _forget_memory_graphs,
 )
+from conftest_resets_memory_guard_hold import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_guard_inputs_published,
+    _no_stall_signal_carried,
+)
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -555,9 +582,13 @@ from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest
     _drop_buffered_recall_uses,
 )
 from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_relay_host_credential_or_slack_route,
+    _no_relay_service_handlers,
+    _no_seen_slack_clicks,
     _reset_unsaved_relay_instance_ids,
 )
 from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_pending_close_scans,
     _forget_remote_crew_versions,
 )
 from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -567,8 +598,11 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
     _forget_running_build,
     _reset_restart_pending_holds,
 )
+from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
+    _hide_host_session_bus_from_plans,
+    _pin_scope_oom_policy_answer,
 )
 from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_git_config_walks,
@@ -582,6 +616,8 @@ from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and
     _fresh_update_ownership,
 )
 from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_moving_picture_reads,
+    _reset_bedrock_kb_client_setups,
     _reset_chat_search_cache_stores,
     _reset_search_shown_text_memo,
 )
@@ -596,6 +632,9 @@ from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pyt
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_ssm_invite_store,
 )
+from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pytest and importers
+    _patient_cold_skill_catalog,
+)
 from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_shared_session_marks,
 )
@@ -608,6 +647,13 @@ from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_not_a_pull_request_answers,
 )
+from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_spawn_call_receipts,
+)
+from conftest_resets_stop_declines import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_stop_declines_in_flight,
+)
+from conftest_resets_taskq import _forget_taskq_journal_choices  # noqa: E402,F401
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_crew_api_chat_places,
     _forget_gateway_instance_log,

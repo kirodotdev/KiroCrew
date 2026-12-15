@@ -9,7 +9,7 @@ import type { CronJob } from '../types'
 // The Schedule list tells a Bot's own schedule (`member_id` set) from the
 // user's jobs. The user's jobs sit under "Your schedules" and the Bot jobs under
 // "Bot schedules", one group per Bot whose header carries its face and name and
-// links to its Bot page. A Bot job's Type cell reads "Bot", and a "by Bot"
+// links to its Bot page. A Bot job's Name cell names the Bot in its hover text, and a "by Bot"
 // filter narrows the list to one Bot's group. The Bot comes from the members
 // roster: a job's `member_id` is the Bot's durable id, which is the roster row's
 // `slug`. A group whose Bot is gone shows its raw id, unlinked.
@@ -65,10 +65,9 @@ async function renderList() {
   return screen.findByText('Radar triage')
 }
 
-const typeCell = (jobName: string) => {
-  const row = screen.getByText(jobName).closest('tr')!
-  return row.querySelectorAll('td')[3] as HTMLElement
-}
+/** The Name cell. Its hover text names the runner (the Bot, the agent, script or command) on line 2. */
+const nameCell = (jobName: string) => screen.getByText(jobName).closest('td') as HTMLElement
+const runnerOf = (jobName: string) => nameCell(jobName).getAttribute('title')!.split('\n')[1]
 
 /** The Bot group header a job is listed under: the nearest group row above it. */
 const groupOf = (jobName: string) => {
@@ -80,7 +79,7 @@ const groupOf = (jobName: string) => {
 /** Body rows in document order, by the text that names them. */
 const rowOrder = () => [...document.querySelectorAll('tbody tr')].map(tr => {
   const id = tr.getAttribute('data-testid')
-  return id === 'schedule-bot-group' ? `group:${tr.textContent}` : id ? id : tr.querySelectorAll('td')[2]?.textContent ?? ''
+  return id === 'schedule-bot-group' ? `group:${tr.textContent}` : id ? id : tr.querySelectorAll('td')[1]?.textContent ?? ''
 })
 
 describe('Schedule list mate schedules', () => {
@@ -101,10 +100,9 @@ describe('Schedule list mate schedules', () => {
     expect(order.filter(t => t.startsWith('group:')).map(t => t.split(/\d/)[0])).toEqual(['group:member-gone', 'group:radar', 'group:scout'])
     const header = groupOf('Radar triage')
     expect(within(header).getByRole('link', { name: 'Open bot' })).toHaveAttribute('href', '/members?member=radar')
-    const cell = typeCell('Radar triage')
-    expect(within(cell).getByText('Bot')).toBeInTheDocument()
+    const cell = nameCell('Radar triage')
+    expect(cell.getAttribute('title')).toBe('Radar triage\nradar\nNo owning session')
     expect(within(cell).queryByRole('link')).toBeNull()
-    expect(cell.getAttribute('title')).toContain('radar')
   })
 
   it('collapses one bot group from its header', async () => {
@@ -176,12 +174,10 @@ describe('Schedule list mate schedules', () => {
     expect(screen.getAllByTestId('schedule-bot-group')).toHaveLength(3)
   })
 
-  it('keeps a template job on Agent and links nothing', async () => {
+  it('names a template job by its agent and links nothing', async () => {
     await renderList()
-    const cell = typeCell('Template job')
-    expect(within(cell).getByText('kiro-review')).toBeInTheDocument()
-    expect(within(cell).queryByText('Bot')).toBeNull()
-    expect(within(cell).queryByRole('link')).toBeNull()
+    expect(runnerOf('Template job')).toBe('kiro-review')
+    expect(within(nameCell('Template job')).queryByRole('link')).toBeNull()
   })
 
   it('drops a mate filter whose mate no longer owns a listed job', async () => {
@@ -214,7 +210,7 @@ describe('Schedule list mate schedules', () => {
     fireEvent.change(screen.getByPlaceholderText('Filter jobs…'), { target: { value: 'Radar Bot' } })
     await waitFor(() => expect(screen.queryByText('Scout sweep')).toBeNull())
     expect(screen.getByText('Radar triage')).toBeInTheDocument()
-    expect(typeCell('Radar triage').getAttribute('title')).toContain('Radar Bot')
+    expect(runnerOf('Radar triage')).toBe('Radar Bot')
   })
 
   it('names nobody when two roster rows share the stored slug', async () => {
@@ -232,7 +228,7 @@ describe('Schedule list mate schedules', () => {
 
   it('shows the raw id, unlinked, for a mate that is gone', async () => {
     await renderList()
-    expect(within(typeCell('Orphan job')).getByText('Bot')).toBeInTheDocument()
+    expect(runnerOf('Orphan job')).toBe('member-gone')
     const header = groupOf('Orphan job')
     expect(within(header).getByText('member-gone')).toBeInTheDocument()
     expect(within(header).queryByRole('link')).toBeNull()
@@ -248,7 +244,7 @@ describe('Schedule list mate schedules', () => {
     expect(notice).toHaveTextContent('Could not load your bots.')
     expect(notice).toHaveTextContent('Members request failed (HTTP 500)')
     for (const job of JOBS.filter(j => j.member_id)) {
-      expect(within(typeCell(job.name)).getByText('Bot')).toBeInTheDocument()
+      expect(runnerOf(job.name)).toBe(job.member_id)
       const header = groupOf(job.name)
       expect(within(header).getByText(job.member_id!)).toBeInTheDocument()
       expect(within(header).queryByRole('link')).toBeNull()

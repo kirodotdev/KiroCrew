@@ -32,6 +32,7 @@ import { api } from '../api/client'
 import { artifactDocxUrl } from '../api/client/artifacts'
 import { downloadBlob, downloadUrl, isAndroidWebView } from '../utils/download'
 import { ArtifactPopoutMenuItems } from '../components/ArtifactPopoutMenuItems'
+import { ArtifactActionDetails, ArtifactActionMenuItems } from '../components/library/artifactActions'
 import { USER_SELECTABLE_KINDS } from '../lib/artifactKinds'
 import { COMPARE_NONE, compareChoices, isComparableKind, stateLabel } from '../lib/artifactCompare'
 import type { Artifact } from '../types'
@@ -475,6 +476,8 @@ export function ArtifactDetailPageHeader({
             title={i18nT('pages.artifactDetailPage.versions_failed_to_load')}
             message={versionsQuery.error ? (errMessage(versionsQuery.error) || i18nT('components.errorBoundary.something_went_wrong')) : null}
           />
+          {/* An edition action picked from the More menu reports back here. */}
+          <ArtifactActionDetails artifact={artifact} surface="viewer" />
 
           {/* At most two actions sit in the row: Save + Cancel while editing,
               otherwise Revert (historical version) or Edit, plus the
@@ -643,6 +646,8 @@ export function ArtifactDetailPageHeader({
                   {showPublish && <Check size={13} className="ml-auto shrink-0 text-accent" aria-hidden="true" />}
                 </DropdownMenuItem>
               )}
+              {/* Edition actions act on the saved artifact, not an unsaved edit. */}
+              {!editing && <ArtifactActionMenuItems artifact={artifact} surface="viewer" />}
               <DropdownMenuItem onSelect={downloadAsHtml}>
                 <Download size={13} className="shrink-0 text-muted" aria-hidden="true" />
                 <span>{i18nT('pages.artifactDetailPage.download')}</span>

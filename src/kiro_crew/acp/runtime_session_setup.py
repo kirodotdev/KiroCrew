@@ -40,9 +40,10 @@ from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import runtime_start
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.harness.codex import drop_config_transport_clashes
+from kiro_crew.acp.harness.kas_spec_projection import user_level_ref_spec
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
-from kiro_crew.acp.mcp_prune import spec_dropped_servers
+from kiro_crew.acp.mcp_prune import seed_lag_dropped, spec_dropped_servers
 from kiro_crew.acp.mcp_ref_guard import (
     warn_remote_header_secret_refs,
     warn_unresolved_server_refs,
@@ -61,6 +62,7 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_SESSION_MCP_ARRAY,
+    ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY,
     overlay_project_scope,
 )
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
@@ -180,9 +182,8 @@ def _pooled_session_servers_and_ref_spec(
     The overlay lookup's scope is :func:`overlay_project_scope`'s answer for
     *backend*, splatted at the call itself: the ``session_servers`` ratchet reads
     the scope off the call that resolves the overlay, and this is that call for
-    both of the runtime's session-array paths. The snapshot reads the spec against
-    the session's checkout regardless -- a user-level-only host scopes its overlay
-    lookup to nothing, and the guard still judges the spec it is running.
+    both of the runtime's session-array paths. The snapshot is read project-nearest,
+    and on KAS by the rule KAS resolves a user-level name by (:func:`user_level_ref_spec`).
 
     *ref_spec* is that spec when the session runs an app's launch copy, read by its
     path at spawn (``AcpRuntime._pool_lookup``). Then *agent* is the registered spec's
@@ -204,6 +205,8 @@ def _pooled_session_servers_and_ref_spec(
     servers = pooled_session_servers(
         overlay, agent, **overlay_project_scope(backend, scope_dir), **worker
     )
+    if ref_spec is None and backend in ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY:
+        ref_spec = user_level_ref_spec(agent, work_dir)
     spec = ref_spec if ref_spec is not None else _ref_spec_snapshot(agent, work_dir)
     return (
         servers,
@@ -268,7 +271,7 @@ def withheld_not_delivered(
     withdrawn. A marked entry outside registry mode is a drop for its marker, not a
     policy, as on KAS. A name *servers* still carries is delivered and left out.
     With no *spec* (a mirror that withheld its whole array) the withdrawal is not
-    coded: the stubs went with the array, for a reason this record does not name.
+    coded: the stubs went with the array, under the code the mirror gave it.
     """
     from kiro_crew.acp.mcp_session_report import (
         WITHHELD_REGISTRY,
@@ -358,7 +361,8 @@ class _MirroredSessionMcp(NamedTuple):
     from the same parse as the array; ``None`` keeps all of them."""
     spec_dropped: tuple[PrunedServer, ...] = ()
     """The servers the spec writer dropped for a command not found, read beside
-    :attr:`ref_spec` (``mcp_prune.spec_dropped_servers``); the report names each."""
+    :attr:`ref_spec` (``mcp_prune.spec_dropped_servers``), and those of an array withheld
+    whole for a seed lag (``mcp_prune.seed_lag_dropped``); the report names each."""
     withheld: tuple[tuple[str, str], ...] = ()
     """``(server, reason code)`` for each server of the spec :attr:`servers` leaves
     out (:func:`withheld_not_delivered`), recorded after ``begin_session``."""
@@ -1036,6 +1040,8 @@ async def _mirrored_session_mcp(
                     from kiro_crew.bot_chat_app_tools import mark_seed_lag_reproject
 
                     mark_seed_lag_reproject(session_key)
+                    # Failed on the report, as the AcpClient twin records it.
+                    spec_dropped = (*spec_dropped, *seed_lag_dropped(servers))
                     servers = []
             # Settle the app-server record from the array this session is handed, as the
             # AcpClient path does (``bot_chat_app_tools.record_mounted``).

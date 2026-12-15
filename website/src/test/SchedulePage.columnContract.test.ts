@@ -9,14 +9,14 @@ import { join } from 'node:path'
  *
  * Message is deliberately the ONE column with no declared width — it absorbs the
  * spare width, because a cron message has no natural length. That only works
- * while the OTHER nine columns cannot eat the spare width themselves, which is
+ * while the OTHER five columns cannot eat the spare width themselves, which is
  * what the first suite pins. With the earlier 15%/13%/12% widths the residual
  * was `0.6 x tableWidth - 540px`: zero at the table's own 900px min-width, so at
  * phone widths (and on a 1280px desktop with the nav rail open) the Message
  * chevron and preview rendered on top of the Status badge.
  *
  * The second suite pins the sticky Actions treatment: the table's
- * min-width is wider than a phone, so Actions — the LAST of ten columns —
+ * min-width is wider than a phone, so Actions — the LAST of six columns —
  * starts past the scroll edge at narrow widths and every Run/Delete costs a
  * horizontal scroll. The fix pins the Actions cell (header + body) with
  * `sticky right-0` on an opaque background, so row actions stay reachable while
@@ -33,7 +33,7 @@ import { join } from 'node:path'
  *    the same tokens above the base. Losing it makes the pinned cell ignore
  *    hover and selection while the rest of the row highlights.
  *
- * Sticky changes paint position, not column width, so the `w-[176px]` width
+ * Sticky changes paint position, not column width, so the `w-[148px]` width
  * declaration must survive alongside it (the min-width arithmetic counts it).
  *
  * Comments are stripped before matching — the rationale in the page quotes the
@@ -49,8 +49,8 @@ const loadSource = async () => {
 /**
  * Chevron (14px) + gap + a readable one-line preview, INCLUDING the cell's own
  * `p-2`: Tailwind's preflight makes every cell `border-box`, so a declared
- * width already contains its padding (verified against the built page — the ten
- * rendered column widths sum to the table width exactly).
+ * width already contains its padding (the rendered column widths sum to the
+ * table width exactly).
  */
 const MESSAGE_FLOOR = 176
 
@@ -80,7 +80,7 @@ describe('SchedulePage jobs table column contract', () => {
     // seam div, the checkbox input) and silently couple the count to child
     // order.
     const cells = header.match(/<(?:Sortable|Resizable)?TableHead\b[^>]*>[^<]*/g) ?? []
-    expect(cells.length, 'expected the ten jobs columns').toBe(10)
+    expect(cells.length, 'expected the six jobs columns').toBe(6)
     const unsized = cells.filter(c => !/\bw-\[\d+px\]/.test(c))
     expect(unsized).toHaveLength(1)
     expect(unsized[0]).toContain('schedulePage.message')
@@ -91,7 +91,7 @@ describe('SchedulePage jobs table column contract', () => {
     const minW = src.match(/<Table className="table-fixed min-w-\[(\d+)px\]/)
     expect(minW, 'the table lost its min-width, so every column is squeezed').toBeTruthy()
     const declared = [...header.matchAll(/(?<!min-)\bw-\[(\d+)px\]/g)].map(m => Number(m[1]))
-    expect(declared).toHaveLength(9)
+    expect(declared).toHaveLength(5)
     const residual = Number(minW![1]) - declared.reduce((sum, w) => sum + w, 0)
     expect(residual, `Message gets ${residual}px at the table's own min-width`)
       .toBeGreaterThanOrEqual(MESSAGE_FLOOR)
@@ -107,7 +107,7 @@ describe('SchedulePage jobs table sticky Actions column', () => {
     expect(cls).toContain('sticky')
     expect(cls).toContain('right-0')
     expect(cls).toContain('bg-card')
-    expect(cls, 'w-[176px] is counted by the table min-width arithmetic').toContain('w-[176px]')
+    expect(cls, 'w-[148px] is counted by the table min-width arithmetic').toContain('w-[148px]')
   })
 
   it('pins the Actions body cell on the same opaque background', async () => {
@@ -153,7 +153,7 @@ describe('SchedulePage jobs table sticky Actions column', () => {
     expect(cue, 'the pinned-edge seam cue is gone (or no longer overflow-gated)').toBeTruthy()
     const cls = cue![1]
     expect(cls).toContain('pointer-events-none')
-    expect(cls, 'the cue anchors at the pinned column left edge').toContain('right-[176px]')
+    expect(cls, 'the cue anchors at the pinned column left edge').toContain('right-[148px]')
     expect(cls, 'the cue blends clipped content into the pinned cell surface').toContain('from-card')
   })
 
@@ -210,7 +210,7 @@ describe('SchedulePage jobs table resizable columns', () => {
     const specs = await loadSpecs()
     const { header } = await loadHeaderRow()
     const keys = Object.keys(specs)
-    expect(keys.length, 'expected the seven resizable columns').toBe(7)
+    expect(keys.length, 'expected the three resizable columns').toBe(3)
     for (const key of keys) {
       // A header cell is resizable iff it carries `jobCols.style('<key>')`;
       // its width class is in the same opening tag.
@@ -237,8 +237,8 @@ describe('SchedulePage jobs table resizable columns', () => {
   it('leaves the residual, the gutter and the pinned column fixed', async () => {
     const { header } = await loadHeaderRow()
     const wired = [...header.matchAll(/jobCols\.style\('(\w+)'\)/g)].map(m => m[1])
-    expect(wired.sort()).toEqual(['id', 'lastRun', 'name', 'nextRun', 'schedule', 'status', 'type'])
-    // Actions: the overflow cue anchors on its literal 176px.
+    expect(wired.sort()).toEqual(['name', 'nextRun', 'schedule'])
+    // Actions: the overflow cue anchors on its literal 148px.
     const actions = header.match(/<TableHead className="[^"]*sticky[^"]*"[^>]*>/)
     expect(actions![0]).not.toContain('jobCols')
   })

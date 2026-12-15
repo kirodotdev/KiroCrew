@@ -61,11 +61,11 @@ itself, under the interpreter that carries the read gate.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
 import subprocess
 import sys
+from json import JSONDecodeError
 from typing import Any
 
 try:
@@ -75,6 +75,7 @@ try:
     # re-checks the RESOLVED target against ``is_sensitive_path``, and opens it
     # ``O_NOFOLLOW``, so the gate holds through a link and through a TOCTOU swap.
     from kiro_crew.hooks import safe_read_file
+    from kiro_crew.user_json import loads_user_json, wide_bom_reason
 except Exception:  # pragma: no cover - exercised when the package is not importable
     # The normal startup procedure uses Kiro Crew's injected runtime, but the
     # copied skill script can still be run manually under a foreign interpreter,
@@ -213,7 +214,10 @@ def main(argv: list[str] | None = None) -> int:
     if safe_read_file is None:
         return _reexec_with_the_gate(args.spec)
     try:
-        spec = json.loads(safe_read_file(args.spec))
+        # A spec saved from Windows PowerShell 5.1 with ``Set-Content -Encoding
+        # UTF8`` opens with a UTF-8 byte order mark, which is not content, so it
+        # is read the way Kiro Crew's other user-saved JSON files are.
+        spec = loads_user_json(safe_read_file(args.spec))
         if not isinstance(spec, dict):
             raise ValueError("spec must be a JSON object")
     except PermissionError as exc:
@@ -228,7 +232,20 @@ def main(argv: list[str] | None = None) -> int:
         # malformed shape that is not a parse error would leave through the
         # traceback as exit 1. Every unusable spec exits 2, which is the code
         # documented above and the only one a caller reads as "malformed".
-        print(f"malformed spec: {exc}", file=sys.stderr)
+        # A UTF-16 spec (PowerShell 5.1's ``>``) is named by its encoding rather
+        # than by the decoder's message, the way ``config set --file`` names it.
+        # With a mark it fails the UTF-8 decode, whose error carries the bytes;
+        # without one its ASCII text decodes and fails the parse, whose error
+        # carries the text.
+        wide = None
+        if isinstance(exc, UnicodeDecodeError):
+            wide = wide_bom_reason(exc.object)
+        elif isinstance(exc, JSONDecodeError):
+            wide = wide_bom_reason(exc.doc.encode("utf-8"))
+        print(
+            f"malformed spec: {args.spec}: {wide}" if wide else f"malformed spec: {exc}",
+            file=sys.stderr,
+        )
         return 2
     problem = spec_error(spec)
     if problem is not None:

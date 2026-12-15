@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import json
 import math
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
@@ -185,6 +186,9 @@ class _Req:
     def __init__(self) -> None:
         self.match_info = {"name": "dev-fleet"}
         self.headers = {"X-App-Secret": "ok"}
+        # An empty body, as a request that sends none has.
+        self.content_length = 0
+        self.content = SimpleNamespace(read=AsyncMock(return_value=b""))
 
 
 @pytest.mark.asyncio

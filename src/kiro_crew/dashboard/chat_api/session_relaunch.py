@@ -751,11 +751,17 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "Not a directory", "code": "not_a_directory"}, status=400
             )
+        typed = project
         project, is_dir, sensitive = probed
         if _slot_replaced_while_queued(state, slot, name, request, "chat.slot_project"):
             return _slot_not_found()
         if not is_dir:
-            return web.json_response({"error": "Not a directory"}, status=400)
+            from kiro_crew.dashboard.chat_folders_paths import wsl_spelling_hint
+
+            hint = wsl_spelling_hint(typed)
+            return web.json_response(
+                {"error": f"Not a directory. {hint}" if hint else "Not a directory"}, status=400
+            )
         if sensitive:
             sel().log_api_access(
                 caller=request.get("user", "dashboard"),
@@ -971,9 +977,9 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
             # running — the same killpg constraint that deferred the reset
             # applies to it.
             schedule_eager_spawn(state, slot, start_priority=owner_start_priority(request))
-            # _consume_pending_reset only spends the flag on a real teardown, so
-            # an arm that races a cold start stays queued for the next consume
-            # rather than clobbering a correct session.
+            # _consume_pending_reset spends the flag on a real teardown, or with
+            # none once the session runs in the new project, so an arm that races
+            # a cold start in the old one stays queued for the next consume.
             if arm_reset:
                 from kiro_crew.dashboard.transcript_binding import arm_project_reset
 

@@ -41,6 +41,7 @@ from typing import Any, Awaitable, Callable
 from aiohttp import web
 
 from kiro_crew import guide_catalog
+from kiro_crew.apps.manifest_names import app_name_error
 from kiro_crew.dashboard import chat_cards, full_chat_waits
 from kiro_crew.dashboard.guide_observe import MAX_PREDICATES as MAX_OBSERVE_PREDICATES
 from kiro_crew.dashboard.guide_observe import MAX_SCOPES as MAX_OBSERVE_SCOPES
@@ -55,11 +56,10 @@ from kiro_crew.dashboard.guide_observe import (
 from kiro_crew.dashboard.guide_runs import GuideError, GuideStore, guide_store_for
 from kiro_crew.dashboard.handlers.guide_link import api_guide_open
 from kiro_crew.guide_app_show import (
-    APP_SHOW_AVAILABLE,
     AppActionRefused,
-    action_ids,
     check_app_session_actions,
     declared_targets,
+    enabled_app_targets,
 )
 from kiro_crew.guide_catalog import ACTION_APP_SHOW
 from kiro_crew.sel import sel
@@ -338,6 +338,41 @@ async def _resolve_agent_caller(
     return slot_key, sk
 
 
+def _app_show_apps(actions: object) -> set[str]:
+    """The well-formed app names *actions*' ``app.show`` items name; the catalog refuses the rest."""
+    names: set[str] = set()
+    for item in actions[: guide_catalog.MAX_ACTIONS] if isinstance(actions, list) else []:
+        if not isinstance(item, dict):
+            continue
+        params = item.get("params")
+        app = params.get("app") if isinstance(params, dict) else None
+        if item.get("id") == ACTION_APP_SHOW and isinstance(app, str) and not app_name_error(app):
+            names.add(app)
+    return names
+
+
+async def _app_target_fields(request: web.Request) -> dict[str, Any]:
+    """The declared app targets ``find_ui`` may offer this caller, for a language or observe answer.
+
+    An app's own session gets ``app`` and its own app's targets. The person's
+    session gets every enabled app's (``guide_app_show.enabled_app_targets``),
+    with ``app`` empty, or nothing when no enabled app declares one. Each row is ``{"app", "id", "label", "page"}``, and
+    ``app_targets_truncated`` says the person's rows stopped at the cap.
+    """
+    app = str(request.get(REQ_CALLER_APP) or "")
+    if app:
+        declared = await asyncio.to_thread(declared_targets, app)
+        rows = [{"app": app, "id": k, **v} for k, v in sorted((declared or {}).items())]
+        return {"app": app, "app_targets": rows}
+    rows, truncated = await asyncio.to_thread(enabled_app_targets)
+    if not rows:
+        return {}
+    out: dict[str, Any] = {"app": "", "app_targets": rows}
+    if truncated:
+        out["app_targets_truncated"] = True
+    return out
+
+
 async def api_guide_agent_actions(request: web.Request) -> web.Response:
     """GET /api/guide/agent/actions — the registered action catalog."""
     try:
@@ -365,10 +400,11 @@ async def api_guide_agent_start(request: web.Request) -> web.Response:
     effect without the person's press: ``crewmate.create`` only opens the New
     Bot form with the fields filled in, its step says the assistant filled
     them, and the Bot is created only by their own Create
-    (:func:`run_guided_crewmate_create`). An app's own session may offer ``ui.show`` and
-    ``ui.find`` (``guide_app_show.check_app_session_actions``). ``app.show`` is
-    validated in full and then refused as ``409 app_show_not_available`` until
-    the dashboard can walk it (``guide_app_show.APP_SHOW_AVAILABLE``).
+    (:func:`run_guided_crewmate_create`). An app's own session may offer ``ui.show``,
+    ``ui.find`` and ``app.show`` for its own app
+    (``guide_app_show.check_app_session_actions``); the person's own session may
+    offer ``app.show`` for any enabled app, checked against the targets that
+    app declares.
     """
     try:
         slot_key, sk = await _resolve_agent_caller(request, "guide.start", app_session=True)
@@ -385,25 +421,12 @@ async def api_guide_agent_start(request: web.Request) -> web.Response:
             _audit(sk, "guide.start", "denied", exc.code)
             raise GuideError(403, exc.code, exc.message) from None
         user_sent = request.get(REQ_USER_SENT) is True
-        ids = action_ids(actions)
-        declared = await asyncio.to_thread(declared_targets, caller_app) if caller_app else None
+        # An app's session validates against its own targets only, so no other
+        # app's can validate; the person's session reads each app it names.
+        named = {caller_app} if caller_app else _app_show_apps(actions)
+        read = await asyncio.to_thread(lambda: {n: declared_targets(n) for n in named})
+        app_targets = read.get
 
-        def app_targets(name: str) -> dict[str, dict[str, str]] | None:
-            # Only the calling app's own targets: no other app's can validate.
-            return declared if name == caller_app else None
-
-        if ACTION_APP_SHOW in ids and not APP_SHOW_AVAILABLE:
-            try:
-                guide_catalog.validate_actions(actions, app_targets=app_targets)
-            except guide_catalog.GuideCatalogError as exc:
-                raise GuideError(400, exc.code, exc.message) from None
-            _audit(sk, "guide.start", "denied", "app_show_not_available")
-            raise GuideError(
-                409,
-                "app_show_not_available",
-                "app.show: this version of the dashboard cannot point at an app's "
-                "controls yet; describe where the control is in words",
-            )
         await _broadcast_swept(request)
         guide, superseded = _store(request).start_superseding(
             slot_key=slot_key,
@@ -477,7 +500,8 @@ async def api_guide_agent_observe(request: web.Request) -> web.Response:
     a ``reason`` (``no_tab``, ``stale_tab``, ``build_mismatch``). Never blocks
     longer, never stores the answer. Every answer also carries ``ui_lang``, the
     language the caller's dashboard shows (as ``GET /api/guide/agent/language``
-    reads it), so a search needs one round trip, not two. Only a turn the
+    reads it) and the app targets that route returns, so a search needs one
+    round trip, not two. Only a turn the
     person sent may ask: an observation goes to their tab, and its timeout
     marks their running guide's tab stale.
     """
@@ -490,10 +514,13 @@ async def api_guide_agent_observe(request: web.Request) -> web.Response:
         return _refusal(exc)
     state = request.app["state"]
     ui_lang, _source = caller_ui_locale(state, slot_key)
+    apps = await _app_target_fields(request)
 
     def not_observed(reason: str) -> web.Response:
         _audit(sk, "guide.observe", "not_observed", reason)
-        return web.json_response({"status": NOT_OBSERVED, "reason": reason, "ui_lang": ui_lang})
+        return web.json_response(
+            {"status": NOT_OBSERVED, "reason": reason, "ui_lang": ui_lang, **apps}
+        )
 
     manifest = guide_catalog.ui_build_manifest()
     owned = _store(request).owner_tab_for_slot(slot_key)
@@ -542,7 +569,7 @@ async def api_guide_agent_observe(request: web.Request) -> web.Response:
             renamed.append({**t, "id": back.get(tid, tid)} if isinstance(tid, str) else t)
         result = {**result, "targets": renamed}
     if isinstance(result, dict):
-        result = {**result, "ui_lang": ui_lang}
+        result = {**result, "ui_lang": ui_lang, **apps}
     return web.json_response(result)
 
 
@@ -583,12 +610,11 @@ async def api_guide_agent_language(request: web.Request) -> web.Response:
     it returns are spelled as the user's screen spells them, whatever language
     the conversation is in. Read-only, and nothing else about the tab crosses.
 
-    For an app's own session the answer also carries ``app`` and
-    ``app_targets``, the app's declared ``contributes.guideTargets``
-    (``[{"id", "label", "page"}, ...]``), so ``find_ui`` can offer ``app.show``
-    for them in the same call. An app's session reaches this route on every
-    search: its live observation (``guide.observe``) is refused, so ``find_ui``
-    always falls back to asking the language here.
+    The answer also carries the declared app targets ``find_ui`` may offer
+    (:func:`_app_target_fields`): an app's own session gets its own app's, the
+    person's session every enabled app's. An app's session reaches this route on every search: its live
+    observation (``guide.observe``) is refused, so ``find_ui`` always falls
+    back to asking the language here.
     """
     try:
         slot_key, _sk = await _resolve_agent_caller(request, "guide.language", app_session=True)
@@ -596,11 +622,7 @@ async def api_guide_agent_language(request: web.Request) -> web.Response:
         return _refusal(exc)
     tag, source = caller_ui_locale(request.app["state"], slot_key)
     out: dict[str, Any] = {"ui_lang": tag, "source": source}
-    app = str(request.get(REQ_CALLER_APP) or "")
-    if app:
-        declared = await asyncio.to_thread(declared_targets, app)
-        out["app"] = app
-        out["app_targets"] = [{"id": k, **v} for k, v in sorted((declared or {}).items())]
+    out.update(await _app_target_fields(request))
     return web.json_response(out)
 
 

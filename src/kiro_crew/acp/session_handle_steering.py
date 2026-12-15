@@ -30,6 +30,7 @@ from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead
 from kiro_crew.acp.types import (
     ACP_BACKENDS_STEER_RETRACT,
     ACP_BACKENDS_STEERING_REQUEST,
+    EVENT_COMPLETE,
     EVENT_STEER_CONSUMED,
     MAX_STEERING_ANSWERS,
     MAX_STEERING_TEXT_CHARS,
@@ -184,8 +185,8 @@ async def clear_pending_steers(self: AcpSessionHandle) -> bool | None:
 
 def _harness_state(handle: AcpSessionHandle) -> Any:
     """This session's own harness state on the shared runtime, or None."""
-    states = getattr(handle._runtime, "_session_harness_states", None) or {}
-    return states.get(handle._session_id)
+    states = getattr(handle._runtime, "_session_harness_states", None)
+    return states.get(handle._session_id) if isinstance(states, dict) else None
 
 
 def _is_claude(handle: AcpSessionHandle) -> bool:
@@ -633,16 +634,38 @@ def _release_proven_steers(self: AcpSessionHandle, reason: str, refusal: Any) ->
     return released
 
 
+def _close_after_own_cancel(self: AcpSessionHandle, event: AcpEvent) -> list[AcpEvent]:
+    """*event*, a closing event of a turn the dispatch loop or its watchdog cancelled
+    (a stalled tool, a stale probe), preceded on its ``EVENT_COMPLETE`` by the
+    steers :meth:`_release_proven_steers` reports for that stop.
+
+    That cancel is ours, not the user's, but claude keeps the steers a model cycle
+    already ran through it as through a Stop: unreported, the turn's teardown queues
+    them and the model runs them a second time. They are released only while the turn
+    holds that cancel (``_cancelled``, which ``cancel()`` sets before it writes
+    ``session/cancel``).
+    """
+    if event.kind != EVENT_COMPLETE:
+        return [event]
+    ran = self._release_proven_steers(event.stop_reason, None)
+    return [*(AcpEvent(kind=EVENT_STEER_CONSUMED, text=text) for text in ran), event]
+
+
 def _note_steering_denial(self: AcpSessionHandle) -> None:
-    """Record that an approval in this codex turn was denied.
+    """Record that an approval in this turn was denied, where a reject can drop
+    what was steered into it.
 
     codex offers no per-tool reject: its reject cancels the turn and drops
     what was injected into it. Nothing in the turn is then reported consumed
     (see ``_release_proven_steers``), so every steer injected into it is
-    queued by the caller. A no-op on every other backend, whose reject does
-    not discard injected text.
+    queued by the caller. goose and pi keep the flag too: goose's steers
+    settle by their echo instead, and pi does not run on the shared runtime.
+    claude takes the steering request as well, but its reject is a per-tool
+    ``deny`` that keeps the turn and what was steered into it, so its
+    answered steers are still reported consumed. A no-op for claude and for
+    every backend outside ``ACP_BACKENDS_STEERING_REQUEST``.
     """
-    if self._runtime.acp_backend not in ACP_BACKENDS_STEERING_REQUEST:
+    if self._runtime.acp_backend not in ACP_BACKENDS_STEERING_REQUEST or _is_claude(self):
         return
     self._turn_steering_denied = True
 

@@ -390,6 +390,13 @@ _SEMANTIC_UPSERT_V1: Final = (
 #: SQLite refuses ``ON CONFLICT`` on a view ("cannot UPSERT a view"), so the crew
 #: spelling names the physical table. It conflicts on ``key`` for the same reason
 #: v1 does — one row per key.
+#:
+#: A row that is FORGOTTEN when this statement runs starts its five carve axes over
+#: at ``''``: they name whoever wrote the forgotten value, and the facet stamp that
+#: follows a write is additive, so a writer that stamps nothing would inherit them.
+#: A live row keeps its own. Every SET expression reads the row as it was before this
+#: statement, so ``memory_items.is_deleted`` below is the forgotten row's, not the 0
+#: set beside it.
 _SEMANTIC_UPSERT_CREW: Final = (
     "INSERT INTO memory_items (id, kind, key, text, value_json, confidence, source, "
     "created_at, updated_at, is_deleted) "
@@ -398,7 +405,14 @@ _SEMANTIC_UPSERT_CREW: Final = (
     "text=excluded.text, confidence=excluded.confidence, source=excluded.source, "
     "updated_at=excluded.updated_at, is_deleted=0, "
     "embedding=CASE WHEN memory_items.value_json = excluded.value_json "
-    "THEN memory_items.embedding ELSE NULL END"
+    "THEN memory_items.embedding ELSE NULL END, "
+    "scope=CASE WHEN memory_items.is_deleted THEN '' ELSE memory_items.scope END, "
+    "surface=CASE WHEN memory_items.is_deleted THEN '' ELSE memory_items.surface END, "
+    "crew=CASE WHEN memory_items.is_deleted THEN '' ELSE memory_items.crew END, "
+    "session_key=CASE WHEN memory_items.is_deleted THEN '' "
+    "ELSE memory_items.session_key END, "
+    "derived_from=CASE WHEN memory_items.is_deleted THEN '' "
+    "ELSE memory_items.derived_from END"
 )
 
 #: v1's episodic insert, byte-identical to the literal it replaced.
@@ -679,6 +693,17 @@ DEFAULT_FACET_PAGE: Final = 50
 #: population and truncated here. The bound is the honest shape of the answer: it
 #: reports the most populous values, not all of them.
 MAX_FACET_GROUPS: Final = 200
+
+#: Every live row's identity and carve facets, in one statement. A named V1 store's
+#: export reads its rows through the views, which omit the facets, and copies these
+#: onto them (``attach_export_facets``). Not a carve page and not capped like one: it
+#: reads the facets of every live row, and the export reads every one of those rows too
+#: (every live fact and lesson, and every live episode: past its own cap it reads the
+#: rest to count them).
+LIVE_FACETS_SQL: Final = (
+    f"SELECT id, {_KIND_COLUMN}, key, {', '.join(FACET_NAMES)} "
+    "FROM memory_items WHERE is_deleted = 0"
+)
 
 
 class UnknownFacet(ValueError):

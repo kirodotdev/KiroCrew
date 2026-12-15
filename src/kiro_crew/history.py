@@ -56,6 +56,11 @@ from kiro_crew.chat_attachments import (  # noqa: F401 - facade re-export
     same_text_modulo_images,
 )
 from kiro_crew.config.loader import KiroCrewConfig, config_dir  # noqa: F401 - facade re-export
+from kiro_crew.consolidation_marker_keys import (  # noqa: F401 - facade re-exports
+    _CONSOLIDATION_META_KEYS,
+    _CONSOLIDATION_SUBOFFSET_META_KEYS,
+    AttemptedSpan,
+)
 
 # Every ``memory_mode`` a transcript header may record, least strict first. The one
 # allowlist lives in `execution_context`, whose order `stricter_memory_mode` reads;
@@ -81,33 +86,6 @@ from kiro_crew.history_cache import (
     _SearchTextCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
-)
-from kiro_crew.history_consolidation import (  # noqa: F401 - facade re-exports
-    _CONSOLIDATION_BACKOFF_BASE_SECS,
-    _CONSOLIDATION_BACKOFF_MAX_SECS,
-    _CONSOLIDATION_MAX_ATTEMPTS,
-    _CONSOLIDATION_META_KEYS,
-    _CONSOLIDATION_PROMPT_BUDGET_CHARS,
-    _CONSOLIDATION_REFUSED,
-    _CONSOLIDATION_SUBOFFSET_META_KEYS,
-    _CONSOLIDATION_THRESHOLD,
-    _PLACEHOLDER_BODIES,
-    _SENSITIVE_TOOL_PATTERNS,
-    _SKILL_DETECTION_WINDOW,
-    _TOOL_ROLES,
-    AttemptedSpan,
-    HistoryConsolidator,
-    _consolidation_chunk,
-    _ConsolidationNotDispatched,
-    _ConsolidationRefusedSentinel,
-    _count_tool_call_messages,
-    _fmt_message,
-    _frontmatter_value,
-    _is_plausible_memory_file,
-    _merge_trigger_lists,
-    _session_touched_sensitive,
-    _strip_code_fence,
-    _strip_skill_frontmatter,
 )
 from kiro_crew.history_derivation import (  # noqa: F401 - facade re-exports
     INCOGNITO_EXCLUDED_HEADER,
@@ -152,6 +130,7 @@ from kiro_crew.history_locks import (  # noqa: F401 - facade re-exports
     _FLOCK_POLL_INTERVAL_S,
     HistoryLockTimeout,
 )
+from kiro_crew.history_marker import ConsolidationRows  # noqa: F401 - facade re-export
 from kiro_crew.history_metadata_line import METADATA_READ_ATTEMPTS, METADATA_READ_RETRY_SECS
 from kiro_crew.history_offload import (  # noqa: F401 - facade re-exports
     _ON_LOOP_FALSY,
@@ -252,12 +231,6 @@ from kiro_crew.history_threads import (  # noqa: F401 - facade re-exports
     _write_thread_sidecar,
     threads_sidecar_for_stem,
 )
-from kiro_crew.llm_helpers import (  # noqa: F401 - facade re-exports
-    ToolApprovalPolicy,
-    background_turn,
-    stream_and_collect,
-    stream_and_collect_json,
-)
 from kiro_crew.messaging.link import (  # noqa: F401 - facade re-export
     canonical_key,
     is_legacy_slack_key,
@@ -278,17 +251,6 @@ from kiro_crew.security import (  # noqa: F401 - facade re-export
     redact_exfiltration_urls,
 )
 from kiro_crew.sel import sel  # noqa: F401 - facade re-export
-from kiro_crew.skills import (  # noqa: F401 - facade re-export
-    AUTO_SKILL_MAX_PROCEDURE_CHARS,
-    AutoSkillProvenance,
-)
-from kiro_crew.skills_dedupe import (  # noqa: F401 - facade re-exports
-    VERDICT_DUP,
-    VERDICT_NEW,
-    VERDICT_UPDATE,
-    metadata_dedupe_verdict,
-)
-from kiro_crew.skills_script_validator import validate_skill_script  # noqa: F401 - facade re-export
 from kiro_crew.vector_memory_constants import (  # noqa: F401 - facade re-exports
     _MAX_EPISODIC_PER_CONSOLIDATION,
     _MAX_LESSONS_PER_CONSOLIDATION,
@@ -297,8 +259,70 @@ from kiro_crew.vector_memory_constants import (  # noqa: F401 - facade re-export
 
 logger = logging.getLogger(__name__)
 
-HistoryConsolidator.__module__ = __name__
+#: Names only consolidation and the skill pass need -> the module that defines them (or
+#: the facade that serves it). Those modules load the consolidator, the LLM turn helpers
+#: and the skill tree, which a reader of transcripts (``mcp-core``) never needs, so this
+#: facade imports them on first use instead of at import.
+#: ``history.<name>`` and ``from kiro_crew.history import <name>`` still read them (the
+#: module ``__getattr__`` below). No owner binds any of them, so the mirror holds none.
+_ON_FIRST_USE: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "_CONSOLIDATION_BACKOFF_BASE_SECS",
+            "_CONSOLIDATION_BACKOFF_MAX_SECS",
+            "_CONSOLIDATION_MAX_ATTEMPTS",
+            "_CONSOLIDATION_PROMPT_BUDGET_CHARS",
+            "_CONSOLIDATION_REFUSED",
+            "_CONSOLIDATION_THRESHOLD",
+            "_PLACEHOLDER_BODIES",
+            "_SENSITIVE_TOOL_PATTERNS",
+            "_SKILL_DETECTION_WINDOW",
+            "_TOOL_ROLES",
+            "HistoryConsolidator",
+            "_consolidation_chunk",
+            "_ConsolidationNotDispatched",
+            "_ConsolidationRefusedSentinel",
+            "_count_tool_call_messages",
+            "_fmt_message",
+            "_frontmatter_value",
+            "_is_plausible_memory_file",
+            "_merge_trigger_lists",
+            "_session_touched_sensitive",
+            "_strip_code_fence",
+            "_strip_skill_frontmatter",
+        ),
+        "kiro_crew.history_consolidation",
+    ),
+    **dict.fromkeys(
+        ("ToolApprovalPolicy", "background_turn", "stream_and_collect", "stream_and_collect_json"),
+        "kiro_crew.llm_helpers",
+    ),
+    "AUTO_SKILL_MAX_PROCEDURE_CHARS": "kiro_crew.skills",
+    "AutoSkillProvenance": "kiro_crew.skills",
+    "VERDICT_DUP": "kiro_crew.skills_dedupe",
+    "VERDICT_NEW": "kiro_crew.skills_dedupe",
+    "VERDICT_UPDATE": "kiro_crew.skills_dedupe",
+    "metadata_dedupe_verdict": "kiro_crew.skills_dedupe",
+    "validate_skill_script": "kiro_crew.skills_script_validator",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Read a name of :data:`_ON_FIRST_USE` from its module, importing it on first use.
+
+    The value is then bound here, as the import on main bound it, so ``vars()``,
+    ``delattr`` and later patches see the module main had.
+    """
+    home = _ON_FIRST_USE.get(name)
+    if home is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(_importlib.import_module(home), name)
+    globals()[name] = value
+    return value
+
+
 AttemptedSpan.__module__ = __name__
+ConsolidationRows.__module__ = __name__
 ThreadStoreUnreadable.__module__ = __name__
 HistoryLockTimeout.__module__ = __name__
 OnLoopPersistError.__module__ = __name__
@@ -1267,6 +1291,11 @@ for _owner in _OWNERS:
 _SERVED_ONLY = frozenset({"_last_cleanup", "_on_loop_warn_last"})
 #: Name the facade serves but does not bind -> the owner that answers a read of it.
 _EXPORTS: dict[str, str] = {}
+# The names read on first use are this module's own and no owner reads them, so they are
+# bound while the mirror takes its index: it files them as facade-only, and a patch of one
+# through the facade (and its undo) stays here instead of creating it in every owner. They
+# are unbound again at once, so the first read imports them through ``__getattr__``.
+globals().update(dict.fromkeys(_ON_FIRST_USE))
 _EXPORTS.update(
     _facade_mirror.install(
         _sys.modules[__name__],
@@ -1275,9 +1304,54 @@ _EXPORTS.update(
         surface=frozenset(globals()) | _SERVED_ONLY,
     ).served
 )
+for _first_use_name in _ON_FIRST_USE:
+    del globals()[_first_use_name]
+del _first_use_name
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
-__all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
+__all__ = sorted(
+    n for n in set(globals()) | set(_EXPORTS) | set(_ON_FIRST_USE) if not n.startswith("_")
+)
+
+if TYPE_CHECKING:  # the names of _ON_FIRST_USE, for type checkers and IDEs
+    from kiro_crew.history_consolidation import (  # noqa: F401
+        _CONSOLIDATION_BACKOFF_BASE_SECS,
+        _CONSOLIDATION_BACKOFF_MAX_SECS,
+        _CONSOLIDATION_MAX_ATTEMPTS,
+        _CONSOLIDATION_PROMPT_BUDGET_CHARS,
+        _CONSOLIDATION_REFUSED,
+        _CONSOLIDATION_THRESHOLD,
+        _PLACEHOLDER_BODIES,
+        _SENSITIVE_TOOL_PATTERNS,
+        _SKILL_DETECTION_WINDOW,
+        _TOOL_ROLES,
+        HistoryConsolidator,
+        _consolidation_chunk,
+        _ConsolidationNotDispatched,
+        _ConsolidationRefusedSentinel,
+        _count_tool_call_messages,
+        _fmt_message,
+        _frontmatter_value,
+        _is_plausible_memory_file,
+        _merge_trigger_lists,
+        _session_touched_sensitive,
+        _strip_code_fence,
+        _strip_skill_frontmatter,
+    )
+    from kiro_crew.llm_helpers import (  # noqa: F401
+        ToolApprovalPolicy,
+        background_turn,
+        stream_and_collect,
+        stream_and_collect_json,
+    )
+    from kiro_crew.skills import AUTO_SKILL_MAX_PROCEDURE_CHARS, AutoSkillProvenance  # noqa: F401
+    from kiro_crew.skills_dedupe import (  # noqa: F401
+        VERDICT_DUP,
+        VERDICT_NEW,
+        VERDICT_UPDATE,
+        metadata_dedupe_verdict,
+    )
+    from kiro_crew.skills_script_validator import validate_skill_script  # noqa: F401
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.history_files import _last_cleanup  # noqa: F401

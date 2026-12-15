@@ -864,7 +864,7 @@ def test_an_old_glibc_host_without_the_build_deps_is_refused_before_any_spawn(
     with pytest.raises(install.InstallError) as info:
         install.install_sync(tmp_path, runner=runner, components=(install.COMPONENT_HARNESS,))
     assert info.value.stage == install.STAGE_PREPARING
-    assert "pillow 12.3.0" in info.value.detail and "jpeglib.h" in info.value.detail
+    assert "pillow 13.0.0" in info.value.detail and "jpeglib.h" in info.value.detail
     assert calls == []
 
 
