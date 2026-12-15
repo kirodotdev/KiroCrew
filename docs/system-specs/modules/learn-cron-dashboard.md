@@ -6089,8 +6089,8 @@ finite provider-error budget. Because that budget is finite and never refunded, 
 counts refusals the HOST gave this watch and nothing else: a tick that sent no
 request is a third outcome (`github_provider_errors.is_unattempted_probe`, marked
 by the `provider_rate_limited_shared` reason code a GitHub monitor sets when it
-declines its own probe on the shared `github:api` schedule) and it moves neither
-the cumulative count nor the consecutive streak. Charging it would retire a
+declines its own probe on a shared `github:api` or `github:secondary` schedule) and
+it moves neither the cumulative count nor the consecutive streak. Charging it would retire a
 healthy watch on the cadence of work that never touched its subject, and clearing
 the streak instead would be the opposite defect — a provider failing on alternate
 ticks with a cooldown between would blind the watch for ever. BOTH counting sites
