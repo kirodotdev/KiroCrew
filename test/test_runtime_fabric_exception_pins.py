@@ -491,6 +491,7 @@ def test_a_constant_an_exception_reads_has_mains_value(exception, module, qual):
         ["git", "-C", str(REPO), "show", f"{main.base}:{path}"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
         check=True,
         timeout=FALLBACK_TIMEOUT_SECS,

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import os
 import sys
 import textwrap
 from collections.abc import Callable, Mapping
@@ -876,3 +877,45 @@ def test_off_settings_passes_exactly_the_ruled_extra_path() -> None:
         "served off, not by main: c.z"
     ]
     assert gs.judge_off_settings({"a.x"} | extra, main, extra) == ["served by main, not off: b.y"]
+
+
+def _git(repo: Path, *args: str) -> str:
+    import subprocess
+
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+    ).stdout.strip()
+
+
+def _two_commits(tmp_path: Path) -> tuple[Path, str, str]:
+    repo = tmp_path / "full"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    for n in ("a", "b"):
+        (repo / n).write_text(n, encoding="utf-8")
+        _git(repo, "add", n)
+        _git(repo, "commit", "-q", "-m", n)
+    return repo, _git(repo, "rev-parse", "HEAD~1"), _git(repo, "rev-parse", "HEAD")
+
+
+def test_main_present_is_true_when_the_commit_is_here(tmp_path: Path) -> None:
+    repo, first, _ = _two_commits(tmp_path)
+    assert gs.main_present(first, repo) is True
+
+
+def test_main_present_is_false_only_in_a_shallow_clone_that_lacks_it(tmp_path: Path) -> None:
+    repo, first, _ = _two_commits(tmp_path)
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", f"file://{repo}", str(shallow))
+    assert gs.main_present(first, shallow) is False
+
+
+def test_main_present_raises_when_a_full_clone_cannot_read_it(tmp_path: Path) -> None:
+    repo, _, _ = _two_commits(tmp_path)
+    with pytest.raises(RuntimeError, match="cannot be read here"):
+        gs.main_present("0" * 40, repo)
