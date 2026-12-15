@@ -479,16 +479,9 @@ def _function(source: str, qual: str) -> ast.AST:
     return node
 
 
-@pytest.mark.parametrize("exception,module,qual", CLASS_BODIES)
-def test_a_constant_an_exception_reads_has_mains_value(exception, module, qual):
-    """Every top-level assignment the function names that main's module also makes has
-    main's value; a name main lacks is the exception's own (pinned below or by its row)."""
-    main = _main_guard()
-    if not main.present(main.base, REPO):
-        pytest.skip(main.missing(main.base))
-    path = f"src/kiro_crew/{module.replace('.', '/')}.py"
-    theirs = subprocess.run(
-        ["git", "-C", str(REPO), "show", f"{main.base}:{path}"],
+def _git_text(*args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(REPO), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -496,12 +489,42 @@ def test_a_constant_an_exception_reads_has_mains_value(exception, module, qual):
         check=True,
         timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
+
+
+def _module_path(module: str, base: str) -> str | None:
+    """*module*'s file at *base* (``x.py`` or ``x/__init__.py``), None when main lacks it."""
+    stem = f"src/{module.replace('.', '/')}"
+    listed = _git_text("ls-tree", "--name-only", base, "--", f"{stem}.py", f"{stem}/__init__.py")
+    return listed.split("\n")[0] or None
+
+
+@pytest.mark.parametrize("exception,module,qual", CLASS_BODIES)
+def test_a_constant_an_exception_reads_has_mains_value(exception, module, qual):
+    """Every top-level assignment the function names that main's module also makes has
+    main's value, and so has every upper-case name it imports from another module of the
+    package (compared in that module); a name main lacks is the exception's own (pinned
+    below or by its row)."""
+    main = _main_guard()
+    if not main.present(main.base, REPO):
+        pytest.skip(main.missing(main.base))
+    path = f"src/kiro_crew/{module.replace('.', '/')}.py"
     source = (REPO / path).read_text(encoding="utf-8")
-    ours, mains = _top_values(source), _top_values(theirs)
-    named = {n.id for n in ast.walk(_function(source, qual)) if isinstance(n, ast.Name)}
-    assert {k: ours[k] for k in named & set(ours) & set(mains)} == {
-        k: mains[k] for k in named & set(ours) & set(mains)
-    }, exception
+    fn = _function(source, qual)
+    named = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+    pairs = [(path, named)]
+    for node in [*ast.parse(source).body, *ast.walk(fn)]:
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("kiro_crew"):
+            names = {
+                a.name for a in node.names if (a.asname or a.name) in named and a.name.isupper()
+            }
+            there = _module_path(node.module or "", main.base) if names else None
+            if there and (REPO / there).is_file():
+                pairs.append((there, names))
+    for where, names in pairs:
+        ours = _top_values((REPO / where).read_text(encoding="utf-8"))
+        mains = _top_values(_git_text("show", f"{main.base}:{where}"))
+        both = names & set(ours) & set(mains)
+        assert {k: ours[k] for k in both} == {k: mains[k] for k in both}, (exception, where)
 
 
 def _namers(attr: str) -> set[tuple[str, str]]:
