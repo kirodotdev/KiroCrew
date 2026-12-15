@@ -4399,7 +4399,7 @@ and audit-free; a real operator trust grant retains its once-per-endpoint audit.
 - **A pod gives the HOST data home's absent secret leaves something to mask.** A mask binds only over a name that exists, and the other pre-spawn materialisers work in the pod's own data home, so a host secret written after a pod's agent started (the gateway secret, SEL key and token-signing key a host gateway's first start writes) would be in view. Before each Linux pod spawn, `sandbox_staging._materialize_pod_host_secret_mask_targets` creates in `$HOME/.kiro/crew`, when it exists and is neither the pod's own data home nor an alias of it (`_crew_home_alias_roots`), each absent `run`, `trust` and on-demand hidden directory owner-only, an empty `.local_secret`, which every reader takes as a missing file and the gateway writes in place, and the token-signing key through the gateway's own create path (`_load_or_create_secret(key_path=...)`), which the host gateway takes up as its key. Only what it creates is recorded as established; a name already there is masked as before, and a failed create leaves its name as it was. Never the root itself, `$HOME/.kirocrew`, the legacy `sel_hmac.key`, or `.env`. On a host whose own `KIROCREW_HOME` is relocated, these names land in a default data home nothing else uses. Pinned by `test_sandbox_pod_host_secret_mask.py`.
 - **Reclaimed on teardown.** Both `KIROCREW_OS_HOME`'s directory (`<pod home>/os-home`) and the pod's `KIROCREW_HOME` proper nest under one `home_dir`, so `cleanup_home`'s existing `pod down` sweep reclaims the whole OAuth-grant tree with everything else — a pod's grants are exactly as ephemeral as the pod.
 
-**Windows UNC trusted-root gate** (`unc_probe_allowed` in `hook_runtime/windows_paths.py` + `validate_file_path` in `hook_runtime/safe_reads.py`, reached through `hooks.py`) — a UNC path names a HOST, so resolving or stat-ing untrusted UNC-shaped text (`\\evil\share\x.png` or `//evil/share/x.png` echoed in any message or query) makes Windows open an outbound SMB connection to an attacker-named host. `validate_file_path` therefore consults `unc_probe_allowed` **before any resolution** on Windows — the ordering is the control, since `realpath` on UNC text is itself the probe — and the gate's comparison is purely lexical (`normcase`/`normpath`), never touching the network. Filesystem access is restricted to UNC paths under three trusted roots, all admitted on the same basis (directories this gateway itself writes to): (1) the crew **data home** — on a roaming profile the home directory is itself a UNC share, the one legitimate source of UNC attachment paths; (2) the **temp directory** — channel-side image staging; (3) the **kiro agents directory** (`<kiro home>/agents`) — `apps.bridges._register_agents` and `agent.rebuild_agent_config` write the managed specs there, and it is a *sibling* of the data home on the same share, so without it `_read_agent_spec` would read every user-level agent spec as absent on a UNC home. The prefix comparison is separator-boundary-anchored (a sibling share on the same host, or an `agents-evil` neighbour directory, is refused), a root that is not itself UNC-shaped admits nothing (the roots cannot become a bypass on an ordinary local home), and **both resolving roots are memoized per configuration** (each keyed on the raw home env value and the accessor identity): `kiro_agents_dir()` resolves `KIRO_HOME` with filesystem I/O — on a UNC-shaped override, an SMB touch — and `data_home()` does the same with `KIROCREW_HOME`, because its override branch resolves the override through `_valid_override_home()` (a `Path.resolve`). `config.paths` pins that resolve once per raw override string (`_override_home_pin`); this memo additionally pins a failed computation and keys on the accessor identity, which the pin does not cover. Neither may run per gate check on hot/async validation paths — `unc_probe_allowed` is reached from `iter_local_refs`, which `telegram.renderer._rotate_on_length` runs inline on the event loop against a documented microsecond budget — and a computation failure memoizes the root as absent fail-safe (the gate stays total; recovery is an env change or restart, and the degraded state reads user-level agent specs as absent). The **project-level** agents dir (`project_agents_dir`) is deliberately NOT admitted: an arbitrary project directory is not gateway-written, so admitting it would be a genuine trust-boundary widening rather than a repair. A spec path on a share a drive letter of this logon session is linked to is not admitted either: the agent spec readers re-spell it with that drive letter before this gate (`spec_reads._through_drive`), so it is screened and resolved as the path that letter names; a share no drive letter is linked to stays refused.
+**Windows UNC trusted-root gate** (`unc_probe_allowed` in `hook_runtime/windows_paths.py` + `validate_file_path` in `hook_runtime/safe_reads.py`, reached through `hooks.py`) — a UNC path names a HOST, so resolving or stat-ing untrusted UNC-shaped text (`\\evil\share\x.png` or `//evil/share/x.png` echoed in any message or query) makes Windows open an outbound SMB connection to an attacker-named host. `validate_file_path` therefore consults `unc_probe_allowed` **before any resolution** on Windows — the ordering is the control, since `realpath` on UNC text is itself the probe — and the gate's comparison is purely lexical (`normcase`/`normpath`), never touching the network. Filesystem access is restricted to UNC paths under three trusted roots, all admitted on the same basis (directories this gateway itself writes to): (1) the crew **data home** — on a roaming profile the home directory is itself a UNC share, the one legitimate source of UNC attachment paths; (2) the **temp directory** — channel-side image staging; (3) the **kiro agents directory** (`<kiro home>/agents`) — `apps.bridges._register_agents` and `agent.rebuild_agent_config` write the managed specs there, and it is a *sibling* of the data home on the same share, so without it `_read_agent_spec` would read every user-level agent spec as absent on a UNC home. The prefix comparison is separator-boundary-anchored (a sibling share on the same host, or an `agents-evil` neighbour directory, is refused), a root that is not itself UNC-shaped admits nothing (the roots cannot become a bypass on an ordinary local home), and **both resolving roots are memoized per configuration** (each keyed on the raw home env value and the accessor identity): `kiro_agents_dir()` resolves `KIRO_HOME` with filesystem I/O — on a UNC-shaped override, an SMB touch — and `data_home()` does the same with `KIROCREW_HOME`, because its override branch resolves the override through `_valid_override_home()` (a `Path.resolve`). `config.paths` pins that resolve once per raw override string (`_override_home_pin`); this memo additionally pins a failed computation and keys on the accessor identity, which the pin does not cover. Neither may run per gate check on hot/async validation paths — `unc_probe_allowed` is reached from `iter_local_refs`, which `telegram.renderer._rotate_on_length` runs inline on the event loop against a documented microsecond budget — and a computation failure memoizes the root as absent fail-safe (the gate stays total; recovery is an env change or restart, and the degraded state reads user-level agent specs as absent). The **project-level** agents dir (`project_agents_dir`) is deliberately NOT admitted: an arbitrary project directory is not gateway-written, so admitting it would be a genuine trust-boundary widening rather than a repair. A spec path on a share a drive letter of this logon session is linked to is not admitted either: the agent spec readers re-spell it with that drive letter before this gate (`spec_reads._through_drive`), so it is screened and resolved as the path that letter names; a share no drive letter is linked to stays refused. The interactive read-only tier consults the same roots, among the places listed under *Windows reads of an unfamiliar network share ask*, before it auto-approves a read of a share; `validate_file_path` is unchanged by that.
 
 **Write-only config protection** (`is_sensitive_write_path` in `security/` + `hooks.py`) — runtime config files are protected against *modification* by agent tools while staying *readable*:
 - `~/.kiro/crew/config.json` and `~/.kiro/crew/config.local.json` are in a write-only tier (`_WRITE_PROTECTED_HOME_PATHS`, expanded under every `_CREW_HOME_PREFIXES` entry so the pre-move legacy copy is covered too), deliberately NOT in the read+write `_SENSITIVE_HOME_DIRS` list above — the dashboard file viewer, `cat`, and knowledge indexing legitimately read config.
@@ -6812,7 +6812,8 @@ so it refuses the same lines on every platform. Help/version syntax does not cre
 the command must already match the explicit read-only command table, otherwise it
 falls through to human approval. A non-shell tool is auto-approved when
 `tool_kind in {"read", "fetch"}` or `slack.gateway._is_read_only_tool(tool_name)`
-is True. The title heuristic (`_is_read_only_tool`) is imported function-locally to avoid an import cycle; `is_read_only_bash` is imported at module top.
+is True (on Windows, not when it reads an unfamiliar network share: see
+*Windows reads of an unfamiliar network share ask* below). The title heuristic (`_is_read_only_tool`) is imported function-locally to avoid an import cycle; `is_read_only_bash` is imported at module top.
 
 **Reads mode and Kiro Crew's own read-only MCP tools.** An MCP-served call carries
 no host-trusted read-only marker (`readOnlyHint` is a manifest claim nothing
@@ -6918,6 +6919,86 @@ folder and the keystone against the gateway's. The proof does not read
 `trust_reads`, so a kiro-cli read is judged in every mode as a `kind="read"` one
 already is. Pinned by `test_hooks_file_read_builtin_proof.py`.
 
+**Windows reads of an unfamiliar network share ask.** On Windows, opening
+`\\host\share\...` makes Windows sign in to that host. So where a person can
+answer the request, the `read-only` row leaves a read that names a share none of
+the places below covers to the card an unproven call of its shape gets, never a
+refusal (`hooks.share_read_asks`, which the tier calls, over
+`reads_unfamiliar_share` and `share_read_needs_card`, in
+`hook_runtime/windows_paths.py`). A surface says a person can answer by judging
+the call inside `hooks.approver_present()`, a ContextVar like `unattended_turn`:
+the dashboard chat, the Slack thread ladder, a channel turn in `interactive`
+mode with approval buttons, a background turn (`llm_helpers`) passed an
+approver, and a sub-agent or task run (`tool_permission.settle`) with an
+attended responder. That holds on all four read paths: the shell
+branch (a command `is_read_only_bash` accepts whose words name such a share;
+the words of each of these readings of the line count, every one reading the line
+itself, where a typographic quote (U+201C to U+201E, U+2018 to U+201B) is a plain
+character, and the two that say so also its ASCII copy, those quotes read as ASCII
+ones: as PowerShell passes them, on the line and on its ASCII copy, `; | & < > ,`
+and any space splitting words, a `"..."` or `'...'` span keeping its spaces in one
+word and an unclosed quote running to the end of the line; on the line alone, the
+same `"` and `'` quoting with only `; | & < > ,`, a space, tab, CR or LF splitting
+words, and once more with only `"` quoting and a `^` outside a `"` span dropped
+(`^^` keeps one); as cmd.exe passes the line to a program, every CR deleted, `"`
+toggling its quote state and `^x` outside that state giving `x` (a `^"` gives a `"`
+that toggles nothing), and that line then read as the program's argv, `"` quoting
+(an unclosed quote running to the end) and only a space or tab splitting words; as
+bash passes them, `'...'` literal, a `\` inside `"..."` escaping only `$`, a
+backtick, `"`, `\` and a line break, `\x` outside quotes giving `x`, a `$` outside
+quotes right before a quote dropped (the escapes of `$'...'` are an expansion and
+are not decoded), and only a space, tab or LF and `| & ; ( ) < >` splitting words,
+so a CR or a no-break space stays in one; and with quotes and backticks dropped and
+`; | & < > ,` and any space splitting, on the line and on its ASCII copy, so joined
+pieces count as one word and cmd.exe's plain `'` is read too; a backtick escape is
+not followed, since `is_read_only_bash` accepts no line with a backtick; and the
+path after a PowerShell `FileSystem::` prefix and an option's value after `-Name:`
+(PowerShell's en, em and bar dashes too), `/x:` or `=` or glued to a one-dash
+option letter (`-f//host/share/x`) count as words),
+kiro-cli's file-read and search proofs, and the kind allow-list with its
+kind-absent title fallback (any `target_paths` entry; a truncated scan is judged
+by the paths it found). A share is `\\host\share`, with a host and a share
+named (a bare `//` or one `\\s` regex escape is not one; a word with two, such as
+`\\bTODO\\b`, reads as a share and asks), in each spelling Windows
+opens it by: `//host/share`, and after `\\?\`, `\??\` or `\\.\` the object
+namespace's links followed by name (`Global\`, and `GLOBALROOT\` with `GLOBAL??\`,
+`??\` or `DosDevices\` under it) to `UNC\` or to the `Mup`, `LanmanRedirector` or
+`WebDavRedirector` device past any `;` parts. A drive letter, a volume or pipe
+(`\\?\Volume{...}`, `\\.\pipe\...`), `GLOBALROOT\SystemRoot` and a disk, pipe,
+mailslot or null device under `GLOBALROOT\Device\` name this machine and are not
+one; any other name under `GLOBALROOT\` asks like a share, since no string can place
+it, as does a namespace path with an empty, `.`, `..` or dot- or space-ended part
+(Windows rewrites those parts of a `\\.\` path before opening it, so
+`\\.\pipe\..\UNC\host\share` opens the share). A run of separators in a UNC path
+counts as one.
+These places keep
+the auto-approval: a folder under `unc_probe_allowed`'s roots; a WSL distro's own
+files (`\\wsl.localhost\<distro>`, `\\wsl$\<distro>`); the user's home folder
+when it is itself a share; at or under the session's own folder as the host
+started or bound it (`AcpEvent.session_cwd`, from `AcpClient._work_dir` or
+`AcpSessionHandle._bound_cwd`, never the agent's text; a KAS workflow step uses
+its run's project); and a share a drive letter of this logon session is mapped
+to (`_mapped_shares`, read with `WNetGetConnectionW`, so the share spelling of a
+mapped drive's files counts too). The test is lexical (`normpath`/`normcase`,
+plus the local drive table read only for a share-shaped path): it never stats,
+resolves or opens the path. The surfaces that would approve the same read
+card-free after the gate asks apply the same test: the dashboard's Reads mode and
+the card's `is_read_only` flag (so the card offers no Reads grant that would not
+cover the call), a KAS workflow step's Reads mode, and the CLI `--approval reads`
+mode. A cron job that reads such a share waits on its approval. With nobody to ask,
+where a withheld approval is a refusal, nothing changes: a gate call outside
+`approver_present` (a webhook turn, a headless task, a background turn with no
+approver, a channel turn outside `interactive` mode or whose user gets no
+buttons), `classifier_only` (the side chat's
+`READ_ONLY`), `defer_reads_to_approver` (heartbeat), `REJECT_ALL` and the deny rows
+that consult `_command_is_read_only` give the verdicts they gave before.
+Residuals: a share named through an expansion (`%VAR%`, `$env:X`, `$var`) or
+through a device-namespace name a driver links to a redirector is not followed; an approved card still opens the share; and the OS controls (blocking
+outbound TCP 445, the *Network security: Restrict NTLM: Outgoing NTLM traffic to
+remote servers* policy with an exception list) are what cover every program. Off
+Windows `//x/y` is a local path and nothing changes. Pinned by
+`test_hooks_windows_share_read_card.py`.
+
 Computer-use observation tools get their own **explicit** pair in that same
 branch (`_cu_read_only_auto_approve`), keyed on the code-owned
 `governance.computer_use_action_classes()` table rather than the
@@ -6931,7 +7012,7 @@ feature observation-only; see [governance.md](governance.md).
 
 **The semantic `tool_kind` is an ALLOW-list, evaluated before ANY title-keyed
 fast-path.** Only `tool_kind in _READ_ONLY_TOOL_KINDS` (`read`/`fetch`) auto-approves
-outright; **every other non-empty kind returns `allow`** — i.e. falls through to
+outright (on Windows, not a read of an unfamiliar network share, which asks); **every other non-empty kind returns `allow`** — i.e. falls through to
 interactive approval — before the computer-use check or `_is_read_only_tool` is
 consulted. A title-keyed branch is reachable only when the kind is **absent**.
 

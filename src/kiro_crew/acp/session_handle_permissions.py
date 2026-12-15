@@ -13,7 +13,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_audit_tasks``, ``_host_refusals_dropped``, ``_permission_gate_events``,
 ``_permission_options``, ``_permission_state_issue``.
 
-Instance fields read: ``_config_options``, ``_runtime``,
+Instance fields read: ``_bound_cwd``, ``_config_options``, ``_runtime``,
 ``_session_id``, ``_session_key``,
 ``_tool_call_cache_overflow``, ``_tool_call_diff_path``,
 ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
@@ -975,6 +975,7 @@ def stamp_session_agent_rules(handle: Any, event: AcpEvent, params: object) -> N
     _stamp_session_limits(handle, event)
     _stamp_parent_grants(handle, event)
     event.spec_denied_grant = with_kas_verdict(event.spec_denied_grant, params)
+    event.session_cwd = str(getattr(handle, "_bound_cwd", "") or "")
 
 
 def _stamp_parent_grants(handle: AcpSessionHandle, event: AcpEvent) -> None:
@@ -1196,6 +1197,9 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
         event.spec_shell_allowlist = self.spec_shell_allowlist
         event.spec_write_allowlist = self.spec_write_allowlist
         event.spec_write_cwd = self.spec_write_cwd
+    # The folder this session was created or loaded in: a Windows read of a share at
+    # or under it keeps the read-only auto-approval (``hooks.share_read_needs_card``).
+    event.session_cwd = str(getattr(self, "_bound_cwd", "") or "")
     return event
 
 

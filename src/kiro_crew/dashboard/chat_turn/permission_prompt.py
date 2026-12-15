@@ -38,7 +38,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     format_approval_timeout_card,
 )
 from kiro_crew.deny_notice import host_reject_kwargs
-from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input
+from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input, reads_unfamiliar_share
 from kiro_crew.safety_override import yolo_policy_permits
 from kiro_crew.security.readonly_bash import (
     command_invokes_git,
@@ -254,10 +254,17 @@ async def _on_permission_prompt(
     # Flag read-only bash commands for context-aware buttons
     cmd = _extract_bash_command(event.tool_input) if event.is_shell and event.tool_input else ""
     if cmd:
-        # Same rule as _on_permission_request's trust-reads branch, so
-        # the card never offers a trust-reads grant that would not cover git.
+        # Same rule as _on_permission_request's trust-reads branch, so the
+        # card never offers a trust-reads grant that would not cover git or a
+        # Windows share read.
         perm_meta["is_read_only"] = (
-            "1" if is_read_only_bash(cmd) and not command_invokes_git(cmd) else ""
+            "1"
+            if is_read_only_bash(cmd)
+            and not command_invokes_git(cmd)
+            and not await asyncio.to_thread(
+                reads_unfamiliar_share, cmd, project_dir=getattr(event, "session_cwd", "") or ""
+            )
+            else ""
         )
     # Pre-compute consent fields for the TrustDropdown.  The title
     # is presentation text and can be model-authored; shell grant
