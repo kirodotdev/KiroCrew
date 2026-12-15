@@ -701,9 +701,14 @@ def _native_match_names(backend: str, name: str) -> tuple[str, ...]:
 # (``tool/apply_patch.ts``; the envelope and its parser are OpenCode's). Without
 # the alias a ``notebook_edit`` names no target the write-protected tier can read,
 # so every call is refused (captured live on xiaomi ``mimo-v2.6-flash``).
+#
+# claude-agent-acp names ``NotebookEdit``'s target ``notebook_path`` as well, and
+# states the call as kind ``other`` with no diff block, so without the alias the
+# ``spec-write-allowlist`` row has no target to judge.
 
 #: backend -> {the harness's argument name: the name the gates read}.
 HARNESS_PARAM_ALIASES: dict[str, dict[str, str]] = {
+    ACP_BACKEND_CLAUDE: {"notebook_path": "file_path"},
     ACP_BACKEND_MIMOCODE: {"notebook_path": "file_path", "patch_text": "patchText"},
 }
 

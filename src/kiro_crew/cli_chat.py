@@ -1260,6 +1260,9 @@ async def _answer_permission(
     # computation, and this coroutine shares its loop with the ACP reader and
     # drain tasks -- on slow or network storage a synchronous call here stalls the
     # whole session, not just this prompt.
+    # Deferred: the agent_sdk package reaches acp.client.
+    from kiro_crew.agent_sdk import is_claude_file_write
+
     try:
         decision = await asyncio.to_thread(
             gate.hooks.on_tool_call,
@@ -1281,6 +1284,8 @@ async def _answer_permission(
             spec_shell_allowlist=getattr(event, "spec_shell_allowlist", None),
             spec_write_allowlist=getattr(event, "spec_write_allowlist", None),
             spec_write_cwd=getattr(event, "spec_write_cwd", "") or "",
+            # Puts a claude NotebookEdit before that write allowlist.
+            stated_file_write=is_claude_file_write(getattr(event, "harness_tool_id", "") or ""),
             # Lifts the shell allowlist only for a read-only command, as above.
             spec_shell_readonly=getattr(event, "spec_shell_readonly", False) is True,
             # A Bot worker's denies nobody judges: a refusal too.

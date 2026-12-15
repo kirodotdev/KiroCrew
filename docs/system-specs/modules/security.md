@@ -5990,7 +5990,8 @@ mode switch; with no directory a relative entry covers nothing), keeps them
 requests only (`AcpEvent.spec_write_allowlist`). The gate's `spec-write-allowlist`
 row, a `deny_policy` right after `spec-shell-allowlist`, refuses a file write (the
 write plane by `is_edit_call`, or `fs_write` among its names, deny-only aliases
-such as `delete_file` included, no MCP server behind it) unless every target
+such as `delete_file` included, or a claude file-write built-in by its stated name,
+`ToolCall.stated_file_write`; no MCP server behind it) unless every target
 `edit_target_candidates` names is covered both as written (normalized, `~`
 expanded, a relative target joined to the session directory the handle stamps as
 `AcpEvent.spec_write_cwd`, which is where KAS resolves it) and in every
@@ -6600,7 +6601,12 @@ allowlists from either half. `_build_permission_event` stamps them on every requ
 the process raises, including one `_is_child_permission_frame` marks as a native
 sub-agent's: unlike a KAS sub-session, that child runs no Crew spec of its own, so
 leaving them off would let one delegation step around the spec. The same two rows
-then refuse, `AUTO_APPROVE` included. The rows only see a call claude asks about, so while either allowlist is set the
+then refuse, `AUTO_APPROVE` included. claude states `NotebookEdit` as kind `other`
+with no diff block and its target as `notebook_path`, so the write row reads it by
+the name its `tool_call` frame stated (`agent_sdk.is_claude_file_write`, carried as
+`ToolCall.stated_file_write`, also on the `kirocrew chat` gate) and its target
+through claude's `HARNESS_PARAM_ALIASES` row (`notebook_path` as `file_path`).
+The rows only see a call claude asks about, so while either allowlist is set the
 `settings.local.json` seed and the session envelope's inline settings (carried
 whether or not Crew owns that file, so a declined project file's allow rules cannot
 approve those calls unasked; `_claude_session_meta`) add

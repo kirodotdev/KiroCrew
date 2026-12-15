@@ -1730,7 +1730,8 @@ spelling beside the harness's own on this backend's permission events only
 readers stay unaware of the backend; the harness's key is kept, a canonical key
 already holding another value is given both as a list, and a non-string patch
 envelope is refused as unverifiable. Pinned by `test_acp_mimocode_backend.py` on the
-live `notebook_edit` capture.
+live `notebook_edit` capture. claude has a row of its own, `notebook_path` as
+`file_path`, for `NotebookEdit` ([security](security.md) § claude spec allowlists).
 
 The host always sends one-shot approvals (`always=False`, the default). Kiro Crew — not the agent — owns the trust scope (`slot._trust`, `slot._trust_reads`, `slot._trusted_patterns`, `safety_override`, `channel.trusted`, parent session `approval_policy`). Per-call `session/request_permission` is required so Kiro Crew's PreToolUse hooks (`auto_deny_tools`, sensitive-path checks, credential redaction) fire on every tool invocation. The `always=True` path is reserved for a future "skip Kiro Crew hooks for this exact tool" feature; no caller passes it today.
 
