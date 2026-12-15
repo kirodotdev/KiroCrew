@@ -30,6 +30,8 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _pipeline,
     _sel_log,
     _store,
+    caller_hidden,
+    hidden_source_refusal,
     requested_audience,
     require_library_reader,
 )
@@ -65,6 +67,13 @@ async def ingest_text(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.source.ingest_text")
     if owner_denied is not None:
         return owner_denied
+    unseen = await hidden_source_refusal(
+        request,
+        request.match_info["id"],
+        absent=lambda: web.json_response({"error": "source not found"}, status=404),
+    )
+    if unseen is not None:
+        return unseen
     source_id = request.match_info["id"]
     store = _store(request)
     pipeline = _pipeline(request)
@@ -540,6 +549,6 @@ async def get_job(request: web.Request) -> web.Response:
             "SELECT * FROM ingestion_jobs WHERE id = ?", (request.match_info["id"],)
         ).fetchone()
     )
-    if not row:
+    if not row or (row["source_id"] and row["source_id"] in await caller_hidden(request)):
         return web.json_response({"error": "not found"}, status=404)
     return web.json_response(dict(row))

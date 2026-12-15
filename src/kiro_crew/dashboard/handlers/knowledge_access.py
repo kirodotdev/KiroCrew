@@ -199,38 +199,68 @@ async def page_view_hidden(request: web.Request) -> tuple[tuple[str, ...], web.R
 
 
 async def require_library_reader(request: web.Request, operation: str) -> web.Response | None:
-    """The gate of every Knowledge page route: the owner's own view of every source.
+    """The gate of every Knowledge page route.
 
-    First the owner gate every knowledge route always had
-    (``require_owner_for_dashboard_caller``). Then, once some source is for one
-    bot, any caller other than the owner's dashboard (an app token, or an agent's
-    tool reaching a page route) is refused, so no page route can hand a bot's
-    documents to anyone but that bot. A library with no such source answers as it
-    always did. Agents read through the ``agent-*`` routes and the tools, which
-    filter by reader.
+    The owner gate every knowledge route always had
+    (``require_owner_for_dashboard_caller``). It refuses nobody for a source
+    being for one bot: an app or an agent's tool still reads the page routes,
+    and each route narrows what it answers to that caller's view
+    (``caller_hidden``), so a bot's own sources stay invisible to it.
     """
-    refused = await require_owner_for_dashboard_caller(request, operation)
-    if refused is not None:
-        return refused
-    # Only an internal-secret caller and an app token are narrowed here; the
-    # owner's dashboard (``app == ""``) passed the owner gate above.
+    return await require_owner_for_dashboard_caller(request, operation)
+
+
+async def caller_hidden(request: web.Request) -> tuple[str, ...]:
+    """The sources a page route leaves out for this caller, whatever it asks.
+
+    Empty for the owner's dashboard. An app token reads Global only; an
+    agent's tool reads Global plus its own bot's (``knowledge_reader``). Empty,
+    and no read at all, on a library where no source is for one bot.
+    """
     if request.get("internal_auth") is not True and not request.get("app"):
-        return None
+        return ()
+    reader = await knowledge_reader(request)
     store = _store(request)
     # ``store.db`` is per thread, so it is read inside the worker.
-    hidden = await asyncio.to_thread(
-        lambda: audience.hidden_source_ids(store.db, audience.GLOBAL_ONLY)
-    )
+    return await asyncio.to_thread(lambda: audience.hidden_source_ids(store.db, reader))
+
+
+async def page_hidden(request: web.Request) -> tuple[tuple[str, ...], web.Response | None]:
+    """``caller_hidden`` plus what the page's audience picker leaves out."""
+    hidden = await caller_hidden(request)
+    view, refusal = await page_view_hidden(request)
+    if refusal is not None:
+        return (), refusal
+    return tuple(sorted(set(hidden) | set(view))), None
+
+
+def _not_found() -> web.Response:
+    return web.json_response({"error": "not found"}, status=404)
+
+
+async def hidden_item_refusal(
+    request: web.Request, item_id: str, absent=_not_found
+) -> web.Response | None:
+    """The route's own reply for an absent item, for an item the caller may not read.
+
+    *absent* builds that reply, so a hidden id cannot be told from a missing one.
+    """
+    hidden = await caller_hidden(request)
     if not hidden:
         return None
-    return web.json_response(
-        {
-            "error": "Some documents here are for one bot. Only the owner can read this "
-            "library on this route.",
-            "code": "knowledge_owner_only",
-        },
-        status=403,
-    )
+    store = _store(request)
+    if await asyncio.to_thread(lambda: audience.item_is_hidden(store.db, item_id, hidden)):
+        return absent()
+    return None
+
+
+async def hidden_source_refusal(
+    request: web.Request, source_id: str, absent=_not_found
+) -> web.Response | None:
+    """The route's own reply for an absent source, for a source the caller may not read."""
+    if source_id in await caller_hidden(request):
+        return absent()
+    return None
 
 
 def _store(request: web.Request):

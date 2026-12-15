@@ -22,8 +22,10 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _sel_log,
     _store,
     _task_registry,
+    caller_hidden,
     require_library_reader,
 )
+from kiro_crew.knowledge.audience import hidden_item_sql
 from kiro_crew.knowledge.embedder import embedder_signature, floats_to_bytes
 from kiro_crew.knowledge.ingestion import rebuild_embeddings, start_rebuild_job
 
@@ -33,7 +35,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 # ---------- Route registration ----------
 
 
-def _embedding_counts(store) -> tuple[int, int]:
+def _embedding_counts(store, hidden: tuple[str, ...] = ()) -> tuple[int, int]:
     """(total active items, active items with a vector) in one off-loop take.
 
     Sync on purpose: the dashboard polls the status endpoint repeatedly, and
@@ -42,11 +44,16 @@ def _embedding_counts(store) -> tuple[int, int]:
     dispatches this to a worker thread; ``store.db`` is thread-local, so the
     thread gets its own connection.
     """
-    total = store.db.execute("SELECT COUNT(*) as c FROM items WHERE status = 'active'").fetchone()[
-        "c"
-    ]
+    # Only the items *hidden* (the caller's view) leaves readable are counted.
+    cond, params = hidden_item_sql("items", hidden)
+    total = store.db.execute(
+        f"SELECT COUNT(*) as c FROM items WHERE status = 'active' AND NOT {cond}",
+        params,  # noqa: S608
+    ).fetchone()["c"]
     embedded = store.db.execute(
-        "SELECT COUNT(*) as c FROM items WHERE status = 'active' AND embedding IS NOT NULL"
+        "SELECT COUNT(*) as c FROM items WHERE status = 'active' AND embedding IS NOT NULL "  # noqa: S608
+        f"AND NOT {cond}",
+        params,
     ).fetchone()["c"]
     return total, embedded
 
@@ -58,7 +65,9 @@ async def get_embedding_status(request: web.Request) -> web.Response:
         return owner_denied
     store = _store(request)
     embedder = request.app.get("knowledge_embedder")
-    total, embedded = await asyncio.to_thread(_embedding_counts, store)
+    total, embedded = await asyncio.to_thread(
+        _embedding_counts, store, await caller_hidden(request)
+    )
     # Polled every 30s by the frontend — loop-safe probe.
     available = await embedder.is_available_async() if embedder else False
     return web.json_response(

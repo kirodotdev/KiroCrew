@@ -137,3 +137,73 @@ def hidden_item_ids(db: sqlite3.Connection, hidden_sources: tuple[str, ...]) -> 
     cond, params = hidden_item_sql("i", hidden_sources)
     rows = db.execute(f"SELECT i.id FROM items i WHERE {cond}", params).fetchall()  # noqa: S608
     return frozenset(row[0] for row in rows)
+
+
+def item_is_hidden(db: sqlite3.Connection, item_id: str, hidden_sources: tuple[str, ...]) -> bool:
+    """Whether *item_id* exists and every holder of it is one of *hidden_sources*."""
+    if (
+        not hidden_sources
+        or not db.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone()
+    ):
+        return False
+    return item_id not in visible_ids_among(db, [item_id], hidden_sources)
+
+
+def visible_ids_among(
+    db: sqlite3.Connection, item_ids: list[str], hidden_sources: tuple[str, ...]
+) -> set[str]:
+    """The ids of *item_ids* that *hidden_sources* leave visible (absent ids drop out)."""
+    if not item_ids:
+        return set()
+    cond, params = hidden_item_sql("i", hidden_sources)
+    visible: set[str] = set()
+    for start in range(0, len(item_ids), _ID_CHUNK):
+        chunk = item_ids[start : start + _ID_CHUNK]
+        marks = ",".join("?" * len(chunk))
+        visible.update(
+            row[0]
+            for row in db.execute(
+                f"SELECT i.id FROM items i WHERE i.id IN ({marks}) AND NOT {cond}",  # noqa: S608
+                [*chunk, *params],
+            ).fetchall()
+        )
+    return visible
+
+
+def visible_entity_ids(db: sqlite3.Connection, hidden_sources: tuple[str, ...]) -> set[str]:
+    """Entities a reader may see: those mentioned by at least one item it may read.
+
+    An entity is a name read out of a document, so one known only from hidden
+    documents is hidden with them.
+    """
+    cond, params = hidden_item_sql("i", hidden_sources)
+    return {
+        row[0]
+        for row in db.execute(
+            "SELECT DISTINCT m.entity_id FROM mentions m JOIN items i ON i.id = m.item_id "  # noqa: S608
+            f"WHERE NOT {cond}",
+            params,
+        ).fetchall()
+    }
+
+
+def visible_relations(
+    db: sqlite3.Connection, hidden_sources: tuple[str, ...], entity_ids: set[str]
+) -> set[tuple[str, str]]:
+    """The (source, target) entity pairs a reader may see a relation between.
+
+    Both ends must be readable entities, and the relation must have been read
+    out of a readable document (or out of none, as an imported or legacy row).
+    """
+    rows = db.execute(
+        "SELECT source_id, target_id, source_item_id FROM entity_relations"
+    ).fetchall()
+    candidates = [r for r in rows if r[0] in entity_ids and r[1] in entity_ids]
+    readable = visible_ids_among(
+        db, sorted({r[2] for r in candidates if r[2] is not None}), hidden_sources
+    )
+    return {(r[0], r[1]) for r in candidates if r[2] is None or r[2] in readable}
+
+
+#: Ids per ``IN (...)``; each statement also binds the hidden sources twice.
+_ID_CHUNK = 400

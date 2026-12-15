@@ -278,31 +278,144 @@ def test_an_unverified_session_reads_global_only():
         assert asyncio.run(knowledge_access.knowledge_reader(request)) == audience.GLOBAL_ONLY
 
 
-@pytest.mark.parametrize("split", [True, False], ids=["split library", "Global only"])
-@pytest.mark.parametrize("who", ["app", "bot", "owner"])
-def test_page_routes_refuse_everyone_but_the_owner_once_a_source_is_for_one_bot(
-    library, split, who
-):
-    from kiro_crew.dashboard.handlers import knowledge_access
+def _page_app(store, identity: dict):
+    """The page routes an app reads, behind a middleware that plants the caller."""
+    from aiohttp import web
 
-    store, _ids, _ = library
-    if not split:
-        store.db.execute("UPDATE sources SET audience = NULL")
-        store.db.commit()
-    kind = {"app": {"app": "notes"}, "bot": {"internal": True, "member": "member-a"}}.get(who, {})
-    request, _scope = _request(store=store, **kind)
+    from kiro_crew.dashboard.handlers import knowledge as kh
+
+    @web.middleware
+    async def caller(request, handler):
+        for key, value in identity.items():
+            request[key] = value
+        return await handler(request)
+
+    app = web.Application(middlewares=[caller])
+    app["state"] = SimpleNamespace(knowledge_store=store, owner_id="owner")
+    app["knowledge_pipeline"] = None
+    for path, handler in [
+        ("/api/knowledge/sources", kh.list_sources),
+        ("/api/knowledge/items", kh.list_items),
+        ("/api/knowledge/items/{id}", kh.get_item),
+        ("/api/knowledge/items/{id}/content", kh.get_item_content),
+        ("/api/knowledge/items/{id}/export", kh.export_item),
+        ("/api/knowledge/source-counts", kh.source_counts),
+        ("/api/knowledge/namespaces", kh.list_namespaces),
+        ("/api/knowledge/entities", kh.list_entities),
+        ("/api/knowledge/entities/by-name/{name}/items", kh.get_entity_items),
+        ("/api/knowledge/graph", kh.get_full_graph),
+        ("/api/knowledge/stats", kh.get_stats),
+        ("/api/knowledge/export", kh.export_all),
+        ("/api/knowledge/search-for-context", kh.search_for_context),
+        ("/api/knowledge/sources/{id}/files", kh.list_source_files),
+    ]:
+        app.router.add_get(path, handler)
+    app.router.add_delete("/api/knowledge/sources/{id}", kh.delete_source)
+    app.router.add_post("/api/knowledge/import", kh.import_bundle)
+    return app
+
+
+def _bot_only_library(store, ids):
+    """Give bot A's document its own entity, which no Global document mentions."""
+    a_item = store.db.execute("SELECT id FROM items WHERE source_id = ?", (ids["a"],)).fetchone()[0]
+    secret = store.add_entity("Secretname", "thing")
+    store.add_mention(a_item, secret)
+    shared = store.find_entity("Quartzling")["id"]
+    store.add_entity_relation(
+        shared, secret, "knows", description="Secretrelation", source_item_id=a_item
+    )
+    return a_item
+
+
+@pytest.mark.asyncio
+async def test_an_app_reads_the_global_view_of_every_page_route_and_never_a_bots(library):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    store, ids, _ = library
+    a_item = _bot_only_library(store, ids)
+    app = _page_app(store, {"app": "notes", "user": "notes"})
+    async with TestClient(TestServer(app)) as client:
+
+        async def text(path):
+            resp = await client.get(path)
+            return resp.status, await resp.text()
+
+        status, body = await text("/api/knowledge/sources")
+        assert status == 200 and "Global docs" in body
+        assert "A docs" not in body and "B docs" not in body
+        for path in (
+            "/api/knowledge/items?limit=50",
+            f"/api/knowledge/items?q={WORD}",
+            "/api/knowledge/source-counts",
+            "/api/knowledge/export",
+            f"/api/knowledge/search-for-context?q={WORD}",
+            "/api/knowledge/entities?q=Secret",
+            "/api/knowledge/entities/by-name/Secretname/items",
+            "/api/knowledge/graph",
+        ):
+            status, body = await text(path)
+            assert status == 200, (path, body)
+            assert "a note" not in body and "b note" not in body, path
+            assert "Secretname" not in body and ids["a"] not in body, path
+        status, body = await text(f"/api/knowledge/search-for-context?q={WORD}")
+        assert "global note" in body
+        for path in (
+            f"/api/knowledge/items/{a_item}",
+            f"/api/knowledge/items/{a_item}/content",
+            f"/api/knowledge/items/{a_item}/export",
+        ):
+            assert (await client.get(path)).status == 404, path
+        assert (await client.delete(f"/api/knowledge/sources/{ids['a']}")).status == 404
+        # A Global item's detail carries no relation read out of a bot's document.
+        g_item = store.db.execute(
+            "SELECT id FROM items WHERE source_id = ?", (ids["global"],)
+        ).fetchone()[0]
+        status, body = await text(f"/api/knowledge/items/{g_item}")
+        assert status == 200 and "Secretrelation" not in body and a_item not in body
+        # A bot's source scope is an empty page; a hidden row reads like an absent one.
+        page = await (await client.get(f"/api/knowledge/items?source_id={ids['a']}")).json()
+        assert page["total"] == 0 and page["items"] == []
+        hidden_content = await client.get(f"/api/knowledge/items/{a_item}/content")
+        absent_content = await client.get("/api/knowledge/items/no-such-item/content")
+        assert hidden_content.content_type == absent_content.content_type
+        files = await (await client.get(f"/api/knowledge/sources/{ids['a']}/files")).json()
+        assert files["files"] == []
+        # An import cannot attach a source to a bot's item.
+        resp = await client.post(
+            "/api/knowledge/import",
+            json={
+                "sources": [
+                    {"id": "s1", "uri": "/elsewhere", "name": "x", "source_type": "local_file"}
+                ],
+                "source_locations": [{"id": 1, "item_id": a_item, "source_id": "s1"}],
+            },
+        )
+        assert resp.status == 400
+        assert (await client.get(f"/api/knowledge/items/{a_item}")).status == 404
+        stats = await (await client.get("/api/knowledge/stats")).json()
+        assert stats["items"] == 1 and stats["sources"] == 1
+    assert store.db.execute("SELECT 1 FROM sources WHERE id = ?", (ids["a"],)).fetchone()
+
+
+@pytest.mark.asyncio
+async def test_the_owner_still_reads_every_source_on_the_page(library):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard.handlers import knowledge
+
+    store, ids, _ = library
+    _bot_only_library(store, ids)
 
     async def owner_gate(_request, _operation):
         return None
 
-    from kiro_crew.dashboard.handlers import knowledge
-
+    app = _page_app(store, {"app": ""})
     with patch.object(knowledge, "require_owner_for_dashboard_caller", owner_gate):
-        answer = asyncio.run(knowledge_access.require_library_reader(request, "test.read"))
-    refused = split and who != "owner"
-    assert (answer is not None) is refused
-    if refused:
-        assert answer.status == 403
+        async with TestClient(TestServer(app)) as client:
+            body = await (await client.get("/api/knowledge/sources")).text()
+            assert "A docs" in body and "B docs" in body
+            body = await (await client.get("/api/knowledge/entities?q=Secret")).text()
+            assert "Secretname" in body
 
 
 def test_every_page_route_takes_the_library_gate_and_only_the_agent_add_skips_it():

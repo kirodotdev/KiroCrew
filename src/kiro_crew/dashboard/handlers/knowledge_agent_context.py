@@ -175,7 +175,8 @@ async def search_for_context(request: web.Request) -> web.Response:
     except ValueError:
         limit = top_n
 
-    results = await ranked_results(request, q, limit)
+    # The owner's page reads every source; an app or a tool reads its own view.
+    results = await ranked_results(request, q, limit, reader=await knowledge_reader(request))
 
     cards = []
     total_tokens = 0

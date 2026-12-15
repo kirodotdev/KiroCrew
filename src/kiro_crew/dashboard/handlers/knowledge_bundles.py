@@ -18,8 +18,15 @@ from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
 )
-from kiro_crew.dashboard.handlers.knowledge_access import _sel_log, _store, require_library_reader
+from kiro_crew.dashboard.handlers.knowledge_access import (
+    _sel_log,
+    _store,
+    caller_hidden,
+    hidden_item_refusal,
+    require_library_reader,
+)
 from kiro_crew.dashboard.session_export import content_disposition
+from kiro_crew.knowledge import audience
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.store import BUNDLE_STATE_KEY_COL, KnowledgeBundleError
 
@@ -143,6 +150,55 @@ def _validate_knowledge_bundle(body: object) -> str | None:
 # ---------- Export / Import ----------
 
 
+def _names_hidden_item(store, body: dict, hidden: tuple[str, ...]) -> bool:
+    """Whether a bundle row links to, or writes on, an item the caller may not read."""
+    named = {
+        str(row.get(key))
+        for field, key in (
+            ("source_locations", "item_id"),
+            ("mentions", "item_id"),
+            ("relations", "source_item_id"),
+        )
+        for row in body.get(field, [])
+        if isinstance(row, dict) and row.get(key) is not None
+    }
+    return any(audience.item_is_hidden(store.db, item_id, hidden) for item_id in sorted(named))
+
+
+def _visible_bundle(store, bundle: dict, hidden: tuple[str, ...]) -> dict:
+    """*bundle* without what *hidden* leaves out: an app's export is its Global view.
+
+    Items every holder of which is hidden go, with their mentions, locations,
+    relations and state rows; the hidden sources go; an entity stays only when a
+    carried mention names it.
+    """
+    item_ids = [i["id"] for i in bundle.get("items", []) if isinstance(i.get("id"), str)]
+    keep = audience.visible_ids_among(store.db, item_ids, hidden)
+    hidden_set = set(hidden)
+    out = dict(bundle)
+    out["items"] = [i for i in bundle.get("items", []) if i.get("id") in keep]
+    out["sources"] = [s for s in bundle.get("sources", []) if s.get("id") not in hidden_set]
+    out["mentions"] = [m for m in bundle.get("mentions", []) if m.get("item_id") in keep]
+    out["source_locations"] = [
+        loc
+        for loc in bundle.get("source_locations", [])
+        if loc.get("item_id") in keep and loc.get("source_id") not in hidden_set
+    ]
+    named = {m.get("entity_id") for m in out["mentions"]}
+    out["entities"] = [e for e in bundle.get("entities", []) if e.get("id") in named]
+    out["relations"] = [
+        r
+        for r in bundle.get("relations", [])
+        if r.get("source_id") in named
+        and r.get("target_id") in named
+        and (r.get("source_item_id") is None or r.get("source_item_id") in keep)
+    ]
+    for table in BUNDLE_STATE_KEY_COL:
+        if table in bundle:
+            out[table] = [r for r in bundle[table] if r.get("source_id") not in hidden_set]
+    return out
+
+
 async def export_item(request: web.Request) -> web.Response:
     """GET /api/knowledge/items/{id}/export -- .knowledge JSON bundle."""
     owner_denied = await require_library_reader(request, "knowledge.item.export")
@@ -150,9 +206,14 @@ async def export_item(request: web.Request) -> web.Response:
         return owner_denied
     store = _store(request)
     item_id = request.match_info["id"]
+    if (unseen := await hidden_item_refusal(request, item_id)) is not None:
+        return unseen
     bundle = await asyncio.to_thread(store.export_item, item_id)
     if not bundle:
         return web.json_response({"error": "not found"}, status=404)
+    hidden = await caller_hidden(request)
+    if hidden:
+        bundle = await asyncio.to_thread(_visible_bundle, store, bundle, hidden)
     _sel_log("export_item", item_id=item_id)
     return web.json_response(
         bundle, headers={"Content-Disposition": "attachment; filename=item.knowledge"}
@@ -168,6 +229,9 @@ async def export_all(request: web.Request) -> web.Response:
     _sel_log("export_all", namespace=namespace)
     store = _store(request)
     bundle = await asyncio.to_thread(store.export_all, namespace=namespace)
+    hidden = await caller_hidden(request)
+    if hidden:
+        bundle = await asyncio.to_thread(_visible_bundle, store, bundle, hidden)
     safe_ns = re.sub(r"[^\w.-]", "_", namespace) if namespace else None
     filename = f"{safe_ns}.knowledge" if safe_ns else "knowledge.knowledge"
     return web.json_response(bundle, headers={"Content-Disposition": content_disposition(filename)})
@@ -183,6 +247,31 @@ async def import_bundle(request: web.Request) -> web.Response:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
     shape_error = _validate_knowledge_bundle(body)
+    if shape_error is None and (request.get("internal_auth") is True or request.get("app")):
+        # Only the owner says whom a source is for (``requested_audience``).
+        if any(audience.normalize_audience(s.get("audience")) for s in body.get("sources", [])):
+            return web.json_response(
+                {
+                    "error": "Only the owner picks whom a source is for.",
+                    "code": "audience_owner_only",
+                },
+                status=403,
+            )
+        # A row that names an item already here would attach this caller's source
+        # to it, or change its mentions: a hidden item must stay out of reach.
+        caller_view = await caller_hidden(request)
+        store_for_check = _store(request)
+        names_hidden = bool(caller_view) and await asyncio.to_thread(
+            _names_hidden_item, store_for_check, body, caller_view
+        )
+        if names_hidden:
+            return web.json_response(
+                {
+                    "error": "malformed bundle: it names an item that is not in it",
+                    "code": "malformed_knowledge_bundle",
+                },
+                status=400,
+            )
     if shape_error is not None:
         _sel_log("import", outcome="rejected", reason=shape_error)
         return web.json_response(

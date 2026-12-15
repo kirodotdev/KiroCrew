@@ -37,6 +37,8 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _track_scan_task,
     audience_bot_choices,
     audience_bot_names,
+    caller_hidden,
+    hidden_source_refusal,
     requested_audience,
     require_library_reader,
 )
@@ -120,6 +122,17 @@ def _reclaim_rowless_attestations(store, consent_mod, recorded) -> int:
             _sel_log("source.attestation_reclaim", source_id=sid, reason="row_missing")
             reclaimed += 1
     return reclaimed
+
+
+def _taken_for_other_readers() -> web.Response:
+    """409 for a uri another reader's source holds, naming neither the row nor its uri."""
+    return web.json_response(
+        {
+            "error": "This place is already a source here. It cannot be added again.",
+            "code": "source_exists_for_other_reader",
+        },
+        status=409,
+    )
 
 
 def _source_exists_response(source_type: str, source_id: str) -> web.Response:
@@ -320,7 +333,9 @@ async def list_sources(request: web.Request) -> web.Response:
     # the dashboard polling rather than leave stale counts marked as finished.
     scanning = folder_watcher.scanning_source_ids() if folder_watcher else set()
     rows = await asyncio.to_thread(_source_rows, store, request.query.get("uri"))
-    sources = [dict(r) for r in rows]
+    # An app or a tool sees Global sources and its own bot's, never another bot's.
+    hidden = set(await caller_hidden(request))
+    sources = [dict(r) for r in rows if r["id"] not in hidden]
     # Aggregate scans plus a size stat per outstanding file, and the dashboard polls
     # this list while a source is syncing -- offloaded so a large folder cannot stall
     # chat and heartbeat processing on the event loop.
@@ -898,6 +913,8 @@ async def add_source(request: web.Request) -> web.Response:
 
     # Check for existing source with same URI
     existing = await asyncio.to_thread(store.get_source_by_uri, uri)
+    if existing and existing["id"] in await caller_hidden(request):
+        return _taken_for_other_readers()
     if existing:
         return _source_exists_response(source_type, existing["id"])
 
@@ -912,6 +929,8 @@ async def add_source(request: web.Request) -> web.Response:
     if source_type in ("local_folder", "obsidian_vault") and probe is not None and probe.is_dir:
         spellings = _folder_spellings(str(Path(uri)), os.sep, os.altsep)
         same = await asyncio.to_thread(_folder_source_row, store, spellings)
+        if same and same["id"] in await caller_hidden(request):
+            return _taken_for_other_readers()
         if same:
             logger.warning(
                 "Folder source %s is already registered as %s; not adding it again",
@@ -1065,6 +1084,8 @@ async def delete_source(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.source.delete")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     row = await asyncio.to_thread(_source_row, store, source_id)
@@ -1145,6 +1166,8 @@ async def rename_source(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.source.rename")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     row = await asyncio.to_thread(_source_row, store, source_id)
@@ -1303,6 +1326,8 @@ async def confirm_source(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.source.confirm")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     outcome, row, props = await asyncio.to_thread(
@@ -1337,6 +1362,8 @@ async def pause_source(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.source.pause")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     if not await asyncio.to_thread(_pause_source_row, store, source_id):
@@ -1349,6 +1376,8 @@ async def resume_source(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.source.resume")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     outcome, row, props = await asyncio.to_thread(
@@ -1394,6 +1423,9 @@ async def list_source_files(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.source.files.read")
     if owner_denied is not None:
         return owner_denied
+    # A hidden source lists like an absent one: no files.
+    if request.match_info["id"] in await caller_hidden(request):
+        return web.json_response({"files": [], "total": 0, "done": 0, "failed": 0, "skipped": 0})
     store = _store(request)
     source_id = request.match_info["id"]
     rows = await asyncio.to_thread(_folder_file_rows, store, source_id)
@@ -1423,6 +1455,8 @@ async def retry_file(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.source.file_retry")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     body, body_err = await read_bounded_json(request, max_bytes=None)
@@ -1458,6 +1492,8 @@ async def skip_file(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.source.file_skip")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     body, body_err = await read_bounded_json(request, max_bytes=None)

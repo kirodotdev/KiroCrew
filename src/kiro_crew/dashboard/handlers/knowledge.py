@@ -44,6 +44,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.knowledge_access import _audited_write  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_access import _not_found  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _pipeline  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _sel_log  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _store  # noqa: F401
@@ -53,8 +54,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         GLOBAL_VIEW,
         audience_bot_choices,
         audience_bot_names,
+        caller_hidden,
+        hidden_item_refusal,
+        hidden_source_refusal,
         knowledge_reader,
         knowledge_writer,
+        page_hidden,
         page_view_hidden,
         requested_audience,
         require_library_reader,
@@ -75,6 +80,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.knowledge_bundles import _BUNDLE_LIST_FIELDS  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_bundles import _BUNDLE_REDACTED_FIELDS  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_bundles import _names_hidden_item  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_bundles import _visible_bundle  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_bundles import export_all  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_bundles import export_item  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_bundles import import_bundle  # noqa: F401
@@ -117,8 +124,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_library import _added_instant  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _added_within  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _attach_file_paths  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _cite_readable_owner  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _entity_items_rows  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _entity_list_rows  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _graph_within  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _is_day  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _item_detail  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _items_page  # noqa: F401
@@ -126,9 +135,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_library import _located_item_ids  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _matches_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _namespace_rows  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _readable_detail  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _related_items  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _search_until_exhausted  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _stats_counts  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _visible_counts  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import delete_item  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import get_entity_graph  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import get_entity_items  # noqa: F401
@@ -199,6 +210,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mark_bedrock_searchable,
         _reclaim_rowless_attestations,
         _set_ignore_patterns_row,
+        _taken_for_other_readers,
         _url_allowed_hosts_or_none,
     )
     from kiro_crew.dashboard.handlers.knowledge_sync import _LIVE_SYNC_CLAIMS  # noqa: F401

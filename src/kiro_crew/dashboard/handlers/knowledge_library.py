@@ -25,10 +25,13 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _audited_write,
     _sel_log,
     _store,
-    page_view_hidden,
+    caller_hidden,
+    hidden_item_refusal,
+    page_hidden,
     require_library_reader,
 )
 from kiro_crew.executors import run_in_embed_pool
+from kiro_crew.knowledge import audience
 from kiro_crew.knowledge.audience import hidden_item_sql
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
 from kiro_crew.validation import clamp_query_offset
@@ -36,15 +39,18 @@ from kiro_crew.validation import clamp_query_offset
 # ---------- Namespaces ----------
 
 
-def _namespace_rows(store) -> list:
+def _namespace_rows(store, hidden: tuple[str, ...] = ()) -> list:
     """Namespace item counts, in one off-loop take.
 
     Sync on purpose: this is a full GROUP BY over ``items``, which grows without
     bound, and the Library polls it. The caller dispatches this to a worker
     thread; ``store.db`` is thread-local, so the thread gets its own connection.
     """
+    cond, params = hidden_item_sql("items", hidden)
     return store.db.execute(
-        "SELECT namespace, COUNT(*) as count FROM items WHERE status = 'active' GROUP BY namespace ORDER BY count DESC"
+        "SELECT namespace, COUNT(*) as count FROM items WHERE status = 'active' "  # noqa: S608
+        f"AND NOT {cond} GROUP BY namespace ORDER BY count DESC",
+        params,
     ).fetchall()
 
 
@@ -54,7 +60,7 @@ async def list_namespaces(request: web.Request) -> web.Response:
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
-    rows = await asyncio.to_thread(_namespace_rows, store)
+    rows = await asyncio.to_thread(_namespace_rows, store, await caller_hidden(request))
     return web.json_response(
         [{"name": r["namespace"] or "default", "count": r["count"]} for r in rows]
     )
@@ -322,9 +328,12 @@ async def list_items(request: web.Request) -> web.Response:
             status=400,
         )
     # The audience picker: Global, one bot's own, or (absent) every source.
-    view_hidden, view_refusal = await page_view_hidden(request)
+    view_hidden, view_refusal = await page_hidden(request)
     if view_refusal is not None:
         return view_refusal
+    caller_view = await caller_hidden(request)
+    if source_id and source_id in caller_view:
+        return web.json_response({"items": [], "total": 0, "page": page, "limit": limit})
 
     if q:
         # Use hybrid search: FTS5 keyword + graph traversal + optional vector + RRF fusion.
@@ -416,6 +425,8 @@ async def list_items(request: web.Request) -> web.Response:
         total = len(filtered)
         items = filtered[offset : offset + limit]
         await asyncio.to_thread(_attach_file_paths, store, items, source_id)
+        if caller_view:
+            await asyncio.to_thread(_cite_readable_owner, store, items, caller_view)
         return web.json_response({"items": items, "total": total, "page": page, "limit": limit})
     else:
         where, params = ["1=1"], []  # type: list[str], list[object]
@@ -460,7 +471,26 @@ async def list_items(request: web.Request) -> web.Response:
             _DATE_ORDER.get(sort, _SOURCE_ORDER),
             source_id,
         )
+        if caller_view:
+            await asyncio.to_thread(_cite_readable_owner, store, items, caller_view)
         return web.json_response({"items": items, "total": total, "page": page, "limit": limit})
+
+
+def _cite_readable_owner(store, items: list[dict], hidden: tuple[str, ...]) -> None:
+    """Name a readable holder as the owner of a row another bot's source owns.
+
+    The row is visible because a readable source also holds it; the hidden
+    owner's id and its file path are not this reader's to see.
+    """
+    hidden_set = set(hidden)
+    for item in items:
+        if item.get("source_id") not in hidden_set:
+            continue
+        row = store.db.execute(
+            "SELECT source_id FROM source_locations WHERE item_id = ? ORDER BY id", (item["id"],)
+        ).fetchall()
+        item["source_id"] = next((r[0] for r in row if r[0] not in hidden_set), None)
+        item.pop("_file_path", None)
 
 
 def _item_detail(store, item_id: str) -> dict | None:
@@ -525,11 +555,47 @@ async def get_item(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.item.read")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_item_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     detail = await asyncio.to_thread(_item_detail, store, request.match_info["id"])
     if detail is None:
         return web.json_response({"error": "not found"}, status=404)
+    hidden = await caller_hidden(request)
+    if hidden:
+        detail = await asyncio.to_thread(_readable_detail, store, detail, hidden)
     return web.json_response(detail)
+
+
+def _readable_detail(store, detail: dict, hidden: tuple[str, ...]) -> dict:
+    """*detail* without what another bot's documents put there.
+
+    An entity, a relation (by its two ends and the document it was read from)
+    and a holder stay only when the reader may see them.
+    """
+    entities = audience.visible_entity_ids(store.db, hidden)
+    item_ids = sorted({r["source_item_id"] for r in detail["relations"] if r.get("source_item_id")})
+    readable = audience.visible_ids_among(store.db, item_ids, hidden)
+    hidden_set = set(hidden)
+    owner = detail.get("source_id")
+    locations = [loc for loc in detail["source_locations"] if loc["source_id"] not in hidden_set]
+    return {
+        **detail,
+        "source_id": (
+            owner
+            if owner not in hidden_set
+            else next((loc["source_id"] for loc in locations), None)
+        ),
+        "entities": [e for e in detail["entities"] if e["id"] in entities],
+        "relations": [
+            r
+            for r in detail["relations"]
+            if r["source_id"] in entities
+            and r["target_id"] in entities
+            and (not r.get("source_item_id") or r["source_item_id"] in readable)
+        ],
+        "source_locations": locations,
+    }
 
 
 async def update_item(request: web.Request) -> web.Response:
@@ -537,6 +603,8 @@ async def update_item(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.item.update")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_item_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     item_id = request.match_info["id"]
     if not await asyncio.to_thread(store.get_item, item_id):
@@ -582,6 +650,8 @@ async def delete_item(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.item.delete")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_item_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     item_id = request.match_info["id"]
     item = await asyncio.to_thread(store.get_item, item_id)
@@ -614,6 +684,11 @@ async def get_item_content(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.item.content.read")
     if owner_denied is not None:
         return owner_denied
+    unseen = await hidden_item_refusal(
+        request, request.match_info["id"], absent=lambda: web.Response(text="not found", status=404)
+    )
+    if unseen is not None:
+        return unseen
     store = _store(request)
     item = await asyncio.to_thread(store.get_item, request.match_info["id"])
     if not item:
@@ -657,6 +732,15 @@ async def list_entities(request: web.Request) -> web.Response:
     if q:
         where.append("name LIKE ?")
         params.append(f"%{q}%")
+    hidden = await caller_hidden(request)
+    if hidden:
+        # An entity known only from documents this caller may not read is hidden too.
+        cond, hidden_params = hidden_item_sql("i", hidden)
+        where.append(
+            "EXISTS (SELECT 1 FROM mentions m JOIN items i ON i.id = m.item_id "
+            f"WHERE m.entity_id = entities.id AND NOT {cond})"
+        )
+        params.extend(hidden_params)
     params.append(limit)
     rows = await asyncio.to_thread(_entity_list_rows, store, " AND ".join(where), params)
     return web.json_response([dict(r) for r in rows])
@@ -684,9 +768,31 @@ async def get_entity_graph(request: web.Request) -> web.Response:
     # and does the existence check against it, so the 404 decision and the walk
     # read the SAME snapshot; it returns None when the entity is absent.
     result = await asyncio.to_thread(store.get_entity_subgraph, entity_id, depth)
+    hidden = await caller_hidden(request)
+    if result is not None and hidden:
+        seen = await asyncio.to_thread(lambda: audience.visible_entity_ids(store.db, hidden))
+        if entity_id in seen:
+            pairs = await asyncio.to_thread(
+                lambda: audience.visible_relations(store.db, hidden, seen)
+            )
+            result = _graph_within(result, seen, pairs)
+        else:
+            result = None
     if result is None:
         return web.json_response({"error": "entity not found"}, status=404)
     return web.json_response(result)
+
+
+def _graph_within(graph: dict, entity_ids: set[str], pairs: set[tuple[str, str]]) -> dict:
+    """*graph*'s nodes in *entity_ids*, and its edges a readable relation backs."""
+    return {
+        "nodes": [n for n in graph["nodes"] if n["id"] in entity_ids],
+        "edges": [
+            e
+            for e in graph["edges"]
+            if (e["source"], e["target"]) in pairs or (e["target"], e["source"]) in pairs
+        ],
+    }
 
 
 async def get_entity_items(request: web.Request) -> web.Response:
@@ -697,6 +803,12 @@ async def get_entity_items(request: web.Request) -> web.Response:
     store = _store(request)
     name = request.match_info["name"]
     rows = await asyncio.to_thread(_entity_items_rows, store, name)
+    hidden = await caller_hidden(request)
+    if hidden:
+        visible = await asyncio.to_thread(
+            lambda: audience.visible_ids_among(store.db, [r["id"] for r in rows], hidden)
+        )
+        rows = [r for r in rows if r["id"] in visible]
     return web.json_response([store._serialize_item(r) for r in rows])
 
 
@@ -764,6 +876,8 @@ async def get_related_items(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.item.related.read")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_item_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     item_id = request.match_info["id"]
     try:
@@ -772,6 +886,12 @@ async def get_related_items(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid limit"}, status=400)
 
     items = await asyncio.to_thread(_related_items, store, item_id, limit)
+    hidden = await caller_hidden(request)
+    if hidden:
+        visible = await asyncio.to_thread(
+            lambda: audience.visible_ids_among(store.db, [i["id"] for i in items], hidden)
+        )
+        items = [i for i in items if i["id"] in visible]
     return web.json_response(items)
 
 
@@ -806,8 +926,14 @@ async def get_full_graph(request: web.Request) -> web.Response:
 
     # Source filter: restrict to entities mentioned in items from specific sources
     source_id_param = request.query.get("source_id", "").strip()
+    hidden = await caller_hidden(request)
     if source_id_param:
-        source_ids = [s.strip() for s in source_id_param.split(",") if s.strip()]
+        hidden_set = set(hidden)
+        source_ids = [
+            s.strip()
+            for s in source_id_param.split(",")
+            if s.strip() and s.strip() not in hidden_set
+        ]
         if not source_ids:
             return web.json_response({"nodes": [], "edges": []})
         placeholders = ",".join("?" * len(source_ids))
@@ -843,6 +969,17 @@ async def get_full_graph(request: web.Request) -> web.Response:
     else:
         nodes_by_degree = sorted(graph.nodes, key=lambda n: graph.degree(n), reverse=True)[:limit]
 
+    pairs: set[tuple[str, str]] | None = None
+    if hidden:
+        # Only entities some readable document mentions, ranked the same way.
+        seen = await asyncio.to_thread(lambda: audience.visible_entity_ids(store.db, hidden))
+        pool = nodes_by_degree if source_id_param else list(graph.nodes)
+        nodes_by_degree = sorted(
+            (n for n in pool if n in seen),
+            key=lambda n: graph.degree(n) if graph.has_node(n) else 0,
+            reverse=True,
+        )[:limit]
+        pairs = await asyncio.to_thread(lambda: audience.visible_relations(store.db, hidden, seen))
     if not nodes_by_degree:
         return web.json_response({"nodes": [], "edges": []})
     node_set = set(nodes_by_degree)
@@ -854,7 +991,7 @@ async def get_full_graph(request: web.Request) -> web.Response:
     edges = [
         {"source": u, "target": v, "type": d.get("relation_type"), "weight": d.get("weight")}
         for u, v, d in graph.edges(data=True)
-        if u in node_set and v in node_set
+        if u in node_set and v in node_set and (pairs is None or (u, v) in pairs or (v, u) in pairs)
     ]
     return web.json_response({"nodes": nodes, "edges": edges})
 
@@ -902,6 +1039,19 @@ async def source_counts(request: web.Request) -> web.Response:
             where_sl.append(w)  # the constant-true clause takes no table alias
         else:
             where_sl.append(f"i.{w}")
+    view_hidden, view_refusal = await page_hidden(request)
+    if view_refusal is not None:
+        return view_refusal
+    if view_hidden:
+        # Every bucket and the total count only the items the view shows.
+        sl_sql, sl_params = hidden_item_sql("i", view_hidden)
+        where_sl.append(f"NOT {sl_sql}")
+        params_sl = [*params, *sl_params]
+        total_sql, total_params = hidden_item_sql("items", view_hidden)
+        where = [*where, f"NOT {total_sql}"]
+        params = [*params, *total_params]
+    else:
+        params_sl = list(params)
     sql = (
         f"SELECT COALESCE(NULLIF(sid, ''), '{_NO_SOURCE}') AS sid, "  # noqa: S608
         "COUNT(DISTINCT item_id) AS cnt FROM ("
@@ -916,16 +1066,9 @@ async def source_counts(request: web.Request) -> web.Response:
     # than run inline: blocking the event loop here would stall chat and
     # heartbeat processing on a large knowledge base.
     # The UNION repeats the filter clause, so the placeholders are bound twice.
-    view_hidden, view_refusal = await page_view_hidden(request)
-    if view_refusal is not None:
-        return view_refusal
-    rows = await asyncio.to_thread(lambda: store.db.execute(sql, params + params).fetchall())
-    # The audience picker drops the sources it leaves out, and their items from the total.
+    rows = await asyncio.to_thread(lambda: store.db.execute(sql, params_sl + params_sl).fetchall())
+    # The audience picker drops the sources it leaves out.
     counts = {r["sid"]: r["cnt"] for r in rows if r["sid"] not in view_hidden}
-    if view_hidden:
-        hidden_sql, hidden_params = hidden_item_sql("items", view_hidden)
-        where = [*where, f"NOT {hidden_sql}"]
-        params = [*params, *hidden_params]
     # NOT sum(counts.values()): a document held by two sources appears in both
     # per-source counts, so summing them would exceed the number of documents and
     # contradict the Library's own item total.
@@ -958,6 +1101,28 @@ def _stats_counts(store, with_embedded: bool) -> tuple[dict, int]:
     return stats, embedded
 
 
+def _visible_counts(store, hidden: tuple[str, ...]) -> dict:
+    """The four corpus counters, counting only what this caller may read."""
+    cond, params = hidden_item_sql("items", hidden)
+    entities = audience.visible_entity_ids(store.db, hidden)
+    relations = len(audience.visible_relations(store.db, hidden, entities))
+    items = store.db.execute(
+        f"SELECT COUNT(*) FROM items WHERE NOT {cond}", params  # noqa: S608
+    ).fetchone()[0]
+    sources = store.db.execute("SELECT COUNT(*) FROM sources").fetchone()[0] - len(hidden)
+    embedded = store.db.execute(
+        f"SELECT COUNT(*) FROM items WHERE embedding IS NOT NULL AND NOT {cond}",
+        params,  # noqa: S608
+    ).fetchone()[0]
+    return {
+        "items": items,
+        "entities": len(entities),
+        "relations": relations,
+        "sources": sources,
+        "_embedded": embedded,
+    }
+
+
 async def get_stats(request: web.Request) -> web.Response:
     """GET /api/knowledge/stats."""
     owner_denied = await require_library_reader(request, "knowledge.stats.read")
@@ -966,6 +1131,10 @@ async def get_stats(request: web.Request) -> web.Response:
     store = _store(request)
     embedder = request.app.get("knowledge_embedder")
     stats, embedded_count = await asyncio.to_thread(_stats_counts, store, embedder is not None)
+    hidden = await caller_hidden(request)
+    if hidden:
+        stats.update(await asyncio.to_thread(_visible_counts, store, hidden))
+        embedded_count = stats.pop("_embedded")
     if embedder:
         available = await embedder.is_available_async()
         stats["embeddings"] = {

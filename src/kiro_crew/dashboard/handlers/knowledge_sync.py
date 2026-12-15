@@ -33,6 +33,7 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _sel_log,
     _store,
     _task_registry,
+    hidden_source_refusal,
     require_library_reader,
 )
 from kiro_crew.knowledge.agent_source import AGENT_SOURCE_URI
@@ -478,6 +479,8 @@ async def sync_source(request: web.Request) -> web.Response:
     owner_denied = await require_library_reader(request, "knowledge.source.sync")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     pipeline = _pipeline(request)
     if pipeline is None:
         return await _sync_source_body(request)
