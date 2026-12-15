@@ -7,6 +7,12 @@ main changes that value after it, though nothing of ours did. So, when
 value with main's value read from that parent; otherwise it keeps its hard-coded pin.
 After this PR lands, main holds the guard rows file, ``main_parent()`` returns None, and
 every pin is a plain ratchet again.
+
+git runs with ``GIT_NO_LAZY_FETCH=1``, so a test never reaches the network. In a
+blobless clone (CI's new-test stability job checks out with ``filter: blob:none``) a
+blob of main's that git cannot serve skips the test with that reason, as
+``rf_switch_guards_settings.main_missing`` does for a shallow clone; any other git
+failure stays red with git's stderr.
 """
 
 from __future__ import annotations
@@ -14,9 +20,12 @@ from __future__ import annotations
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import tarfile
 from pathlib import Path
+
+import pytest
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -33,14 +42,50 @@ def main_parent() -> str | None:
     return module.merge_main(REPO)
 
 
-def _git_bytes(*args: str) -> bytes:
+def _git(*args: str) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
         ["git", "-C", str(REPO), *args],
         capture_output=True,
         env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
         timeout=FALLBACK_TIMEOUT_SECS,
-        check=True,
-    ).stdout
+        check=False,
+    )
+
+
+#: git's two answers for a blob a partial clone lacks while lazy fetching is off:
+#: ``archive`` names the object, ``show <rev>:<path>`` names the path.
+_PROMISOR_MISS = re.compile(rb"could not fetch ([0-9a-f]{40,64}) from promisor remote")
+_BAD_OBJECT = re.compile(rb"fatal: bad object (\S+:\S+)")
+
+
+def _absent_blob(stderr: bytes) -> str | None:
+    """The object id git could not read, when this is a partial clone whose tree names
+    it and that lacks it; None for every other failure."""
+    promisors = _git("config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$")
+    if not any(line and not line.endswith(b" false") for line in promisors.stdout.splitlines()):
+        return None  # not a partial clone: a missing object is a real error
+    if found := _PROMISOR_MISS.search(stderr):
+        oid = found.group(1).decode("ascii")
+    elif found := _BAD_OBJECT.search(stderr):
+        named = _git("rev-parse", "--verify", "--quiet", found.group(1).decode("utf-8"))
+        if named.returncode != 0:
+            return None
+        oid = named.stdout.decode("ascii").strip()
+    else:
+        return None
+    return None if _git("cat-file", "-e", oid).returncode == 0 else oid
+
+
+def _git_bytes(*args: str) -> bytes:
+    done = _git(*args)
+    if done.returncode == 0:
+        return done.stdout
+    if (oid := _absent_blob(done.stderr)) is not None:
+        pytest.skip(
+            f"main's blob {oid} is not in this blobless clone and lazy fetching is off "
+            f"(git {args[0]}): main is not read"
+        )
+    raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, done.stderr)
 
 
 def main_file(rev: str, rel: str) -> bytes:
