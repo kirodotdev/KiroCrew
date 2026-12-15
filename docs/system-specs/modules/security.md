@@ -6841,6 +6841,23 @@ pinned by a test where a test can pin today's behaviour. A review
 finding that only names another such spelling is answered with this decision, not with a
 patch.
 
+The always-on environment-credential check (`denied_rules._check_env_credential_access`)
+is held to the same decision. It reads POSIX spellings only: `$NAME` or `${NAME}` after
+`echo`, `printf` or `cat`, `declare -p`, `printenv`, an environment dump piped to a
+filter, and an interpreter reading its environment. PowerShell reads the same variables as
+`$env:NAME` or through its `env:` drive (`echo $env:AWS_SECRET_ACCESS_KEY`,
+`Get-Content env:AWS_SESSION_TOKEN`, `gci env:AWS*`,
+`[Environment]::GetEnvironmentVariable('AWS_SECRET_ACCESS_KEY')`), and the check refuses
+none of these. The read-only classifier counts `echo` and `cat` of them as reads, and on
+Windows read verbs such as `type`, `dir`, `Get-Content` and `Get-ChildItem` as well. That
+gap is a stated residual, pinned by `RESIDUAL_POWERSHELL_READS` in
+`test/test_security_bash_gate.py`. What keeps the values a gateway carries from an agent
+is the agent environment scrub (`sandbox_spawn.scrub_agent_subprocess_env`): it removes
+`AWS_SECRET*`, `AWS_SESSION*` and `AWS_SECURITY_TOKEN` from the environment an agent
+process inherits, matching names without regard to case on Windows
+(`test/test_agent_env_scrub_windows_case.py`), so the shell an agent starts inherits none
+of them.
+
 ### Sanctioned read channels over fenced data
 
 The identity-store fence (`identity_stores.py::IDENTITY_STORE_ROOTS`, spliced into
