@@ -22,6 +22,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.jsonl_util import RECORD_CAP, UndecodableRecord, UnreadableRecord
 from kiro_crew.memory_stores import (
@@ -172,6 +173,13 @@ _MERGE_ALLOWED_TABLES = frozenset(
 )
 
 
+# Tables whose rows carry a record id (kind, key column) in the record metadata.
+_RECORD_KEYS = {
+    "semantic_memory": ("fact", "key"),
+    "episodic_memories": ("episode", "id"),
+}
+
+
 _SAFE_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 
@@ -180,6 +188,56 @@ def _validate_identifier(name: str) -> str:
     if not _SAFE_IDENTIFIER_RE.match(name):
         raise ValueError(f"Invalid SQL identifier: {name!r}")
     return name
+
+
+def _missing_record_ids(conn: Any, table: str, where: str) -> list[str]:
+    """Record ids of the live source rows of *table* that the destination does not hold.
+
+    Read before the insert; only these rows are added, so only they take the source life.
+    """
+    if table not in _RECORD_KEYS:
+        return []
+    kind, pk = _RECORD_KEYS[table]
+    held = {row[0] for row in conn.execute(f"SELECT {pk} FROM main.{table}")}
+    return [
+        record_meta.record_id_for(kind, row[0])
+        for row in conn.execute(f"SELECT {pk} FROM src.{table} {where}")
+        if isinstance(row[0], str) and row[0] and row[0] not in held
+    ]
+
+
+def _copy_record_life(conn: Any, record_ids: list[str]) -> None:
+    """Copy the record metadata and life id of rows the merge just added.
+
+    A pin holds the life id of the memory it was made on; without both rows the next open
+    mints a new id and the pin reads as deleted. A source or destination without the
+    tables keeps today's behaviour (the next open mints).
+    """
+    if not record_ids:
+        return
+    for table, replace in (("memory_record_meta", False), ("memory_record_incarnation", True)):
+        cols = [
+            c
+            for c in _table_columns(conn, "main", table)
+            if c in _table_columns(conn, "src", table)
+        ]
+        if not cols or "record_id" not in cols:
+            continue
+        for start in range(0, len(record_ids), 500):
+            chunk = record_ids[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            for col in cols:
+                _validate_identifier(col)
+            verb = "INSERT OR REPLACE" if replace else "INSERT OR IGNORE"
+            conn.execute(
+                f"{verb} INTO main.{table} ({','.join(cols)}) "
+                f"SELECT {','.join(cols)} FROM src.{table} WHERE record_id IN ({marks})",
+                chunk,
+            )
+
+
+def _table_columns(conn: Any, schema: str, table: str) -> list[str]:
+    return [row[1] for row in conn.execute(f"PRAGMA {schema}.table_info({table})")]
 
 
 def _merge_memory(src_db: Path, dst_db: Path) -> bool:
@@ -230,10 +288,12 @@ def _merge_memory(src_db: Path, dst_db: Path) -> bool:
                 _validate_identifier(col.strip())
             try:
                 before = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                added = _missing_record_ids(conn, table, where)
                 conn.execute(
                     f"INSERT OR IGNORE INTO {table} ({cols}) "
                     f"SELECT {cols} FROM src.{table} {where}"
                 )
+                _copy_record_life(conn, added)
                 after = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                 label = table.replace("_", " ").title()
                 print(f"  {label} imported: {after - before}")
