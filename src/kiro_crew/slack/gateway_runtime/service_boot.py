@@ -1688,7 +1688,10 @@ async def run(self: GatewayOrchestrator) -> None:
     # Update coordinator — fire-and-forget, NOT awaited. The first cycle runs
     # immediately; later cycles own both checking and automatic application.
     # Registered so shutdown can cancel a stalled network or installer child.
-    print("👻 Checking for updates…")
+    # Each status line from here on is best-effort: a terminal that closed after
+    # the ready line fails every write to stdout, and that must not end the boot.
+    with contextlib.suppress(Exception):
+        print("👻 Checking for updates…")
     self._update_check_task = asyncio.create_task(self._run_update_checks())
     # Named so the shutdown's did-not-stop warning can say which update task it was.
     self._update_check_task.set_name("update-coordinator")
@@ -1724,9 +1727,9 @@ async def run(self: GatewayOrchestrator) -> None:
         from kiro_crew.dashboard.headless import print_client_access
 
         # The port the gateway bound, not a second read of the config.
-        print_client_access(
-            self._dashboard_port, bound_port(getattr(self._dashboard_runner, "app", None))
-        )
+        entry_port = bound_port(getattr(self._dashboard_runner, "app", None))
+        with contextlib.suppress(Exception):
+            print_client_access(self._dashboard_port, entry_port)
     elif not self._no_dashboard:
         try:
             host = resolve_dashboard_host(self._local_only, self._configured_host)
@@ -1800,14 +1803,16 @@ async def run(self: GatewayOrchestrator) -> None:
     # start AFTER the probe has synced all servers to mcp.json.
     from kiro_crew.dashboard.handlers import _bg_mcp_probe
 
-    print("👻 Probing MCP servers…")
+    with contextlib.suppress(Exception):
+        print("👻 Probing MCP servers…")
     # self._cfg is the config this boot already loaded — re-reading it here
     # would pay a deepcopy plus a full nested-dataclass rebuild for one scalar.
     _probe_t = self._cfg.dashboard.mcp_probe_timeout_secs + 15
     try:
         await asyncio.wait_for(_bg_mcp_probe(self.dashboard_state), timeout=_probe_t)
     except asyncio.TimeoutError:
-        print("👻 MCP probe timed out — continuing without full probe")
+        with contextlib.suppress(Exception):
+            print("👻 MCP probe timed out — continuing without full probe")
 
     # ── Start background session (this IS gated on the probe) ──
     async def _start_bg_session() -> None:
@@ -1926,7 +1931,8 @@ async def run(self: GatewayOrchestrator) -> None:
     # Boot is finished here: the dashboard is bound and the process serves until
     # it is stopped. This is the last line a foreground gateway prints, so it
     # must not read as a step still in progress.
-    print("👻 Kiro Crew gateway running — press Ctrl+C to stop")
+    with contextlib.suppress(Exception):
+        print("👻 Kiro Crew gateway running — press Ctrl+C to stop")
     await shutdown_event.wait()
     await self._shutdown_and_exit(_watchdog)
 
