@@ -7933,6 +7933,12 @@ silence, and a muted conversation is one the operator switched off. The
 awaiting-compact flag records that the nudge WAS SENT, so it is set only when one
 goes out: setting it while suppressed would spend the single nudge a conversation
 gets on a message nobody read. `/compact` and a fresh generation both clear it.
+A turn still running when `/new` moves the chat to a fresh generation ends on the
+old one: `_drive` passes the generation the turn began on as `gen=`, and once it
+is no longer the chat's, the turn still reads usage and still compacts but sends
+no notice and leaves the flag (and the recycle warning's latch), which belong to
+the fresh conversation, alone. The hard-threshold notice checks again after the
+compaction wait, for a `/new` sent while it ran.
 
 WhatsApp never steers into a compaction, whose prompt answers nothing a steer could
 join. `_compacting` holds the session key while `_handle_compact` holds the session
