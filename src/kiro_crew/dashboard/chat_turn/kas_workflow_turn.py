@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         _kas_card_turn_reader,
         _kas_step_identity_reader,
         _kas_step_mode_reader,
+        _kas_step_unattended_reader,
         _kas_turn_channel_reader,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
@@ -63,6 +64,7 @@ async def _turn_kas_workflows(
             identity=_kas_step_identity_reader(slot),
             turn_channel=_kas_turn_channel_reader(slot),
             card_turn=_kas_card_turn_reader(slot),
+            unattended=_kas_step_unattended_reader(slot),
         )
     except Exception:  # noqa: BLE001 -- never costs the turn
         logger.debug("KAS workflow chat not noted", exc_info=True)

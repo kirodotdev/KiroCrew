@@ -17,7 +17,8 @@ and a global option that takes a value (``--region``, ``--profile``) is not part
 of either. A surface
 with nobody to ask (a headless sub-agent, the task runner, a cron agent turn) runs
 the call as before and writes one audit row (:func:`audit_unattended`). A Kiro
-Workflows step asks the person of its chat, as that chat's turn does, and writes
+Workflows step asks the person of its chat only where that chat's own turn would
+ask (not under YOLO, and not in an app's chat no person has opened), and writes
 the row too.
 
 Matching reads the parsed command (``shell_commands.read_commands``), never the raw

@@ -202,15 +202,19 @@ async def _step_refusal(
 def _soft_confirm_asks(self: KasWorkflowRouter, workflow_id: str) -> bool:
     """Whether a step of *workflow_id* asks its person before a cloud command that cannot be undone.
 
-    As the chat's own turn asks (``tool_approval``'s soft confirm): yes unless a live
-    YOLO reaches the chat for this run, read from the chat's mode reader. A chat with
-    no reader, or one that raises, asks.
+    As the chat's own turn asks (``tool_approval``'s soft confirm): yes unless nobody
+    drives the chat (its unattended reader, an app's chat no person has opened) or a
+    live YOLO reaches the chat for this run (its mode reader). A chat with no reader,
+    or one that raises, asks.
     """
     slot_key = self.slot_of(workflow_id)
     reader = self._slot_mode.get(slot_key) if slot_key else None
     if reader is None:
         return True
+    unattended = self._slot_unattended.get(slot_key) if slot_key else None
     try:
+        if unattended is not None and unattended() is True:
+            return False
         return reader(_from_channel(self, workflow_id))[1] != "yolo"
     except Exception:  # noqa: BLE001 -- an unreadable mode asks
         logger.debug("chat approval mode unreadable for %s", slot_key, exc_info=True)

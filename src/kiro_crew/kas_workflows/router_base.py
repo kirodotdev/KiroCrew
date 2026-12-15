@@ -396,6 +396,10 @@ TurnChannelReader = Callable[[], bool]
 #: NOW; read when a run is first seen (``note_chat_session``).
 CardTurnReader = Callable[[], bool]
 
+#: ``() -> bool``: whether nobody drives the owning chat's turns NOW (an app's chat
+#: no person has opened, ``slot.unattended``); read when a step asks.
+UnattendedReader = Callable[[], bool]
+
 #: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
 #: session key its turns run on NOW, as its turn passes them to the tool gate, the
 #: held rules and the PreToolUse hooks (``policy.step_gate``).

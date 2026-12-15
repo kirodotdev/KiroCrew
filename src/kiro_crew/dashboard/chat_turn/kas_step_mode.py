@@ -77,6 +77,20 @@ def _kas_card_turn_reader(slot: Any) -> Callable[[], bool]:
     return read
 
 
+def _kas_step_unattended_reader(slot: Any) -> Callable[[], bool]:
+    """Whether nobody drives the chat's turns, read when a KAS workflow step asks.
+
+    ``slot.unattended``, as this chat's own tool calls read it (``tool_approval``'s
+    soft confirm): an app's chat no person has opened runs a cloud command that
+    cannot be undone with an audit row instead of asking, and so does its step.
+    """
+
+    def read() -> bool:
+        return slot.unattended is True
+
+    return read
+
+
 def _kas_step_identity_reader(slot: Any) -> Callable[[], tuple[str, str, str]]:
     """How a KAS workflow step reads its parent chat's ``(agent, app, session key)``, when it asks.
 

@@ -131,6 +131,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     StepNotStarted,
     TurnChannelReader,
     TurnStarter,
+    UnattendedReader,
     WorkflowLaunch,
     _alive,
     _allow_once,
@@ -288,6 +289,8 @@ class KasWorkflowRouter:
         self._run_from_channel: dict[str, bool] = {}
         #: Each chat's reader of whether a Dashboard card's turn runs on it (note_chat_session).
         self._slot_card_turn: dict[str, CardTurnReader] = {}
+        #: Each chat's reader of whether nobody drives its turns (note_chat_session).
+        self._slot_unattended: dict[str, UnattendedReader] = {}
         #: Runs a Dashboard card's turn started, to whether their stop was sent; their
         #: steps' requests are refused (``router_gate._stop_card_run``).
         self._card_runs: dict[str, bool] = {}
@@ -1262,6 +1265,7 @@ class KasWorkflowRouter:
         identity: IdentityReader,
         turn_channel: TurnChannelReader | None = None,
         card_turn: CardTurnReader | None = None,
+        unattended: UnattendedReader | None = None,
     ) -> None:
         """Remember which chat *provider*'s KAS session belongs to, its mode, and *provider*.
 
@@ -1277,6 +1281,9 @@ class KasWorkflowRouter:
         that gave none counts every run its model starts as channel content's.
         *card_turn* is read at the same moment: a run first seen while it says a
         Dashboard card's turn runs is stopped (``router_gate._stop_card_run``).
+        *unattended* is read when a step asks: a step of a chat nobody drives does not
+        ask before a cloud command that cannot be undone, as its turn does not
+        (``router_gate._soft_confirm_asks``).
         Cheap and synchronous: dict writes, or nothing off Kiro Agent.
         """
         self._slot_identity.pop(slot_key, None)
@@ -1293,6 +1300,11 @@ class KasWorkflowRouter:
             self._slot_card_turn[slot_key] = card_turn
             while len(self._slot_card_turn) > MAX_PARENT_SESSIONS:
                 self._slot_card_turn.pop(next(iter(self._slot_card_turn)))
+        if unattended is not None:
+            self._slot_unattended.pop(slot_key, None)
+            self._slot_unattended[slot_key] = unattended
+            while len(self._slot_unattended) > MAX_PARENT_SESSIONS:
+                self._slot_unattended.pop(next(iter(self._slot_unattended)))
         if mode is not None:
             self._slot_mode.pop(slot_key, None)
             self._slot_mode[slot_key] = mode

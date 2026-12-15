@@ -1108,6 +1108,7 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     from kiro_crew.dashboard.chat_runner import (
         _kas_step_identity_reader,
         _kas_step_mode_reader,
+        _kas_step_unattended_reader,
         _kas_turn_channel_reader,
     )
     from kiro_crew.dashboard.state import load_window_off_loop
@@ -1157,6 +1158,7 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
             _kas_step_mode_reader(state, slot),
             identity=_kas_step_identity_reader(slot),
             turn_channel=_kas_turn_channel_reader(slot),
+            unattended=_kas_step_unattended_reader(slot),
         )
         # The run is the session's engine state even where nobody typed, so a
         # teardown keeps the record of the run's parent; set before it goes out.

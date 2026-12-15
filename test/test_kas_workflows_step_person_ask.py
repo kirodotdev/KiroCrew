@@ -41,8 +41,9 @@ _AWS_REQ = {
 }
 
 
-async def _cloud_step(reason: str):
-    """A trusted step's irreversible cloud command, the chat's Trust coming from *reason*."""
+async def _cloud_step(reason: str, *, unattended: bool = False):
+    """A trusted step's irreversible cloud command, the chat's Trust coming from *reason*,
+    in a chat whose unattended reader says *unattended*."""
     from test_kas_workflows_step_gate import PERM, _no_name_refusal, _router, _shell
 
     router, rt, sink, _mode, _ = await _router("trust", name_grant=_no_name_refusal)
@@ -51,6 +52,7 @@ async def _cloud_step(reason: str):
         None,
         mode=lambda _: ("trust", reason),
         identity=lambda: ("", "", "dashboard:chat-1"),
+        unattended=lambda: unattended,
     )
     # Not an aws command: the AWS access hold would hold its first use whatever the mode.
     sink.on_step_request(1, "s0", PERM, _shell("gcloud compute instances delete vm-1"))
@@ -88,6 +90,37 @@ async def test_under_yolo_an_irreversible_cloud_command_runs_as_before():
 
     # Then: it is approved, as on main
     assert _sent(rt) == ["yes"] and router.approvals() == []
+
+
+@pytest.mark.asyncio
+async def test_in_an_apps_unattended_chat_an_irreversible_cloud_command_runs_under_trust():
+    from test_soft_confirm import _off
+
+    from kiro_crew.security import soft_confirm
+
+    # Given: an app's chat no person has opened, under the app's Trust; its own turn
+    # runs such a command with an audit row and asks nobody
+    with patch.object(soft_confirm, "off_state", return_value=_off()):
+        # When: a step asks to run a command that cannot be undone
+        router, rt = await _cloud_step("scoped", unattended=True)
+
+    # Then: it is approved under Trust, as on main, and no person is waited for
+    assert _sent(rt) == ["yes"] and router.approvals() == []
+
+
+def test_a_step_reads_its_chats_unattended_state_when_it_asks():
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.chat_runner import _kas_step_unattended_reader
+
+    # Given: an app's chat no person has opened
+    slot = SimpleNamespace(unattended=True)
+    read = _kas_step_unattended_reader(slot)
+
+    # When / Then: the reader answers as the chat's own turn reads it, at that moment
+    assert read() is True
+    slot.unattended = False
+    assert read() is False
 
 
 @pytest.mark.asyncio
