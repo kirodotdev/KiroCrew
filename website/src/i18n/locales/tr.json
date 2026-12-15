@@ -13089,7 +13089,7 @@
       "retry_failed_session_one": "Başarısız {{count}} oturumu yeniden dene",
       "retry_failed_session_other": "Başarısız {{count}} oturumu yeniden dene",
       "roll_the_folder_list_up": "Klasör listesini yukarı topla",
-      "root_kept_channel": "{{name}} kalıyor: bir kanal sohbetlerini buraya kaydediyor.",
+      "root_kept_channel": "{{name}} kalıyor: bir kanal sohbetlerini buraya kaydediyor. Yine de kaldırmak için menüsündeki “Klasörü sil” seçeneğini kullanın; kanal onu daha sonra yeniden oluşturabilir.",
       "root_kept_cron": "{{name}} kalıyor: bir zamanlanmış görev sohbetlerini buraya kaydediyor.",
       "root_kept_default": "{{name}} kalıyor: yeni sohbetler buraya kaydediliyor.",
       "root_kept_other": "{{name}} kalıyor: kendisi veya içindeki bir klasör hâlâ kullanılıyor.",

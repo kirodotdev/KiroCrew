@@ -341,6 +341,7 @@ from kiro_crew.mcp_gateway.daemon.sweepers import (  # noqa: F401
     _OWNER_LIVENESS_INTERVAL_SECS,
     _OWNER_LIVENESS_MISSES,
     _SOCKET_LIVENESS_MISSES,
+    _backend_record_writer,
     _backend_tmp_sweeper,
     _heartbeat_sweeper,
     _idle_sweeper,
@@ -800,8 +801,8 @@ async def run_gatewayd(
         return
     # The lock proves no other daemon serves this socket, so a backend record
     # still on disk was left by a generation that died without draining (crash,
-    # OOM-kill, an outside SIGKILL) and nobody else will act on it: the first
-    # heartbeat below would overwrite it. Move it aside now; the kills run as a
+    # OOM-kill, an outside SIGKILL) and nobody else will act on it: the record
+    # writer below would overwrite it. Move it aside now; the kills run as a
     # background task below, so how much leaked does not delay the bind the
     # manager is timing.
     try:
@@ -810,7 +811,7 @@ async def run_gatewayd(
         )
     except OSError:
         # Serving over a record that could not be moved aside would overwrite
-        # it on the first heartbeat (backend_record.detach). Refuse to start;
+        # it on the first record write (backend_record.detach). Refuse to start;
         # the manager's respawn retries, and stubs use per-session exec meanwhile.
         logger.error(
             "gatewayd: could not move the previous backend record aside -- refusing to start",
@@ -979,6 +980,7 @@ async def run_gatewayd(
     owner_liveness: Optional[asyncio.Task[None]] = None
     diagnostic: Optional[asyncio.Task[None]] = None
     heartbeat: Optional[asyncio.Task[None]] = None
+    record_writer: Optional[asyncio.Task[None]] = None
     consent_sweeper: Optional[asyncio.Task[None]] = None
     flush_sweeper: Optional[asyncio.Task[None]] = None
     topup_sweeper: Optional[asyncio.Task[None]] = None
@@ -1110,13 +1112,16 @@ async def run_gatewayd(
         # backends and feed the circuit breaker. First sweep fires one interval
         # after startup.
         heartbeat = asyncio.create_task(
-            _heartbeat_sweeper(
-                pool,
-                _HEARTBEAT_SWEEP_INTERVAL_SECS,
-                stop_event,
-                backends_pidfile=Path(f"{socket_path}.backends"),
-            ),
+            _heartbeat_sweeper(pool, _HEARTBEAT_SWEEP_INTERVAL_SECS, stop_event),
             name="mcp-gateway-heartbeat-sweeper",
+        )
+        # <socket>.backends, rewritten as the pool gains or loses a backend so a
+        # daemon that dies undrained leaves a record naming every backend it held.
+        record_writer = asyncio.create_task(
+            _backend_record_writer(
+                pool, backend_record.record_path(socket_path), _HEARTBEAT_SWEEP_INTERVAL_SECS
+            ),
+            name="mcp-gateway-backend-record-writer",
         )
 
         # Telemetry consent: nothing else in this daemon calls get_recorder() on a
@@ -1234,6 +1239,7 @@ async def run_gatewayd(
             owner_liveness,
             diagnostic,
             heartbeat,
+            record_writer,
             consent_sweeper,
             topup_sweeper,
             *credential_watchers,

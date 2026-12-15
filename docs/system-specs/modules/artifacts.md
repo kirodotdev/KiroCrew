@@ -2502,7 +2502,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   panel's `openFile(path)`, the same viewer a chat file link opens (the
   workspace check is lexical, on whole segments, in the page); a path on
   the workspace's first segment that fails that check, or an unknown slug,
-  opens nothing and shows the panel's notice. It claims nothing else (a
+  opens nothing and shows the panel's notice. A workspace that is not a POSIX
+  path (a Windows `C:\...` workspace) claims no path at all, so only the
+  artifact claim applies there. It claims nothing else (a
   staged-dashboard reference and a deeper `/artifacts/...` route included) and
   nothing on a click that asked for a new tab; a path needs the full tie
   (`tiedToFrame`). Nothing goes back to the frame. A page of this dashboard that

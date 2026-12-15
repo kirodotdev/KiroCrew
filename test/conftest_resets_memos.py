@@ -55,6 +55,8 @@ _CONTAINERS = (
     ("kiro_crew.fabric_session_create", "_LEDGER_EXEMPT_USED"),
     ("kiro_crew.fabric_session_create", "_EDGE_LANDED"),
     ("kiro_crew.mcp_gateway.backend_record", "_TARGET"),
+    ("kiro_crew.mcp_gateway.backend_record", "_WRITER"),
+    ("kiro_crew.mcp_gateway.backend_record", "_ASKS"),
     ("kiro_crew.mcp_gateway.folder_scope", "_FOLDERS"),
     ("kiro_crew.mcp_gateway.folder_scope_fabric", "_RUNTIMES"),
     ("kiro_crew.mcp_gateway.http_front", "_GRANTS"),
@@ -79,7 +81,6 @@ _NONE_AT_IMPORT = (
     ("kiro_crew.agent_scratch_trees_fabric", "_INDEX_PARSED"),
     ("kiro_crew.dashboard.chat_eager_spawn_fabric", "_SEM"),
     ("kiro_crew.limits_off", "_DEFAULTS"),
-    ("kiro_crew.mcp_gateway.backend_record", "_PUBLISH_LOCK"),
 )
 
 #: ``(module, name, class)``: an instance replaced by a fresh one of its class; the

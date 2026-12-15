@@ -12674,7 +12674,7 @@
       "closing_sessions": "Fechando sessões…",
       "root_kept_cron": "{{name}} fica: um cron job guarda aqui os chats dele.",
       "root_kept_default": "{{name}} fica: os novos chats são guardados aqui.",
-      "root_kept_channel": "{{name}} fica: um canal guarda aqui os chats dele.",
+      "root_kept_channel": "{{name}} fica: um canal guarda aqui os chats dele. Para remover a pasta mesmo assim, use “Excluir pasta” no menu dela; o canal pode criá-la de novo depois.",
       "root_kept_other": "{{name}} fica: a pasta, ou uma pasta dentro dela, ainda está em uso.",
       "some_folders_stayed": "Confira a lista e tente novamente. {{folders}} mudou depois que esta janela foi aberta.",
       "nothing_to_close_or_delete": "Nada a fechar ou excluir nesta pasta.",

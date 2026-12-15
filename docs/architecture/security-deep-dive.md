@@ -306,6 +306,17 @@ write them could set `disable_all: true` and neuter the deny gate after a
 restart. Every legitimate reader and writer opens these paths directly rather
 than through the shared gate, so real functionality is unaffected.
 
+That block is the file-tool path, and at the OS layer the SEL HMAC key
+(`trust/sel_hmac.key`) and the event log it signs are `VISIBLE`, not hidden:
+in-sandbox code reads the key to verify signed session mappings and the
+in-sandbox MCP servers append to the log, so a sandboxed shell reaches both
+through an `open()` the tool gate never sees. The key has no OS fence
+(`AGENTS.md` carries this residual); only an enforced harness's credential
+mask withholds it from that harness's child. Closing it means moving the
+in-sandbox readers behind the gateway so the leaf can become `HIDDEN`
+([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)), never another
+command matcher.
+
 **On Windows, an unconfined harness meets this block at the tool gate alone.**
 Windows has no Kiro Crew OS sandbox, and a shell command is not path-matched
 (Layer 2), so the shell of a harness that runs unconfined there (KAS, the
@@ -797,6 +808,20 @@ chat reaches the computer's shared folder through the same approval gate. The
 obvious fix, refusing every turn whose initiator is not the owner, needs the
 initiator on every turn path, which unattributed single-user turns do not carry
 yet; it is an open decision, not an oversight.
+
+**A sandboxed shell can name another local session of the same operator.** The
+key that signs session mappings, `sel_hmac.key`, is `VISIBLE` inside the sandbox
+(see the keystone above), and an internal call over loopback TCP whose
+`X-Session-Key` no transport attests is logged, not refused, by default
+(`dashboard.unattested_session_keys` is `log`; `enforce` is the opt-in that
+refuses it). So, where a session identity is the only check, a same-uid shell
+in one session's sandbox can name another of the operator's local sessions. The
+default stays `log` until the would-refuse log shows which callers `enforce`
+would break. The closure is structural: move the in-sandbox readers of
+`sel_hmac.key` behind the gateway
+([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)), make the leaf
+`HIDDEN`, then have the MCP gateway daemon's peer walk use the signed mapping
+read instead of the bare one.
 
 **Session-bus masks hold the endpoints present at start (Linux).** Sandboxed
 commands cannot reach the user service manager or the session and accessibility

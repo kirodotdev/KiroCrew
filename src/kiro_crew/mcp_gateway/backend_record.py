@@ -2,8 +2,8 @@
 
 Pooled backends are session leaders (``start_new_session=True``), so they
 outlive a ``gatewayd`` that dies without draining them. The daemon therefore
-publishes its live backends beside its socket in ``<socket>.backends`` on every
-heartbeat, and whoever finds that record left behind by a dead generation reaps
+publishes its live backends beside its socket in ``<socket>.backends`` as its
+pool changes, and whoever finds that record left behind by a dead generation reaps
 it: the supervising manager after it force-kills a wedged daemon, and the next
 daemon at boot once it holds the singleton lock -- which is what covers a crash,
 an OOM-kill or an outside SIGKILL, where no supervisor ever kills anything.
@@ -26,10 +26,12 @@ scope, under this socket, so for a record nobody else changed a reap stops no
 other gatewayd's copy, no engine's scope and nothing of another home. The reap
 checks the name's shape only, and a chat's sandbox can write this file: a
 rewritten row can name any same-user copy-shaped unit, which a same-user process
-can already stop, and whose processes it can already signal, itself. The record is also written as soon as a copy
-starts (:func:`publish`), not only on the heartbeat, so a gatewayd that dies
-within a minute of a copy's start still leaves its unit on disk; a copy whose
-write failed is not started. Known limit: a
+can already stop, and whose processes it can already signal, itself. With the
+runtime fabric on the daemon's one record writer (``daemon/sweepers._backend_record_writer``,
+through :func:`write_loop`) also writes the copies' units, and a copy's start asks it
+for a write and waits for it (:func:`publish`) before its scope exists, so a gatewayd
+that dies at any point after leaves the unit on disk; a copy whose write failed is not
+started. Known limit: a
 unit whose stop fails at a reap is logged by name at warning and not tried
 again (the record is removed), and a live gatewayd does not retry a failed stop
 either; the unit is only written on, for a later gatewayd's boot reap.
@@ -43,14 +45,12 @@ import glob
 import logging
 import os
 import re
-import stat
-import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from kiro_crew import platform_compat, process_identity
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import atomic_write
 from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
@@ -62,9 +62,9 @@ def record_path(socket_path: str | Path) -> Path:
 
 
 def detach(path: Path) -> list[Path]:
-    """Move a dead generation's record out of the heartbeat's way, unread.
+    """Move a dead generation's record out of the record writer's way, unread.
 
-    The next heartbeat writes *path* afresh, so a boot reap that has not
+    The record writer writes *path* afresh, so a boot reap that has not
     finished by then would lose the list it is working from. The record is
     therefore RENAMED (``os.replace``, atomic, no bytes rewritten) to a name of
     its own, ``<path>.reaping.<pid>.<ns>``, and the kills run off the startup
@@ -76,7 +76,7 @@ def detach(path: Path) -> list[Path]:
     if path.exists():
         target = path.with_name(f"{path.name}.reaping.{os.getpid()}.{time.time_ns()}")
         # Propagates. A record that cannot be moved aside is still at the path
-        # this daemon's heartbeat writes and its clean shutdown unlinks, so a
+        # this daemon's record writer writes and its clean shutdown unlinks, so a
         # daemon that went on to serve would destroy the only list of the
         # previous generation's backends. The caller refuses to start instead.
         os.replace(path, target)
@@ -97,9 +97,15 @@ async def reap_all(paths: Iterable[Path], *, reason: str) -> int:
 #: A copy's scope unit as :func:`per_chat_copy.wrap_argv_for_copy` names it; any other
 #: third field is ignored, so a reap never stops a unit it did not name.
 _COPY_UNIT = re.compile(r"\Akirocrew-pc-[0-9a-f]{16}\.scope\Z")
-#: Where this daemon's record is written from outside the heartbeat (:func:`publish`).
+#: The record and the pool :func:`publish` asks the writer for (``set_target``).
 _TARGET: dict[str, Any] = {}
-_PUBLISH_LOCK: Optional[asyncio.Lock] = None
+#: The running :func:`write_loop` task (``task``), ``ended`` once it has ended for the
+#: current target, and the asks it has not answered yet.
+_WRITER: dict[str, Any] = {}
+_ASKS: list["asyncio.Future[bool]"] = []
+#: Longest :func:`publish` waits in all, for a writer that has not started yet and
+#: then for its answer, before it reads as not written; past this the copy is refused.
+PUBLISH_WAIT_SECS = 10.0
 
 
 def render(
@@ -109,7 +115,7 @@ def render(
     """Render the record for ``(pid, start_id)`` pairs.
 
     The start id is the one each backend captured at spawn
-    (``Backend.start_id``), never read here: a read at heartbeat time can meet a
+    (``Backend.start_id``), never read here: a read at write time can meet a
     backend that has since exited and had its pid recycled, and would publish
     the stranger's identity as the backend's. A pair with no start id is
     written as a bare pid and will therefore never be reaped from this record.
@@ -163,81 +169,78 @@ def parse_units(raw: str) -> list[str]:
     return units
 
 
-def write(path: Path, record: str) -> None:
-    """Replace *path* with *record* atomically: a temp file beside it, then a rename.
-
-    The rename is ``atomic_write.replace_with_retry``: ``os.replace`` on POSIX, and
-    on Windows the same call retried through a scanner's sharing-violation window.
-
-    The one writer of the record (the heartbeat and a copy start through
-    :func:`publish`, a clean stop directly), so a kill mid-write leaves the old
-    record or the new one, never an empty or half one. Blocking: off the loop.
-
-    The record keeps its mode, as main's in-place ``write_text`` did: the temp file
-    is born at that mode under the umask (never wider), then set to it exactly. An
-    absent record gets ``0o666`` under the umask, as ``write_text`` gives. On Windows
-    ``os.stat`` reports only the read-only flag, ``os.open`` carries it and
-    ``fchmod_safe`` is a no-op.
-    """
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        try:
-            mode: Optional[int] = stat.S_IMODE(os.stat(path).st_mode)
-        except FileNotFoundError:
-            mode = None
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            if mode is not None:
-                platform_compat.fchmod_safe(handle.fileno(), mode)
-            handle.write(record)
-        replace_with_retry(tmp, path)
-    except OSError:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
-        raise
-
-
 def set_target(path: Optional[Path], pool: Any) -> None:
     """Where :func:`publish` writes this daemon's record, and the pool it lists."""
     if path is None:
         _TARGET.clear()
     else:
         _TARGET.update(path=path, pool=pool)
+        _WRITER.pop("ended", None)
 
 
 async def publish() -> bool:
-    """Write this daemon's record now: its live backends and its copies' scope units.
+    """Ask the record writer to write this daemon's record now, and wait for it.
 
-    ``True`` once it is on disk. ``False`` when the write failed, so the old record
-    stands, or with no target (before ``run_gatewayd`` sets it, or once a stop
-    has cleared it), where nothing is written.
+    ``True`` once a record that names every copy's scope unit live at the ask is on
+    disk. ``False``, so the copy is not started, at once with no target or once the
+    writer has ended, and after a failed write, a writer that ended before it
+    answered, or no answer within :data:`PUBLISH_WAIT_SECS`. A writer that has not
+    started yet (``run_gatewayd`` starts it after the front) answers the ask when it
+    does, inside that one bound. Runtime Fabric only.
     """
-    global _PUBLISH_LOCK
-    path, pool = _TARGET.get("path"), _TARGET.get("pool")
-    if path is None or pool is None or not runtime_fabric_on():
+    pool = _TARGET.get("pool")
+    if _TARGET.get("path") is None or _WRITER.get("ended") or not runtime_fabric_on():
         return False
+    answer: "asyncio.Future[bool]" = asyncio.get_running_loop().create_future()
+    _ASKS.append(answer)
+    pool.live_set_changed.set()
+    try:
+        return await asyncio.wait_for(asyncio.shield(answer), PUBLISH_WAIT_SECS)
+    except asyncio.TimeoutError:
+        return False
+    finally:
+        if answer in _ASKS:
+            _ASKS.remove(answer)
+
+
+def _answer(asks: list["asyncio.Future[bool]"], ok: bool) -> None:
+    for ask in asks:
+        if not ask.done():
+            ask.set_result(ok)
+
+
+async def write_loop(
+    pool: Any, path: Path, interval: float, write: Optional[Callable[[Path, str], Any]] = None
+) -> None:
+    """``sweepers._backend_record_writer`` with the runtime fabric on: main's loop, and
+    the record also names each per-chat copy's scope unit, and every :func:`publish`
+    asked before a write is answered by it. Each ask left when the loop ends is
+    answered ``False``, so no copy start waits on a writer that is gone. *write* is
+    the writer's own ``atomic_write``, so a patch of it reaches both modes."""
     from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
 
-    if _PUBLISH_LOCK is None:
-        _PUBLISH_LOCK = asyncio.Lock()
-    async with _PUBLISH_LOCK:
-        record = render(pool.live_backend_identities(), per_chat_copy.live_scopes())
-        # Held until the thread ends, even when cancelled: an older record written
-        # beside a newer publish could otherwise land last. A future, not a task,
-        # so no teardown that cancels every task can end this wait early.
-        thread = asyncio.get_running_loop().run_in_executor(None, write, path, record)
-        cancelled: Optional[BaseException] = None
-        while not thread.done():
-            try:
-                await asyncio.wait((thread,))
-            except asyncio.CancelledError as exc:
-                cancelled = exc
-        failed = thread.exception()
-    if cancelled is not None:
-        raise cancelled
-    if failed is not None and not isinstance(failed, OSError):
-        raise failed
-    return failed is None
+    write = write or atomic_write
+    written: Optional[str] = None
+    _WRITER["task"] = asyncio.current_task()
+    asks: list["asyncio.Future[bool]"] = []
+    try:
+        while True:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(pool.live_set_changed.wait(), timeout=interval)
+            pool.live_set_changed.clear()
+            asks, _ASKS[:] = list(_ASKS), []
+            record = render(pool.live_backend_identities(), per_chat_copy.live_scopes())
+            if record != written:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(write, path, record)
+                    written = record
+            _answer(asks, record == written)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        _WRITER.pop("task", None)
+        _WRITER["ended"] = True
+        _answer(asks + _ASKS, False)
 
 
 def parse(raw: str) -> list[tuple[int, Optional[str]]]:

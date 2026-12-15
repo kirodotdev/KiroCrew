@@ -44,8 +44,10 @@ The bulk stub action consults whichever of the two the global sharing switch mak
 A routed server's backend runs in one fixed folder, inside the global sandbox on
 Linux and macOS (`docs/system-specs/modules/security.md`) and outside it on Windows
 (`daemon/launch.py::_backend_work_dir` ignores the session's work dir on purpose:
-an in-sandbox caller must not steer a backend's cwd). A server that reads the
-folder it starts in, like git or file search, would therefore read the wrong
+an in-sandbox caller must not steer a backend's cwd). That folder is
+`workspace_root()/_default`, and `<data home>/run/mcp-work` on Windows
+([mcp-gateway-daemon-lifecycle.md](mcp-gateway-daemon-lifecycle.md#the-daemon-names-the-backends-cwd-itself)).
+A server that reads the folder it starts in, like git or file search, would therefore read the wrong
 project once routed.
 Kiro Crew's own reading of the launch decides first (`SOURCE_LAUNCH` and
 `folder_users`, below); otherwise the operator answers per server in MCP
