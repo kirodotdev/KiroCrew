@@ -44,6 +44,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.chat_utils import slot_transcript_key
 from kiro_crew.dashboard.handlers.telemetry_folder_spend import _with_folder_spend_per_view
+from kiro_crew.dashboard.handlers.telemetry_percentile_range import clipped
 from kiro_crew.dashboard.handlers.usage import (
     SPEND_WINDOW_DAYS,
     TimeWindow,
@@ -554,6 +555,7 @@ class _Hist:
                 "sum": 0.0,
                 "min": None,
                 "max": None,
+                "bounded": True,  # every point carried a finite min <= max
                 "buckets": [0] * len(bc_f) if bc_f else [],
                 "bounds": list(key),
                 "outcomes": {},
@@ -581,6 +583,7 @@ class _Hist:
             g["min"] = mn if g["min"] is None else min(g["min"], mn)
         if mx is not None:
             g["max"] = mx if g["max"] is None else max(g["max"], mx)
+        g["bounded"] = g["bounded"] and mn is not None and mx is not None and mn <= mx
         if bc_f:
             if not g["buckets"]:
                 g["buckets"] = [0] * len(bc_f)
@@ -673,8 +676,8 @@ class _Hist:
         return {
             "count": cnt,
             "mean_ms": round(float(g["sum"]) / cnt, 1) if cnt else 0.0,
-            "p50_ms": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), 1),
-            "p90_ms": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), 1),
+            "p50_ms": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), g), 1),
+            "p90_ms": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), g), 1),
             "min_ms": round(g["min"], 1) if g["min"] is not None else 0.0,
             "max_ms": round(g["max"], 1) if g["max"] is not None else 0.0,
             # >0 means the window straddles a bucket-boundary change and only the
@@ -922,14 +925,14 @@ def _daily_series(daily: dict[str, dict[str, _Hist]]) -> list[dict[str, Any]]:
     """Per-day startup percentiles (cold p50/p90, warm p50), oldest day first."""
     out: list[dict[str, Any]] = []
     for day in sorted(daily):
-        c, w = daily[day]["cold"], daily[day]["warm"]
+        c, w = daily[day]["cold"].stats(), daily[day]["warm"].stats()
         out.append(
             {
                 "date": day,
-                "count": c.count + w.count,
-                "cold_p50_ms": round(_pct_from_buckets(c.buckets, c.bounds, 0.50), 1),
-                "cold_p90_ms": round(_pct_from_buckets(c.buckets, c.bounds, 0.90), 1),
-                "warm_p50_ms": round(_pct_from_buckets(w.buckets, w.bounds, 0.50), 1),
+                "count": c["count"] + w["count"],
+                "cold_p50_ms": c["p50_ms"],
+                "cold_p90_ms": c["p90_ms"],
+                "warm_p50_ms": w["p50_ms"],
             }
         )
     return out
@@ -1024,8 +1027,8 @@ def _amount_stats(
         "unit": unit,
         "total": round(float(g["sum"]), 6),
         "mean": round(float(g["sum"]) / cnt, 6) if cnt else 0.0,
-        "p50": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), 6),
-        "p90": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), 6),
+        "p50": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), g), 6),
+        "p90": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), g), 6),
         "min": round(g["min"], 6) if g["min"] is not None else 0.0,
         "max": round(g["max"], 6) if g["max"] is not None else 0.0,
         # Same disclosure the duration surfaces make: >0 means the window
