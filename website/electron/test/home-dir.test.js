@@ -56,6 +56,46 @@ describe("resolveHome", () => {
     }
   });
 
+  // Windows path rules on every runner: path.win32 resolves "C:\..." the same
+  // way on POSIX and Windows, so this pins the rule, not the host's syntax.
+  it("rejects a Windows system folder itself but keeps a folder inside one -- parity with paths.py", () => {
+    const win = path.win32;
+    const winOs = { homedir: () => "C:\\Users\\me" };
+    const env = {
+      SystemRoot: "C:\\Windows",
+      ProgramData: "C:\\ProgramData",
+      ProgramFiles: "C:\\Program Files",
+      "ProgramFiles(x86)": "C:\\Program Files (x86)",
+    };
+    const canonical = win.join("C:\\Users\\me", ".kiro", "crew");
+    const refused = [
+      "C:\\Windows",
+      "c:\\windows\\system32",
+      "C:\\ProgramData\\",
+      "\\\\?\\C:\\Program Files",
+      "C:\\Program Files (x86)",
+    ];
+    for (const bad of refused) {
+      assert.equal(
+        resolveHome({ env: { ...env, KIROCREW_HOME: bad }, os: winOs, path: win }),
+        canonical,
+        `override ${bad} should be rejected`,
+      );
+    }
+    const kept = [
+      "C:\\ProgramData\\KiroCrew",
+      "C:\\Windows\\System32\\config\\systemprofile\\.kiro\\crew",
+      "D:\\kirocrew_x",
+    ];
+    for (const ok of kept) {
+      assert.equal(
+        resolveHome({ env: { ...env, KIROCREW_HOME: ok }, os: winOs, path: win }),
+        ok,
+        `override ${ok} should be kept`,
+      );
+    }
+  });
+
   it("expands a leading '~' in the override to an absolute path -- parity with Python expanduser()", () => {
     // Python _valid_override_home returns Path(override).expanduser().resolve();
     // Electron must NOT read a literal "~/foo" or the two diverge (GPT 5.6 MEDIUM).
