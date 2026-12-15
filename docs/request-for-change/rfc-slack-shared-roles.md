@@ -291,7 +291,7 @@ Slack turn on both Slack doors (`note_slack_turn` in `slack/turn_requester.py`, 
 I take role and permission changes only from the owner's own Slack message. On the dashboard, use the Slack setup page.
 ```
 
-The list is answered only in the owner's DM; elsewhere "Ask this in your DM with me." At a code
+The list is answered only in the owner's DM; elsewhere "Ask this in your DM with me." At a
 channel's top level, where a card would show to every member: "Ask this in a thread or in your DM
 with me." **Notes are the tool's answer.** A "No change" note, a "no room" note, a name note and
 the list are text the tool returns, which the agent says in the thread or the DM. Only cards are
@@ -299,11 +299,14 @@ posts drawn by code. No private (ephemeral) post is used.
 
 Within the owner's own turn, text the agent read (a page, a file, a listed person's earlier
 message) can still lead it to draw a card the owner did not ask for. So every card's first line
-shows the stored name, the Slack mention and the id, and every card says "Press Save only if you
-asked for this." The Role card:
+shows the Slack mention and the id, its second the stored name, and every card says "Press Save
+only if you asked for this." Every stored or offered text (a name, a line) is drawn as plain
+text, with no Slack markup, so a line such as `~may deploy~` is not shown struck through. The
+Role card:
 
 ```
-Role change for Ana, <@U0ANA00001> (U0ANA00001)
+Role change for <@U0ANA00001> (U0ANA00001)
+Stored name: Ana
 Now: guest
 New: member
 A member may ask for work that changes things, may save lessons, and may look up your saved memory, notes of your other chats included.
@@ -592,10 +595,11 @@ equals the one built with both files deleted.
 | A new domain in `DOMAIN_MODULES` (`mcp_tools/__init__.py`); `build_tool_list` makes one list per server process, with no filter per session | the domain defines `advertised()`, which `build_tool_list` reads in place of `schemas()`; it returns nothing unless sharing is on and the list is not empty. On main the names-only path (`build_tool_names`) never reads `advertised()`, so the name stays there, as a switched-off app's tools do. |
 | The tool's internal route, callable from any session | the positive first check: every caller but a turn the owner's own Slack message opened gets one fixed sentence, no waiting record, no post |
 | One line in `_judged_route` (`dashboard/shared_turn.py`), so the arrival snapshot covers the route | runs only for that route |
+| One call at each Slack door, beside the call that notes the turn for the session mark (`slack/handler_runtime/turn.py`, `slack/transport_dispatch.py`, `slack/handler_runtime/inbound.py`): it records that the owner's own typed message opened the turn | it keeps one record per session in memory, and only the tool's route reads it |
 | The press handler; lesson removal by the move | Slack presses only, behind the press gate; removal only from a move card's press |
 
 Known gap: with people on the list, a dashboard chat's tool list carries the tool's description
-(529 characters), because main has no per-session tool filter. Its calls are refused there. §15
+(507 characters without the move's sentence), because main has no per-session tool filter. Its calls are refused there. §15
 choice 1.
 
 Test shape A2, `test_a_turn_slack_did_not_open_cannot_ask_for_a_card`: with Ana and Sam on the
@@ -762,7 +766,7 @@ give each a name, then say "move my permission lessons".
 | `dashboard/shared_turn.py` | PR 3 (middleware) | PR 2: one line in `_judged_route`, another hunk |
 | `slack/turn_requester.py`, `memory_origin_gate.py` and the consolidation paths | PR 3 | none |
 | `dashboard/handlers/cron_lessons.py` | PR 3 | PR 2 removes lessons through the existing remove path; any helper is a new function |
-| `slack/transport_dispatch.py`, `slack/handler_runtime/turn.py`, `dashboard/chat_turn/prompt_assembly.py` | PR 4 | PR 3 passes the team id on the linked route in `transport_dispatch.py`, another hunk |
+| `slack/transport_dispatch.py`, `slack/handler_runtime/turn.py`, `dashboard/chat_turn/prompt_assembly.py` | PR 4 | PR 3 passes the team id on the linked route in `transport_dispatch.py`, another hunk. PR 2 adds one call in the first two and in `slack/handler_runtime/inbound.py`, beside the call that notes the turn, another hunk. |
 | `context_assembly/turn_message.py`, `markers.py`, `context_blocks.py`, `context.py`, `context_assembly/delivery_records.py`, `slack/sender_label.py` | PR 4 | none |
 | `src/kiro_crew/docs/slack-integration.md` | each PR | each adds its part after rebasing on the one before it. No PR touches `CHANGELOG.md`: the release PR writes it. |
 

@@ -688,6 +688,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _reset_code_channel_senders,
     _reset_conductor_thread_notices,
     _reset_options_control_state,
+    _reset_permission_cards,
     _reset_thread_board,
     _reset_thread_messages,
     _reset_thread_openers,
