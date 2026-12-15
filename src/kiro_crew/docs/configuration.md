@@ -1371,7 +1371,7 @@ See [Telegram](telegram-integration.md).
 | Key | Description | Default |
 |-----|-------------|---------|
 | `telegram.enabled` | Enable the Telegram Bot API channel (long-polling). Requires TELEGRAM_BOT_TOKEN (env/.env) or telegram.bot_token. | false |
-| `telegram.allowed_user_ids` | Numeric Telegram user IDs permitted to DM the bot. Empty = deny all (fail closed): a Telegram bot is globally reachable by @username. | empty |
+| `telegram.allowed_user_ids` | Numeric Telegram user IDs allowed to use this Crew (they run your tools). Empty = deny all (fail closed): a Telegram bot is globally reachable by @username. | empty |
 | `telegram.owner_user_id` | Your own numeric Telegram user ID, the way `KIROCREW_OWNER_ID` names you on Slack. A `/kirocrew dashboard` link you request in a DM then opens your own dashboard session, chat included; every other allow-listed user's link stays theirs. The ID must also be in `allowed_user_ids`. `0` = no owner here. | 0 |
 | `telegram.allowed_forum_chat_ids` | Numeric supergroup chat_ids permitted to run forum-topic sessions. Empty = deny all groups (fail closed). | empty |
 | `telegram.soft_threshold_pct` | Prompt the user to /compact or /new when context passes this percentage. | 80 |
@@ -1379,7 +1379,7 @@ See [Telegram](telegram-integration.md).
 | `telegram.max_text_inject_kb` | How much of an attached text file or document reaches the model, in KiB of characters (at least 1); the rest is cut with a truncation marker. | 50 |
 | `telegram.session_folder` | Optional sidebar folder for sessions that start on this channel. Empty (the default) leaves them unfiled; any other value is the folder name, created when these settings are saved and marked with the channel's brand mark. A configured folder that no longer exists leaves conversations unfiled until the next save recreates it. | empty |
 | `telegram.accounts.<name>.bot_token` | Telegram Bot API token for this account. | empty |
-| `telegram.accounts.<name>.allowed_user_ids` | Numeric Telegram user IDs permitted to DM this bot account. | empty |
+| `telegram.accounts.<name>.allowed_user_ids` | Numeric Telegram user IDs allowed to use this Crew through this bot account (they run your tools). | empty |
 | `telegram.accounts.<name>.allow_forum` | Serve forum Topics for this account. | false |
 | `telegram.accounts.<name>.allowed_forum_chat_ids` | Supergroup chat_ids permitted for this account. | empty |
 | `telegram.accounts.<name>.soft_threshold_pct` | Prompt threshold for this account. | 80 |
