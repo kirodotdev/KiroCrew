@@ -340,12 +340,12 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # main a0c32180523 value: sha256 of `git show a0c32180523:src/kiro_crew/<path>`;
-# config/prompt.md and docs/subagents.md are 41bd444e32e's; docs/agent-spec-fields.md,
+# config/prompt.md is 3b5a03a20bf's; docs/subagents.md is 41bd444e32e's; docs/agent-spec-fields.md,
 # docs/configuration.md, docs/session-control.md, docs/work-ledger.md and
 # builtin_skills/goal-conductor/SKILL.md are a3ac3685ab4's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "1dc91c33f59988b2eae6cf627321cca3f914f5f7b6ddc73f7eaa61e55077c51c",
+    "config/prompt.md": "2bd45f40d0ebe6cebc822705bb1e3f421e2ba97ea2160fec30b62ab251846cd5",
     "builtin_skills/goal-conductor/SKILL.md": "79b4b248311ab61cca862fb333761a9a233f61e46ed0e2de6fa8df1d939b7f48",
     "builtin_skills/goal-conductor/references/dispatch.md": "1caa4945b1bf196509e567198f2073824c3d829a299ddb91a9dd3d8e62ee368a",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "f8c13a5b3bec12e8b665ba6136311eabb34f79533d0d43eee0e896dd83d9947c",
