@@ -197,6 +197,9 @@ async def deliver(
     returns ``await start_turn()`` as is (the starter's own answer, not a
     ``DELIVERED_*`` value; *text* is unused), and a running slot returns
     :data:`NOT_DELIVERED` with nothing written, so the sender may steer it instead.
+    On an idle slot whose queue already holds entries the queue drains first, so
+    the wake never runs ahead of an older entry; when that drain starts a turn the
+    wake is answered as on a running slot.
     An idle automation wake without one returns :data:`NOT_DELIVERED`.
 
     *admission* is the containment snapshot the caller's gate held: the steer
@@ -213,6 +216,8 @@ async def deliver(
             state, slot, text, origin, admission, queue_meta, relay_meta, author
         )
     if origin.kind == ORIGIN_AUTOMATION and start_turn is not None:
+        if not slot.running and slot._queue:
+            await _drain_idle_queue(state, slot)
         return NOT_DELIVERED if slot.running else await start_turn()
     if slot.running:
         return await _deliver_running(state, slot, text, origin, admission, evict_oldest)
@@ -516,13 +521,26 @@ async def _deliver_peer(
             behind_waiting=True,
         )
     if not started and not slot.running:
-        # The text joined entries already waiting on this idle slot, such as a held
-        # steer a failed turn handed on: the drain starts the oldest of them first.
-        # The drain can pass every entry ahead (unsent restored cards, dropped
-        # admissions) and start this one, which then counts as started.
-        own_ids = {item["id"] for item in slot._queue} - ids_before
-        started = not own_ids.isdisjoint(await _drain_idle_queue(state, slot))
+        started = await drain_behind_waiting(state, slot, ids_before)
     return DELIVERED_TURN if started else DELIVERED_QUEUED
+
+
+async def drain_behind_waiting(
+    state: "DashboardState", slot: "_ChatSlot", ids_before: set[str]
+) -> bool:
+    """Drain an idle *slot* whose queue a text just joined; whether that text started.
+
+    *ids_before* are the queue ids from before ``enqueue_or_run_prompt(...,
+    behind_waiting=True)`` queued the text. The text joined entries already
+    waiting on this idle slot, such as a held steer a failed turn handed on, and
+    the drain starts the oldest of them first. The drain can pass every entry
+    ahead (unsent restored cards, dropped admissions) and start this one, which
+    then counts as started.
+    """
+    own_ids = {item["id"] for item in slot._queue} - ids_before
+    if not own_ids:
+        return False
+    return not own_ids.isdisjoint(await _drain_idle_queue(state, slot))
 
 
 async def _drain_idle_queue(state: "DashboardState", slot: "_ChatSlot") -> list[str]:

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+import asyncio
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -64,7 +65,10 @@ class TestPromptDashboardDeliver:
         assert call_args.args[1].func is _run_chat
         assert call_args.args[1].keywords == {"_synthetic_payload": True, "_text_injected": True}
         assert call_args.args[2] is state
-        assert call_args.kwargs == {"gateway_prompt_kind": "heartbeat_prompt"}
+        assert call_args.kwargs == {
+            "gateway_prompt_kind": "heartbeat_prompt",
+            "behind_waiting": True,
+        }
 
     @pytest.mark.asyncio()
     async def test_prompt_warns_on_missing_slot(
@@ -232,6 +236,53 @@ class TestPromptDashboardDeliver:
             pass
 
         assert any("Background task failed" in r.message for r in caplog.records)
+
+
+class TestPromptDashboardOrder:
+    """The heartbeat prompt on a real slot: idle runs at once, busy queues."""
+
+    @pytest.mark.asyncio()
+    @pytest.mark.parametrize("busy", [False, True])
+    async def test_a_heartbeat_prompt_runs_on_an_idle_slot_and_queues_on_a_busy_one(
+        self, tmp_path, busy
+    ):
+        from chat_test_helpers import _make_state
+
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.slack.gateway import GatewayOrchestrator
+        from kiro_crew.testing.wait import await_until
+
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("chat-7")
+        if busy:
+            slot.task = asyncio.get_running_loop().create_future()
+        orchestrator = GatewayOrchestrator.__new__(GatewayOrchestrator)
+        orchestrator.dashboard_state = state
+        orchestrator.slack = None
+        orchestrator._owner_id = None
+        started: list[str] = []
+
+        async def _record_turn(_state, _slot, prompt, **_kwargs):
+            started.append(prompt)
+
+        try:
+            with (
+                patch.object(chat_runner, "_run_chat", new=_record_turn),
+                patch("kiro_crew.dashboard.chat._run_chat", new=_record_turn),
+            ):
+                await orchestrator._deliver_result(
+                    "Heartbeat", "CR check", "the findings", "prompt:dashboard:chat-7"
+                )
+                if not busy:
+                    await await_until(slot.task, what="the heartbeat prompt's turn")
+        finally:
+            if busy:
+                slot.task.cancel()
+
+        assert started == ([] if busy else ["Heartbeat\n\nthe findings"])
+        assert [entry["content"] for entry in slot._queue] == (
+            ["Heartbeat\n\nthe findings"] if busy else []
+        )
 
 
 class TestDashboardSlotInjectDeliver:
