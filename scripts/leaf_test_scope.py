@@ -117,6 +117,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # helper `run_scoped_tests.py` uses rather than a second copy of the rule -- two
 # spellings of one admission check drift, and this one would drift silently.
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from git_names import shown  # noqa: E402  (path set immediately above)
 from run_scoped_tests import (  # noqa: E402  (path set immediately above)
     SelectionUntrustworthy,
     has_broad_impact,
@@ -212,7 +213,9 @@ def _read(path: Path) -> str:
     except OSError:
         # Unreadable input cannot be cleared, and a reduction that silently
         # skipped a file it could not read would be exactly the wrong failure.
-        raise SelectionUntrustworthy(f"cannot read {path} while classifying the diff") from None
+        raise SelectionUntrustworthy(
+            f"cannot read {shown(str(path))} while classifying the diff"
+        ) from None
 
 
 # A word-shaped token enclosed in one kind of quote. It CONSUMES the opening quote
@@ -518,13 +521,13 @@ def classify(
     if outside:
         return None, (
             f"full suite: the diff is not test-only ({len(outside)} path(s) outside "
-            f"test/, e.g. {outside[0]})"
+            f"test/, e.g. {shown(outside[0])})"
         )
 
     non_leaf_shape = [p for p in paths if not _LEAF_NAME.match(p[len("test/") :])]
     if non_leaf_shape:
         return None, (
-            f"full suite: {non_leaf_shape[0]} is shared test input (a helper, fixture, "
+            f"full suite: {shown(non_leaf_shape[0])} is shared test input (a helper, fixture, "
             "conftest or data file), not a leaf test module, so other files' outcomes "
             "depend on it"
         )
@@ -536,7 +539,7 @@ def classify(
     if set_changing:
         code = status[set_changing[0]]
         return None, (
-            f"full suite: {set_changing[0]} is {code!r}, not a modification -- adding, "
+            f"full suite: {shown(set_changing[0])} is {code!r}, not a modification -- adding, "
             "deleting or renaming a test file changes the SET of test files, which the "
             "tree-scanning gates assert on"
         )
@@ -546,7 +549,7 @@ def classify(
     if imported:
         stem, importer = sorted(imported.items())[0]
         return None, (
-            f"full suite: test/{stem}.py is imported by {importer}, so it is shared "
+            f"full suite: {shown(f'test/{stem}.py')} is imported by {shown(importer)}, so it is shared "
             "input rather than a leaf (this repo has 21 such files, several exporting "
             "autouse fixtures)"
         )
@@ -555,14 +558,14 @@ def classify(
     if mentioned:
         stem, mentioner = sorted(mentioned.items())[0]
         return None, (
-            f"full suite: the name {stem!r} appears as a string in {mentioner}, so "
+            f"full suite: the name {stem!r} appears as a string in {shown(mentioner)}, so "
             "something may reach it dynamically (five files in this repo use "
             "importlib.import_module on a test module)"
         )
 
     missing = [p for p in paths if not (root / p).is_file()]
     if missing:
-        return None, f"full suite: {missing[0]} is not on disk, so it cannot be run"
+        return None, f"full suite: {shown(missing[0])} is not on disk, so it cannot be run"
 
     gates = gates_for(paths, root)
     if gates is None:
@@ -672,15 +675,15 @@ def main(argv: list[str]) -> int:
 
     changed, gates = resolved
     if args.targets:
-        print("\n".join(changed + gates))
+        print("\n".join(shown(p) for p in changed + gates))
         return 0
     if args.gates:
-        print("\n".join(gates))
+        print("\n".join(shown(p) for p in gates))
         return 0
 
     print(f"leaf_test_scope: {reason}")
     for target in changed:
-        print(f"  - {target}  (repeated)")
+        print(f"  - {shown(target)}  (repeated)")
     if args.run:
         try:
             return run(changed, gates, args.repeat)
