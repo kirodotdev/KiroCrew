@@ -88,6 +88,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.pre_tool_gate import (
         _lesson_triggers_advise,
         _pre_tool_hooks_refused,
+        _steer_pre_tool_hook_notes,
     )
     from kiro_crew.dashboard.chat_turn.tool_rows import _tcid_identity_key, _tool_meta
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _wt_note_approved
@@ -693,6 +694,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # passed. The trust arm and _on_permission_prompt's approved answer read it so
     # the hooks run once per call; every request starts unfired.
     turn._pre_tool_hooks_fired = False
+    turn._pre_tool_hook_notes = []
     # A call an earlier sub-agent activity event named is a native child's, on any
     # transport (the set the directive refusal reads), so "Trust all tools" does not
     # answer its override card for it (``grant_answers.override_answered_by``).
@@ -1150,6 +1152,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     outcome="auto_approved",
                     request_id=event.request_id,
                 )
+                await _steer_pre_tool_hook_notes(turn)
             return _Flow.CONTINUE
         try:
             validated_tool = _validate_tool_name(
@@ -1220,6 +1223,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         if _unattended:
             if _unattended == "approved":
                 _wt_note_approved(turn, event)
+                await _steer_pre_tool_hook_notes(turn)
             return _Flow.CONTINUE
         # Hooks passed — fall through to patterns/trust-reads/trust/yolo/interactive
     # Native crew auto-approve: when a native subagent (crew pipeline)
@@ -1336,6 +1340,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 )
             },
         )
+        await _steer_pre_tool_hook_notes(turn)
         return _Flow.CONTINUE
     # Session-trusted patterns: auto-approve commands matching user globs.
     # Security: shell scope comes from structured tool_input; non-shell
@@ -1572,6 +1577,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     request_id=event.request_id,
                     metadata={"reason": "trusted_pattern", "pattern": matched},
                 )
+                await _steer_pre_tool_hook_notes(turn)
                 return _Flow.CONTINUE
     # Trust-reads: auto-approve read-only bash commands
     # Detect bash tools by tool_input content (title is human-readable)
@@ -1691,6 +1697,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 request_id=event.request_id,
                 metadata={"reason": "trust_reads"},
             )
+            await _steer_pre_tool_hook_notes(turn)
             return _Flow.CONTINUE
     # Trust mode (per-slot) or YOLO mode (global) — auto-approve.
     # Both are UNCONDITIONAL grants: the decision consumes no
@@ -1755,6 +1762,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 else {"reason": _auto_approve_reason(slot, yolo_active)}
             ),
         )
+        await _steer_pre_tool_hook_notes(turn)
         return _Flow.CONTINUE
     _bg().note_card_call(event, slot.key)  # to the card, which a YOLO switched on may answer
     return None
