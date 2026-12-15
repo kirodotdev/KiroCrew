@@ -328,11 +328,11 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # main a0c32180523 value: sha256 of `git show a0c32180523:src/kiro_crew/<path>`;
-# config/prompt.md and docs/session-control.md are 6a53730cb95's;
-# docs/agent-spec-fields.md and docs/configuration.md are bfb5429fcc3's.
+# docs/agent-spec-fields.md is bfb5429fcc3's; config/prompt.md,
+# docs/configuration.md and docs/session-control.md are a3f785fb884's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "e49d66936bd5da87915278ff31445b6b3ce9c41d584f72a947b0cb7a1b4fae43",
+    "config/prompt.md": "014147610e295dd2e2729ca13d5475ccdeb1af352872c6ad2e234d513b2e7968",
     "builtin_skills/goal-conductor/SKILL.md": "8e0b16aaf09d23e6ec7208f65dfbd2a36f04799f21e912261861e46668161a4c",
     "builtin_skills/goal-conductor/references/dispatch.md": "1caa4945b1bf196509e567198f2073824c3d829a299ddb91a9dd3d8e62ee368a",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "f8c13a5b3bec12e8b665ba6136311eabb34f79533d0d43eee0e896dd83d9947c",
@@ -340,10 +340,10 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "208f5c5dd803b0dae4f50e57db9e534afad7e23a873d7b8f30a5a1a0991e61c3",
-    "docs/configuration.md": "7b55e15983af597874d4fa8bab1de36648479a0c3d8a2492139820237520280c",
+    "docs/configuration.md": "160103c5919257b04275e8d26a1b470f1e20b4ec7d8d9a0decab399a185e37d2",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "693d153af4f2f1e7121f7c72ff9b0001e844f965fc8104168af296fc8d9f6e51",
-    "docs/session-control.md": "ad13d260f09662ae3378be190d3aeec3e5d1456d16a9843ded6f4b8dd0fb7fd2",
+    "docs/session-control.md": "a7aa3bf1891d240ba98641fd2c740845474afb71ca1bea35dcf9562180a4c6ef",
     "docs/subagents.md": "e83378314620bbf4a70113c118fcef897824c471fbdd744adfe32d7525515878",
     "docs/work-ledger.md": "c72cd10fa575f84250ca939a39efdb4ef5f7867136dcef3ecfc517dd2a410b3d",
 }
