@@ -7966,7 +7966,10 @@ forget and probe again, read back for extraction, reset. The ledger records each
 scratch store and whether its reset read back empty; `stores_to_reset` ignores any line
 outside the run's own `bench/<run>/` prefix. Results (`<run>.results.jsonl`) hold ids
 and scores only, and are read once per provider, unit and query, so a unit a restart
-ran again is counted once. A unit still indexing when the 600 s settle wait ends is
+ran again is counted once. The provider's `usage` blocks are drained after each unit into
+that unit's row, and what no finished unit drained (a unit that raised, a pause, the
+isolation probe) into a row of its own as the run stops; the report's `provider_usage`
+adds them up. A unit still indexing when the 600 s settle wait ends is
 not scored and the run says so in its warnings. A cleanup reads a store as empty only at the end of its listing (an empty page with a cursor is not empty). A resume refuses (409 `provider_changed`) when a provider's version, app version or capability fingerprint differs from the run's plan, so a report never pools two configurations. One runner per run and per move job: a second resume or rollback of the same id while one runs or is being prepared is refused with 409 (`run_busy`, `job_busy`). A restart resumes at the next unit; `max_llm_calls` stops a run, for good (it does not resume),
 `budget_exhausted`. The report (`kirocrew-bench-report/1`) gives each provider M1 to
 M12 with a bootstrap 95% interval, `n/a` with a reason where a dimension cannot be
