@@ -1825,11 +1825,15 @@ frame's committed URL must also pass the browse gate (`_frame_url_allowed`, the
 check snapshot applies before it reads a frame) before that frame is read, so a
 frame from a refused site keeps the refusal standing, before and after the
 capture. A same-site
-frame with no session of its own (one that navigates cross-site and gets its own session leaves that group), a count that cannot be taken, or more than
-`frames.FRAME_COVERAGE_CAP` (32) attached frames leave the refusal standing, and
+frame (cross-origin, but kept in the tab's process, so it never gets a session of its own) directly under the tab is read through the tab's
+session instead, in its own isolated world, under the same URL rule, when the top page's walker world cannot read its document (the walk's own
+test, not the frame tree's origin: an `about:blank` frame takes its creator's origin, and the top walk reads it): it counts as one of the frames the top walk cannot read, and so does each frame its own
+walk read inside it (the browser's frame-owner count holds that frame's whole document; an out-of-process frame inside it attaches to the tab's session).
+A frame inside it that neither its walk nor a session reads, a same-site frame nested deeper, a count that cannot be taken, or more than
+`frames.FRAME_COVERAGE_CAP` (32) frames to read leave the refusal standing, and
 it names what was not checked, by frame host only. Once covered, the inspector
-(`FrameOps.count`) adds every attached frame's counts, nested ones included, so a
-value in a nested frame still refuses the capture; the decision hooks read the
+(`FrameOps.count`) adds every attached frame's counts, nested ones included, and each same-site frame's, so a
+value in a nested or same-site frame still refuses the capture; the decision hooks read the
 same counts, so a covered page can also reach the decision model. The live view
 and the recorder mask a secret field in a nested frame by painting the whole
 top-level frame that holds it, since a nested viewport cannot be placed exactly in
