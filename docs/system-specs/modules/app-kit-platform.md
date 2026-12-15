@@ -17895,8 +17895,12 @@ records (a gateway start clears them): the note is posted again at most once per
 the file stays unreadable, and a version that keeps failing settles after three tries in
 this run. A count taken from those records never lowers the one the file holds for that
 version, and is not added to it either, so a try made while the file could not be read can
-leave that version tried more than three times in all. A retryable refusal (a startup hook
-still running) records nothing. All notes go on `system.apps`. `update_notify` skips an
+leave that version tried more than three times in all. A check decides which versions are
+settled from the same retried read, taken once before its first update. When that read
+still fails, the check updates no app, posts nothing and logs one warning naming the file,
+and the next check reads it again: read as empty, every version settled in an earlier run
+would be due again. A missing or malformed file still reads as empty there. A retryable
+refusal (a startup hook still running) records nothing. All notes go on `system.apps`. `update_notify` skips an
 app whose effective mode is `on`, so one release is never announced by both producers;
 a `never` app is still announced, and so is an `on` app the updater cannot touch
 (`eligible_names`: not a `registry:` source).

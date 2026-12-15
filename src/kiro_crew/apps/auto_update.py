@@ -473,7 +473,8 @@ def read_ledger() -> dict[str, dict[str, str]]:
     """``name -> {"version", "outcome"[, "attempts"]}``, this process's records over the file's.
 
     An unreadable file reads as empty, which fails toward one repeated note,
-    never toward a silent skip.
+    never toward a silent skip. No update is decided from this read:
+    :func:`run_check` and :func:`update_one` read through :func:`_read_for_update`.
     """
     try:
         text = _ledger_path().read_text(encoding="utf-8")
@@ -518,7 +519,7 @@ def _records_over(text: str) -> dict[str, dict[str, str]]:
 
 
 def _read_for_update() -> str:
-    """The ledger file's text, for a read that decides what is written back to it.
+    """The ledger file's text, for a read that decides an update or what is written back.
 
     Retried through a Windows sharing violation. A missing or undecodable file
     reads as empty, as in :func:`read_ledger`. Any other read error raises
@@ -907,12 +908,29 @@ async def run_check(state: Any, config: Any) -> dict[str, str]:
     Returns ``name -> outcome`` for the apps it acted on (``""`` for put off).
     One at a time because each update stops and restarts an app's backend and
     may build it; running several at once would multiply that load for no gain.
+
+    Which versions are settled comes from a read of the ledger file retried
+    through a Windows sharing violation (:func:`_read_for_update`). When that
+    read still fails the check updates no app and returns ``{}``: the next check
+    reads the file again.
     """
     if not checks_wanted(config):
         return {}
     await refresh_published()
     candidates = await asyncio.to_thread(find_candidates, config)
-    ledger = await asyncio.to_thread(read_ledger)
+    try:
+        text = await asyncio.to_thread(_read_for_update)
+    except OSError:
+        # Not an empty ledger: read as one, every version settled in an earlier run
+        # would be due again, and each try stops and restarts its app.
+        logger.warning(
+            "app auto-update: could not read %s, so this check updates no app; "
+            "the next check reads it again. If this repeats, repair or remove that file.",
+            LEDGER_FILENAME,
+            exc_info=True,
+        )
+        return {}
+    ledger = _records_over(text)
     outcomes: dict[str, str] = {}
     for candidate in candidates:
         if _STOP["requested"]:
