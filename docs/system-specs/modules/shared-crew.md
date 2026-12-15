@@ -474,16 +474,10 @@ dashboard looks as it does for one person.
 
 With the preview off, a failed mode read is reported (the sidebar's mode notice,
 the chat strip's `session-collab-error`) only on a Crew known to be a relay team
-Crew: the mode answer says so, or the last good answer this browser kept
-(`sharedCrewMode.knownRelayTeamCrew`, stored per origin by the mode query;
-a relayed pane, which shares its hub's origin, neither keeps nor reads it). On
-any other Crew there are no names for the failure to cost, so it shows nothing.
-Limit: a first read that fails before this browser has ever had a good answer
-shows no notice; the names appear when a later read succeeds. Each of the
-sidebar's read notices and the chat strip's notice can be closed: it stays
-hidden until that read succeeds and then fails again (this tab and, for the
-strip, this session; not across a reload). The read still retries, because a
-failed read is stale and the next window focus or a reopened socket reads it.
+Crew: the mode answer this page still holds says so (`sharedCrewMode.relayTeamCrew`
+on the cached mode). On any other Crew there are no names for the failure to
+cost, so it shows nothing. Limit: a first read that fails before this page has
+had a good answer shows no notice; the names appear when a later read succeeds.
 
 The same rule shows the sidebar's identity row (`SidebarIdentityRow`, under the
 header): "<name> via Tailscale" or "via Systems Manager" (the name alone at

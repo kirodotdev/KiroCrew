@@ -1,7 +1,7 @@
 import { useSharedCrewMode } from '../../hooks/sharedCrew/useSharedCrew'
 import { sharedCrewKeys } from '../../hooks/sharedCrew/sharedCrewSocket'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, renderHook, act, fireEvent, within } from '@testing-library/react'
+import { render, screen, waitFor, renderHook, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { ALL_UNAVAILABLE } from '../../api/sharedCrewUi'
@@ -114,31 +114,6 @@ describe('useSharedCrewListView', () => {
     expect(screen.queryByTestId('creator-filter-mode-error-notice')).toBeNull()
   })
 
-  it('closes a read notice until that read succeeds and then fails again', async () => {
-    modeApi.mockRejectedValue(new Error('mode unreadable'))
-    let qc!: QueryClient
-    function Probe() {
-      useSharedCrewListView()
-      qc = useQueryClient()
-      return <SharedCrewReadNotices />
-    }
-    mount(<Probe />)
-    const notice = await screen.findByTestId('creator-filter-mode-error-notice', {}, { timeout: CHAIN_TIMEOUT_MS })
-    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
-    expect(screen.queryByTestId('creator-filter-mode-error-notice')).toBeNull()
-    // A failed read stays stale (react-query marks it invalidated), so the next window focus retries it.
-    expect(qc.getQueryState(sharedCrewKeys.mode)?.isInvalidated).toBe(true)
-    // Failing again without a success in between keeps it closed.
-    await act(async () => { await qc.refetchQueries({ queryKey: sharedCrewKeys.mode }) })
-    expect(modeApi).toHaveBeenCalledTimes(2)
-    expect(screen.queryByTestId('creator-filter-mode-error-notice')).toBeNull()
-    modeApi.mockResolvedValue(modeBody('network'))
-    await act(async () => { await qc.refetchQueries({ queryKey: sharedCrewKeys.mode }) })
-    modeApi.mockRejectedValue(new Error('mode unreadable again'))
-    await act(async () => { await qc.refetchQueries({ queryKey: sharedCrewKeys.mode }) })
-    expect(await screen.findByTestId('creator-filter-mode-error-notice')).toHaveTextContent('mode unreadable again')
-  })
-
   it('shows no mode notice on an ordinary Crew with the Shared Crew preview off when the mode read fails', async () => {
     caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
     modeApi.mockRejectedValue(new Error('mode unreadable'))
@@ -155,23 +130,20 @@ describe('useSharedCrewListView', () => {
     expect(people).not.toHaveBeenCalled()
   })
 
-  it('reports a failed mode read with the Shared Crew preview off on a Crew a good read named a relay team Crew, and shows no filter', async () => {
+  it('reports a failed mode refresh with the Shared Crew preview off on a Crew the cached mode names a relay team Crew', async () => {
     caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
     modeApi.mockResolvedValue({ ...modeBody('network'), sources: [{ id: 'kiro_login', state: 'available', reason: '', people: 1 }] })
-    // The good read on an earlier page remembers the answer.
-    const earlier = renderHook(() => useSharedCrewMode(true), { wrapper: wrapper() })
-    await waitFor(() => expect(earlier.result.current.isSuccess).toBe(true))
-    earlier.unmount()
-    modeApi.mockRejectedValue(new Error('mode unreadable'))
+    let qc!: QueryClient
     function Probe() {
-      useSharedCrewListView()
-      return <SharedCrewReadNotices />
+      const view = useSharedCrewListView()
+      qc = useQueryClient()
+      return <>{view.creatorFilterShown && <span data-testid="filter-shown" />}<SharedCrewReadNotices /></>
     }
     mount(<Probe />)
+    await screen.findByTestId('filter-shown', {}, { timeout: CHAIN_TIMEOUT_MS })
+    modeApi.mockRejectedValue(new Error('mode unreadable'))
+    await act(async () => { await qc.refetchQueries({ queryKey: sharedCrewKeys.mode }) })
     expect(await screen.findByTestId('creator-filter-mode-error-notice', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent('mode unreadable')
-    const { result } = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
-    await waitFor(() => expect(result.current.noticesAvailable).toBe(true), { timeout: CHAIN_TIMEOUT_MS })
-    expect(result.current.creatorFilterShown).toBe(false)
   })
 
   it.each([
