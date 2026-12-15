@@ -17,7 +17,7 @@ from image_destination_helpers import md_image_dest
 
 from kiro_crew import image_artifacts
 from kiro_crew.chat_attachments import attachments_dir, persist_inline_images
-from kiro_crew.dashboard.chat_history_search import row_videos
+from kiro_crew.dashboard.chat_history_search import row_files, row_images, row_videos
 from kiro_crew.messaging.outbound_files import (
     REASON_SENSITIVE,
     extract_local_refs,
@@ -127,6 +127,36 @@ def test_history_search_counts_a_bare_and_a_wrapped_video_spelling_as_two(tmp_pa
     videos = row_videos(msg, [])
 
     assert [local_destination(video) for video in videos] == [tmp_path / "clip.mp4", hashed]
+
+
+@pytest.mark.parametrize("folder", [*_FOLDERS, pytest.param("plain", id="plain")])
+def test_history_search_shows_an_attached_picture_by_its_raw_path(
+    tmp_path: Path, folder: str
+) -> None:
+    """A message's attached files are raw paths, not markdown destinations."""
+    source = _png(tmp_path / folder / "shot.png")
+    listed = {"role": "user", "content": "look", "meta": {"files": [str(source)]}}
+    marked = {"role": "user", "content": f"look\n[attached_file 1] {source}"}
+
+    assert row_images(listed, row_files(listed)) == [str(source)]
+    if " " not in str(source):
+        # A marker's path ends at the first space, as the chat reads it.
+        assert row_images(marked, row_files(marked)) == [str(source)]
+
+
+@pytest.mark.parametrize(
+    "attached",
+    [
+        pytest.param("https://example.com/shot.png", id="https"),
+        pytest.param("http://example.com/a#b/shot.png", id="http-with-hash"),
+        pytest.param("data:image/png;base64,AAAA.png", id="data"),
+        pytest.param("relative/shot.png", id="relative"),
+    ],
+)
+def test_history_search_never_shows_an_attached_link_as_a_picture(attached: str) -> None:
+    msg = {"role": "user", "content": "look", "meta": {"files": [attached]}}
+
+    assert row_images(msg, row_files(msg)) == []
 
 
 @pytest.mark.parametrize("folder", _FOLDERS)

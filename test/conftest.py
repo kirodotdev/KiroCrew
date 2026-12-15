@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import asyncio.proactor_events
 import errno
+import importlib
 import json
 import os
 import pathlib
@@ -517,9 +518,13 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
+    _fresh_spawn_guard_locks,
+    _fresh_telegram_approval_nonces,
 )
 from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_dev_fleet_grant_card,
+    _dev_fleet_backend_lease_client,
+    _dev_fleet_forget_pod_relay,
+    _dev_fleet_gateway_ctx,
     _fresh_dev_fleet_inflight_begun,
 )
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -871,6 +876,17 @@ def _fresh_host_unservable_backends(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         kas_floor_wait, "KIRO_PICK_VERDICT_RETRY_SECS", ()  # flake-ok: no ask, no wait
     )
+    # Background backend policies are process state an edition registers at boot, and
+    # an ignored answer is logged once per change. Imported here, so a test that first
+    # imports the module in its body still starts and ends empty; a tree with the
+    # production change reverted (prove.py) has no such module.
+    try:
+        background_backend = importlib.import_module("kiro_crew.background_backend")
+    except ImportError:
+        background_backend = None
+    if background_backend is not None:
+        _floor_monkeypatch.setattr(background_backend, "_POLICIES", {})
+        _floor_monkeypatch.setattr(background_backend, "_last_logged", "")
 
 
 @per_test_guard

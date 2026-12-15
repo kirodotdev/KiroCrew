@@ -248,15 +248,30 @@ def test_dev_fleet_keeps_them_for_pod_unit_verbs_only() -> None:
     import ast
     from pathlib import Path
 
-    from kiro_crew.apps.builtins.dev_fleet import worktree_ops_pods
+    from kiro_crew.apps.builtins.dev_fleet import pod_cli, worktree_ops_pods
 
-    tree = ast.parse(Path(worktree_ops_pods.__file__).read_text(encoding="utf-8"))
-    keeps = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.keyword) and node.arg == "keep_session_services"
-    ]
-    assert len(keeps) == 4
+    # Each of the two spawns that name the flag asks ``pod_cli`` whether its verb keeps it.
+    for module in (pod_cli, worktree_ops_pods):
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        keeps = [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.keyword) and node.arg == "keep_session_services"
+        ]
+        assert len(keeps) == 1, module.__name__
+        assert isinstance(keeps[0], ast.Call), module.__name__
+        assert ast.unparse(keeps[0].func).endswith("keeps_session_services"), module.__name__
+    for args in (
+        ["up", "kc-wt-x", "--json"],
+        ["restart", "kc-wt-x", "--json"],
+        ["down", "kc-wt-x", "--json"],
+        ["status", "kc-wt-x", "--json"],
+        ["ls", "--json"],
+    ):
+        assert pod_cli.keeps_session_services(args), args
+    assert not pod_cli.keeps_session_services(["provision", "kc-wt-x"])
+    assert not pod_cli.keeps_session_services(["up", "kc-wt-x", "--json", "--provision"])
+    assert not pod_cli.keeps_session_services([])
     source = Path(worktree_ops_pods.__file__).read_text(encoding="utf-8")
     provision = source[source.index('["pod", "provision", name]') - 400 :][:900]
     assert "keep_session_services" not in provision

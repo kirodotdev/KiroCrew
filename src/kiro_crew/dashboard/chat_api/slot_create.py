@@ -766,7 +766,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     count_new_chat = False
     born_crew = False
     crew_repeat = False
-    # Why the owner's stored start mode did not apply (`chat_default_mode`), or "".
+    # Why the start mode did not apply (`chat_default_mode`), or "".
     default_mode_refused = ""
     async with contextlib.AsyncExitStack() as creation_stack:
         request_deferred_flush = creation_stack.enter_context(state.suspend_slots_push())
@@ -1234,12 +1234,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 if assigned_store:
                     slot.memory_store = assigned_store
                 # The owner's start mode for a plain New chat, before its first
-                # frame. Asked for explicitly (`start_mode_default: true`, sent by
-                # the person's own New chat entry points), so an app page's or any
-                # other caller's create keeps how it starts. A named create can
-                # reopen a saved session, and an app's, a cron's, a worker's or a
-                # helper's chat is never a plain one.
-                if body.get("start_mode_default") is True and not (
+                # frame. Asked for explicitly (`start_mode_default: true` from the
+                # New chat entry points, or the create's own `start_mode` from
+                # `kirocrew chat --headless`), so any other create keeps how it starts.
+                # A named create can reopen a saved session, and an app's, a cron's,
+                # a worker's or a helper's chat is never a plain one.
+                if (body.get("start_mode_default") is True or body.get("start_mode")) and not (
                     _requested_key
                     or request_app
                     or cron_creator
@@ -1253,7 +1253,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     from kiro_crew.dashboard.chat_default_mode import seed_new_chat
 
                     default_mode_refused = await seed_new_chat(
-                        state, request, slot, cfg, chosen.execution_context
+                        state, request, slot, cfg, chosen.execution_context, body.get("start_mode")
                     )
         if is_new_slot and not getattr(slot, "crew_mode_agent", ""):
             # A chat born on the Crew Mode conductor (the conductor as the default

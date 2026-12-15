@@ -45,6 +45,7 @@ from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 from kiro_crew.llm_helpers_parts.backend_errors import wide_fanout_transient_retries
 from kiro_crew.messaging.identity import publish_turn_identity
 from kiro_crew.security import redact
+from kiro_crew.subagent_backend_guards import judge_step_session
 from kiro_crew.taskq.adapters.runner import (
     RunnerAdmission,
     RunnerAdmissionRefused,
@@ -260,6 +261,7 @@ class _WorkflowSessionWorker:
             extra_env=self._extra_env,
             effort_kwargs=self._effort_kwargs,
             memory_scope=self._memory_scope,
+            on_notice=(_STEP_OPTS.get() or {}).get("_on_notice"),
             **shared_nodes.owning_app_kwargs(self._app),
         )
         self._provider = provider
@@ -400,6 +402,8 @@ class _WorkflowSessionWorker:
             if await self._prepared_still_holds():
                 if self._memory_scope is not None:
                     await self._memory_scope.prepare(self._context_builder, self._key)
+                # Judged at this step's start, before its first prompt, as reset's swap is.
+                await self._judge_fresh_conversation()
                 return
             if self._provider is None:
                 # The sandbox check recycled the session: start a fresh one.
@@ -449,9 +453,8 @@ class _WorkflowSessionWorker:
                 if self._fabric and _takes_background_end(new_conv):
                     await new_conv(end_old_in_background=True)
                 else:
-                    await new_conv()
+                    await prov.new_conversation()
                 await self._reapply_effort()
-                return
             except NotImplementedError as exc:
                 logger.info("workflow pool: %s cold-starts for reuse: %s", self._key, exc)
             except Exception:
@@ -461,6 +464,9 @@ class _WorkflowSessionWorker:
                     self._key,
                     exc_info=True,
                 )
+            else:
+                await self._judge_fresh_conversation()
+                return
         # Fallback: hard reset (kill+respawn) via the manager, then re-acquire.
         try:
             # This method STARTS A NEW CONVERSATION on a pooled key, so the previous
@@ -541,6 +547,29 @@ class _WorkflowSessionWorker:
         # says now.
         prov.set_delete_delay(await self._configured_delete_delay())
         return True
+
+    async def _judge_fresh_conversation(self) -> None:
+        """Judge the warm process's agent and backend before the new conversation's first prompt.
+
+        Against the configuration as it is now, as a cold start is
+        (``judge_step_session``): the line once on a configured backend, else the
+        step fails with ``WorkflowSpawnRefused`` and the session is closed, so the
+        worker is never sent to again.
+        """
+        try:
+            await judge_step_session(
+                self._sessions,
+                self._key,
+                self._provider,
+                agent=self._agent,
+                cwd=self._cwd,
+                origin_key=self._parent_session_key,
+                opened=True,
+                on_notice=(_STEP_OPTS.get() or {}).get("_on_notice"),
+            )
+        except BaseException:
+            self._provider = None
+            raise
 
     async def _reapply_effort(self) -> None:
         """Push this worker's effort onto the fresh conversation a cheap reset made.
@@ -746,6 +775,19 @@ def build_pooled_agent_fn(
             **effort_kwargs,
             **backend_kwargs,
             **shared_nodes.owning_app_kwargs(app),
+        )
+        # The backend this session really runs on, judged before its first prompt.
+        await judge_step_session(
+            sessions,
+            key,
+            provider,
+            agent=opts.get("agent") or default_agent,
+            cwd=opts.get("cwd") or cwd,
+            origin_key=session_key,
+            # A named session's conversation outlives the step: only its lease is returned.
+            opened=named is None,
+            backend_kwargs=backend_kwargs,
+            on_notice=opts.get("_on_notice"),
         )
         try:
             if named is not None and not is_new:

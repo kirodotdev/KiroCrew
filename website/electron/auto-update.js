@@ -1147,6 +1147,9 @@ function initAutoUpdate(deps) {
     gatewayArm = null,
     startupApplyError = null,
     isOwnGateway = null,
+    // Whether the OS is ending the session (main.js); the managed lane's quit
+    // runs no update command then.
+    isOsSessionEnding = () => false,
     // Linux signed-manifest check (runtime/update/linux-manifest.js); tests stub it.
     verifyLinuxUpdate = undefined,
   } = deps;
@@ -1233,6 +1236,7 @@ function initAutoUpdate(deps) {
       startupApplyError,
       isNewerVersion,
       ...(isOwnGateway ? { isOwnGateway } : {}),
+      isOsSessionEnding,
     });
   }
   // Updating requires an installed, signed bundle (macOS code signature

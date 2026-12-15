@@ -81,6 +81,7 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.worker_skills",
     "kiro_crew.dashboard.session_control_parts.spawn_edge",
     "kiro_crew.dashboard.session_control_parts.session_create_folder",
+    "kiro_crew.dashboard.session_control_parts.session_create_guards",
     "kiro_crew.dashboard.session_control_parts.session_create",
     "kiro_crew.dashboard.session_control_parts.session_tree",
     "kiro_crew.dashboard.session_control_parts.session_handoff",
@@ -146,6 +147,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _sel_off_loop,
         _slots_sharing_identity,
         _store_is_member_owned,
+        _store_s_crewmate,
         caller_slot_key,
         code_channel_binding_of,
         code_channel_root,
@@ -304,12 +306,18 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _dispatching_crewmate,
         _hands_off_to_own_worker,
         _inherited_project_dir,
-        _store_s_crewmate,
         create_session,
     )
     from kiro_crew.dashboard.session_control_parts.session_create_folder import (  # noqa: F401
         folder_project_for_create,
         inherited_project_folder,
+    )
+    from kiro_crew.dashboard.session_control_parts.session_create_guards import (  # noqa: F401
+        GuardLine,
+        _judge,
+        _unnamed_backend,
+        judge_create_backend,
+        say_create_line,
     )
     from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
         _inherited_pin_foreign_to_child,

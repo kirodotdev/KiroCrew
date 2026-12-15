@@ -527,8 +527,10 @@ class TestRenameSource:
             resp = await client.patch(f"/api/knowledge/items/{iid}", json={"title": "\ud800"})
             assert resp.status == 400
             assert (await resp.json())["code"] == "text_not_encodable"
-            ok = await client.patch(f"/api/knowledge/items/{iid}", json={"tags": ["\ud800"]})
-            assert ok.status == 200  # a list is stored as escaped JSON, as before
+            # A list is stored as UTF-8 JSON, so a lone surrogate in it is refused too.
+            listed = await client.patch(f"/api/knowledge/items/{iid}", json={"tags": ["\ud800"]})
+            assert listed.status == 400
+            assert (await listed.json())["code"] == "text_not_encodable"
         assert store.get_item(iid)["title"] == "t"
 
     @pytest.mark.asyncio

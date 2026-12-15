@@ -1596,6 +1596,13 @@ channel-first ladder above and keep Slack as the fallback:
   runtime after a process death or a lost session; an error frame or an error its
   raise site ruled not transient is no process death, whatever its text says) and `_cron_turn_backs_off` (a
   transient error before the prompt, within the run's `_CRON_TRANSIENT_RETRIES`).
+  Neither re-runs a run that the reaper or a Schedule-page cancel took
+  (`CronService.run_teardown`): their kill is what made the turn raise, so the
+  run, or the sequence step, ends as theirs and the failure handler records it so
+  (`test/test_cron_teardown_not_retried.py`). The callback reads the teardown off
+  its run's own claim (`cron_service.claims.RUN_CLAIM`, set by `_execute`): a turn
+  in its own task, as fair admission runs it, can read its error after the
+  teardown's `finish_taken` popped the stored claim.
   A single-agent run re-enters the whole callback; its `_cron_turn_reloads` re-run
   holds the key in a replay gap (`SessionManager.open_replay_gap`) from before its
   release until the re-run is done, so a sub-agent completion waiting on the key

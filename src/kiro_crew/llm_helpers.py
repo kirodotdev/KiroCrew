@@ -112,6 +112,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.llm_helpers_parts.background_turns import (  # noqa: F401
         BackgroundAdmissionRefused,
+        _background_backend_override,
         _background_crew_log_owner,
         _background_spawn_backend,
         _cleanup_memory_consolidation_session,

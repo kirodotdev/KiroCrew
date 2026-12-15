@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Callable, NamedTuple
 
 from kiro_crew import turn_timing
 from kiro_crew.dashboard.chat_utils import _normalize_model, slot_history_key
+from kiro_crew.requested_start_agent import requested_start_agent
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -294,7 +295,7 @@ async def _chat_default_model(
         state.sessions,
         slot,
         session_key,
-        agent=kiro_agent or slot.agent or None,
+        agent=requested_start_agent(kiro_agent, None, slot.agent),
         crew_agent=crew_alias,
     )
 

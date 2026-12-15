@@ -327,7 +327,8 @@ let isQuitting = false;
 // and chat trust it keeps across every other exit. An update's quit and the OS
 // ending the session are not one. On macOS and Linux powerMonitor's `shutdown` says
 // the OS is ending it (watched once the app is ready); on Windows `before-quit` is
-// not emitted for a shutdown, restart or log off at all.
+// not emitted for a shutdown, restart or log off at all. The managed update lane
+// reads `osSessionEnding` too: a session end's quit runs no update command.
 let quittingForUpdate = false;
 let osSessionEnding = false;
 // A relaunch (GPU fallback, update Restart now, the dashboard relaunch, a managed
@@ -706,6 +707,7 @@ const ipcRegistrar = createIpcRegistrar({
   readInternalSecret,
   fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
   cookieHeader: sessionCookieHeader,
+  isOsSessionEnding: () => osSessionEnding,
 });
 
 /**

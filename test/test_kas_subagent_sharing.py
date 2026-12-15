@@ -12,6 +12,7 @@ Every case that cannot share stays on the dedicated arm; each has a test here.
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -648,23 +649,42 @@ class TestTheRunHonoursTheCap:
 class TestSharedStartsSkipTheStagger:
     """The spawn stagger spaces process launches; a start on the parent's runtime launches none.
 
-    Through ``spawn``, on a KAS parent whose runtime hosts its children, with a 2 s
-    stagger and the memory floor off (``_cfg_patch``): shared starts are admitted
-    back to back and leave the stagger clock alone, dedicated starts are still
-    spaced, and a burst past the per-parent bound is spaced as the dedicated
-    starts it becomes.
+    Through ``spawn``, on a KAS parent whose runtime hosts its children, with a
+    stagger no test here outlives and the memory floor off (``_cfg_patch``): shared
+    starts are admitted back to back and leave the stagger clock alone, dedicated
+    starts are still spaced, and a burst past the per-parent bound is spaced as the
+    dedicated starts it becomes.
+
+    A test that counts launches reads them while its stagger-queued start is still
+    queued. That start's drain timer runs on the loop's real clock, so a stagger of
+    a few seconds lets it fire while the admitted runs are still finishing on a
+    loaded host, and the drained start then adds its own launch to the counts.
+    The stagger clock starts one stagger in the past: it reads ``time.monotonic()``,
+    which counts from boot, so on a host up for less than the stagger a clock at 0
+    would hold the first dedicated start too.
     """
+
+    #: Longer than any run of this class, so a queued start never drains mid-test.
+    _STAGGER_SECS = 3600.0
 
     @staticmethod
     def _manager(live_shared: int = 0):
         manager, sessions, runtime = TestTheRunHonoursTheCap._manager(live_shared)
-        manager._spawn_stagger_secs = 2.0
-        manager._last_spawn_ts = 0.0
+        manager._spawn_stagger_secs = TestSharedStartsSkipTheStagger._STAGGER_SECS
+        manager._last_spawn_ts = time.monotonic() - TestSharedStartsSkipTheStagger._STAGGER_SECS
         return manager, sessions, runtime
 
     @staticmethod
-    async def _spawn_all(manager, specs: list[dict]) -> tuple[list[bool], float]:
-        """Spawn *specs* in one pass; return which were queued and the stagger clock after."""
+    async def _spawn_all(
+        manager, specs: list[dict], *, stagger_held: bool = False
+    ) -> tuple[list[bool], float]:
+        """Spawn *specs* in one pass; return which were queued and how far the pass
+        moved the stagger clock (0.0 when no start stamped it).
+
+        With *stagger_held*, every queued start waits on the stagger alone, so it must
+        still be queued once the admitted runs are done: the counts read after cover
+        the burst's own pass and no drained start.
+        """
         from test_session_sharing import _cfg_patch, _wait_until_done
 
         with (
@@ -673,14 +693,19 @@ class TestSharedStartsSkipTheStagger:
             patch("kiro_crew.subagent.sel"),
         ):
             load.return_value.resolve_session_effort.return_value = ""
+            clock_before = manager._last_spawn_ts
             infos = [
                 manager.spawn("t", parent_session_key="dashboard:slot1", **spec) for spec in specs
             ]
-            stamped = manager._last_spawn_ts
+            stamped = manager._last_spawn_ts - clock_before
             queued = [info.queued for info in infos]
             for info in infos:
                 if not info.queued:
                     await _wait_until_done(info)
+            if stagger_held:
+                still_queued = manager._queued_depth("dashboard:slot1")
+                drained = "a stagger-queued start drained before the counts were read"
+                assert still_queued == sum(queued), drained
             await manager.cancel_all()
         return queued, stamped
 
@@ -699,7 +724,7 @@ class TestSharedStartsSkipTheStagger:
     async def test_dedicated_starts_are_still_spaced(self):
         manager, _sessions, _runtime = self._manager()
         specs = [{"reasoning_effort": "high"}, {"reasoning_effort": "high"}]
-        queued, stamped = await self._spawn_all(manager, specs)
+        queued, stamped = await self._spawn_all(manager, specs, stagger_held=True)
         assert queued == [False, True]
         assert stamped > 0.0
 
@@ -718,7 +743,7 @@ class TestSharedStartsSkipTheStagger:
     async def test_past_the_per_parent_bound_a_burst_is_spaced_as_dedicated(self):
         """Admitted siblings count before any run reserves: the 9th and 10th are dedicated."""
         manager, sessions, runtime = self._manager(KAS_SHARED_CHILDREN_PER_PARENT - 1)
-        queued, _stamped = await self._spawn_all(manager, [{}, {}, {}])
+        queued, _stamped = await self._spawn_all(manager, [{}, {}, {}], stagger_held=True)
         assert queued == [False, False, True]
         assert runtime.create_session.await_count == 1
         sessions.get_or_create.assert_awaited_once()
