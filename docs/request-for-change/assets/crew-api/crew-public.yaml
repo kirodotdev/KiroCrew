@@ -4388,6 +4388,66 @@ paths:
         and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments
         of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04). Its `entitlements` are those the owner gave in the
         decision and has not taken back (proposed amendment, 2026-12-07).
+  /v1/crew/token:
+    post:
+      operationId: post_v1_crew_token
+      summary: Trade an entry grant's client id and secret for an access token
+      tags:
+      - crew
+      security: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: ./components.yaml#/components/schemas/EntryTokenRequest
+      responses:
+        '200':
+          description: A 5-minute access token of the entry grant. No refresh token.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/EntryToken
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: none
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: app
+      x-crew-reuses:
+      - The access token and verification of local authorization.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Proposed amendment, 2026-12-14. Takes no bearer on the entry port, and is served there only.
+        On the gateway''s own port it needs a credential like any Crew API route, so a request without one is 401
+        `invalid_token`, and a request that passes that check is 404, as is one the relay delivered. The body is a
+        form of at most 1 KiB with `grant_type=client_credentials`, `client_id` and `client_secret` of an entry grant
+        the owner made (POST /v1/crew/owner/grants). An unknown client id, a wrong secret and a paused, revoked or
+        expired grant all get the same 401 `invalid_client`. After 10 failures in 5 minutes for one client id, or
+        100 from the connection that delivers the request, a failure is answered 429 `rate_limited` with
+        `Retry-After` (the numbers are proposals); a correct secret is still served. The answer has no
+        `crew_endpoint`. The token is honoured on the entry port only.'
 components:
   securitySchemes:
     delegatedCredential:
