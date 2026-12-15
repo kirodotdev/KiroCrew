@@ -52,9 +52,8 @@ def schemas() -> list[dict[str, Any]]:
                     "namespace": {
                         "type": "string",
                         "description": (
-                            "Optional namespace to scope keyword/vector seeding "
-                            "(the graph still crosses namespaces). A relevance "
-                            "filter, not a security boundary."
+                            "Optional namespace for keyword/vector seeding; a "
+                            "relevance filter, not a security boundary."
                         ),
                     },
                 },
@@ -137,16 +136,13 @@ def schemas() -> list[dict[str, Any]]:
         {
             "name": "knowledge_remove_source",
             "description": (
-                "Remove a source marked [this bot only] in knowledge_list_sources, "
-                "with its documents, when the user asks. Refuses any other source."
+                "Remove a source knowledge_list_sources marks [this bot only], "
+                "when the user asks."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "source_id": {
-                        "type": "string",
-                        "description": "Id from knowledge_list_sources.",
-                    },
+                    "source_id": {"type": "string"},
                 },
                 "required": ["source_id"],
             },

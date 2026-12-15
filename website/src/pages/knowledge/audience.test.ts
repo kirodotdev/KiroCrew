@@ -26,5 +26,9 @@ describe('the audience picker', () => {
     expect(addAudienceBot('ada')).toBe('ada')
     expect(addAudienceBot(GLOBAL_VIEW)).toBeUndefined()
     expect(addAudienceBot('')).toBeUndefined()
+    // A bot may be named "global": its uploads stay its own, never Global.
+    expect(addAudienceBot('global')).toBe('global')
+    expect(sourceInAudience({ audience: 'member-g', audience_bot: 'global' }, 'global')).toBe(true)
+    expect(sourceInAudience({ audience: null, audience_bot: null }, 'global')).toBe(false)
   })
 })

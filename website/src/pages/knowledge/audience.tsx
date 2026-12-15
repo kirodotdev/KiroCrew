@@ -18,8 +18,12 @@ export interface AudienceBot {
   label: string
 }
 
-/** The picker's values: '' every source, GLOBAL_VIEW the Global ones, else a bot's name. */
-export const GLOBAL_VIEW = 'global'
+/**
+ * The picker's values: '' every source, GLOBAL_VIEW the Global ones, else a bot's name.
+ * A bot name starts with a letter or digit, so no bot can be named GLOBAL_VIEW;
+ * the gateway reads the same value (knowledge_access.GLOBAL_VIEW).
+ */
+export const GLOBAL_VIEW = ':global'
 
 /** The URL parameter the Memory page links with, so it opens with that bot picked. */
 export const AUDIENCE_PARAM = 'audience'

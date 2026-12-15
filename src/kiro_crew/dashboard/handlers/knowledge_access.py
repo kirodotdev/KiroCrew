@@ -175,8 +175,10 @@ async def requested_audience(
     )
 
 
-#: The ``audience`` query value of the page's Global view.
-GLOBAL_VIEW = "global"
+#: The ``audience`` query value of the page's Global view. A bot name is letters,
+#: digits, ``-``, ``_`` and ``.`` and starts with a letter or digit
+#: (``validation_parts.input_bounds``), so no bot can be named this.
+GLOBAL_VIEW = ":global"
 
 
 async def page_view_member(

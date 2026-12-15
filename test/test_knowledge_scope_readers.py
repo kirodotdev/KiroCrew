@@ -309,3 +309,51 @@ async def test_related_items_fill_the_limit_with_items_the_caller_may_read(libra
     status, rows = await _app_get(store, f"/api/knowledge/items/{g_item}/related?limit=1")
     assert status == 200
     assert [r["id"] for r in rows] == [other]
+
+
+@pytest.mark.asyncio
+async def test_a_bot_named_global_uploads_for_itself_not_for_global(library):
+    import contextlib
+    from unittest.mock import AsyncMock, MagicMock
+
+    import aiohttp
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard.handlers import knowledge as kh
+    from kiro_crew.dashboard.handlers import knowledge_access
+
+    store, _ids = library
+    app = web.Application()
+    app["state"] = SimpleNamespace(knowledge_store=store, owner_id="owner")
+    app["knowledge_pipeline"] = SimpleNamespace(
+        ingest_file=AsyncMock(),
+        reserve_import_budget=AsyncMock(return_value=None),
+        release_import_budget=MagicMock(),
+        ingestion_in_flight=contextlib.nullcontext,
+    )
+    app.router.add_post("/api/knowledge/ingest", kh.ingest_file)
+
+    async def owner_gate(_request, _operation):
+        return None
+
+    form = aiohttp.FormData()
+    form.add_field("file", b"# g\nbody\n", filename="g.md", content_type="text/markdown")
+    with (
+        patch.object(kh, "require_owner_for_dashboard_caller", owner_gate),
+        patch.object(knowledge_access, "audience_bot_names", lambda: {"member-g": "global"}),
+    ):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/knowledge/ingest?audience_bot=global", data=form)
+            body = await resp.json()
+    assert resp.status == 200, body
+    row = store.db.execute(
+        "SELECT audience FROM sources WHERE id = ?", (body["source_id"],)
+    ).fetchone()
+    assert row[0] == "member-g"
+    # The page's picker reads ?audience=global as that bot, and only ":global" as Global.
+    request = SimpleNamespace(query={"audience": "global"}, get={}.get)
+    with patch.object(knowledge_access, "audience_bot_names", lambda: {"member-g": "global"}):
+        assert await knowledge_access.page_view_member(request) == ((True, "member-g"), None)
+        request = SimpleNamespace(query={"audience": knowledge_access.GLOBAL_VIEW}, get={}.get)
+        assert await knowledge_access.page_view_member(request) == ((True, None), None)
