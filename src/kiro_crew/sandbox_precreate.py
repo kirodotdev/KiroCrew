@@ -241,6 +241,12 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # Without this entry the seal skips the directory on every install that has not
     # installed an app yet, and a sandboxed shell could create it and plant a checkout.
     "app-sources",
+    # The owner's Perpetual mode grants, on the same argument. (1) Its reader
+    # (``autonudge_perpetual.state_of``) reads a missing record as no grant, exactly as
+    # an absent directory. (2) The bind is live, so every later grant the gateway
+    # writes is seen. Without this entry the name is one an agent could create to
+    # forge a grant.
+    "perpetual-grants",
 )
 #: Read-only directory leaves whose NAME must remain the mounted name. A resolving
 #: symlink is unsafe here: the mount follows its target and leaves the lexical name
@@ -275,6 +281,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "seed-provenance",
     "config-provenance",
     "app-sources",
+    "perpetual-grants",
 )
 assert set(_CREW_NOFOLLOW_READONLY_DIR_LEAVES) <= set(_CREW_PRECREATE_READONLY_DIR_LEAVES)
 #: Read-only FILE leaves whose NAME must remain the sealed name, for the same reason
@@ -416,6 +423,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "sealed config publication record",
         "the agent could forge the record that lets a substituted config.json pass the "
         "launcher's identity check",
+    ),
+    "perpetual-grants": (
+        "sealed Perpetual mode grants",
+        "the agent could mark its own loop as one the owner let run with no cap",
     ),
     "app-agent-launch": (
         "sealed app-agent launch directory",

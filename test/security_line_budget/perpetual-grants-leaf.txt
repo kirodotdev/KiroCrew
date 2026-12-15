@@ -1,0 +1,2 @@
++2
+The owner's Perpetual mode grants directory (`perpetual-grants`) joins the file-tool gate's write-protected crew-home leaves in `paths_lists._WRITE_PROTECTED_HOME_PATHS`, beside `config-provenance`: a write there would let an agent mark its own loop owner-granted. The entry is a second leaf in the existing comprehension, so the package grows by two lines (one comment line, one leaf line).
