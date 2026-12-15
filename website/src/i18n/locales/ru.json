@@ -11047,12 +11047,8 @@
       },
       "mcpLoadingBar": {
         "ready_of_total": "Готово MCP-серверов: {{ready}} из {{total}}",
-        "still_connecting": "MCP-серверы ещё подключаются. Инструменты каждого появляются после его подключения.",
-        "state_connecting": "Подключается",
+        "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Отключён",
-        "state_registry_dropped": "Исключён политикой",
-        "not_counted": "Не учитываются: {{n}}",
-        "untracked": "Некоторые серверы не отслеживаются",
         "list_label": "MCP-серверы этого сеанса"
       },
       "turnClock": {

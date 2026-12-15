@@ -10816,12 +10816,8 @@
       },
       "mcpLoadingBar": {
         "ready_of_total": "{{ready}} de {{total}} servidores MCP listos",
-        "still_connecting": "Los servidores MCP aún se están conectando. Las herramientas de cada uno aparecen cuando se conecta.",
-        "state_connecting": "Conectando",
+        "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Desactivado",
-        "state_registry_dropped": "Excluido por la política",
-        "not_counted": "No incluidos en el recuento: {{n}}",
-        "untracked": "Algunos servidores no tienen seguimiento",
         "list_label": "Servidores MCP de esta sesión"
       },
       "turnClock": {

@@ -1,9 +1,9 @@
-import { describe, it, expect, afterEach } from 'vitest'
-import { render, screen, act, within, fireEvent } from '@testing-library/react'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { render, screen, act, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
-import McpLoadingBar from '../pages/chat/McpLoadingBar'
+import McpLoadingBar, { MCP_RING_FINISH_MS } from '../pages/chat/McpLoadingBar'
 import dashboardReducer, { sseMcpReportUpdate } from '../store/dashboardSlice'
 import { mcpSessionLoading } from '../lib/mcpSessionReport'
 import type { ChatSlot, McpSessionReport } from '../types'
@@ -32,13 +32,18 @@ function renderBar(slots: ChatSlot[], activeKey: string | null = 'slot-1') {
     </Provider>
   )
   const utils = render(view(activeKey))
-  return { store, show: (key: string | null) => utils.rerender(view(key)), ...utils }
+  const update = (mcp_report: McpSessionReport | null) =>
+    act(() => { store.dispatch(sseMcpReportUpdate({ slot: 'slot-1', mcp_report })) })
+  return { store, update, show: (key: string | null) => utils.rerender(view(key)), ...utils }
 }
 
 const pill = () => screen.queryByTestId('mcp-loading-pill')
 const count = () => screen.getByTestId('mcp-loading-count').textContent
+const segments = () => screen.getAllByTestId('mcp-ring-segment').map(s => s.dataset.lit)
+const finishing = () => screen.getByTestId('mcp-loading-bar').dataset.finishing
 
 afterEach(async () => {
+  vi.useRealTimers()
   await act(async () => { await i18next.changeLanguage('en') })
 })
 
@@ -60,7 +65,7 @@ describe('McpLoadingBar: when it shows', () => {
     expect(pill()).toBeNull()
   })
 
-  it('renders nothing once every server has connected', () => {
+  it('renders nothing for a chat it never saw loading', () => {
     renderBar([slot('slot-1', report({ ready: ['a', 'b'], states: {} }))])
     expect(pill()).toBeNull()
   })
@@ -74,48 +79,76 @@ describe('McpLoadingBar: when it shows', () => {
   })
 })
 
-describe('McpLoadingBar: the count', () => {
-  it('says how many are ready of how many', () => {
+describe('McpLoadingBar: the ring and the count', () => {
+  it('draws one segment per loading server, the ready ones lit first', () => {
     renderBar([slot('slot-1', report({ ready: ['a', 'b'], states: { connecting: ['c', 'd', 'e'] } }))])
-    expect(count()).toBe('2 of 5 MCP servers ready')
+    expect(segments()).toEqual(['true', 'true', 'false', 'false', 'false'])
+    expect(count()).toBe('2 / 5 MCP')
+    expect(pill()).toHaveAccessibleName('2 of 5 MCP servers ready')
   })
 
-  it('leaves failed, sign-in, switched-off and left-out servers out of both numbers', () => {
+  it('leaves failed, sign-in, switched-off and left-out servers out of the ring and both numbers', () => {
     renderBar([slot('slot-1', report({
       ready: ['a'],
       states: { connecting: ['b'], failed: ['c'], needs_sign_in: ['d'], disabled: ['e'], registry_dropped: ['f'] },
+      states_omitted: 3,
     }))])
-    expect(count()).toBe('1 of 2 MCP servers ready')
+    expect(segments()).toEqual(['true', 'false'])
+    expect(count()).toBe('1 / 2 MCP')
   })
 
-  it('follows the live report, then goes away by itself', () => {
-    const { store } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b', 'c'] } }))])
-    expect(count()).toBe('1 of 3 MCP servers ready')
-    act(() => {
-      store.dispatch(sseMcpReportUpdate({ slot: 'slot-1', mcp_report: report({ ready: ['a', 'b'], states: { connecting: ['c'] } }) }))
-    })
-    expect(count()).toBe('2 of 3 MCP servers ready')
-    act(() => {
-      store.dispatch(sseMcpReportUpdate({ slot: 'slot-1', mcp_report: report({ ready: ['a', 'b', 'c'], states: {} }) }))
-    })
+  it('lights a segment as each server connects', () => {
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b', 'c'] } }))])
+    expect(segments()).toEqual(['true', 'false', 'false'])
+    update(report({ ready: ['a', 'b'], states: { connecting: ['c'] } }))
+    expect(segments()).toEqual(['true', 'true', 'false'])
+    expect(count()).toBe('2 / 3 MCP')
+  })
+
+  it('shows full when the last server connects, then goes away by itself', () => {
+    vi.useFakeTimers()
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b', 'c'] } }))])
+    update(report({ ready: ['a', 'b', 'c'], states: {} }))
+    expect(segments()).toEqual(['true', 'true', 'true'])
+    expect(count()).toBe('3 / 3 MCP')
+    expect(finishing()).toBe('true')
+    act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
     expect(pill()).toBeNull()
   })
 
-  it('goes away when a server it waited for fails instead of connecting', () => {
-    const { store } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
-    act(() => {
-      store.dispatch(sseMcpReportUpdate({ slot: 'slot-1', mcp_report: report({ ready: ['a'], failed: ['b'], states: { failed: ['b'] } }) }))
-    })
+  it('finishes on the servers that connected when a server it waited for fails', () => {
+    vi.useFakeTimers()
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+    update(report({ ready: ['a'], failed: ['b'], states: { failed: ['b'] } }))
+    expect(segments()).toEqual(['true'])
+    act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
     expect(pill()).toBeNull()
   })
 
-  it('goes away when the session is reset and its report is cleared', () => {
-    const { store } = renderBar([slot('slot-1', report({ states: { connecting: ['b'] } }))])
-    act(() => { store.dispatch(sseMcpReportUpdate({ slot: 'slot-1', mcp_report: null })) })
+  it('goes away at once when every server it waited for fails', () => {
+    const { update } = renderBar([slot('slot-1', report({ states: { connecting: ['b'] } }))])
+    update(report({ failed: ['b'], states: { failed: ['b'] } }))
     expect(pill()).toBeNull()
   })
 
-  it('renders the count as one catalog sentence', async () => {
+  it('goes away at once when the session is reset and its report is cleared', () => {
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+    update(null)
+    expect(pill()).toBeNull()
+  })
+
+  it('shows again, from its own count, when a finished chat starts a server again', () => {
+    vi.useFakeTimers()
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+    update(report({ ready: ['a', 'b'], states: {} }))
+    update(report({ ready: ['a'], states: { connecting: ['b'] } }))
+    expect(finishing()).toBe('false')
+    expect(count()).toBe('1 / 2 MCP')
+    act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
+    expect(count()).toBe('1 / 2 MCP')
+  })
+
+  it('renders the count as one catalog value', async () => {
     // en-XA brackets every catalog value, so a count glued from fragments would not be one bracketed run.
     await act(async () => { await i18next.changeLanguage('en-XA') })
     renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b', 'c'] } }))])
@@ -134,8 +167,9 @@ describe('McpLoadingBar: the count', () => {
 describe('McpLoadingBar: the list', () => {
   const mixed = report({
     ready: ['up'],
-    states: { connecting: ['slow'], failed: ['broken'], needs_sign_in: ['locked'], disabled: ['off'], registry_dropped: ['dropped'] },
+    states: { connecting: ['slow', 'slower'], failed: ['broken'], disabled: ['off'] },
   })
+  const rows = () => screen.getAllByTestId('mcp-loading-row').map(r => r.textContent)
 
   it('is closed until asked for, and opens from the keyboard', async () => {
     const user = userEvent.setup()
@@ -150,122 +184,26 @@ describe('McpLoadingBar: the list', () => {
     expect(controlled).toContainElement(screen.getByTestId('mcp-loading-list'))
   })
 
-  const rowsOf = (testId: string) =>
-    within(screen.getByTestId(testId)).getAllByTestId('mcp-loading-row').map(r => [r.textContent, r.dataset.state])
-
-  it('lists the servers it counts first, the connecting ones on top', async () => {
+  it('lists only the servers still connecting', async () => {
     const user = userEvent.setup()
-    renderBar([slot('slot-1', mixed)])
+    const { update } = renderBar([slot('slot-1', mixed)])
     await user.click(pill()!)
-    expect(rowsOf('mcp-loading-list')).toEqual([
-      ['slowConnecting', 'connecting'],
-      ['upStarted in this session', 'connected'],
-    ])
+    expect(rows()).toEqual(['slow', 'slower'])
+    update(report({ ready: ['up', 'slow'], states: { connecting: ['slower'], failed: ['broken'] } }))
+    expect(rows()).toEqual(['slower'])
   })
 
-  it('lists the servers it does not count apart, each as what it is', async () => {
+  it('closes and goes away by itself once the last server connects', async () => {
     const user = userEvent.setup()
-    renderBar([slot('slot-1', mixed)])
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
     await user.click(pill()!)
-    expect(screen.getByTestId('mcp-loading-uncounted-label').textContent).toBe('Not counted: 4')
-    expect(screen.getByTestId('mcp-loading-uncounted')).toHaveAccessibleName('Not counted: 4')
-    expect(rowsOf('mcp-loading-uncounted')).toEqual([
-      ['lockedWaiting for authorization', 'needs_sign_in'],
-      ['brokenFailed to start in this session', 'failed'],
-      ['offSwitched off', 'disabled'],
-      ['droppedLeft out by policy', 'registry_dropped'],
-    ])
-  })
-
-  it('draws no second group when every server is counted', async () => {
-    const user = userEvent.setup()
-    renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
-    await user.click(pill()!)
-    expect(screen.queryByTestId('mcp-loading-uncounted-label')).toBeNull()
-    expect(screen.queryByTestId('mcp-loading-uncounted')).toBeNull()
-  })
-
-  it('counts exactly the rows of its first group: "ready of total" is connected rows of all its rows', async () => {
-    // The rule a reader checks with their eyes: the header's two numbers are
-    // the first group's connected rows and all of its rows, whatever else the
-    // session has. Servers outside the count are in the second group only.
-    const user = userEvent.setup()
-    const { store } = renderBar([slot('slot-1', mixed)])
-    await user.click(pill()!)
-    const check = () => {
-      const first = rowsOf('mcp-loading-list')
-      const connected = first.filter(([, state]) => state === 'connected').length
-      expect(count()).toBe(`${connected} of ${first.length} MCP servers ready`)
-      expect(first.every(([, state]) => state === 'connected' || state === 'connecting')).toBe(true)
-      const second = screen.queryByTestId('mcp-loading-uncounted') ? rowsOf('mcp-loading-uncounted') : []
-      expect(second.some(([, state]) => state === 'connected' || state === 'connecting')).toBe(false)
-      return { first: first.length, connected, second: second.length }
-    }
-    expect(check()).toEqual({ first: 2, connected: 1, second: 4 })
-    // One connects, one that was connecting fails instead: both numbers follow the rows.
-    act(() => {
-      store.dispatch(sseMcpReportUpdate({
-        slot: 'slot-1',
-        mcp_report: report({
-          ready: ['up', 'slow'],
-          states: { connecting: ['later', 'never'], failed: ['broken'] },
-        }),
-      }))
-    })
-    expect(check()).toEqual({ first: 4, connected: 2, second: 1 })
-    act(() => {
-      store.dispatch(sseMcpReportUpdate({
-        slot: 'slot-1',
-        mcp_report: report({ ready: ['up', 'slow', 'later'], states: { connecting: [], failed: ['broken', 'never'] } }),
-      }))
-    })
-    expect(check()).toEqual({ first: 3, connected: 3, second: 2 })
-  })
-
-  it('says so when the report does not track every server, without a number', async () => {
-    const user = userEvent.setup()
-    renderBar([slot('slot-1', report({ states: { connecting: ['slow'] }, states_omitted: 4 }))])
-    await user.click(pill()!)
-    expect(screen.getByTestId('mcp-loading-untracked').textContent).toBe('Some servers are not tracked')
-  })
-
-  it('stays open after the last server connects, and goes once closed', async () => {
-    const user = userEvent.setup()
-    const { store } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
-    await user.click(pill()!)
-    act(() => {
-      store.dispatch(sseMcpReportUpdate({ slot: 'slot-1', mcp_report: report({ ready: ['a', 'b'], states: {} }) }))
-    })
-    expect(count()).toBe('2 of 2 MCP servers ready')
-    expect(screen.getAllByTestId('mcp-loading-row')).toHaveLength(2)
-    expect(screen.queryByTestId('mcp-loading-spinner')).toBeNull()
-    await user.click(pill()!)
+    vi.useFakeTimers()
+    update(report({ ready: ['a', 'b'], states: {} }))
+    expect(screen.queryByTestId('mcp-loading-list')).toBeNull()
+    expect(pill()).toHaveAttribute('aria-expanded', 'false')
+    expect(pill()).toBeDisabled()
+    act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
     expect(pill()).toBeNull()
-  })
-
-  it('goes away, even open, when a reset clears the report it was listing', async () => {
-    // Nothing is left to list, so an open pill must not stay as "0 of 0".
-    const user = userEvent.setup()
-    const { store } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
-    await user.click(pill()!)
-    act(() => { store.dispatch(sseMcpReportUpdate({ slot: 'slot-1', mcp_report: null })) })
-    expect(pill()).toBeNull()
-  })
-
-  it('starts closed for the next session in the slot after a reset', async () => {
-    const user = userEvent.setup()
-    const { store } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
-    await user.click(pill()!)
-    act(() => { store.dispatch(sseMcpReportUpdate({ slot: 'slot-1', mcp_report: null })) })
-    // The next session's servers are all up at its first report: nothing is loading.
-    act(() => {
-      store.dispatch(sseMcpReportUpdate({ slot: 'slot-1', mcp_report: report({ ready: ['a', 'b'], states: {} }) }))
-    })
-    expect(pill()).toBeNull()
-    act(() => {
-      store.dispatch(sseMcpReportUpdate({ slot: 'slot-1', mcp_report: report({ ready: ['a'], states: { connecting: ['b'] } }) }))
-    })
-    expect(pill()!.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('fades its bottom edge only while rows sit below the fold', async () => {
@@ -297,31 +235,33 @@ describe('McpLoadingBar: the list', () => {
     show('slot-2')
     expect(pill()).toHaveAttribute('aria-expanded', 'false')
   })
+
+  it('does not carry a finishing ring into another session', () => {
+    vi.useFakeTimers()
+    const { update, show } = renderBar([
+      slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } })),
+      slot('slot-2', report({ ready: ['x'], states: {} })),
+    ])
+    update(report({ ready: ['a', 'b'], states: {} }))
+    show('slot-2')
+    expect(pill()).toBeNull()
+  })
 })
 
 describe('McpLoadingBar: motion and announcements', () => {
-  it('spins only where motion is welcome, and says the same thing in words', () => {
-    renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
-    const spinner = screen.getByTestId('mcp-loading-spinner')
-    expect(spinner).toHaveClass('motion-safe:animate-spin')
-    expect(spinner).not.toHaveClass('animate-spin')
-    expect(count()).toBe('1 of 2 MCP servers ready')
+  it('leaves without motion when motion is reduced', () => {
+    vi.useFakeTimers()
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+    update(report({ ready: ['a', 'b'], states: {} }))
+    const glass = screen.getByTestId('mcp-loading-bar').parentElement!
+    expect(glass.className).toContain('animate-pill-leave')
+    expect(glass.className).toContain('motion-reduce:animate-none')
   })
 
-  it('announces once that servers are connecting, never each count', () => {
-    const { store } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b', 'c'] } }))])
-    const status = screen.getByTestId('mcp-loading-status')
-    expect(status).toHaveAttribute('role', 'status')
-    const said = status.textContent
-    expect(said).not.toMatch(/\d/)
-    // The count is the button's own text, outside every live region.
-    expect(within(status).queryByTestId('mcp-loading-count')).toBeNull()
-    expect(screen.getByTestId('mcp-loading-count').closest('[role="status"], [aria-live]')).toBeNull()
-    act(() => {
-      store.dispatch(sseMcpReportUpdate({ slot: 'slot-1', mcp_report: report({ ready: ['a', 'b'], states: { connecting: ['c'] } }) }))
-    })
-    expect(screen.getByTestId('mcp-loading-status')).toBe(status)
-    expect(status.textContent).toBe(said)
+  it('keeps the count out of every live region, so each connect is not read out', () => {
+    renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b', 'c'] } }))])
+    expect(pill()!.closest('[role="status"], [aria-live]')).toBeNull()
+    expect(screen.getByTestId('mcp-ring')).toHaveAttribute('aria-hidden', 'true')
   })
 })
 

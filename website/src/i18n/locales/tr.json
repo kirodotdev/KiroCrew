@@ -11574,13 +11574,9 @@
       },
       "mcpLoadingBar": {
         "list_label": "Bu oturumdaki MCP sunucuları",
-        "not_counted": "Sayılmayan: {{n}}",
         "ready_of_total": "{{total}} MCP sunucusundan {{ready}} tanesi hazır",
-        "state_connecting": "Bağlanıyor",
-        "state_disabled": "Kapalı",
-        "state_registry_dropped": "İlke gereği dışarıda bırakıldı",
-        "still_connecting": "MCP sunucuları hâlâ bağlanıyor. Her biri bağlandıkça araçları görünür.",
-        "untracked": "Bazı sunucular izlenmiyor"
+        "ring_count": "{{ready}} / {{total}} MCP",
+        "state_disabled": "Kapalı"
       },
       "mcpOAuthBanner": {
         "authenticated": "kimliği doğrulandı.",

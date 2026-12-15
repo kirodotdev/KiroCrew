@@ -10585,12 +10585,8 @@
       },
       "mcpLoadingBar": {
         "ready_of_total": "{{total}} में से {{ready}} MCP सर्वर तैयार",
-        "still_connecting": "MCP सर्वर अभी कनेक्ट हो रहे हैं। हर सर्वर के कनेक्ट होते ही उसके टूल उपलब्ध हो जाते हैं।",
-        "state_connecting": "कनेक्ट हो रहा है",
+        "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "बंद किया गया",
-        "state_registry_dropped": "नीति के कारण छोड़ा गया",
-        "not_counted": "गिनती में शामिल नहीं: {{n}}",
-        "untracked": "कुछ सर्वर ट्रैक नहीं किए गए",
         "list_label": "इस सत्र के MCP सर्वर"
       },
       "turnClock": {
