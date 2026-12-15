@@ -62,8 +62,9 @@ describe('Share Slack access: roles, names and lines', () => {
     const everyone = screen.getByRole('list', { name: 'Everyone on the list may ask for' })
     expect(within(everyone).getAllByRole('listitem').map(li => li.textContent)).toEqual(['may ask questions about the code'])
     expect(screen.getByText('1 of 5 lines, 32 of 400 characters')).toBeInTheDocument()
-    // Roles are stored before anything reads them: the page says so.
-    expect(screen.getByText("Names and roles are saved here, but they don't change what anyone on the list can do yet.")).toBeInTheDocument()
+    // Roles act now, on memory only: the page says what a role decides, beside the role controls.
+    expect(screen.getByText("Member lets the agent look up your saved memory and save lessons under that person's name. Guest does not. Either way, anyone on the list can still reach your memory through the agent's other tools, as the warning above says.")).toBeInTheDocument()
+    expect(screen.queryByText(/Names and roles are saved here/)).toBeNull()
   })
 
   it('makes someone a member only after a confirm, and a cancel sends nothing', async () => {
@@ -75,8 +76,8 @@ describe('Share Slack access: roles, names and lines', () => {
 
     await user.selectOptions(role, 'member')
     const dialog = await screen.findByRole('dialog', { name: 'Make “Sam (docs)” a member?' })
-    expect(dialog).toHaveTextContent('Once roles take effect, a member may ask for work that changes things, save lessons, and look up your saved memory, notes of your other chats included.')
-    expect(dialog).not.toHaveTextContent('Names and roles are saved here')
+    expect(dialog).toHaveTextContent("For a member, the agent can look up your saved memory, notes of your other chats included, list your lessons, and save a lesson under the member's name. The role changes nothing else.")
+    expect(dialog).not.toHaveTextContent('Once roles take effect')
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     expect(set).not.toHaveBeenCalled()
     expect(role).toHaveValue('guest')
