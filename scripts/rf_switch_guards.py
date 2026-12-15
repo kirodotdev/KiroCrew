@@ -67,7 +67,14 @@ def load_data(path: Path = DATA_PATH) -> ModuleType:
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    _PROXIES.clear()
+    _PROXIES.update(getattr(module, "SWITCH_PROXIES", {}))
     return module
+
+
+#: The loaded data's ``SWITCH_PROXIES``: Guard 1 reads a call to one as the switch, and the
+#: Guard 4 fold folds it off as it folds the switch.
+_PROXIES: dict[str, str] = {}
 
 
 @dataclass(frozen=True)
@@ -135,15 +142,33 @@ def _is_docstring(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
 class _Names:
     """The names one module binds to the switch, its env constant and its home module."""
 
-    def __init__(self, tree: ast.Module, module: str, is_package: bool) -> None:
+    def __init__(
+        self,
+        tree: ast.Module,
+        module: str,
+        is_package: bool,
+        proxies: dict[str, str] | None = None,
+    ) -> None:
         self.switch: set[str] = set()
         self.env: set[str] = set()
         self.home: set[str] = set()
+        # A switch proxy (``SWITCH_PROXIES``: a function whose answer is the switch read)
+        # counts as the switch for Guard 1: its module's alias -> the proxy names it holds.
+        self.proxy_mods: dict[str, set[str]] = {}
+        proxies = proxies or {}
+        for name, home in proxies.items():
+            if module == home:
+                self.switch.add(name)
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 src = _resolve_from(module, is_package, node)
                 for alias in node.names:
                     bound = alias.asname or alias.name
+                    for name, home in proxies.items():
+                        if src == home and alias.name == name:
+                            self.switch.add(bound)
+                        elif f"{src}.{alias.name}" == home:
+                            self.proxy_mods.setdefault(bound, set()).add(name)
                     if src == SWITCH_HOME and alias.name == SWITCH_NAME:
                         self.switch.add(bound)
                     elif src == SWITCH_HOME and alias.name in SWITCH_CONSTS:
@@ -154,6 +179,9 @@ class _Names:
                 for alias in node.names:
                     if alias.name == SWITCH_HOME:
                         self.home.add(alias.asname or "kiro_crew")
+                    for name, home in proxies.items():
+                        if alias.name == home and alias.asname:
+                            self.proxy_mods.setdefault(alias.asname, set()).add(name)
         # ``x = runtime_fabric_on``: a second name for the same switch.
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign) and self.is_switch_ref(node.value):
@@ -166,6 +194,10 @@ class _Names:
             return node.id in self.switch
         if isinstance(node, ast.Attribute) and node.attr == SWITCH_NAME:
             return _dotted(node.value) in self.home or _dotted(node.value) == SWITCH_HOME
+        if isinstance(node, ast.Attribute) and node.attr in self.proxy_mods.get(
+            _dotted(node.value), ()
+        ):
+            return True
         return False
 
     def is_env_ref(self, node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
@@ -257,16 +289,25 @@ def iter_sources(paths: Iterable[str] | None, root: Path = REPO) -> Iterator[tup
 
 
 def scan_switch_reads(
-    rel: str, source: str, seams: frozenset[tuple[str, str]], is_fabric: Callable[[str], bool]
+    rel: str,
+    source: str,
+    seams: frozenset[tuple[str, str]],
+    is_fabric: Callable[[str], bool],
+    proxies: dict[str, str] | None = None,
 ) -> list[Finding]:
     module = module_of(rel)
     if module == SWITCH_HOME or is_fabric(module):
         return []
-    if SWITCH_NAME not in source and "RUNTIME_FABRIC" not in source:
+    proxies = proxies or {}
+    if (
+        SWITCH_NAME not in source
+        and "RUNTIME_FABRIC" not in source
+        and not any(p in source for p in proxies)
+    ):
         return []  # nothing to read: skip the parse
     tree = ast.parse(source, filename=rel)
     parents = _parents(tree)
-    names = _Names(tree, module, rel.endswith("__init__.py"))
+    names = _Names(tree, module, rel.endswith("__init__.py"), proxies)
     out: list[Finding] = []
     for node in ast.walk(tree):
         if isinstance(parents.get(node), (ast.Import, ast.ImportFrom, ast.alias)):
@@ -1072,9 +1113,10 @@ def project(
 
     tree = ast.parse(source)
     fn = find_function(tree, qual)
+    proxies = _PROXIES
     if fn is None:
         raise KeyError(f"{module}:{qual}")
-    names = _Names(tree, module, is_package)
+    names = _Names(tree, module, is_package, proxies)
     fn = copy.deepcopy(fn)
     fold = _Fold(names, copies, _aliases(fn, names), _assigned_once(fn))
     (out,) = fold.stmt(fn) or [ast.Pass()]
@@ -1431,7 +1473,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         found = [
             f
             for rel, src in iter_sources(paths or None)
-            for f in scan_switch_reads(rel, src, data.SWITCH_SEAMS, is_fabric)
+            for f in scan_switch_reads(
+                rel, src, data.SWITCH_SEAMS, is_fabric, getattr(data, "SWITCH_PROXIES", {})
+            )
         ]
         if not paths:
             found += [

@@ -64,6 +64,49 @@ def _rules(findings: list) -> list[tuple[int, str]]:
 # ── Guard 1: switch reads ────────────────────────────────────────────────────────
 
 
+def test_a_call_to_a_switch_proxy_is_a_switch_read(tmp_path: Path) -> None:
+    proxies = {"_on": "kiro_crew.proxy_home"}
+    src = """
+    from kiro_crew import proxy_home as _home
+    from kiro_crew.proxy_home import _on
+
+    def h(a):
+        return a if _home._on() else 0
+
+    def k(a):
+        return a if _on() else 0
+    """
+    found = g.scan_switch_reads(REL, textwrap.dedent(src), SEAMS, _is_fabric(tmp_path), proxies)
+    assert [(x.rule, x.line) for x in found] == [("G1-not-a-seam", 6), ("G1-not-a-seam", 9)]
+
+
+def test_every_switch_proxy_in_the_tree_is_listed() -> None:
+    import ast
+
+    found = {}
+    for rel, src in g.iter_sources(None):
+        if "runtime_fabric_on" not in src:
+            continue
+        for node in ast.parse(src).body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            body = [
+                s
+                for s in node.body
+                if not isinstance(s, (ast.Import, ast.ImportFrom))
+                and not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
+            ]
+            if (
+                len(body) == 1
+                and isinstance(body[0], ast.Return)
+                and isinstance(body[0].value, ast.Call)
+                and getattr(body[0].value.func, "id", getattr(body[0].value.func, "attr", ""))
+                == "runtime_fabric_on"
+            ):
+                found[node.name] = g.module_of(rel)
+    assert found == DATA.SWITCH_PROXIES
+
+
 def test_a_read_at_a_listed_seam_passes(tmp_path: Path) -> None:
     src = """
     from kiro_crew.edition_locks import runtime_fabric_on
@@ -476,7 +519,7 @@ def test_the_switch_is_read_only_at_listed_seams() -> None:
     found = [
         f
         for rel, src in g.iter_sources(None)
-        for f in g.scan_switch_reads(rel, src, DATA.SWITCH_SEAMS, is_fabric)
+        for f in g.scan_switch_reads(rel, src, DATA.SWITCH_SEAMS, is_fabric, DATA.SWITCH_PROXIES)
     ]
     found += g.stale_seams(DATA.SWITCH_SEAMS)
     assert not found, "\n".join(map(str, found))
