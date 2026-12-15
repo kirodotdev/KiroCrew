@@ -15,7 +15,6 @@ so the test process never exits.
 from __future__ import annotations
 
 import asyncio
-import errno
 import functools
 import io
 import signal
@@ -28,6 +27,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from slack_gateway_helpers import _HungUpTerminal
 
 from kiro_crew import cli as cli_mod
 from kiro_crew import eventlog_hooks
@@ -620,16 +620,6 @@ async def test_the_exit_path_stops_app_backends_a_timed_out_shutdown_never_reach
     await orch._shutdown_and_exit()
 
     assert order == ["stop spawned-app", "exit"]
-
-
-class _HungUpTerminal:
-    """A stdout whose terminal has hung up: every write fails with EIO."""
-
-    def write(self, _text: str) -> int:
-        raise OSError(errno.EIO, "Input/output error")
-
-    def flush(self) -> None:
-        raise OSError(errno.EIO, "Input/output error")
 
 
 @pytest.mark.parametrize("stdout", ["writable", "hung-up"])

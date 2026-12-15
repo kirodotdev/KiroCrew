@@ -2,8 +2,8 @@
 
 ``kiro_crew.cli_server`` is a mirror facade (:mod:`kiro_crew._facade_mirror`) over the owners
 in its ``_OWNERS``, lowest layer first: ``cli_server_peer``, ``cli_server_requests``,
-``cli_server_stop``, ``cli_server_restart`` and ``cli_server_update``. It keeps the
-status, gateway, run, service, sandbox and logs commands itself, and
+``cli_server_status``, ``cli_server_stop``, ``cli_server_restart`` and ``cli_server_update``.
+It keeps the gateway, run, service, sandbox and logs commands itself, and
 every name an owner defines still resolves as ``kiro_crew.cli_server.<name>``.
 
 ``test/test_facade_mirror_guards.py`` holds every mirrored facade to the shared rules. These
@@ -52,6 +52,7 @@ FACADE = "kiro_crew.cli_server"
 OWNERS = (
     "kiro_crew.cli_server_peer",
     "kiro_crew.cli_server_requests",
+    "kiro_crew.cli_server_status",
     "kiro_crew.cli_server_stop",
     "kiro_crew.cli_server_restart",
     "kiro_crew.cli_server_update",
@@ -304,7 +305,7 @@ def test_the_layering_check_can_fail() -> None:
     trees[OWNERS[0]] = ast.parse("from kiro_crew.cli_server_update import _update\n")
     trees[OWNERS[1]] = ast.parse("import kiro_crew.cli_server\n")
     assert _layering_gaps(trees) == {
-        OWNERS[0]: [OWNERS[4]],
+        OWNERS[0]: ["kiro_crew.cli_server_update"],
         OWNERS[1]: [FACADE],
     }
 

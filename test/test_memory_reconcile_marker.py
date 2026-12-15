@@ -88,7 +88,7 @@ def test_a_fresh_store_is_born_marked(path):
         "SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name LIKE 'memory_reconcile%'"
     ).fetchone()[0]
     db.close()
-    assert (marked, triggers) == (2, 4)
+    assert (marked, triggers) == (2, 7)
 
 
 def test_a_writer_holding_the_lock_does_not_fail_the_open(path, monkeypatch):

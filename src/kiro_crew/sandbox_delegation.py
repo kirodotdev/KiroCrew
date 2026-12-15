@@ -225,8 +225,42 @@ def wrapped_by_crew_sandbox(argv: "Sequence[str]") -> bool:
     return False
 
 
+#: Where Linux reports this process's own seccomp mode, as its ``Seccomp:`` line.
+_PROC_SELF_STATUS = "/proc/self/status"
+
+#: The ``agent.sandbox off`` advice, with what turning the layer off costs.
+_SANDBOX_OFF_REMEDY = (
+    "run `kirocrew config set agent.sandbox off`, which spawns agents unconfined "
+    "WHERE GOVERNANCE PERMITS IT -- a governance floor clamps the mode back up and "
+    "the request has no effect. Where it does take, it removes Kiro Crew's "
+    "OS-level isolation for EVERY agent process (no credential-path masks, no "
+    "data-home seal); each unconfined spawn is recorded in the security event log"
+)
+
+
+def _inherited_seccomp_mode() -> str | None:
+    """This process's own ``Seccomp:`` mode when it is not ``0``, else ``None``.
+
+    Kiro Crew puts seccomp filters only on the children it confines, never on its
+    own process, so a filter here came from whatever started it. ``None`` where the
+    file is absent or unreadable, which is every platform but Linux.
+    """
+    try:
+        status = Path(_PROC_SELF_STATUS).read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return None
+    for line in status.splitlines():
+        key, _, value = line.partition(":")
+        if key == "Seccomp":
+            return value.strip() if value.strip() not in ("", "0") else None
+    return None
+
+
 def sandbox_init_remediation(layer: str, *, corroborated: bool) -> str:
     """What an operator must change to get past a sandbox that will not initialize.
+
+    Except under an inherited seccomp filter (below), the text leads with whether
+    retrying can help.
 
     **The switch that turns a layer OFF is emitted only on a CORROBORATED
     verdict**, and that is the whole shape of this function. The signature that
@@ -255,6 +289,11 @@ def sandbox_init_remediation(layer: str, *, corroborated: bool) -> str:
     so treating its verdict as evidence about the harness's own sandbox would be a
     cross-layer inference -- and on that branch the harness's sandbox is the only
     isolation the child had.
+
+    A corroborated verdict is a verdict on the HOST only while this process runs
+    under no seccomp filter of its own (:func:`_inherited_seccomp_mode`). Under one,
+    the message names the filter and the restart outside the other sandbox before
+    the switch, and does not claim that retrying cannot help.
     """
     if layer == SANDBOX_LAYER_HARNESS:
         # Names NO switch, and *corroborated* cannot change that -- which is the
@@ -268,26 +307,37 @@ def sandbox_init_remediation(layer: str, *, corroborated: bool) -> str:
         # isolation is gone. The remaining evidence is the agent's own output, and
         # the agent is the unverified binary that sandbox exists to contain.
         return (
-            "the agent reported its own sandbox refusing, and Kiro Crew did not wrap "
-            "this spawn -- so that sandbox is the only isolation this child had. The "
-            "report above is the agent's own output and Kiro Crew has NOT confirmed "
-            "it; check the host's sandbox support"
+            "Retrying cannot fix this: the agent reported its own sandbox refusing, and "
+            "Kiro Crew did not wrap this spawn -- so that sandbox is the only isolation "
+            "this child had. The report above is the agent's own output and Kiro Crew "
+            "has NOT confirmed it; check the host's sandbox support"
         )
     if not corroborated:
         return (
-            "Kiro Crew wrapped this spawn in its own OS sandbox, but the refusal above "
-            "is the agent's own output and not a verdict on this host -- and Kiro Crew's "
-            "own trusted sandbox run covers its Linux launcher only, so it has NOT "
-            "confirmed the failure here. Check the host's sandbox support before turning "
-            "either layer off"
+            "Retrying cannot fix this: Kiro Crew wrapped this spawn in its own OS sandbox, "
+            "but the refusal above is the agent's own output and not a verdict on this "
+            "host -- and Kiro Crew's own trusted sandbox run covers its Linux launcher "
+            "only, so it has NOT confirmed the failure here. Check the host's sandbox "
+            "support before turning either layer off"
+        )
+    seccomp = _inherited_seccomp_mode()
+    if seccomp is not None:
+        # The trusted run is this process's child and inherits its filter, so it
+        # reproduces whatever that filter denies: no verdict on the host. A restart
+        # outside the sandbox the gateway was started inside drops the filter; a
+        # container's own profile reads the same and survives it, hence the switch.
+        return (
+            f"This process runs under a seccomp filter it inherited (`Seccomp: {seccomp}` "
+            "in its /proc/self/status; Kiro Crew filters only the children it confines, "
+            "never itself), and the trusted launcher run inherits that filter as well, "
+            "which leaves it unable to tell that filter's refusal from this host's. A "
+            "gateway started inside another sandbox (for example an agent's terminal) "
+            "should be restarted from a shell outside it first. If spawns still fail "
+            f"there (a container's own seccomp profile reads the same), {_SANDBOX_OFF_REMEDY}"
         )
     return (
-        "a trusted launcher run confirms this host refuses Kiro Crew's own OS sandbox: "
-        "run `kirocrew config set agent.sandbox off`, which spawns agents unconfined "
-        "WHERE GOVERNANCE PERMITS IT -- a governance floor clamps the mode back up and "
-        "the request has no effect. Where it does take, it removes Kiro Crew's "
-        "OS-level isolation for EVERY agent process (no credential-path masks, no "
-        "data-home seal); each unconfined spawn is recorded in the security event log"
+        "Retrying cannot fix this: a trusted launcher run confirms this host refuses "
+        f"Kiro Crew's own OS sandbox: {_SANDBOX_OFF_REMEDY}"
     )
 
 

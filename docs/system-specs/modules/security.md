@@ -3920,6 +3920,20 @@ operator at it would false-green exactly the failure they are looking at. The me
 names the layer, states that Kiro Crew has not confirmed the failure on this host, and
 stops there until the real-wrap self-test lands.
 
+**A corroborated verdict speaks for the host only while the process that ran it has no
+seccomp filter of its own.** The trusted run is that process's child and inherits its
+filter, so a sandbox the gateway was started inside (for example a seccomp user-notify
+supervisor that denies path syscalls once the launcher turns non-dumpable) refuses the
+no-op exactly as it refused the agent. Kiro Crew puts seccomp filters only on the
+children it confines (the launcher's child, a connected computer's sandbox), never on its
+own process, so a nonzero `Seccomp:` in the process's own `/proc/self/status`
+(`sandbox._inherited_seccomp_mode`) is always inherited. The message then names that
+value, says a gateway started inside another sandbox should be restarted from a shell
+outside it first, does not say that retrying cannot fix it, and keeps
+`agent.sandbox off` as the fallback only: a container's own seccomp profile reads the
+same value, and there a restart does not help. For the same reason nothing warns about
+it at start-up, which would flag every such container install.
+
 Classification deliberately stops there. **There is no automatic fallback to an
 unconfined spawn** — that would turn a broken host into a silently unsandboxed agent,
 which this module refuses everywhere else too. The useful action is to fail fast and say

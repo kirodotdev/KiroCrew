@@ -17053,7 +17053,7 @@
         "terminal_ctrl_copy_paste": "Ctrl+C 和 Ctrl+V 复制与粘贴",
         "terminal_ctrl_copy_paste_desc": "Ctrl+C 复制选中的文本；没有选中内容时，它仍会中断正在运行的命令。Ctrl+V 直接粘贴，而不是发送给 Shell。",
         "terminal_shell": "默认 Shell",
-        "terminal_shell_hint": "内置终端启动的 shell：绝对路径或 PATH 中的命令。留空使用系统默认（$SHELL）。",
+        "terminal_shell_hint": "内置终端启动的 shell：绝对路径或 PATH 中的命令。留空时，macOS 和 Linux 使用 $SHELL，Windows 使用 Windows PowerShell。",
         "terminal_shell_not_executable": "不是可执行的 Shell——请输入绝对路径或 PATH 中的命令，或留空以使用系统默认值。",
         "terminal_shell_save_failed": "无法保存 Shell 设置",
         "terminal_completion": "命令补全",

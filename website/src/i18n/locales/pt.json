@@ -17945,7 +17945,7 @@
         "terminal_ctrl_copy_paste": "Copiar e colar com Ctrl+C e Ctrl+V",
         "terminal_ctrl_copy_paste_desc": "Ctrl+C copia o texto selecionado; sem nada selecionado, continua interrompendo o comando em execução. Ctrl+V cola em vez de ser enviado ao seu shell.",
         "terminal_shell": "Shell padrão",
-        "terminal_shell_hint": "O shell que o terminal integrado abre: um caminho absoluto ou um comando do PATH. Vazio usa o padrão do sistema ($SHELL).",
+        "terminal_shell_hint": "O shell que o terminal integrado abre: um caminho absoluto ou um comando do PATH. Vazio usa $SHELL no macOS e no Linux, e o Windows PowerShell no Windows.",
         "terminal_shell_not_executable": "Não é um shell executável — insira um caminho absoluto ou um comando no PATH, ou deixe vazio para o padrão do sistema.",
         "terminal_shell_save_failed": "Não foi possível salvar a configuração do shell",
         "terminal_completion": "Conclusão de comandos",

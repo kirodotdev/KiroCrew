@@ -17945,7 +17945,7 @@
         "terminal_ctrl_copy_paste": "Copia e incolla con Ctrl+C e Ctrl+V",
         "terminal_ctrl_copy_paste_desc": "Ctrl+C copia il testo selezionato; senza selezione interrompe comunque il comando in esecuzione. Ctrl+V incolla invece di essere inviato alla tua shell.",
         "terminal_shell": "Shell predefinita",
-        "terminal_shell_hint": "La shell avviata dal terminale integrato: un percorso assoluto o un comando nel PATH. Vuoto usa il predefinito di sistema ($SHELL).",
+        "terminal_shell_hint": "La shell avviata dal terminale integrato: un percorso assoluto o un comando nel PATH. Vuoto usa $SHELL su macOS e Linux, e Windows PowerShell su Windows.",
         "terminal_shell_not_executable": "Non è una shell eseguibile: inserisci un percorso assoluto o un comando nel PATH, oppure lascia vuoto per il valore predefinito di sistema.",
         "terminal_shell_save_failed": "Impossibile salvare l'impostazione della shell",
         "terminal_completion": "Completamento dei comandi",

@@ -17499,7 +17499,7 @@
         "terminal_ctrl_copy_paste": "Ctrl+C और Ctrl+V से कॉपी और पेस्ट",
         "terminal_ctrl_copy_paste_desc": "Ctrl+C चुना हुआ टेक्स्ट कॉपी करता है; कुछ भी न चुना हो तो यह पहले की तरह चल रही कमांड रोकता है। Ctrl+V शेल तक पहुँचने के बजाय पेस्ट करता है।",
         "terminal_shell": "डिफ़ॉल्ट शेल",
-        "terminal_shell_hint": "बिल्ट-इन टर्मिनल जो शेल चलाता है: एक पूरा पाथ या PATH पर कोई कमांड। खाली होने पर सिस्टम डिफ़ॉल्ट ($SHELL)।",
+        "terminal_shell_hint": "बिल्ट-इन टर्मिनल जो शेल चलाता है: एक पूरा पाथ या PATH पर कोई कमांड। खाली होने पर macOS और Linux पर $SHELL, Windows पर Windows PowerShell।",
         "terminal_shell_not_executable": "यह एक निष्पादन योग्य शेल नहीं है — एक पूर्ण पथ या PATH में मौजूद कमांड दर्ज करें, या सिस्टम डिफ़ॉल्ट के लिए खाली छोड़ें।",
         "terminal_shell_save_failed": "शेल सेटिंग सहेजी नहीं जा सकी",
         "terminal_completion": "कमांड पूर्णता",
