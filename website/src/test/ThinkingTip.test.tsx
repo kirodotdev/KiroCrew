@@ -9,6 +9,7 @@ import { ThinkingTipRow, tipRuns } from '../pages/chat/ThinkingTipView'
 import { api } from '../api/client'
 import { __resetForTests as resetDrafts, saveDrafts } from '../utils/chatDrafts'
 import { noteComposerDraftPresence } from '../utils/composerDraftPresence'
+import { SHORTCUTS_ENABLED_KEY } from '../hooks/useKeyboardShortcuts'
 
 // The phone breakpoint, switched per test.
 const viewport = vi.hoisted(() => ({ phone: false }))
@@ -635,6 +636,30 @@ describe('ThinkingTipController', () => {
     rerender(<Wrap><ThinkingTipController running={false} {...props} /></Wrap>)
     await waitFor(() => expect(row).toBeNull())
   })
+
+  it('keeps the Split View chord off the tip while Split View is off', async () => {
+    const SPLIT: ExploratoryTip = { id: 'e01-split-view', body: '**Two chats?** Turn on **Split View**.', requires: [], shortcut: 'split-view' }
+    for (const on of [false, true]) {
+      mockApi({ tips: [SPLIT] })
+      vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ dashboard: { session_grid: on } } as Awaited<ReturnType<typeof api.kirocrewConfig>>)
+      let row: ThinkingTipRowFn | null = null
+      const onChange = (next: SetStateAction<ThinkingTipRowFn | null>) => { row = typeof next === 'function' ? next(row) : next }
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const props = { slotKey: 's1', localKey: 's1', blocked: false, turnId: null, projectDir: null, splitSend: true, onChange }
+      const { unmount } = render(<QueryClientProvider client={qc}><ThinkingTipController running {...props} /></QueryClientProvider>)
+      await pastDelay()
+      await waitFor(() => expect(row).not.toBeNull(), CHAIN_TIMEOUT)
+      // The config read can land after the tip: wait for it, let the controller
+      // hand up the row that follows it, then draw that row once. The same
+      // steps must draw the chord when Split View is on.
+      await waitFor(() => expect(qc.getQueryState(['kirocrewConfig'])?.status).toBe('success'), CHAIN_TIMEOUT)
+      await advance(0)
+      const drawn = render(<>{row!(<span>Thinking…</span>)}</>)
+      expect(!!drawn.queryByTestId('thinking-tip-shortcut')).toBe(on)
+      drawn.unmount()
+      unmount()
+    }
+  })
 })
 
 describe('useThinkingTipEnv', () => {
@@ -670,6 +695,15 @@ describe('useThinkingTipEnv', () => {
     pointer.touch = false
     viewport.phone = true
     expect(run().has('focus_mode')).toBe(false)
+  })
+
+  it('offers the stash tip only while its chord is drawn', () => {
+    const run = () => renderHook(
+      () => useThinkingTipEnv({ projectDir: null, localSession: true, splitSend: true }), { wrapper: wrapper() },
+    ).result.current
+    expect(run().has('stash_shortcut')).toBe(true)
+    localStorage.setItem(SHORTCUTS_ENABLED_KEY, '0')
+    expect(run().has('stash_shortcut')).toBe(false)
   })
 })
 

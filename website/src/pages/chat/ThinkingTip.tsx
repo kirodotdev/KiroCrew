@@ -24,6 +24,7 @@ import { isNotFoundError } from '../../api/apiError'
 import { useLanguage } from '../../i18n/LanguageProvider'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useFocusModeOffered } from '../../hooks/useFocusMode'
+import { useTipShortcutCaps } from '../../hooks/useTipShortcutCaps'
 import { clientSpeechAvailable } from '../../lib/clientSpeech'
 import { peekDrafts } from '../../utils/chatDrafts'
 import { composerDraftPresence } from '../../utils/composerDraftPresence'
@@ -43,6 +44,8 @@ export interface ExploratoryTip {
   requires: string[]
   /** Moments the gateway prefers this tip for (contextual tips on); only `turn_draft` is read here. */
   when?: string[]
+  /** The shortcut action whose live chord is shown after the body. */
+  shortcut?: string
 }
 
 /** True when the chat's composer holds any text. The composer reports it as it is
@@ -121,6 +124,8 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
   const focusMode = useFocusModeOffered(mobile)
   const terminal = useTerminalEnabled()
   const terminalPoppedOut = useTerminalPoppedOut()
+  // The stash tip's copy describes what its chord does, so it needs the chord drawn.
+  const stashShortcut = useTipShortcutCaps('stash-prompt') !== null
   // Read lazily: the recorder module is not part of the first load.
   const { data: microphone = false } = useQuery(MICROPHONE_QUERY)
   // Same read as the shell's quick-search switch: on unless stored as `false`.
@@ -129,8 +134,16 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
     queryFn: () => api.kirocrewConfig(),
     select: (cfg: { dashboard?: { command_bar_enabled?: boolean } }) => cfg.dashboard?.command_bar_enabled !== false,
   })
+  // Whether Split View is on: its chord does nothing while it is off. Not a
+  // requirement (the tip is how a user finds the setting), only a fact for the chord.
+  const { data: splitView } = useQuery({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+    select: (cfg: { dashboard?: { session_grid?: boolean } }) => cfg.dashboard?.session_grid === true,
+  })
   return useMemo(() => {
     const env = new Set<string>()
+    if (splitView === true) env.add('split_view')
     // A phone gets every tip whose controls it has; the desktop-only ones
     // (Split View, the Terminal rail) stay off. Focus mode has its own key: a
     // touch screen at desktop width does not offer it either.
@@ -145,8 +158,9 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
     if (projectDir) env.add('project_files')
     if (microphone) env.add('microphone')
     if (clientSpeechAvailable()) env.add('speech_playback')
+    if (stashShortcut) env.add('stash_shortcut')
     return env
-  }, [mobile, focusMode, splitSend, terminal, terminalPoppedOut, commandBar, localSession, projectDir, microphone])
+  }, [mobile, focusMode, splitView, splitSend, terminal, terminalPoppedOut, stashShortcut, commandBar, localSession, projectDir, microphone])
 }
 
 /** Whether this browser can record, read from the lazily loaded recorder
@@ -351,7 +365,13 @@ export function ThinkingTipController({ running, slotKey, localKey, blocked, tur
 }) {
   const runsHere = useSlotRunsHere(localKey)
   const env = useThinkingTipEnv({ projectDir, localSession: !!localKey && runsHere === true, splitSend })
-  const { tip, onShown, dismiss, dismissError, loadError } = useThinkingTip(running, slotKey, blocked, env, turnId)
+  const { tip: picked, onShown, dismiss, dismissError, loadError } = useThinkingTip(running, slotKey, blocked, env, turnId)
+  // The Split View chord does nothing while Split View is off, so it is not shown then.
+  const splitView = env.has('split_view')
+  const tip = useMemo(
+    () => (picked && picked.shortcut === 'split-view' && !splitView ? { ...picked, shortcut: undefined } : picked),
+    [picked, splitView],
+  )
   useEffect(() => {
     // A function value, so it is wrapped: a bare one would be read as an updater.
     onChange(() => tip || loadError
