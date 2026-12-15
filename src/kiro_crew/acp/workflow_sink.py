@@ -13,7 +13,11 @@ sends two kinds of frame the session demux cannot place:
 A runtime with a sink installed offers both to it first. Every runtime on a
 backend with a native engine gets one at construction (:func:`sink_for`), bound
 to the gateway's router (:mod:`kiro_crew.kas_workflows.router`); a runtime on any
-other backend has none and behaves exactly as before.
+other backend has none and behaves exactly as before. When no router exists yet
+the runtime's sink builds none: it binds to the router at the runtime's first
+workflow notification, or when something else builds the router
+(:func:`bind_waiting_sinks`), so a gateway with Kiro Workflows off builds no router
+for its Kiro Agent sessions.
 
 Contract, which the reader loop relies on:
 
@@ -33,12 +37,20 @@ Contract, which the reader loop relies on:
 from __future__ import annotations
 
 import logging
+import sys
+import weakref
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     import asyncio
 
 logger = logging.getLogger(__name__)
+
+#: The prefix of every Kiro Agent workflow notification (``kas_workflows.wire``).
+_WORKFLOW_NOTIFICATION_PREFIX = "_kiro/workflow/"
+
+#: The router module's import path; read from ``sys.modules`` only, never imported here.
+_ROUTER_MODULE = "kiro_crew.kas_workflows.router"
 
 
 class WorkflowFrameSink(Protocol):
@@ -78,24 +90,113 @@ class WorkflowFrameSink(Protocol):
         """
 
 
+class _SinkUntilRouter:
+    """A Kiro Agent runtime's sink while no workflow router exists.
+
+    It builds nothing while the runtime carries only its chats' own frames. The
+    runtime's first workflow notification builds the router and binds this to the
+    router's sink for the runtime; a router something else builds first binds it at
+    once (:func:`bind_waiting_sinks`), so the router reads through every live Kiro
+    Agent process as it would have from that process's start. Until it is bound the
+    router knows no run of the runtime, so no step session either: nothing is
+    watched and no request is claimed, which leaves each request to the reader
+    loop's fail-closed answer.
+    """
+
+    def __init__(self, runtime: Any) -> None:
+        self._runtime = weakref.ref(runtime)
+        self._sink: WorkflowFrameSink | None = None
+        #: Set once building the router failed, so the reader loop does not retry per frame.
+        self._unavailable = False
+        _WAITING.add(self)
+
+    def bind(self, router: Any) -> None:
+        """Take *router*'s sink for this runtime, once."""
+        runtime = self._runtime()
+        if self._sink is None and runtime is not None:
+            self._sink = router.sink_for(runtime)
+        _WAITING.discard(self)
+
+    def claims_notification(self, method: Any) -> bool:
+        if self._sink is None:
+            if self._unavailable or not (
+                isinstance(method, str) and method.startswith(_WORKFLOW_NOTIFICATION_PREFIX)
+            ):
+                return False
+            try:
+                from kiro_crew.kas_workflows.router import get_router
+
+                self.bind(get_router())
+            except Exception:  # noqa: BLE001 -- one frame must not cost the demux
+                self._unavailable = True
+                logger.warning("KAS workflow router unavailable; runtime has no sink", exc_info=True)
+                return False
+        return self._sink is not None and self._sink.claims_notification(method)
+
+    def on_notification(self, method: str, params: dict[str, Any]) -> None:
+        if self._sink is not None:
+            self._sink.on_notification(method, params)
+
+    def watches_notification(self, method: Any) -> bool:
+        return self._sink is not None and self._sink.watches_notification(method)
+
+    def on_watched_notification(self, method: str, params: dict[str, Any]) -> None:
+        if self._sink is not None:
+            self._sink.on_watched_notification(method, params)
+
+    def holds_step_request(self, request_id: Any) -> bool:
+        return self._sink is not None and self._sink.holds_step_request(request_id)
+
+    def claims_step_request(self, session_id: Any, method: Any) -> bool:
+        return self._sink is not None and self._sink.claims_step_request(session_id, method)
+
+    def on_step_request(
+        self, request_id: int | str, session_id: str, method: str, params: dict[str, Any]
+    ) -> "asyncio.Task[Any] | None":
+        if self._sink is None:
+            # Never claimed while unbound; raising makes the reader loop reject it.
+            raise RuntimeError("no workflow router holds this runtime's step request")
+        return self._sink.on_step_request(request_id, session_id, method, params)
+
+
+#: The Kiro Agent runtimes' sinks that wait for a router (:class:`_SinkUntilRouter`).
+_WAITING: "weakref.WeakSet[_SinkUntilRouter]" = weakref.WeakSet()
+
+
+def bind_waiting_sinks(router: Any) -> None:
+    """Bind every runtime's waiting sink to *router*, the one router just built.
+
+    Called by ``kas_workflows.router.get_router`` when it builds the router.
+    """
+    for waiting in list(_WAITING):
+        waiting.bind(router)
+
+
 def sink_for(runtime: Any, backend: str) -> WorkflowFrameSink | None:
     """The sink a new runtime for *backend* installs, or None.
 
     Every runtime whose harness brings its own workflow engine gets one, so a run
     parented by any session on it -- a chat the dashboard opened for the run, or
-    a chat whose model started it -- routes the same way. The router is imported
-    lazily: it is gateway state, and a runtime on a backend without the engine
-    never touches it. A router that cannot be built leaves the runtime on its
-    pre-sink behaviour rather than failing the spawn.
+    a chat whose model started it -- routes the same way. A runtime on a backend
+    without the engine never touches the router. The router is gateway state: a
+    runtime started while one exists takes its sink; otherwise it gets a sink that
+    builds the router only at the first workflow notification
+    (:class:`_SinkUntilRouter`), so nothing is built while Kiro Workflows stays off.
+    The router module is not imported here; one that exists has already loaded it.
+    A router that cannot give a sink leaves the runtime on its pre-sink behaviour
+    rather than failing the spawn.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
 
     if backend not in ACP_BACKENDS_NATIVE_WORKFLOWS:
         return None
+    router_module = sys.modules.get(_ROUTER_MODULE)
+    router = router_module.built_router() if router_module is not None else None
+    if router is None:
+        return _SinkUntilRouter(runtime)
     try:
-        from kiro_crew.kas_workflows.router import get_router
-
-        return get_router().sink_for(runtime)
+        sink: WorkflowFrameSink = router.sink_for(runtime)
+        return sink
     except Exception:  # noqa: BLE001 -- a spawn must not fail on the router
         logger.warning("KAS workflow router unavailable; runtime has no sink", exc_info=True)
         return None

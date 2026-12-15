@@ -100,7 +100,11 @@ frame carried.
 
 Every runtime whose backend is in `ACP_BACKENDS_NATIVE_WORKFLOWS` gets a sink at
 construction (`workflow_sink.sink_for`), bound to the router; a runtime on any other
-backend has none and its reader loop is unchanged. The reader loop
+backend has none and its reader loop is unchanged. A runtime started while no router
+exists gets a stand-in (`_SinkUntilRouter`) that builds none: the runtime's first
+`_kiro/workflow/*` notification builds the router and binds it, and a router built
+first by anything else binds every waiting stand-in (`bind_waiting_sinks`), so with
+the switch off nothing is built and turning it on finds every process. The reader loop
 (`src/kiro_crew/acp/runtime_reader_loop.py`) offers the sink three kinds of frame:
 
 - Run notifications (`wire.NOTIFICATION_METHODS`) are claimed: they go to the router
@@ -154,8 +158,8 @@ nobody watches.
 
 ## The router
 
-`router.get_router()` creates the one router on first use, which is when the first
-Kiro Agent runtime is constructed. It holds the mirror and, in memory, which process
+`router.get_router()` creates the one router on first use, such as a Kiro Agent chat
+turn with the switch on, a workflow route or a runtime's first workflow notification. It holds the mirror and, in memory, which process
 drives each run and each step session, which chat each parent ACP session belongs
 to, each chat's approval-mode reader, `(agent, app, session key)` reader, turn reader, session
 binding and session provider (all from `note_chat_session`, which every caller must

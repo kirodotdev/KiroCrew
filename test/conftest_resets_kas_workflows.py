@@ -28,8 +28,9 @@ def _fresh_kas_workflow_state(_floor_monkeypatch):
     loop that a later test's session start would wait for.
     ``router_answers._RUNTIME_SERIALS`` holds each live runtime's claim serial; the two
     counters beside it are left alone, because they only grow and so never hand a later
-    test a value an earlier one used. Each module is only reset when it is loaded, so
-    the floor imports nothing.
+    test a value an earlier one used. ``workflow_sink._WAITING`` holds the Kiro Agent
+    runtimes that wait for a router, which a later test's router would take in. Each
+    module is only reset when it is loaded, so the floor imports nothing.
     """
     router = sys.modules.get("kiro_crew.kas_workflows.router")
     if router is not None:
@@ -43,3 +44,6 @@ def _fresh_kas_workflow_state(_floor_monkeypatch):
     answers = sys.modules.get("kiro_crew.kas_workflows.router_answers")
     if answers is not None:
         _floor_monkeypatch.setattr(answers, "_RUNTIME_SERIALS", type(answers._RUNTIME_SERIALS)())
+    sink = sys.modules.get("kiro_crew.acp.workflow_sink")
+    if sink is not None:
+        _floor_monkeypatch.setattr(sink, "_WAITING", type(sink._WAITING)())

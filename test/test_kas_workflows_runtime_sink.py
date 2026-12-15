@@ -269,6 +269,37 @@ def test_a_kas_runtime_is_born_with_the_routers_sink(monkeypatch):
     assert rt in set(router._runtimes)
 
 
+def test_a_kas_runtime_builds_the_router_only_at_its_first_workflow_frame():
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
+    from kiro_crew.kas_workflows import router as router_mod
+
+    # Given: no workflow router yet, as on a gateway with Kiro Workflows off
+    # When: a Kiro Agent runtime starts and a chat's own frames go through it
+    rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KAS)
+    sink = rt._workflow_sink
+    assert router_mod._ROUTER is None
+    assert sink is not None
+    assert not sink.watches_notification("session/update")
+    assert not sink.claims_step_request("s1", "session/request_permission")
+    # Then: still no router; a run's first notification builds it, and it knows the runtime
+    assert router_mod._ROUTER is None
+    assert sink.claims_notification("_kiro/workflow/run_start")
+    assert router_mod._ROUTER is not None and rt in set(router_mod._ROUTER._runtimes)
+
+
+def test_a_router_built_after_a_kas_runtime_started_knows_that_runtime():
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
+    from kiro_crew.kas_workflows import router as router_mod
+
+    # Given: a Kiro Agent runtime started before any workflow router existed
+    rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KAS)
+    # When: the router is built, as turning Kiro Workflows on and opening a run list does
+    router = router_mod.get_router()
+    # Then: the router reads and routes through that runtime, as it would have from its start
+    assert rt in set(router._runtimes)
+    assert rt._workflow_sink.watches_notification("session/update")
+
+
 # ── A step is claimed only while its chat can answer it ──
 #
 # The REAL router's sink on the REAL reader loop: with no mode reader registered for
