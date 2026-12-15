@@ -343,8 +343,12 @@ async def _fetch_github(ref: SourceRef) -> dict[str, Any]:
         projection._mark_partial(partial_sections, "inline review comments")
 
     inline_comments = [_github_comment(item, "inline") for item in review_comment_rows]
-    for comment in inline_comments:
-        info = thread_map.get(comment["id"])
+    for item, comment in zip(review_comment_rows, inline_comments):
+        # The thread read lists only each thread's first comments, so a later
+        # reply is matched through its thread's root, which REST names in
+        # `in_reply_to_id`.
+        root_id = str(item.get("in_reply_to_id") or "")
+        info = thread_map.get(comment["id"]) or thread_map.get(root_id)
         if info:
             comment["threadId"] = info["threadId"]
             comment["resolved"] = info["resolved"]
