@@ -201,15 +201,17 @@ an agent may do. `model_owner_only` is untouched.
   backend cannot serve leaves the role pin in place. The rank tests fail on the
   order the pull request had before this document.
 - The related backend test files around the spawn path, config and sessions.
-- A real-machine run, still to come. On one machine, in a throwaway home folder so
+- A real-machine run, recorded in the pull request's `## Real-machine
+  verification` section. On one machine, in a throwaway home folder so
   the operator's own `~/.kiro` is never touched: set
   `agent.task_kind_models.coding` and `agent.task_kind_efforts.coding`, then
   `spawn_run(task_kind="coding")` on main (kind ignored, chat default) and on the
   pull request's head (the kind's model and effort, its own process), showing the
   served model and effort. Then one spawn with no kind on the head, showing nothing
   changed, and the same with the sub-agent role pin set, showing the kind wins. Same
-  command on both builds, and a cleanup line. It needs a fresh Kiro sign-in that the
-  operator approves.
+  command on both builds, and a cleanup line. It runs on the packaged fake ACP
+  backend (`kiro_crew.testing.fake_acp_backend`), so it needs no sign-in; a
+  logging launcher records the model and effort each child process received.
 
 ## Alternatives considered
 
