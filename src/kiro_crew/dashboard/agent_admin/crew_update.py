@@ -705,9 +705,10 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             changed.append("description")
         if "starters" in body:
             # The owner's button text, never a refusal: what passes is saved and each
-            # value left out is named in ``warnings``; a non-list keeps the saved ones.
-            # The answer carries what was kept and the place and reason of each value
-            # left out, so the editor shows the saved list and says why each line went.
+            # value left out, or kept without some characters, is named in ``warnings``;
+            # a non-list keeps the saved ones. The answer carries what was kept and the
+            # place and reason of each such value, with the characters taken out, so the
+            # editor shows the saved list and says why each line went or changed.
             from kiro_crew.member_starters import clean_starters
 
             if isinstance(body["starters"], list):

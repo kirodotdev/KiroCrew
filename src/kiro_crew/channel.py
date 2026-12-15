@@ -26,10 +26,11 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText, continue_timed
 from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_account_check import session_after_account_check
+from kiro_crew.channel_departed import record_departure, restore_departed
 from kiro_crew.channel_dispatch_verbs import (  # noqa: F401 - re-exported
     CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS,
 )
-from kiro_crew.channel_shell_base import _offerable_base_binary
+from kiro_crew.channel_shell_base import _match_trusted_channel_command, _offerable_base_binary
 from kiro_crew.channel_spec_hooks import pre_tool_refusal, turn_spec
 from kiro_crew.config import KiroCrewConfig, live
 from kiro_crew.config.fields import _safe_int
@@ -254,33 +255,6 @@ _MCP_SEPARATOR_RE = re.compile(r"_{2,}")
 _CREW_MCP_SERVER_PREFIX_RE = re.compile(r"(?<![\w.\-/])kirocrew-[A-Za-z0-9-]+_")
 
 
-def _match_trusted_channel_command(cmd: str, agent: "ChannelAgent") -> str | None:
-    """Match a pending shell command against the agent's trust grants.
-
-    Two literal forms only, both case-sensitive (on POSIX ``./Deploy.sh`` and
-    ``./deploy.sh`` are different executables):
-
-    - exact: the whole command text equals a granted command, OR
-    - base: the command is a SIMPLE invocation (see ``_shell_base_binary``)
-      whose binary equals a granted base.
-
-    Compound commands never match a base grant and only match an exact grant
-    granted for that identical compound; there is no pattern language and no
-    per-segment matching, so a grant can never cover text the user did not
-    read. The base is derived with ``_offerable_base_binary``, the same rule the
-    card offers from: a first token holding a backslash has no base, because
-    POSIX tokenizing drops the backslash and ``n\\pm`` would otherwise match a
-    ``npm`` grant while Windows runs a different file. Returns an audit label
-    or None.
-    """
-    if cmd in agent._trusted_commands:
-        return f"command:{cmd}"
-    base = _offerable_base_binary(cmd)
-    if base is not None and base in agent._trusted_bases:
-        return f"base:{base}"
-    return None
-
-
 def _blocked_tool_named(rendered: str) -> bool:
     """True when a blocked messaging tool is named (as a tool) in *rendered*."""
     normalized = _CREW_MCP_SERVER_PREFIX_RE.sub(" ", _MCP_SEPARATOR_RE.sub(" ", rendered))
@@ -408,6 +382,7 @@ class Channel:
     topic: str
     orchestrator_id: str | None = None
     members: dict[str, ChannelAgent] = field(default_factory=dict)
+    departed: dict[str, dict[str, str]] = field(default_factory=dict)  # see channel_departed
     messages: list[ChannelMessage] = field(default_factory=list)
     _msg_index: dict[str, ChannelMessage] = field(default_factory=dict)
     exchange_counts: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -501,6 +476,7 @@ class Channel:
         if self.orchestrator_id == agent_id:
             self._hand_orchestrator_to_earliest_seat()
         agent.state = "done"
+        record_departure(self.departed, agent.id, agent.role, agent.agent_name)
         # Stop its loop as ``ChannelManager.close`` does. Left running, a working
         # member wrote "listening" back over "done", kept consuming, and held its
         # session until the gateway exited; close cannot reach it either, since it
@@ -736,6 +712,7 @@ class Channel:
             "topic": self.topic,
             "orchestrator_id": self.orchestrator_id,
             "members": {k: v.to_dict() for k, v in self.members.items()},
+            "departed": list(self.departed.values()),
             "message_count": len(self.messages),
             "created_at": self.created_at,
         }
@@ -748,6 +725,7 @@ class Channel:
             "orchestrator_id": self.orchestrator_id,
             "created_at": self.created_at,
             "members": {k: v.to_dict() for k, v in self.members.items()},
+            "departed": list(self.departed.values()),
             "messages": [m.to_dict() for m in self.messages],
             "exchange_counts": {f"{a}:{b}": c for (a, b), c in self.exchange_counts.items()},
             "trusted": self.trusted,
@@ -780,6 +758,7 @@ class Channel:
                 ),
             )
             ch.members[aid] = agent
+        ch.departed = restore_departed(data.get("departed"), ch.members)
         # A saved room can carry several flagged seats; keep the one orchestrator_id names.
         flagged = [aid for aid, member in ch.members.items() if member.is_orchestrator]
         if flagged:

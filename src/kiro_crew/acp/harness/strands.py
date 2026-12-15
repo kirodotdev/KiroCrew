@@ -63,12 +63,14 @@ from kiro_crew.acp.harness.strands_keys import (
     remove_keys_dir,
     write_keys_file,
 )
+from kiro_crew.acp.harness.strands_presets import strands_chat_wire
 from kiro_crew.acp.harness.strands_project_pin import project_pin_issue
 from kiro_crew.acp.mcp_startable import prune_unstartable
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import write_frames_blocking
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
+    STRANDS_AGENTS_REQUIREMENT,
     STRANDS_NODE_FLOOR,
     STRANDS_PYTHON_CRT_REQUIREMENT,
     STRANDS_PYTHON_REQUIREMENT,
@@ -82,7 +84,9 @@ from kiro_crew.config.sections import AGENT_ENV_NAME_GRAMMAR, DEFAULT_MODEL
 from kiro_crew.config.sections_agent_env import (
     STRANDS_ENV_LITERAL_GUIDANCE,
     STRANDS_ENV_NAMES,
+    STRANDS_ENV_URL_NAMES,
     STRANDS_PROVIDER_CHOICES,
+    strands_base_url_issue,
 )
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX, resolve_secret_uris
 from kiro_crew.sandbox import (
@@ -111,7 +115,7 @@ __all__ = [
 
 #: The SHA-256 of the shipped gate module, LF line endings. A copy with other bytes is
 #: never loaded.
-STRANDS_GATE_SHA256 = "674d33da39d0a853fda56955a60588405991b987738528f690fb6f50c5eb8a28"
+STRANDS_GATE_SHA256 = "882a7a614f2546a778e11f90f0764ee6b015d629321927c7d2410ad34d1ab68c"
 
 #: What the gate module names itself in its load marker; the routing table's probe.
 STRANDS_GATE_NAME = "kiro-crew-strands-gate"
@@ -142,9 +146,29 @@ STRANDS_CREDENTIAL_NAMES = (
     "AWS_SESSION_TOKEN",
     "AWS_BEARER_TOKEN_BEDROCK",
     "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
     "OPENAI_API_KEY",
     "GEMINI_API_KEY",
     "LITELLM_API_KEY",
+)
+
+#: Host provider settings that change where the ``openai`` and ``anthropic`` SDKs
+#: send a request, or what they sign it with when no key is set. Popped from every
+#: launch and withheld from the agent's shells whatever ``agent.strands_env`` maps:
+#: a base URL the gateway inherited would otherwise carry a vault key to a host the
+#: owner never chose. A mapped base URL reaches the worker through the key file.
+STRANDS_HOST_PROVIDER_NAMES = (
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_PROFILE",
+    "ANTHROPIC_CONFIG_DIR",
+    "ANTHROPIC_IDENTITY_TOKEN",
+    "ANTHROPIC_IDENTITY_TOKEN_FILE",
+    "ANTHROPIC_FEDERATION_RULE_ID",
+    "ANTHROPIC_ORGANIZATION_ID",
+    "OPENAI_BASE_URL",
+    "OPENAI_ORG_ID",
+    "OPENAI_PROJECT_ID",
 )
 
 #: The npm package the CLI ships as, whose manifest names the installed release.
@@ -245,7 +269,11 @@ def strands_python_setup_command(project_dir: str) -> str:
 
 
 #: Every package Crew installs into the project environment.
-_STRANDS_PYTHON_REQUIREMENTS = (STRANDS_PYTHON_REQUIREMENT, STRANDS_PYTHON_CRT_REQUIREMENT)
+_STRANDS_PYTHON_REQUIREMENTS = (
+    STRANDS_PYTHON_REQUIREMENT,
+    STRANDS_AGENTS_REQUIREMENT,
+    STRANDS_PYTHON_CRT_REQUIREMENT,
+)
 
 
 def _pip_install_command(python: str) -> str:
@@ -264,7 +292,9 @@ def strands_python_env_issue(project_dir: str) -> str:
 
     File reads only, so the install probe can poll it: the interpreter exists, and the
     ``strands_harness`` package the CLI's worker imports is installed beside it, at the
-    pinned release whenever its metadata names one.
+    pinned release whenever its metadata names one. An environment whose ``pyvenv.cfg``
+    names a Python below :data:`STRANDS_PYTHON_FLOOR` is named as that, since pip
+    refuses strands-harness there.
     """
     python = strands_python(project_dir)
     if not os.path.isfile(python):
@@ -273,6 +303,16 @@ def strands_python_env_issue(project_dir: str) -> str:
             f"{os.path.join(project_dir, '.venv')}, and there is none. Create it in a "
             f"terminal on the gateway host. {HOST_TERMINAL_NOTE} Run: "
             f"{strands_python_setup_command(project_dir)}"
+        )
+    venv = os.path.join(project_dir, ".venv")
+    found = strands_venv_too_old(project_dir)
+    if found is not None:
+        need = ".".join(str(part) for part in STRANDS_PYTHON_FLOOR)
+        return (
+            f"the Python environment at {venv} is Python {found[0]}.{found[1]}; "
+            f"strands-harness needs {need} or newer. Delete {venv} and create it again "
+            f"with Python {need} or newer, in a terminal on the gateway host. "
+            f"{HOST_TERMINAL_NOTE} Then run: {_pip_install_command(python)}"
         )
     sites = [site for site in _site_packages(project_dir) if (site / "strands_harness").is_dir()]
     releases = _strands_harness_releases(sites)
@@ -286,6 +326,37 @@ def strands_python_env_issue(project_dir: str) -> str:
             f"{_pip_install_command(python)}"
         )
     return ""
+
+
+#: The oldest Python strands-harness installs on (its ``Requires-Python``).
+STRANDS_PYTHON_FLOOR = (3, 10)
+
+
+def strands_venv_too_old(project_dir: str) -> tuple[int, int] | None:
+    """The ``(major, minor)`` of the project ``.venv``'s Python when it is below
+    :data:`STRANDS_PYTHON_FLOOR`, else ``None`` (also when ``pyvenv.cfg`` is unreadable)."""
+    found = _venv_python_version(os.path.join(project_dir, ".venv"))
+    return found if found is not None and found < STRANDS_PYTHON_FLOOR else None
+
+
+def _venv_python_version(venv: str) -> tuple[int, int] | None:
+    """The ``(major, minor)`` ``<venv>/pyvenv.cfg`` names, ``None`` when unreadable.
+
+    A file read, never running the environment's Python. Only a version read and found
+    too old is an issue, as for the release checks.
+    """
+    try:
+        with open(os.path.join(venv, "pyvenv.cfg"), encoding="utf-8") as handle:
+            lines = handle.read(4096).splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key.strip() in ("version", "version_info"):
+            parts = value.strip().split(".")
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                return int(parts[0]), int(parts[1])
+    return None
 
 
 #: The strands-harness release ``STRANDS_PYTHON_REQUIREMENT`` pins, ``""`` when unpinned.
@@ -426,7 +497,9 @@ def _validate_strands_env_mapping(mapping: dict[str, str]) -> None:
     """
     scrub_prefixes = agent_env_scrub_prefixes()
     for key, value in mapping.items():
-        if not value.startswith(SECRET_URI_PREFIX):
+        if key in STRANDS_ENV_URL_NAMES and not value.startswith(SECRET_URI_PREFIX):
+            _check_strands_base_url(key, value)
+        elif not value.startswith(SECRET_URI_PREFIX):
             raise ValueError(
                 f"agent.strands_env entry {key!r} holds a literal value. "
                 + STRANDS_ENV_LITERAL_GUIDANCE
@@ -449,6 +522,13 @@ def _validate_strands_env_mapping(mapping: dict[str, str]) -> None:
                 "agent environment scrub removes before the child starts, so the "
                 "harness would start without it."
             )
+
+
+def _check_strands_base_url(key: str, url: str) -> None:
+    """Refuse a base URL :func:`strands_base_url_issue` refuses, naming the key only."""
+    issue = strands_base_url_issue(key, url)
+    if issue:
+        raise ValueError(f"agent.strands_env entry {key!r} {issue}.")
 
 
 def _strands_env_mapping() -> dict[str, str]:
@@ -479,6 +559,13 @@ def _strands_vault_env() -> dict[str, str]:
     resolved, _secret_keys = resolve_secret_uris(
         mapping, Path(config_dir()), subject="agent.strands_env"
     )
+    # A base URL held in the vault is checked once it is read.
+    try:
+        for key in sorted(STRANDS_ENV_URL_NAMES & resolved.keys()):
+            _check_strands_base_url(key, resolved[key])
+    except ValueError:
+        resolved.clear()
+        raise
     return resolved
 
 
@@ -699,12 +786,14 @@ def strands_launched_model(model_args: list[str]) -> str:
     return model_args[1] if len(model_args) == 2 and model_args[0] == "--model" else ""
 
 
-def strands_effort_args(session: Any) -> list[str]:
+def strands_effort_args(session: Any, *, chat_wire: bool = False) -> list[str]:
     """``["--effort", <level>]`` for the level the session launches with, else ``[]``.
 
     ``_launch_effort`` is set by the provider (the slot's level) and by a switch
     (``acp.launch_tuning``). No level, or one the CLI does not know, passes no flag,
-    so the project's own default runs rather than a CLI that exits on its argv.
+    so the project's own default runs rather than a CLI that exits on its argv. On
+    the Chat Completions wire (*chat_wire*) there are no levels to pick: any level
+    but ``off`` launches as ``auto``.
     """
     level = getattr(session, "_launch_effort", "") or ""
     if not level:
@@ -712,6 +801,8 @@ def strands_effort_args(session: Any) -> list[str]:
     if not launch_effort_supported(ACP_BACKEND_STRANDS, level):
         logger.info("Strands: effort %r is not a CLI level; launching on its default", level)
         return []
+    if chat_wire and level != "off":
+        level = "auto"
     return ["--effort", level]
 
 
@@ -858,11 +949,14 @@ def _verify_strands_gate(
     nonce: str,
     *,
     child_scrub_names: tuple[str, ...],
+    key_flags: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     """Boot the CLI once on the session's argv and read the gate's load marker back.
 
     The child gets the marker path and the nonce, plus a canary under each name of
-    *child_scrub_names* so the gate can prove it withholds them from its shells. It
+    *child_scrub_names* so the gate can prove it withholds them from its shells, and
+    the session's own *key_flags* (no secret, so the real values), so the boot builds
+    the wire the session will run. It
     answers ``initialize``, then ``session/new`` starts the project worker, which
     loads the gate and publishes the marker. stdin is closed once the marker exists,
     which ends the CLI. Returns ``("", "")`` only for this session's own marker, from
@@ -877,13 +971,14 @@ def _verify_strands_gate(
     # The canaries take the session's own route, the one-time key file, so the
     # marker proves that route: loaded, gone from every launch environment, and
     # withheld from the gate's shells.
-    for name in child_scrub_names:
+    for name in (*child_scrub_names, *STRANDS_HOST_PROVIDER_NAMES):
         env.pop(name, None)
-    if child_scrub_names:
+    flags = key_flags or {}
+    if child_scrub_names or flags:
         try:
             env[KEYS_FILE_ENV] = write_keys_file(
                 os.path.dirname(marker_path),
-                {name: f"{_CANARY_PREFIX}{nonce}" for name in child_scrub_names},
+                {**flags, **{name: f"{_CANARY_PREFIX}{nonce}" for name in child_scrub_names}},
             )
         except OSError as exc:
             return f"the gate's key file could not be written ({exc})", remedy_for_strands()
@@ -977,6 +1072,7 @@ def _verify_strands_gate(
         pi_mod._same_file_spelling(sealed_module),
         nonce,
         child_scrub_names=child_scrub_names,
+        key_flag_names=sorted(flags),
     )
     return (issue, remedy) if issue else ("", "")
 
@@ -1024,6 +1120,10 @@ class StrandsLaunch(ProcessAdapter):
         self._project_pin = ""
         self._state_dir = ""
         self._session: ProcessSession | None = None
+        # The key-file flags of the session's provider preset
+        # (``strands_presets.strands_preset_flags``). The built-in agent.strands_env
+        # names no preset, so it has none.
+        self._preset_flags: dict[str, str] = {}
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Resolve the CLI, check its Node, seal the gate, write MCP, then prove the gate."""
@@ -1073,7 +1173,13 @@ class StrandsLaunch(ProcessAdapter):
             raise AcpError(
                 f"{sdk_issue}, then start a new chat.", transient=False, user_worded=True
             )
-        argv = [*argv, "--agent", sealed_module, *model_args, *strands_effort_args(session)]
+        argv = [
+            *argv,
+            "--agent",
+            sealed_module,
+            *model_args,
+            *strands_effort_args(session, chat_wire=strands_chat_wire(self._preset_flags)),
+        ]
         # What the session reports as its model is what it launched with: a pin
         # this harness left out (another harness's) never ran, so it is not kept.
         session._model = strands_launched_model(model_args) or DEFAULT_MODEL
@@ -1208,6 +1314,7 @@ class StrandsLaunch(ProcessAdapter):
                     marker,
                     self._nonce,
                     child_scrub_names=vault_env_names,
+                    key_flags=self._preset_flags,
                 )
             )
         finally:
@@ -1251,7 +1358,7 @@ class StrandsLaunch(ProcessAdapter):
             vault_env = await to_thread(_strands_vault_env)
         except ValueError as exc:
             _refuse(str(exc))
-        withheld = sorted({*vault_env, *STRANDS_CREDENTIAL_NAMES})
+        withheld = sorted({*vault_env, *STRANDS_CREDENTIAL_NAMES, *STRANDS_HOST_PROVIDER_NAMES})
         for name in withheld:
             env.pop(name, None)
         env[_ENV_WITHHELD] = ":".join(withheld)
@@ -1277,14 +1384,16 @@ class StrandsLaunch(ProcessAdapter):
                     f"started now could read old keys; delete its {KEYS_DIR_PREFIX}* "
                     "directories and start a new chat"
                 )
-            if vault_env:
+            if vault_env or self._preset_flags:
                 if scratch is None:
                     _refuse(
                         "the provider keys in agent.strands_env have nowhere private to "
                         "go: this session got no private scratch directory, and a key in "
                         "the launch environment would be readable by the agent's shells"
                     )
-                env[KEYS_FILE_ENV] = await to_thread(write_keys_file, str(scratch), vault_env)
+                env[KEYS_FILE_ENV] = await to_thread(
+                    write_keys_file, str(scratch), {**self._preset_flags, **vault_env}
+                )
         finally:
             # The resolver's dict is the last holder of the plaintext in this process.
             vault_env.clear()

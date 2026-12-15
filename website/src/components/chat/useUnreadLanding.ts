@@ -138,6 +138,9 @@ export function useUnreadLanding(opts: {
    *  (`VirtualTranscriptHandle.restoreGate`): while it does, the scroller is
    *  nobody's reading position yet, so nothing is saved from it. */
   restoreOwned: () => boolean
+  /** Rows the list will not draw (an off-by-default row kind): never the start
+   *  of a run and never in its count. */
+  undrawn?: (m: ChatMessage) => boolean
 }): {
   /** The run the divider marks; fixed for the visit. */
   unreadRun: UnreadRun | null
@@ -146,7 +149,7 @@ export function useUnreadLanding(opts: {
    *  read, the divider stays as the landmark. */
   unreadCount: number
 } {
-  const { enabled, slotKey, anchorSessionId, hydrated, older, shown, messages, isAtBottom, scrollerRef, getDisplayItems, mountIndex, restoreOwned } = opts
+  const { enabled, slotKey, anchorSessionId, hydrated, older, shown, messages, isAtBottom, scrollerRef, getDisplayItems, mountIndex, restoreOwned, undrawn } = opts
 
   // Read once per slot entry: the marker the PREVIOUS visit left (the save
   // below overwrites storage as soon as the reader reaches the bottom), and
@@ -173,7 +176,7 @@ export function useUnreadLanding(opts: {
   // lands after `pagesWalked` reached the bound, so the decision waits for it.
   const pageInFlight = markerMissing && older.loading && visit.pagesWalked > 0
   if (visit.run === undefined && hydrated && !canWalk && !pageInFlight) {
-    visit.run = findUnreadRun(messages, seenAtEntry)
+    visit.run = findUnreadRun(messages, seenAtEntry, undrawn)
     // Spent the walk with history still above: the row is not loaded, not gone.
     if (markerMissing && older.hasMore) visit.markerUnresolved = true
   }

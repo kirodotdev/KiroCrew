@@ -30,7 +30,7 @@ import type { SidebarScope } from './scope'
 
 /** The splitter, the footer and the pane, as the sidebar root draws them. */
 export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
-  const { clearClosedSessionsWithConfirm, collapsedHistoryGroups, connected, defaultAgent,
+  const { clearClosedSessionsWithConfirm, collapsedHistoryGroups, connected, gatewayConnecting, defaultAgent,
     deleteHistorySessionWithConfirm, dispatch, folderSortMode, allFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
     historySearchScan, historySearchSemantic, openHistoryPane, searchScope, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
@@ -274,7 +274,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                     dispatch(resumeFromHistory({ key: s.key, title: s.title || s.key }))
                   }
                   return (
-                    <div className={`group relative flex items-start gap-2.5 pr-4 py-2 rounded-md text-sm transition-all select-none ${remoteInstanceId ? '' : '[@media(hover:none)]:pr-10 '}${!connected ? 'text-muted opacity-50 cursor-not-allowed' : 'text-muted hover:text-text hover:bg-bg-hover cursor-pointer'}`} style={{ paddingLeft: '10px' }} title={sessionDisplayTitle(s)} {...offlineProps(connected, i18nT('utils.offline.resume_sessions'))} role="button" tabIndex={0} aria-disabled={!connected} onKeyDown={e => {
+                    <div className={`group relative flex items-start gap-2.5 pr-4 py-2 rounded-md text-sm transition-all select-none ${remoteInstanceId ? '' : '[@media(hover:none)]:pr-10 '}${!connected ? 'text-muted opacity-50 cursor-not-allowed' : 'text-muted hover:text-text hover:bg-bg-hover cursor-pointer'}`} style={{ paddingLeft: '10px' }} title={sessionDisplayTitle(s)} {...offlineProps(connected, i18nT('utils.offline.resume_sessions'), undefined, gatewayConnecting)} role="button" tabIndex={0} aria-disabled={!connected} onKeyDown={e => {
                       // WCAG 2.1.1: history rows must be resumable via keyboard.
                       if (e.key !== 'Enter' && e.key !== ' ') return
                       if ((e.target as HTMLElement) !== e.currentTarget) return

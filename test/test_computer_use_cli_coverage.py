@@ -56,6 +56,7 @@ def _report(**overrides) -> dict:
         "permissions": {
             "accessibility": PERMISSION_UNKNOWN,
             "screen_recording": PERMISSION_UNKNOWN,
+            "responsible": {"kind": "unknown", "name": "", "subject": "command"},
             "responsible_hint": "",
         },
         "blocked_apps": [],
@@ -143,17 +144,25 @@ class TestBuildDoctorReport:
         fake = SimpleNamespace(
             status=lambda: SimpleNamespace(supported=True, reason="", platform_id="macos"),
             probe_permissions=lambda: SimpleNamespace(
-                accessibility="granted",
-                screen_recording="missing",
-                responsible_hint="Kiro Crew.app",
+                accessibility="granted", screen_recording="missing"
             ),
         )
         monkeypatch.setattr(cu_service, "get_shared_service", lambda: fake)
+        monkeypatch.setattr(
+            cu_cli,
+            "_responsible_reading",
+            lambda: {"kind": "this_app", "name": "Kiro Crew", "subject": "gateway"},
+        )
         report = cu_cli.build_doctor_report()
         assert report["platform"] == "macos"
         assert report["supported"] is True
         assert report["permissions"]["screen_recording"] == "missing"
-        assert report["permissions"]["responsible_hint"] == "Kiro Crew.app"
+        assert report["permissions"]["responsible"] == {
+            "kind": "this_app",
+            "name": "Kiro Crew",
+            "subject": "gateway",
+        }
+        assert report["permissions"]["responsible_hint"] == ""
 
     def test_blocked_targets_are_category_and_reason_rows(self, home):
         blocked = cu_cli.build_doctor_report()["blocked_apps"]
@@ -207,7 +216,8 @@ class TestDoctorCommand:
         permissions = {
             "accessibility": "granted",
             "screen_recording": "missing",
-            "responsible_hint": "Kiro Crew.app",
+            "responsible": {"kind": "terminal", "name": "Terminal", "subject": "gateway"},
+            "responsible_hint": "",
         }
         _render(monkeypatch, platform="macos", permissions=permissions)
         with pytest.raises(SystemExit):
@@ -215,7 +225,7 @@ class TestDoctorCommand:
         out = capsys.readouterr().out
         assert "Accessibility: granted" in out
         assert "Screen record: missing" in out
-        assert "Grant to:      Kiro Crew.app" in out
+        assert "Grant to:      Terminal, the terminal Kiro Crew was started from" in out
         assert "Note: these permission readings are advisory." in out
 
     def test_blocked_targets_are_printed_under_their_heading(self, monkeypatch, capsys):

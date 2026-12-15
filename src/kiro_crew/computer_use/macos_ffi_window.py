@@ -3,9 +3,11 @@
 The on-screen window list (the package's one app and pid resolution), one window's
 identity read by id, whether this process has a GUI session at all and whether that
 session's screen is locked, a pid's executable path through ``proc_pidpath``, the
-bounds of the display under a point, and the in-process capture of one window: the
-CoreGraphics image, the blank-frame check over its pixels, the ImageIO JPEG encode, the
-JPEG size check and the default spool directory.
+bounds of the display under a point, the process facts the responsible-app reading
+needs (the process table, a pid's parent and flags, and macOS's responsibility record),
+and the in-process capture of one window: the CoreGraphics image, the blank-frame check
+over its pixels, the ImageIO JPEG encode, the JPEG size check and the default spool
+directory.
 
 :mod:`kiro_crew.computer_use.macos_ffi` stays the import path and the patch surface for
 every name defined here.
@@ -47,7 +49,11 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     K_CG_WINDOW_LIST_EXCLUDE_DESKTOP,
     K_CG_WINDOW_LIST_INCLUDING_WINDOW,
     K_CG_WINDOW_LIST_ON_SCREEN_ONLY,
+    PROC_BSDSHORTINFO_FLAGS_OFFSET,
+    PROC_BSDSHORTINFO_PPID_OFFSET,
+    PROC_BSDSHORTINFO_SIZE,
     PROC_PIDPATH_MAX,
+    PROC_PIDT_SHORTBSDINFO,
     UTI_JPEG,
     CGPoint,
     CGRect,
@@ -56,6 +62,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     _frameworks,
     cg_session_dictionary_function,
     logger,
+    responsible_pid_function,
     type_ids,
 )
 from kiro_crew.computer_use.macos_ffi_cf import (
@@ -259,6 +266,58 @@ def display_bounds_at(x: float, y: float) -> "tuple[float, float, float, float] 
     if width <= 0.0 or height <= 0.0:
         return None
     return (float(rect.origin.x), float(rect.origin.y), width, height)
+
+
+#: The most pids :func:`all_pids` reads. A Mac runs a thousand or two; the cap bounds
+#: the buffer whatever the first count call answers.
+MAX_LISTED_PIDS = 16384
+
+
+def all_pids() -> list[int]:
+    """Every pid in the process table through ``proc_listallpids``, or ``[]``.
+
+    The first call with no buffer answers the count; the buffer is sized with room for
+    processes started in between and capped at :data:`MAX_LISTED_PIDS`.
+    """
+    libs = _frameworks()
+    count = int(libs.proc.proc_listallpids(None, 0))
+    if count <= 0:
+        return []
+    capacity = min(count + 64, MAX_LISTED_PIDS)
+    buf = (ctypes.c_int * capacity)()
+    filled = int(libs.proc.proc_listallpids(buf, ctypes.sizeof(buf)))
+    return [int(pid) for pid in buf[: max(0, min(filled, capacity))] if pid > 0]
+
+
+def process_parent_and_flags(pid: int) -> tuple[int, int] | None:
+    """``(ppid, flags)`` of *pid* from ``PROC_PIDT_SHORTBSDINFO``, or ``None``.
+
+    The short form answers for a process another user owns, which the full BSD info
+    flavor refuses. ``None`` for a dead pid or a short read.
+    """
+    libs = _frameworks()
+    buf = ctypes.create_string_buffer(PROC_BSDSHORTINFO_SIZE)
+    written = int(
+        libs.proc.proc_pidinfo(int(pid), PROC_PIDT_SHORTBSDINFO, 0, buf, PROC_BSDSHORTINFO_SIZE)
+    )
+    if written != PROC_BSDSHORTINFO_SIZE:
+        return None
+    (ppid,) = struct.unpack_from("<I", buf.raw, PROC_BSDSHORTINFO_PPID_OFFSET)
+    (flags,) = struct.unpack_from("<I", buf.raw, PROC_BSDSHORTINFO_FLAGS_OFFSET)
+    return int(ppid), int(flags)
+
+
+def responsible_pid(pid: int) -> int:
+    """The pid macOS records as responsible for *pid*, or ``-1``.
+
+    ``-1`` when the lookup is missing on this macOS or the record cannot be read (a
+    dead pid, or a process another user owns).
+    """
+    lookup = responsible_pid_function()
+    if lookup is None:
+        return -1
+    answer = int(lookup(int(pid)))
+    return answer if answer > 0 else -1
 
 
 # ── CoreGraphics + ImageIO: in-process window capture ──

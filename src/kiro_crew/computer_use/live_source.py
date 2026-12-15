@@ -1,0 +1,910 @@
+"""The Computer Use live stream's rules: when the owner's panel gets a frame, and how often.
+
+The stream shows the owner the window a session drives, while it drives it and while
+the owner watches. This module holds every rule that decides that, and nothing that
+does it: it takes an injected clock, an injected sink and the facts its caller reads,
+does no I/O, starts no thread and imports nothing from the dashboard. The hub
+(``dashboard/computer_use_live_hub.py``) runs it on one daemon thread and calls
+``ComputerUseService.live_frame`` for each :class:`Tick` it asks for.
+
+Three parts:
+
+* :class:`DrivingRegistry`, fed by ``screencast.frame_scope`` (a dispatch in flight),
+  ``service.snapshot`` (the target window, its walk budget, and whether the model's own
+  capture returned an image) and the end of a turn. It answers whether a session
+  drives its target.
+* :class:`LiveFrame`, what one tick produced: a JPEG, or the closed reason it was held.
+* :class:`LiveSource`, the start, stop, rate and flow rules. At most one stream runs at
+  a time; every other session that drives and is watched is told ``busy``.
+
+A stream ENDS when a condition that needs no capture fails (Computer Use off, the
+setting off, a backend that does not stream, no panel watching, nobody driving, the
+macOS capture consent not yet given, a slow call, another stream running). A frame
+held by the floor or by the desktop (a password field, an incomplete walk, a denied
+window, a locked screen, a window that does not answer) PAUSES the stream: no frame leaves, the next tick runs at the
+idle rate, and the first frame that passes resumes it.
+
+Nothing here raises into a caller: every public method catches and logs, and a step
+that fails waits and tries again.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import secrets
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from typing import Protocol
+
+from kiro_crew.computer_use.types import AppRef, Snapshot, SnapshotRequest
+from kiro_crew.live_frames import CARD_ACK_TIMEOUT_S
+
+logger = logging.getLogger(__name__)
+
+# ── The closed reason set ──
+
+REASON_SECURE_FIELD = "secure_field"
+REASON_WALK_INCOMPLETE = "walk_incomplete"
+REASON_WINDOW_UNAVAILABLE = "window_unavailable"
+REASON_MINIMIZED = "minimized"
+REASON_BLANK = "blank"
+REASON_DENIED_APP = "denied_app"
+REASON_OBSERVATION_WITHHELD = "observation_withheld"
+REASON_NOT_DRIVING = "not_driving"
+REASON_NOT_WATCHED = "not_watched"
+REASON_CONSENT_PENDING = "consent_pending"
+REASON_STALLED = "stalled"
+REASON_BUSY = "busy"
+REASON_DISABLED = "disabled"
+REASON_LIVE_OFF = "live_off"
+REASON_UNSUPPORTED = "unsupported"
+REASON_NO_DESKTOP_SESSION = "no_desktop_session"
+REASON_SCREEN_LOCKED = "screen_locked"
+REASON_NOT_RESPONDING = "not_responding"
+
+#: A frame held for one of these pauses the stream; the next passing frame resumes it.
+PAUSE_REASONS = frozenset(
+    {
+        REASON_SECURE_FIELD,
+        REASON_WALK_INCOMPLETE,
+        REASON_WINDOW_UNAVAILABLE,
+        REASON_MINIMIZED,
+        REASON_BLANK,
+        REASON_DENIED_APP,
+        REASON_OBSERVATION_WITHHELD,
+        REASON_NO_DESKTOP_SESSION,
+        REASON_SCREEN_LOCKED,
+        REASON_NOT_RESPONDING,
+    }
+)
+#: A stream stops for one of these, and a new stream starts only once it clears.
+END_REASONS = frozenset(
+    {
+        REASON_NOT_DRIVING,
+        REASON_NOT_WATCHED,
+        REASON_CONSENT_PENDING,
+        REASON_STALLED,
+        REASON_BUSY,
+        REASON_DISABLED,
+        REASON_LIVE_OFF,
+        REASON_UNSUPPORTED,
+    }
+)
+#: Every reason the stream may name. The card renders each from its catalog, and a
+#: reason outside this set is never sent.
+LIVE_REASONS = PAUSE_REASONS | END_REASONS
+
+#: The card's states.
+STATE_LIVE = "live"
+STATE_PAUSED = "paused"
+STATE_ENDED = "ended"
+
+# ── Rate and flow ──
+
+#: Share of the time a stream may hold the target's accessibility thread: a tick
+#: starts no sooner than ``(walk + capture) / LIVE_TARGET_DUTY`` after the last one.
+LIVE_TARGET_DUTY = 0.25
+#: A session that has had no dispatch in flight for this long has stopped driving.
+LIVE_IDLE_STOP_SECS = 10.0
+#: A tick that takes longer than this stalls the stream until a model capture of the
+#: window returns an image.
+LIVE_SLOW_CALL_SECS = 1.5
+#: Longest wait for the card's ack before the frame counts as late and the picture
+#: steps down one rung: the bound every live view's card shares.
+LIVE_ACK_TIMEOUT_SECS = CARD_ACK_TIMEOUT_S
+#: A watching panel posts a heartbeat this often; silence for LIVE_WATCH_TIMEOUT_SECS
+#: means nobody watches.
+LIVE_HEARTBEAT_SECS = 10.0
+LIVE_WATCH_TIMEOUT_SECS = 25.0
+#: After this long with an unchanged walk the stream drops to LIVE_IDLE_FPS.
+LIVE_IDLE_STEP_DOWN_SECS = 2.0
+LIVE_IDLE_FPS = 1
+#: The longest a step waits before it reads the conditions again.
+LIVE_RECHECK_SECS = 1.0
+#: Sessions the registry remembers, the oldest one that is not driving first, and as
+#: many windows a model capture returned an image of, the oldest first.
+MAX_TRACKED_SESSIONS = 64
+#: A tick that answers one of these ends the stream until the session's next dispatch:
+#: Computer Use turned off under it, or a backend that cannot stream after all.
+_TICK_END_REASONS = frozenset({REASON_DISABLED, REASON_UNSUPPORTED})
+
+
+@dataclass(frozen=True)
+class LiveRung:
+    """One picture step: the longest edge in pixels and the JPEG quality."""
+
+    max_px: int
+    quality: int
+
+
+#: The picture steps, best first. The first is the model's own screenshot default; a
+#: late ack steps one down, and a new stream starts at the first.
+LIVE_RUNGS = (LiveRung(1280, 55), LiveRung(960, 45), LiveRung(800, 40), LiveRung(640, 30))
+
+
+def rung_request(budget: SnapshotRequest, rung: LiveRung) -> SnapshotRequest:
+    """The walk the session last used, with the picture set to *rung*."""
+    return replace(budget, want_image=True, image_max_px=rung.max_px, image_quality=rung.quality)
+
+
+def walk_fingerprint(snap: Snapshot) -> str:
+    """A digest of what one walk read, to tell an unchanged window from a changed one."""
+    digest = hashlib.blake2b(digest_size=16)
+    digest.update(snap.window_title.encode("utf-8", "replace"))
+    for rec in snap.elements:
+        digest.update(repr((rec.role, rec.subrole, rec.title, rec.value, rec.frame)).encode())
+        digest.update(b"\x01" if rec.focused else b"\x00")
+    return digest.hexdigest()
+
+
+# ── What one tick produced ──
+
+
+@dataclass(frozen=True)
+class LiveFrame:
+    """One tick's result: a JPEG to send, or the reason nothing may leave.
+
+    ``reason`` is ``""`` exactly when ``jpeg`` holds a frame that passed every floor.
+    ``fingerprint`` is the walk's :func:`walk_fingerprint`, when a walk ran.
+    """
+
+    jpeg: bytes = b""
+    width: int = 0
+    height: int = 0
+    reason: str = ""
+    fingerprint: str = ""
+
+
+def held(reason: str, *, fingerprint: str = "") -> LiveFrame:
+    """A frame held for *reason*; a reason outside the closed set reads as the window's."""
+    if reason not in LIVE_REASONS:
+        reason = REASON_WINDOW_UNAVAILABLE
+    return LiveFrame(reason=reason, fingerprint=fingerprint)
+
+
+# ── Who drives what ──
+
+
+@dataclass(frozen=True)
+class DrivingView:
+    """One session's driving state, as the registry last recorded it."""
+
+    session_key: str
+    in_flight: int
+    started_at: float
+    ended_at: float
+    turn_open: bool
+    target: "AppRef | None"
+    budget: "SnapshotRequest | None"
+    agent: str
+    scope_app: str
+    #: The session key the last dispatch named, before the registry folded it: the
+    #: key the model's own screenshot was governed by.
+    scope_key: str
+
+    def driving(self, now: float) -> bool:
+        """True while a dispatch runs, or the last one returned under LIVE_IDLE_STOP_SECS ago."""
+        if not self.turn_open or self.target is None:
+            return False
+        return self.in_flight > 0 or now - self.ended_at < LIVE_IDLE_STOP_SECS
+
+
+@dataclass
+class _Driving:
+    in_flight: int = 0
+    started_at: float = 0.0
+    ended_at: float = 0.0
+    turn_open: bool = True
+    target: "AppRef | None" = None
+    budget: "SnapshotRequest | None" = None
+    agent: str = ""
+    scope_app: str = ""
+    scope_key: str = ""
+
+
+class DrivingRegistry:
+    """Which session drives which window, fed from the dispatch path. Thread-safe.
+
+    Each method takes its time from the injected clock, holds one lock briefly, and
+    calls its listeners after the lock is released, so a listener may call back in.
+
+    Sessions are kept under a folded key (:meth:`set_key_fold`): the dispatch path
+    names a session the way the agent's shim resolved it, and the owner's panel names
+    it by its dashboard slot, so both must meet on one key.
+    """
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._fold: Callable[[str], str] = _same_key
+        self._lock = threading.Lock()
+        self._sessions: dict[str, _Driving] = {}
+        #: window_key -> when a model capture of it last returned an image.
+        self._model_images: dict[str, float] = {}
+        self._listeners: list[Callable[[], None]] = []
+
+    def add_listener(self, listener: Callable[[], None]) -> None:
+        """Call *listener* after every change; it must not block."""
+        with self._lock:
+            self._listeners.append(listener)
+
+    def set_key_fold(self, fold: Callable[[str], str]) -> None:
+        """Keep every session under ``fold(session_key)`` from now on.
+
+        A fold that raises or returns nothing keeps the key as it was named.
+        """
+        with self._lock:
+            self._fold = fold
+
+    def dispatch_started(self, session_key: str, *, agent: str = "", scope_app: str = "") -> None:
+        """A dispatch for *session_key* began; a new dispatch also reopens its turn."""
+        if not session_key:
+            return
+        with self._lock:
+            entry = self._entry(self._key(session_key))
+            entry.in_flight += 1
+            entry.started_at = self._clock()
+            entry.turn_open = True
+            entry.agent, entry.scope_app, entry.scope_key = agent, scope_app, session_key
+        self._notify()
+
+    def dispatch_ended(self, session_key: str) -> None:
+        """A dispatch for *session_key* returned."""
+        if not session_key:
+            return
+        with self._lock:
+            entry = self._sessions.get(self._key(session_key))
+            if entry is None:
+                return
+            entry.in_flight = max(0, entry.in_flight - 1)
+            entry.ended_at = self._clock()
+        self._notify()
+
+    def target_published(
+        self, session_key: str, app: AppRef, budget: SnapshotRequest, *, had_image: bool
+    ) -> None:
+        """The model's walk of *app* at *budget*; *had_image* when its capture returned one."""
+        if not session_key:
+            return
+        with self._lock:
+            entry = self._entry(self._key(session_key))
+            entry.target, entry.budget = app, budget
+            if had_image:
+                images = self._model_images
+                images[app.window_key] = self._clock()
+                if len(images) > MAX_TRACKED_SESSIONS:
+                    del images[min(images, key=images.__getitem__)]
+        self._notify()
+
+    def turn_ended(self, session_key: str) -> None:
+        """The session's turn ended, or it ran ``computer_end_turn``."""
+        with self._lock:
+            entry = self._sessions.get(self._key(session_key))
+            if entry is None:
+                return
+            entry.turn_open = False
+        self._notify()
+
+    def view(self, session_key: str) -> "DrivingView | None":
+        with self._lock:
+            key = self._key(session_key)
+            entry = self._sessions.get(key)
+            if entry is None:
+                return None
+            return DrivingView(session_key=key, **vars(entry))
+
+    def model_image_since(self, window_key: str, since: float) -> bool:
+        """True when a model capture of *window_key* returned an image after *since*."""
+        with self._lock:
+            return self._model_images.get(window_key, -1.0) > since
+
+    def any_model_image(self) -> bool:
+        """True once any model capture in this run returned an image."""
+        with self._lock:
+            return bool(self._model_images)
+
+    def _key(self, session_key: str) -> str:
+        try:
+            folded = self._fold(session_key)
+        except Exception:
+            logger.debug("live session key could not be folded", exc_info=True)
+            return session_key
+        return folded if isinstance(folded, str) and folded else session_key
+
+    def _entry(self, session_key: str) -> _Driving:
+        entry = self._sessions.get(session_key)
+        if entry is None:
+            if len(self._sessions) >= MAX_TRACKED_SESSIONS:
+                idle = [k for k, v in self._sessions.items() if v.in_flight == 0]
+                if idle:
+                    del self._sessions[min(idle, key=lambda k: self._sessions[k].ended_at)]
+            entry = self._sessions[session_key] = _Driving()
+        return entry
+
+    def _notify(self) -> None:
+        with self._lock:
+            listeners = list(self._listeners)
+        for listener in listeners:
+            try:
+                listener()
+            except Exception:
+                logger.debug("live driving listener failed", exc_info=True)
+
+
+def _same_key(session_key: str) -> str:
+    return session_key
+
+
+_shared_driving = DrivingRegistry()
+
+
+def driving() -> DrivingRegistry:
+    """The registry the dispatch path feeds in this process."""
+    return _shared_driving
+
+
+# ── The stream ──
+
+
+@dataclass(frozen=True)
+class LiveFacts:
+    """What the hub reads for the source; the hub reads them again once a LIVE_RECHECK_SECS."""
+
+    computer_use_enabled: bool
+    live_enabled: bool
+    max_fps: int
+    #: The macOS capture consent: a model capture returned an image in this run, or
+    #: the backend needs no consent. Always true where the backend asks none.
+    consent_ready: bool
+    #: The backend has its own ``live_frame``; one that keeps the seam's never streams.
+    backend_streams: bool
+
+
+@dataclass(frozen=True)
+class Tick:
+    """Walk and capture *app* once at *request*, for *stream*."""
+
+    session_key: str
+    stream: str
+    app: AppRef
+    request: SnapshotRequest
+    agent: str = ""
+    scope_app: str = ""
+    #: The key the frame is governed by: the one the session's dispatch named.
+    scope_key: str = ""
+
+
+@dataclass(frozen=True)
+class Wait:
+    """Nothing to do for up to *seconds*, or until :attr:`LiveSource.woken` is set."""
+
+    seconds: float
+
+
+@dataclass(frozen=True)
+class OutFrame:
+    """One frame for the sink to encode and send to host-owner sockets."""
+
+    session_key: str
+    stream: str
+    seq: int
+    width: int
+    height: int
+    app_name: str
+    jpeg: bytes
+
+
+class LiveSink(Protocol):
+    """Where the source's frames, states and audit records go. Must not block."""
+
+    def frame(self, out: OutFrame) -> None: ...
+
+    def state(self, session_key: str, stream: str, state: str, reason: str) -> None: ...
+
+    def audit(self, event: str, record: dict[str, object]) -> None: ...
+
+
+@dataclass
+class _Stream:
+    stream: str
+    session_key: str
+    started_at: float
+    frames: int = 0
+    seq: int = 0
+    rung: int = 0
+    in_flight: "tuple[int, float] | None" = None
+    digest: str = ""
+    fingerprint: str = ""
+    fingerprint_changed_at: float = 0.0
+    paused: str = ""
+
+
+@dataclass
+class _Watch:
+    """The owner's panels that watch one session, each under its own client id."""
+
+    since: float
+    changed_at: float
+    #: client id -> that panel's last visible post.
+    beats: dict[str, float] = field(default_factory=dict)
+
+    def prune(self, now: float) -> None:
+        self.beats = {
+            client: beat
+            for client, beat in self.beats.items()
+            if now - beat <= LIVE_WATCH_TIMEOUT_SECS
+        }
+
+
+@dataclass
+class _Sticky:
+    """An end reason that holds until something clears it."""
+
+    reason: str
+    at: float
+    window_key: str = ""
+
+
+@dataclass
+class _Report:
+    stream: str
+    state: str
+    reason: str
+
+
+class LiveSource:
+    """The start, stop, rate and flow rules of the one stream a gateway runs.
+
+    Thread-safe: the hub thread calls :meth:`step` and :meth:`tick_done`, and the routes
+    call :meth:`set_visible` and :meth:`ack` from the event loop. The sink is called
+    after the lock is released.
+    """
+
+    def __init__(
+        self,
+        *,
+        sink: LiveSink,
+        facts: Callable[[], LiveFacts],
+        registry: DrivingRegistry,
+        clock: Callable[[], float] = time.monotonic,
+        new_stream_id: Callable[[], str] = lambda: secrets.token_hex(6),
+    ) -> None:
+        self._sink = sink
+        self._facts_reader = facts
+        self._registry = registry
+        self._clock = clock
+        self._new_stream_id = new_stream_id
+        self._lock = threading.Lock()
+        self._stream: "_Stream | None" = None
+        self._watch: dict[str, _Watch] = {}
+        self._sticky: dict[str, _Sticky] = {}
+        self._reported: dict[str, _Report] = {}
+        self._tick_started_at: "float | None" = None
+        #: When the last tick of any stream began, and the gap the duty cap leaves after
+        #: it: a new stream's first tick keeps both, as the next tick of a running one does.
+        self._last_tick_start: "float | None" = None
+        self._duty_gap = 0.0
+        self._outbox: list[Callable[[], None]] = []
+        #: Set when something changed that a waiting step should see at once.
+        self.woken = threading.Event()
+        registry.add_listener(self.woken.set)
+
+    # ── the routes' side ──
+
+    def set_visible(self, session_key: str, visible: bool, client: str = "") -> None:
+        """The owner's panel *client* for *session_key* opened or beat (visible), or closed.
+
+        A visible post is also that panel's heartbeat. Each panel (a browser tab) watches
+        under its own *client* id, so one closing leaves the others watching, and one
+        that joins is told the session's current state, and the next frame that passes the
+        floors reaches it even when the window has not changed. While a tick has been held
+        past LIVE_SLOW_CALL_SECS every watching panel's beat is answered ``stalled``.
+        """
+        try:
+            with self._lock:
+                now = self._clock()
+                watch = self._watch.get(session_key)
+                if watch is not None:
+                    watch.prune(now)
+                if visible:
+                    if watch is None:
+                        watch = self._watch[session_key] = _Watch(since=now, changed_at=now)
+                    if client not in watch.beats:
+                        watch.changed_at = now
+                        self._retell(session_key)
+                        stream = self._stream
+                        if stream is not None and stream.session_key == session_key:
+                            # This panel holds no frame of the window: send the next one.
+                            stream.digest = ""
+                    watch.beats[client] = now
+                    held_since = self._tick_started_at
+                    if held_since is not None and now - held_since > LIVE_SLOW_CALL_SECS:
+                        stream = self._stream
+                        mine = stream.stream if stream and stream.session_key == session_key else ""
+                        self._report(session_key, mine, STATE_ENDED, REASON_STALLED)
+                else:
+                    if watch is not None:
+                        watch.beats.pop(client, None)
+                    if not self._is_watched(session_key, now):
+                        self._watch.pop(session_key, None)
+                        stream = self._stream
+                        if stream is not None and stream.session_key == session_key:
+                            self._end(REASON_NOT_WATCHED, now)
+                        self._reported.pop(session_key, None)
+            self.woken.set()
+        except Exception:
+            logger.debug("live visibility could not be recorded", exc_info=True)
+        self._flush()
+
+    def ack(self, session_key: str, stream: str, seq: int) -> bool:
+        """The card painted *seq* of *stream*. Late, the picture steps down one rung."""
+        try:
+            with self._lock:
+                current = self._stream
+                if (
+                    current is None
+                    or current.stream != stream
+                    or current.session_key != session_key
+                    or current.in_flight is None
+                    or current.in_flight[0] != seq
+                ):
+                    return False
+                if self._clock() - current.in_flight[1] >= LIVE_ACK_TIMEOUT_SECS:
+                    current.rung = min(current.rung + 1, len(LIVE_RUNGS) - 1)
+                current.in_flight = None
+            self.woken.set()
+            return True
+        except Exception:
+            logger.debug("live ack could not be recorded", exc_info=True)
+            return False
+
+    def idle(self) -> bool:
+        """True when nobody watches and no stream runs, so the hub thread may stop."""
+        with self._lock:
+            now = self._clock()
+            return self._stream is None and not any(
+                self._is_watched(key, now) for key in self._watch
+            )
+
+    # ── the hub thread's side ──
+
+    def step(self) -> "Tick | Wait":
+        """What the hub thread should do next. Never raises."""
+        self.woken.clear()
+        try:
+            # Read outside the lock: the facts touch files, and the routes take the lock
+            # on the event loop. The reader bounds how often it reads them again.
+            facts = self._facts_reader()
+            with self._lock:
+                result = self._step(self._clock(), facts)
+        except Exception:
+            logger.debug("live step failed", exc_info=True)
+            result = Wait(LIVE_RECHECK_SECS)
+        self._flush()
+        return result
+
+    def tick_done(self, tick: Tick, frame: LiveFrame, elapsed: float) -> None:
+        """Record what *tick* produced, *elapsed* seconds after it started. Never raises."""
+        try:
+            with self._lock:
+                now = self._clock()
+                # Held from the step that handed it out, which is what a panel's beat
+                # was answered by, and never shorter than the call itself.
+                if self._tick_started_at is not None:
+                    elapsed = max(elapsed, now - self._tick_started_at)
+                self._tick_started_at = None
+                self._tick_done(tick, frame, elapsed, now)
+        except Exception:
+            logger.debug("live tick could not be recorded", exc_info=True)
+        self._flush()
+
+    def close(self) -> None:
+        """End any running stream, for a gateway that is stopping."""
+        try:
+            with self._lock:
+                if self._stream is not None:
+                    self._end(REASON_NOT_WATCHED, self._clock())
+        except Exception:
+            logger.debug("live stream could not be closed", exc_info=True)
+        self._flush()
+
+    # ── rules, called under the lock ──
+
+    def _step(self, now: float, facts: LiveFacts) -> "Tick | Wait":
+        stream = self._stream
+        if stream is not None:
+            reason = self._stop_reason(stream.session_key, now, facts)
+            if reason:
+                self._end(reason, now)
+                stream = None
+        if stream is None:
+            stream = self._start(now, facts)
+            if stream is None:
+                return Wait(LIVE_RECHECK_SECS)
+        self._report_busy(stream.session_key, now)
+        if stream.in_flight is not None:
+            waited = now - stream.in_flight[1]
+            if waited < LIVE_ACK_TIMEOUT_SECS:
+                return Wait(min(LIVE_ACK_TIMEOUT_SECS - waited, LIVE_RECHECK_SECS))
+            stream.rung = min(stream.rung + 1, len(LIVE_RUNGS) - 1)
+            stream.in_flight = None
+        view = self._registry.view(stream.session_key)
+        if view is None or view.target is None:
+            return Wait(LIVE_RECHECK_SECS)
+        if view.in_flight > 0:
+            # A model walk or capture of this window may be running: skip, never queue.
+            return Wait(LIVE_RECHECK_SECS)
+        due = self._next_due(stream, view, now, facts)
+        if due > now:
+            return Wait(min(due - now, LIVE_RECHECK_SECS))
+        self._last_tick_start = now
+        self._tick_started_at = now
+        budget = view.budget if view.budget is not None else SnapshotRequest()
+        return Tick(
+            session_key=stream.session_key,
+            stream=stream.stream,
+            app=view.target,
+            request=rung_request(budget, LIVE_RUNGS[stream.rung]),
+            agent=view.agent,
+            scope_app=view.scope_app,
+            scope_key=view.scope_key or stream.session_key,
+        )
+
+    def _tick_done(self, tick: Tick, frame: LiveFrame, elapsed: float, now: float) -> None:
+        stream = self._stream
+        current = stream is not None and stream.stream == tick.stream
+        # The window's thread was held whether or not the tick's stream still runs. A
+        # stalled tick leaves at most the gap of one that did not stall: the stall
+        # itself holds the stream until a model capture of the window returns an image.
+        self._duty_gap = min(max(0.0, elapsed), LIVE_SLOW_CALL_SECS) / LIVE_TARGET_DUTY
+        if elapsed > LIVE_SLOW_CALL_SECS:
+            # The window holds a slow call whether or not its stream still runs.
+            self._sticky[tick.session_key] = _Sticky(REASON_STALLED, now, tick.app.window_key)
+            if current:
+                self._end(REASON_STALLED, now)
+            return
+        if stream is None or not current:
+            return
+        if frame.fingerprint and frame.fingerprint != stream.fingerprint:
+            stream.fingerprint = frame.fingerprint
+            stream.fingerprint_changed_at = now
+        if frame.reason or not frame.jpeg:
+            reason = frame.reason or REASON_WINDOW_UNAVAILABLE
+            if reason in _TICK_END_REASONS:
+                self._sticky[tick.session_key] = _Sticky(reason, now)
+                self._end(reason, now)
+                return
+            if reason not in PAUSE_REASONS:
+                reason = REASON_WINDOW_UNAVAILABLE
+            stream.paused = reason
+            self._report(stream.session_key, stream.stream, STATE_PAUSED, reason)
+            return
+        if stream.paused:
+            stream.paused = ""
+            self._report(stream.session_key, stream.stream, STATE_LIVE, "")
+        digest = hashlib.blake2b(frame.jpeg, digest_size=16).hexdigest()
+        if digest == stream.digest:
+            return
+        stream.digest = digest
+        stream.seq += 1
+        stream.frames += 1
+        stream.in_flight = (stream.seq, now)
+        out = OutFrame(
+            session_key=stream.session_key,
+            stream=stream.stream,
+            seq=stream.seq,
+            width=frame.width,
+            height=frame.height,
+            app_name=tick.app.name,
+            jpeg=frame.jpeg,
+        )
+        self._outbox.append(lambda: self._sink.frame(out))
+
+    def _is_watched(self, session_key: str, now: float) -> bool:
+        watch = self._watch.get(session_key)
+        return watch is not None and any(
+            now - beat <= LIVE_WATCH_TIMEOUT_SECS for beat in watch.beats.values()
+        )
+
+    def _stop_reason(self, session_key: str, now: float, facts: LiveFacts) -> str:
+        if not facts.computer_use_enabled:
+            return REASON_DISABLED
+        if not facts.live_enabled:
+            return REASON_LIVE_OFF
+        if not facts.backend_streams:
+            return REASON_UNSUPPORTED
+        if not self._is_watched(session_key, now):
+            return REASON_NOT_WATCHED
+        view = self._registry.view(session_key)
+        if view is None or not view.driving(now):
+            return REASON_NOT_DRIVING
+        if not facts.consent_ready:
+            return REASON_CONSENT_PENDING
+        return ""
+
+    def _start_block(self, session_key: str, now: float, facts: LiveFacts) -> str:
+        reason = self._stop_reason(session_key, now, facts)
+        if reason:
+            return reason
+        sticky = self._sticky.get(session_key)
+        if sticky is None:
+            return ""
+        view = self._registry.view(session_key)
+        if sticky.reason == REASON_STALLED:
+            if self._registry.model_image_since(sticky.window_key, sticky.at):
+                del self._sticky[session_key]
+                return ""
+            return REASON_STALLED
+        if view is not None and view.started_at > sticky.at:
+            del self._sticky[session_key]
+            return ""
+        return sticky.reason
+
+    def _start(self, now: float, facts: LiveFacts) -> "_Stream | None":
+        for session_key in list(self._watch):
+            if not self._is_watched(session_key, now):
+                del self._watch[session_key]
+                self._reported.pop(session_key, None)
+        for session_key in list(self._sticky):
+            if self._registry.view(session_key) is None:
+                del self._sticky[session_key]
+        for session_key in sorted(self._watch, key=lambda key: self._watch[key].since):
+            view = self._registry.view(session_key)
+            if view is None or not view.driving(now) or view.target is None:
+                continue
+            reason = self._start_block(session_key, now, facts)
+            if reason:
+                self._report(session_key, "", STATE_ENDED, reason)
+                continue
+            stream = _Stream(
+                stream=self._new_stream_id(),
+                session_key=session_key,
+                started_at=now,
+                fingerprint_changed_at=now,
+            )
+            self._stream = stream
+            self._report(session_key, stream.stream, STATE_LIVE, "")
+            record: dict[str, object] = {"stream": stream.stream}
+            self._outbox.append(lambda: self._sink.audit("start", record))
+            return stream
+        return None
+
+    def _end(self, reason: str, now: float) -> None:
+        stream = self._stream
+        if stream is None:
+            return
+        self._stream = None
+        self._report(stream.session_key, stream.stream, STATE_ENDED, reason)
+        record: dict[str, object] = {
+            "stream": stream.stream,
+            "frames": stream.frames,
+            "duration_s": round(max(0.0, now - stream.started_at), 3),
+            "reason": reason,
+        }
+        self._outbox.append(lambda: self._sink.audit("stop", record))
+
+    def _report_busy(self, streaming: str, now: float) -> None:
+        for session_key in self._watch:
+            if session_key == streaming or not self._is_watched(session_key, now):
+                continue
+            view = self._registry.view(session_key)
+            if view is not None and view.driving(now):
+                self._report(session_key, "", STATE_ENDED, REASON_BUSY)
+
+    def _next_due(self, stream: _Stream, view: DrivingView, now: float, facts: LiveFacts) -> float:
+        last = self._last_tick_start
+        if last is None:
+            return now
+        watch = self._watch.get(stream.session_key)
+        changed = max(
+            stream.fingerprint_changed_at,
+            view.started_at,
+            view.ended_at,
+            watch.changed_at if watch is not None else 0.0,
+        )
+        idle = bool(stream.paused) or now - changed >= LIVE_IDLE_STEP_DOWN_SECS
+        full = max(1, facts.max_fps)
+        # The end of a dispatch asks for the next frame at the full rate, also while
+        # paused or idle: never sooner than 1 / max_fps, and within the duty cap.
+        fps = full if view.ended_at > last or not idle else LIVE_IDLE_FPS
+        return last + max(self._duty_gap, 1.0 / fps)
+
+    def _report(self, session_key: str, stream: str, state: str, reason: str) -> None:
+        report = _Report(stream, state, reason)
+        if self._reported.get(session_key) == report:
+            return
+        self._reported[session_key] = report
+        self._outbox.append(lambda: self._sink.state(session_key, stream, state, reason))
+
+    def _retell(self, session_key: str) -> None:
+        """Send *session_key*'s last state again, for a panel that just joined."""
+        last = self._reported.get(session_key)
+        if last is not None:
+            self._outbox.append(
+                lambda: self._sink.state(session_key, last.stream, last.state, last.reason)
+            )
+
+    def _flush(self) -> None:
+        with self._lock:
+            pending, self._outbox = self._outbox, []
+        for send in pending:
+            try:
+                send()
+            except Exception:
+                logger.debug("live sink failed", exc_info=True)
+
+
+def publish_target(snap: Snapshot, req: SnapshotRequest) -> None:
+    """Record the model's walk of *snap* for the dispatch scope on this thread. Never raises.
+
+    Called by ``service.snapshot`` beside ``emit_live_frame``. A walk with no published
+    scope (a CLI probe) records nothing, as the relay sends nothing for it.
+    """
+    try:
+        from kiro_crew.computer_use.screencast import active_scope
+
+        scope = active_scope()
+        if scope is None or not scope.session_key:
+            return
+        driving().target_published(
+            scope.session_key, snap.app, req, had_image=bool(snap.image_path)
+        )
+    except Exception:
+        logger.debug("live target could not be published", exc_info=True)
+
+
+__all__ = [
+    "END_REASONS",
+    "LIVE_ACK_TIMEOUT_SECS",
+    "LIVE_HEARTBEAT_SECS",
+    "LIVE_IDLE_FPS",
+    "LIVE_IDLE_STEP_DOWN_SECS",
+    "LIVE_IDLE_STOP_SECS",
+    "LIVE_REASONS",
+    "LIVE_RECHECK_SECS",
+    "LIVE_RUNGS",
+    "LIVE_SLOW_CALL_SECS",
+    "LIVE_TARGET_DUTY",
+    "LIVE_WATCH_TIMEOUT_SECS",
+    "PAUSE_REASONS",
+    "STATE_ENDED",
+    "STATE_LIVE",
+    "STATE_PAUSED",
+    "DrivingRegistry",
+    "DrivingView",
+    "LiveFacts",
+    "LiveFrame",
+    "LiveRung",
+    "LiveSink",
+    "LiveSource",
+    "OutFrame",
+    "Tick",
+    "Wait",
+    "driving",
+    "held",
+    "publish_target",
+    "rung_request",
+    "walk_fingerprint",
+]

@@ -103,6 +103,7 @@ from kiro_crew.slack.handler import (
 )
 from kiro_crew.slack.no_stream_reply import markdown_blocks, post_markdown, seal_placeholder
 from kiro_crew.slack.outbound import PostedOptions
+from kiro_crew.slack.renderer_refusal import RefusalTakeBack
 from kiro_crew.slack.renderer_session_status import ApprovalSessionStatus
 from kiro_crew.slack.renderer_steer_note import SteerNote, without_steer_notes
 from kiro_crew.slack.renderer_stream_debt import StreamDebtNotice
@@ -530,6 +531,7 @@ class SlackApprovalDecider:
 
 class SlackRenderer(
     ApprovalSessionStatus,
+    RefusalTakeBack,
     SteerNote,
     StreamDebtNotice,
     StreamRenewal,

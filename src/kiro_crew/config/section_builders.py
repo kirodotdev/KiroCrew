@@ -104,6 +104,7 @@ from kiro_crew.config.sections import (
     SWEEP_CHUNK_BUDGET_MAX,
     THRESHOLD_PCT_MIN,
     CodeChannelDefaultsConfig,
+    ComputerUseLiveConfig,
     DiscordConfig,
     FeishuConfig,
     IMessageConfig,
@@ -462,6 +463,13 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
     )
 
 
+def coerce_extraction_pool_size(raw: object, default: int) -> int:
+    """``knowledge.extraction_pool_size`` clamped to 1..10; the extraction pool reads it here."""
+    return max(
+        EXTRACTION_POOL_SIZE_MIN, _safe_nonnegative_int(raw, default, EXTRACTION_POOL_SIZE_MAX)
+    )
+
+
 def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
     section = SectionReader(KnowledgeConfig, knowledge_data)
     return KnowledgeConfig(
@@ -504,12 +512,7 @@ def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
         extraction_backend=str(section.get("extraction_backend")).strip(),
         extraction_model=str(section.get("extraction_model")).strip(),
         extraction_pool_size=section.read(
-            "extraction_pool_size",
-            lambda raw, default: max(
-                EXTRACTION_POOL_SIZE_MIN,
-                _safe_nonnegative_int(raw, default, EXTRACTION_POOL_SIZE_MAX),
-            ),
-            unclamped=_safe_nonnegative_int,
+            "extraction_pool_size", coerce_extraction_pool_size, unclamped=_safe_nonnegative_int
         ),
         extraction_effort=coerce_effort(section.get("extraction_effort")),
     )
@@ -860,6 +863,7 @@ def _build_computer_use_config(computer_use_data: dict) -> ComputerUseConfig:
         cursor_motion=section.read("cursor_motion", _safe_bool),
         # Default False for the same reason: an unreadable value sends the whole tree.
         refresh_diff=section.read("refresh_diff", _safe_bool),
+        live=ComputerUseLiveConfig.from_raw(computer_use_data.get("live")),
     )
 
 

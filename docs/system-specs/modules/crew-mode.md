@@ -2878,7 +2878,14 @@ thread opens in `trust` (`_seed_member_approval` seeds the slot from `mode or
 `approval_mode` (one of `MEMBER_APPROVAL_MODES`, else 400
 `invalid_approval_mode` before any write) and stores it in the create's own
 write, so a caller that must never leave a new Bot in `trust` pins it there
-instead of in a later PUT. A stored choice is applied as stored, a grant already on the slot is
+instead of in a later PUT. `kirocrew config set agents.<name>.approval_mode`,
+by the dotted key or inside an `agents.<name>` object, refuses a value outside
+`MEMBER_APPROVAL_MODES` with the same `approval_mode must be one of ...` message
+(exit 1, nothing written, on `--local` too; `cli_config_settings_checks`); unset
+(`""` or `null`, the field's default) stays writable. A
+stored value outside them (a hand edit, `config set --file`) still loads as `""`,
+so the thread opens in `trust` as before, and the loader logs one warning naming
+the Bot and the value on each disk read (#53340). A stored choice is applied as stored, a grant already on the slot is
 kept, and the seed runs once per in-memory slot (`_member_approval_seeded`).
 YOLO is never a Bot setting: it is process-global.
 The **Summarize old messages at** row is the Bot's `autocompact_pct`
@@ -6691,16 +6698,29 @@ file, a key Crew does not know). A shell
 cannot read, since that entry grants nothing and the call asks. A
 `deniedCommands` list is carried whole too. When an entry of it is one neither
 KAS (a glob in the entry's `permissions`) nor the gate (`kas_spec_denies._refusable_deny`)
-can judge, such as a repeated group `(a|b)+` (a group alternation KAS receives one
-glob per branch, `kas_deny_alternatives`, so it is judged; a top-level `a|b` travels
-as one glob per branch too but still counts here, since those globs are narrower
-than its regex), the worker's projection
+can judge, such as a top-level `a|b` (it reaches KAS as one glob per branch,
+`kas_deny_alternatives`, but those globs are narrower than the entry's own regex,
+which anchors only its outer ends) or an entry in syntax Crew does not read
+(`\p{L}`), the worker's projection
 records those entries under the Crew-only `_crewShellUnjudgedDenies` key
 (`kas_spec_denies.with_unjudged_denies`, set for `kirocrew-mate-worker` only),
 the session handle stamps them on its own agent's requests
 (`AcpEvent.spec_unjudged_denies`), and the gate's `spec-unjudged-denies` row,
 placed with the deny rows, refuses every shell call of that agent that is not
-read-only (`gate_tiers._command_is_read_only`). The row refuses rather than asks
+read-only (`gate_tiers._command_is_read_only`). A grouped alternation such as
+`(a|b) .*` or a repeated group `(a|b)+` reads alike in Rust and in Crew's reader,
+so the gate judges it per command (`spec-denies`); because that judge reads each
+command of a chain on its own, the row still holds a command such an entry matches
+whole or by any leading piece, or cannot tell, unless `spec-denies` refused it
+(`kas_tool_view.unjudged_denies_for_command`, `allowed_commands.denied_text_match`).
+The same holds for any judged entry whose text holds one of
+`UNGRANTABLE_COMMAND_CHARS` as regex syntax: a `$` assertion past the end anchor
+(`touch [a-z]+ .*done($)`) or a named group's `<` and `>`
+(`Pattern.syntax_ungrantable`, which a branch's `|` sets too).
+An entry that writes one of `UNGRANTABLE_COMMAND_CHARS` in any branch or class
+(`(yes|rm [a-z]+;.*)`, `x[;a]y`, `rm .*;.*`) is not judged
+(`Pattern.writes_ungrantable`), however plain its other branches, and holds every
+such call. The row refuses rather than asks
 because a worker runs under its Bot's Permissions, and under Trust an ask is
 answered for the person; no gate result forces a person's answer
 (`hooks.confirm_tools` only withholds a grant). An ordinary session with the
@@ -7900,7 +7920,7 @@ above each one says so. Tests: `test/test_worker_guidance.py`.
 | `test/test_agent_execution_catalog.py` | Read-only catalog, same-name member/template choices, requesting-project isolation, private-template exclusion and explicit discovery failure |
 | `test/test_agent_templates_endpoint.py` | Templates roster marks editability (a row with no spec file beneath the agents directory — empty, foreign or absent `filename` — is read-only for the runtime's reason) and references (crews, default, the conductor-mode agent, schedules by what they dispatch — sequence over dormant `agent_id`, the captured execution's template over a stale or empty `agent_id`, script jobs over neither — chat-folder pins, webhook pins, private copies) and masks package-controlled strings like the sibling rosters (the delete refusal's references too); a row whose filename is absolute, traversing or nested names nothing to delete (404, file intact); create writes a minimal runnable spec or a lineage-free copy (re-read inside the spec lock, where the source name is re-resolved and must reach exactly the probed file — a second claimant or a replacement refuses, nothing written) and refuses taken, bound (in the base or only in the overlay), reserved, ambiguous and malformed names; delete refuses read-only and referenced templates (listing the references), a name two files reach — a crossover or a same-name twin the roster would collapse (neither unlinked), a row whose file does not answer to the requested name, a second claimant that lands after the probe (ambiguity re-checked under the lock) and a row that calls a package file plain (the file re-read and classified under the lock), checks and unlinks inside one folder-store hold rather than from a snapshot, counts a binding that lives only in `config.local.json`, does not count a template that merely shares the default crew's alias, holds the schedule store's own lock from the reference walk through the rename (probed on both sides) and answers 503 `schedule_store_busy` with the file intact when another holder keeps it past the bounded wait, names a schedule written past the lock (warning + SEL row), fails closed on an unreadable cron store before the unlink (503, file intact) and only warns after it, retires the file as a one-deep tombstone (renamed before the older grave goes, so a refused rename keeps both; same-second graves stay distinct; the sweep spares a live template whose name looks like a grave), runs both mutations through the drained seam, and removes an unreferenced one; create re-scans by declared name under the lock; a successful create and delete emit operation-labelled SEL events; a create publishes its name to the dispatch snapshot before scheduling the rescan and a delete awaits the rescan before answering (a refusal touches neither); the detail PATCH writes the definition keys on an owned template, refuses them on a package one, refuses every key on an ambiguous name (neither file touched) and a claimant landing after the scan (re-checked under the write lock), classifies the targeted file rather than its name, and validates their shape; a PATCH carrying `mcpServers` or `resources` is refused by name (`400 definition_key_read_only`) with the file untouched |
 | `website/src/test/AgentTemplatesTab.test.tsx` | Grouping by origin, the two-control action row with its overflow menu (enroll hint, Delete vs Duplicate-to-edit by editability), the definition save through the detail PATCH (changed keys only — a prompt-only save never resends the model), the dirty-draft guard on row switch, on a background refetch, on Discard (asks; declined keeps the draft) and on New custom agent (a create never inherits the previous draft), a saved skill list written into the detail cache before the refetch lands, the saved confirmation in the bar's slot and the visible Add tool label, a delete naming the deleted template over the next row and, on a narrow viewport, returning to the list, every in-app link routed through the shell's leave gate with its target, `beforeunload` armed only while dirty, a rejected detail read rendering its error rather than Loading, a refused save reported inside the save bar beside Save and cleared by Discard, resources as plain rows, string-only MCP fields from a hand-edited spec, one Skills heading, the referenced-delete dialog (opened directly from the row's own holders with no confirm or request, and from the server's refusal when a holder landed later; including a chat-folder row, a private-copy row that links to its crew, and a conductor-mode row that names `agent.crew_mode_agent` with no link), a private copy's Open Bot, the usage line naming folder and webhook holders with each holder linked to where it is held, blank vs `from` create with the created row selected after the roster refetch, an enroll refetching the Bot roster, and chat-with in the template namespace (enabled while dirty, behind the discard confirm) |
-| `website/src/components/RestartButton.cov80.test.tsx` | Apply & Restart (mounted in the Connections header) asks first, naming what stays (chats and history) and what stops (a reply in progress); declined does nothing, and the confirmed paths (success, failure, in-flight, MCP reconcile) run with the ask answered yes |
+| `website/src/components/RestartButton.cov80.test.tsx` | Apply & Restart (mounted in the Connections header) asks first, naming what stays (chats and history), what finishes first (a running reply or scheduled run) and what does not wait (agents in a channel restart at once; in-flight shared MCP calls fail); declined does nothing, and the confirmed paths (success, failure, in-flight, MCP reconcile) run with the ask answered yes |
 | `test/test_chat_agent_kind.py` | `agent_kind` on local slot create and switch, and a relay-archive switch refused with `409 relay_archive_read_only`: template picks skip the member store pin, name and kind persist atomically, an unresolvable stated kind is `409 agent_choice_unavailable` refused before any slot is minted, an unknown kind is `400 invalid_agent_kind`, a member thread refuses the same-name template kind, the slot projection carries the committed kind |
 | `test/test_open_slots_persistence.py` (`test_restore_carries_the_agent_selection_namespace`) | A template-picked slot restores as a template pick; an unknown persisted kind reads as name-only |
 | `test/test_select_crew.py` | Roster excludes the default crew (triggers or not) and every triggerless crew, carries `default_agent` plus guidance; an entry and a `route_crew` match or `unavailable` entry carry `display_name` only when it differs from the key; a named crew returns its bindings; an unknown name returns `error` plus `available`, each key followed by its differing label; the schema accepts spaces and dots in a crew name |

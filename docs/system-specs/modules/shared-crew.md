@@ -700,7 +700,9 @@ on every route but the Terminal's (`/api/terminal…` and `/api/ws/terminal…`,
 `TERMINAL_PATH_PREFIXES`): Bots and their Dashboards, approval modes including Trust
 and YOLO, apps, updates, settings and the rest of the owner's dashboard. A
 teammate's dashboard socket is an owner socket, so it gets every owner frame, the
-agent's question cards included. `GET /api/terminal/sessions` answers a teammate
+agent's question cards and the Computer Use relay frames included. The one exception
+is the Computer Use live stream, which goes only to host-owner sockets
+(`deliver_ws_host_owners_bytes`, [computer-use spec](computer-use.md)). `GET /api/terminal/sessions` answers a teammate
 `{"enabled": false}`, so their tab hides the Terminal, and every other Terminal
 route refuses them with `owner_only`. A test fails when a Terminal route is
 registered outside those prefixes.
@@ -711,6 +713,9 @@ registered outside those prefixes.
 /api/gateway/live-target/cutover` (`GATEWAY_CUTOVER_PATHS`): it repoints the gateway
 at another checkout and restarts it there, choosing the code every person on the
 Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same code.
+So are the Computer Use live stream's routes, `/api/computer-use/live/*`
+(`COMPUTER_USE_LIVE_PATH_PREFIXES`): a stream shows the host's desktop and no role can
+scope it yet. A teammate keeps the Computer Use settings and the relay frames.
 
 Three things stay the machine owner's (`is_owner_only_for_teammates`). The
 Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts

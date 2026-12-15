@@ -813,6 +813,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         payload_for_replay,
         persons_send,
         project_hook_files_notice_meta,
+        released_by_hold,
         releases_past_subagent_hold,
         resource_inject_row,
         signout_gate,

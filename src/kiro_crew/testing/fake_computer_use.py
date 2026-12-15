@@ -370,9 +370,7 @@ class FakeComputerUseBackend(ComputerUseBackend):
 
     def probe_permissions(self) -> PermissionProbe:
         return PermissionProbe(
-            accessibility=PERMISSION_GRANTED,
-            screen_recording=PERMISSION_GRANTED,
-            responsible_hint="fake backend",
+            accessibility=PERMISSION_GRANTED, screen_recording=PERMISSION_GRANTED
         )
 
     def verify_anchor(self, app: AppRef) -> "str | None":
