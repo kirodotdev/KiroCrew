@@ -377,6 +377,9 @@ async def _inject_with_retry(
                 # The parent agent's own spec PreToolUse hooks, read from this
                 # attempt's session (a reload hands the next attempt a new one).
                 spec_hooks=SessionSpecGate(client, parent_key),
+                # Judged as a turn of the parent's session, so the profile bound to
+                # the parent's surface applies, as it does to this turn's spawns.
+                session_key=parent_key,
                 **unattended,
             )
             # The parent's turn consumed the report: the positive

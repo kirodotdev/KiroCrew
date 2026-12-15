@@ -2227,6 +2227,11 @@ member; the job's `agent` is the gate name only for a capture that selected no
 member. The template the alias collapses to is used only to acquire the session
 and build the message. Cron, heartbeat and
 Slack-thread nudge turns pass `stream_and_collect(unattended=True)`. A
+sub-agent's report turn in its parent's channel or `cron:` session
+(`_inject_with_retry`) hands the gate the parent's session key and no agent
+name, so the profile bound to the parent's surface judges it, the same identity
+the spawn gate gives that turn's spawns; it passes the marker only under the
+opt-in below. A
 structured monitor wake runs its gate call under the same marker on every
 surface: `build_tool_gate(unattended=True)` for a Slack thread and for a
 messaging channel's `drive_turn` with a `MonitorWake`, and the wrapped gate call
