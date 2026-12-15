@@ -24,9 +24,7 @@ WINDOWS_TICK = 1 / 64
 def clock_slack(platform: str = sys.platform) -> float:
     """What a lower bound may lose on *platform*: one tick per reading of the two
     readings that make a span."""
-    tick = max(
-        time.get_clock_info("monotonic").resolution, time.get_clock_info("time").resolution
-    )
+    tick = max(time.get_clock_info("monotonic").resolution, time.get_clock_info("time").resolution)
     if platform == "win32":
         # Windows reports a finer resolution for some clocks than the interrupt that
         # advances awake_now(), so its floor is the interrupt tick itself.
