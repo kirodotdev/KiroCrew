@@ -13,7 +13,7 @@ Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_death_reason``, ``_death_summary``, ``_death_tail``, ``_private_state_dir``,
 ``_process_tree_confirmed_dead``, ``_kas_extract_broken_message``, ``_kas_extract_server_path``,
 ``_launcher_transient_refusal``, ``_saw_auth_failure``, ``_saw_delegate_launch_failure``,
-``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``, ``_scratch_dir``,
+``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``, ``_scratch_dir``, ``_spawn_steps``,
 ``_stall_turn_sessions``, ``_stderr_lines``, ``_stdin_stall_death``, ``chat_joinable``.
 
 Instance fields read: ``_acp_backend``, ``_answer_tasks``, ``_broken_kas_server_path``,
@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import runtime_death
 from kiro_crew.acp import kas_extract_repair, runtime_start
+from kiro_crew.acp.runtime_spawn_launch import _add_spawn_step
 from kiro_crew.acp.session_handle import (
     AcpRequestTimeout,
     AcpRuntimeDead,
@@ -69,6 +70,8 @@ async def spawn(
     notify_start_queue(logger, on_gate_queued, START_QUEUE_ADMISSION)
     wait_ms = await admission.acquire(start_priority)
     started = time.monotonic()
+    # Each step's ms, in the order first timed (``_add_spawn_step``): where the span went.
+    self._spawn_steps = {}
     outcome = "error"
     try:
         # Inside the try: the permit is released below whatever the callback does.
@@ -108,13 +111,14 @@ async def spawn(
             process_state = "exited"
         logger.info(
             "acp_cold_start stage=spawn outcome=%s duration_ms=%.1f backend=%s "
-            "active_starts=%d queued_starts=%d process_state=%s",
+            "active_starts=%d queued_starts=%d process_state=%s steps=%s",
             outcome,
             (time.monotonic() - started) * 1000.0,
             self._acp_backend or "kiro",
             admission.active,
             admission.queued,
             process_state,
+            ",".join(f"{name}:{ms:.0f}" for name, ms in self._spawn_steps.items()),
         )
         admission.release(start_priority)
 
@@ -185,7 +189,9 @@ async def _spawn_admitted_repairing_kas_extract(self: AcpRuntime) -> None:
                 if not fell_back:
                     raise
                 return
+    step_t0 = time.monotonic()
     verdict = await asyncio.to_thread(kas_extract_repair.repair, server_path)
+    _add_spawn_step(self, "kas_repair", step_t0)
     if verdict.retry:
         if getattr(self, "_remote_workspace", None):
             # The failed start closed this handle's relay, so the next handle must retry.
@@ -292,10 +298,14 @@ async def _spawn_retrying_engine_in_place(runtime: AcpRuntime) -> None:
             if attempt >= ENGINE_RETRIES or not await runtime._revive_after_failed_start():
                 raise AcpRuntimeError(ENGINE_DID_NOT_START) from exc
             attempt += 1
+            step_t0 = time.monotonic()
             await _retry_wait(ENGINE_RETRY_DELAY_SECS)
+            _add_spawn_step(runtime, "retry_wait", step_t0)
             continue
         if _bundle_start(runtime):
+            step_t0 = time.monotonic()
             await asyncio.to_thread(kas_build_default.remember_engine_ran)
+            _add_spawn_step(runtime, "engine_note", step_t0)
         return
 
 
