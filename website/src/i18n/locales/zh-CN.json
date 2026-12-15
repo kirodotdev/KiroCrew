@@ -14903,6 +14903,7 @@
         "pattern_required": "{{mode}} 声明文件模式，请添加一个。",
         "pattern_unrepresentable": "该模式包含此文件格式无法保存的字符，请删除双引号或反斜杠。",
         "declaration_too_long": "该值太长，无法写入文档的 front matter。",
+        "declaration_changes_other_field": "直接在 front matter 文本中更改，在此保存会同时改动另一个字段。",
         "inclusion_unknown_rejected": "不是已知的包含模式。",
         "refresh_steering_files": "刷新引导文件",
         "refreshing_steering_files": "正在刷新引导文件…",

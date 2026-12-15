@@ -16082,6 +16082,7 @@
         "pattern_required": "{{mode}} объявляет шаблон файлов — добавьте его.",
         "pattern_unrepresentable": "В шаблоне есть символ, который этот формат файла не хранит — уберите двойную кавычку или обратный слеш.",
         "declaration_too_long": "Значение слишком длинное для front matter документа.",
+        "declaration_changes_other_field": "Внеси это изменение прямо в тексте front matter — если сохранить здесь, изменится и другое поле.",
         "inclusion_unknown_rejected": "Неизвестный режим включения.",
         "refresh_steering_files": "Обновить файлы steering",
         "refreshing_steering_files": "Обновление файлов steering…",

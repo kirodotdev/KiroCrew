@@ -15296,6 +15296,7 @@
         "pattern_required": "{{mode}} deklariert ein Dateimuster — füge eines hinzu.",
         "pattern_unrepresentable": "Das Muster enthält ein Zeichen, das dieses Dateiformat nicht speichern kann — entferne Anführungszeichen oder Backslash.",
         "declaration_too_long": "Der Wert ist zu lang für das Frontmatter des Dokuments.",
+        "declaration_changes_other_field": "Ändere das stattdessen direkt im Frontmatter-Text — speicherst du es hier, ändert sich auch ein anderes Feld.",
         "inclusion_unknown_rejected": "Kein bekannter Einbindungsmodus.",
         "refresh_steering_files": "Steering-Dateien aktualisieren",
         "refreshing_steering_files": "Steering-Dateien werden aktualisiert…",

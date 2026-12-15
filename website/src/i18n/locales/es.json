@@ -15689,6 +15689,7 @@
         "pattern_required": "{{mode}} declara un patrón de archivos: añade uno.",
         "pattern_unrepresentable": "El patrón tiene un carácter que este formato de archivo no puede guardar: quita las comillas dobles o la barra invertida.",
         "declaration_too_long": "El valor es demasiado largo para el front matter del documento.",
+        "declaration_changes_other_field": "Haz este cambio en el texto del front matter: guardarlo aquí también cambiaría otro campo.",
         "inclusion_unknown_rejected": "No es un modo de inclusión conocido.",
         "refresh_steering_files": "Actualizar archivos de guía",
         "refreshing_steering_files": "Actualizando archivos de guía…",

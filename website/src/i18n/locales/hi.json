@@ -15296,6 +15296,7 @@
         "pattern_required": "{{mode}} फ़ाइल पैटर्न घोषित करता है — एक जोड़ो।",
         "pattern_unrepresentable": "इस पैटर्न में ऐसा अक्षर है जिसे यह फ़ाइल फ़ॉर्मैट सहेज नहीं सकता — दोहरा उद्धरण या बैकस्लैश हटाओ।",
         "declaration_too_long": "यह मान दस्तावेज़ के front matter के लिए बहुत लंबा है।",
+        "declaration_changes_other_field": "यह बदलाव सीधे front matter के टेक्स्ट में करो — यहाँ सहेजने पर कोई दूसरा फ़ील्ड भी बदल जाएगा।",
         "inclusion_unknown_rejected": "यह कोई जाना-पहचाना समावेशन मोड नहीं है।",
         "refresh_steering_files": "स्टीयरिंग फ़ाइलें रीफ़्रेश करें",
         "refreshing_steering_files": "स्टीयरिंग फ़ाइलें रीफ़्रेश हो रही हैं…",

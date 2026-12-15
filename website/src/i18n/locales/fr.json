@@ -15689,6 +15689,7 @@
         "pattern_required": "{{mode}} déclare un motif de fichiers — ajoutez-en un.",
         "pattern_unrepresentable": "Le motif contient un caractère que ce format de fichier ne peut pas stocker : retirez les guillemets doubles ou la barre oblique inverse.",
         "declaration_too_long": "La valeur est trop longue pour le front matter du document.",
+        "declaration_changes_other_field": "Fais plutôt ce changement dans le texte du front matter — l'enregistrer ici modifierait aussi un autre champ.",
         "inclusion_unknown_rejected": "Ce n'est pas un mode d'inclusion connu.",
         "refresh_steering_files": "Actualiser les fichiers de pilotage",
         "refreshing_steering_files": "Actualisation des fichiers de pilotage…",
