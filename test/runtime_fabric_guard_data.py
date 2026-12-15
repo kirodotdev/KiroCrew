@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "c42fc83deec"
+MAIN_BASE = "4dc354ab44c"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -207,6 +207,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.listen_backlog", "dashboard_listen_backlog"),
         ("kiro_crew.fabric_fields", "narrowed"),
         ("kiro_crew.fabric_fields", "tool_off"),
+        # The driver's re-send relay: None off, so TurnDriver._drive iterates main's events.
+        ("kiro_crew.fabric_fields", "resent"),
         ("kiro_crew.fabric_texts", "sections"),
         ("kiro_crew.fabric_texts", "text"),
         # Base reads no lane owns (found on the trial merge 7d84eb67759).
@@ -791,6 +793,12 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.shared_crew.identity", "derive_principal"),
         ("kiro_crew.work_ledger_records", "ConductorRecord._as_dict"),
         ("kiro_crew.mcp_shared", "run_mcp_stdio_loop"),
+        # Bodies a written exception's off path calls (S8, S9, S11, S13 phase keys).
+        ("kiro_crew.mcp_shared_policy", "_drop_retired"),
+        ("kiro_crew.turn_timing", "mark"),
+        ("kiro_crew.turn_timing", "phase"),
+        ("kiro_crew.acp.harness.kas_spec_projection", "withheld_servers"),
+        ("kiro_crew.acp.kas_agents", "_project_tools"),
     }
 )
 

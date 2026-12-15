@@ -3,20 +3,27 @@
 Each test goes red when its exception widens: S2 (the eight stored fabric setting
 keys), S5 (the one environment variable an off gateway hands its children), S6 (the
 private names that moved out of their old modules) and the in-flight report a server
-declares only together with offloaded calls. None reads main's source at test time.
+declares only together with offloaded calls, and S12 (the names the agent_sdk sharing
+module answers). Only ``test_s6_the_rows_are_every_private_name_main_binds_and_the_tree_lacks``
+reads main's source, at ``MAIN_BASE``; it skips, naming MAIN_BASE, when this clone lacks
+that commit (CI's depth-2 merge holds it only while it is main's tip).
 """
 
 from __future__ import annotations
 
 import ast
 import importlib
+import importlib.util
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -170,19 +177,123 @@ MOVED = REPO / "test" / "runtime_fabric_moved_names.tsv"
 SCANNED = ("src", "scripts", "docs", "test")
 
 
-def _moved_rows() -> list[tuple[str, str, str]]:
+def _rows() -> list[tuple[str, str, str, str]]:
+    """(old module, name, new home, kind): kind is moved, renamed or import-dropped."""
     rows = []
     for line in MOVED.read_text(encoding="utf-8").splitlines():
         if line and not line.startswith("#"):
-            old, name, home = line.split("\t")
-            rows.append((old, name, home))
+            old, name, home, kind = line.split("\t")
+            rows.append((old, name, home, kind))
     return rows
 
 
+def _moved_rows() -> list[tuple[str, str, str]]:
+    """The rows with a new home: moved and renamed."""
+    return [(o, n, h) for o, n, h, k in _rows() if k != "import-dropped"]
+
+
 def test_s6_the_data_file_holds_one_row_per_name():
-    rows = _moved_rows()
-    assert len(rows) == 96
-    assert len({(old, name) for old, name, _ in rows}) == len(rows)
+    rows = _rows()
+    assert len(rows) == 111
+    assert len({(old, name) for old, name, _, _ in rows}) == len(rows)
+    assert {kind for *_, kind in rows} <= {"moved", "renamed", "import-dropped"}
+    assert all((home == "-") == (kind == "import-dropped") for _, _, home, kind in rows)
+
+
+def test_s6_an_import_dropped_name_is_not_bound_by_its_old_module():
+    for old, name, _, kind in _rows():
+        if kind == "import-dropped":
+            assert name not in vars(importlib.import_module(f"kiro_crew.{old}")), f"{old}:{name}"
+
+
+def _module_names(source: str) -> set[str]:
+    """Names a module binds at its top level when it runs (not under TYPE_CHECKING)."""
+    out: set[str] = set()
+
+    def walk(body: list[ast.stmt]) -> None:
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                out.add(node.name)
+            elif isinstance(node, ast.Assign):
+                out.update(
+                    n.id for t in node.targets for n in ast.walk(t) if isinstance(n, ast.Name)
+                )
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and isinstance(
+                node.target, ast.Name
+            ):
+                out.add(node.target.id)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                out.update(a.asname or a.name.split(".")[0] for a in node.names if a.name != "*")
+            elif _is_type_checking(node):
+                walk(node.orelse)
+            elif isinstance(node, (ast.If, ast.Try)):
+                walk(node.body)
+                walk(node.orelse)
+                for handler in getattr(node, "handlers", []):
+                    walk(handler.body)
+                walk(getattr(node, "finalbody", []))
+
+    walk(ast.parse(source).body)
+    return out
+
+
+def _main_guard() -> SimpleNamespace:
+    path = REPO / "test" / "runtime_fabric_guard_data.py"
+    base = re.search(r'^MAIN_BASE = "(\w+)"', path.read_text(encoding="utf-8"), re.M)
+    assert base is not None
+    spec = importlib.util.spec_from_file_location(
+        "rf_switch_guards_settings", REPO / "scripts" / "rf_switch_guards_settings.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return SimpleNamespace(
+        base=base.group(1), present=module.main_present, missing=module.main_missing
+    )
+
+
+def test_s6_the_rows_are_every_name_main_binds_and_the_tree_lacks():
+    """Per module, every top-level name main binds at MAIN_BASE (def, class, assignment,
+    import; public and private) that the tree's same module neither binds nor answers
+    (a mirror facade's ``__getattr__`` answers its owners' names): exactly the data
+    file's rows, so one more goes red."""
+    main = _main_guard()
+    if not main.present(main.base, REPO):
+        pytest.skip(main.missing(main.base))
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    changed = (
+        subprocess.run(
+            ["git", "-C", str(REPO), "diff", "--name-only", "-z", main.base, "--", "src/kiro_crew"],
+            capture_output=True,
+            env=env,
+            check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        .stdout.decode()
+        .split("\0")
+    )
+    paths = [p for p in changed if p.endswith(".py") and (REPO / p).is_file()]
+    batch = subprocess.run(
+        ["git", "-C", str(REPO), "cat-file", "--batch"],
+        input="".join(f"{main.base}:{p}\n" for p in paths).encode(),
+        capture_output=True,
+        env=env,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    ).stdout
+    found: set[tuple[str, str]] = set()
+    for path in paths:
+        header, _, batch = batch.partition(b"\n")
+        if header.endswith(b" missing"):
+            continue
+        size = int(header.split()[2])
+        body, batch = batch[:size].decode("utf-8", "replace"), batch[size + 1 :]
+        module = path[len("src/kiro_crew/") : -3].replace("/", ".").removesuffix(".__init__")
+        here = _module_names((REPO / path).read_text(encoding="utf-8"))
+        found |= {(module, n) for n in _module_names(body) - here}
+    found = {(m, n) for m, n in found if not hasattr(importlib.import_module(f"kiro_crew.{m}"), n)}
+    rows = {(old, name) for old, name, _, _ in _rows()}
+    assert sorted(found - rows) == [] and sorted(rows - found) == []
 
 
 @pytest.mark.parametrize("old,name,home", _moved_rows(), ids=lambda v: str(v))
@@ -229,7 +340,7 @@ def test_s6_nothing_imports_a_moved_name_from_its_old_module():
     target), or such an import in a doc's Python block. An import under
     ``TYPE_CHECKING`` never runs, so it is not one."""
     by_old: dict[str, set[str]] = {}
-    for old, name, _ in _moved_rows():
+    for old, name, _, _ in _rows():
         by_old.setdefault(f"kiro_crew.{old}", set()).add(name)
     leaves = {old.rsplit(".", 1)[-1]: old for old in by_old}
     dotted = re.compile(
@@ -259,6 +370,23 @@ def test_s6_nothing_imports_a_moved_name_from_its_old_module():
                     if name in by_old.get(module, ()):
                         found.append(f"{rel}:{line}: from {module} import {name}")
     assert found == []
+
+
+# ── S12: the names the agent_sdk sharing module answers that main's module lacks ──
+
+
+def test_s12_the_agent_sdk_sharing_module_answers_exactly_the_ruled_seven():
+    from kiro_crew.agent_sdk import chat_runtime_sharing
+
+    assert set(chat_runtime_sharing._OWNED) == {
+        "SHARING_ON_BY_DEFAULT",
+        "chat_runtime_sharing_harness_enabled",
+        "last_kas_ready",
+        "chat_sharing_ineligible_reason",
+        "KAS_PER_SESSION_FIELDS",
+        "share_principal_of",
+        "SHAREABLE_ORIGINS_POOLED",
+    }
 
 
 # ── The in-flight report rests on offloaded calls (Guard 4 row
@@ -303,3 +431,192 @@ def test_every_server_that_reports_inflight_offloads_its_calls():
                 wrong.append(f"{rel}:{node.lineno}")
     assert len(declared) >= 9, declared
     assert wrong == []
+
+
+# ── S7-S13: what an exception's off path reads outside its pinned function body ──
+# A Guard 4 row holds one function's off projection. These pin the module constants it
+# reads, the attributes other functions write for it, and the lock S8 adds.
+
+#: (exception, module, function) whose pinned body is the exception's off path.
+CLASS_BODIES = (
+    ("S7", "mcp_gateway.daemon.cli", "_build_argparser"),
+    ("S7", "mcp_gateway.daemon.cli", "_amain"),
+    ("S8", "mcp_shared_policy", "_resolve_tool_policy"),
+    ("S9", "dashboard.chat_turn.turn_admission", "_turn_admit"),
+    ("S9", "dashboard.chat_turn.live_session_settle", "_settle_live_session"),
+    ("S9", "turn_timing", "mark"),
+    ("S10", "crew_log.session_tree", "SessionTree._records_with_fault"),
+    ("S11", "acp.harness.kas", "KasHarness.session_extras"),
+    ("S11", "acp.harness.kas_spec_projection", "withheld_servers"),
+    ("S11", "acp.kas_agents", "_project_tools"),
+    ("S12", "agent_sdk.chat_runtime_sharing", "__getattr__"),
+    ("S13", "acp.runtime_session_registry", "evict_session"),
+    ("S13", "acp.session_handle_turn", "_run_turn"),
+    ("S13", "acp.session_handle_updates", "_handle_update_frame"),
+    ("S13", "acp.runtime_session_create", "_finish_create_session"),
+    ("S13", "acp.runtime_session_create", "create_session"),
+    ("S13", "acp.runtime_session_load", "_wait_managed_mcp"),
+    ("S13", "turn_timing", "phase"),
+)
+
+
+def _top_values(source: str) -> dict[str, str]:
+    out = {}
+    for node in ast.parse(source).body:
+        target = node.target if isinstance(node, ast.AnnAssign) else None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+        if isinstance(target, ast.Name) and node.value is not None:
+            out[target.id] = ast.unparse(node.value)
+    return out
+
+
+def _function(source: str, qual: str) -> ast.AST:
+    body: list[ast.stmt] = ast.parse(source).body
+    for part in qual.split("."):
+        node = next(n for n in body if getattr(n, "name", None) == part)
+        body = node.body  # type: ignore[attr-defined]
+    return node
+
+
+@pytest.mark.parametrize("exception,module,qual", CLASS_BODIES)
+def test_a_constant_an_exception_reads_has_mains_value(exception, module, qual):
+    """Every top-level assignment the function names that main's module also makes has
+    main's value; a name main lacks is the exception's own (pinned below or by its row)."""
+    main = _main_guard()
+    if not main.present(main.base, REPO):
+        pytest.skip(main.missing(main.base))
+    path = f"src/kiro_crew/{module.replace('.', '/')}.py"
+    theirs = subprocess.run(
+        ["git", "-C", str(REPO), "show", f"{main.base}:{path}"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    ).stdout
+    source = (REPO / path).read_text(encoding="utf-8")
+    ours, mains = _top_values(source), _top_values(theirs)
+    named = {n.id for n in ast.walk(_function(source, qual)) if isinstance(n, ast.Name)}
+    assert {k: ours[k] for k in named & set(ours) & set(mains)} == {
+        k: mains[k] for k in named & set(ours) & set(mains)
+    }, exception
+
+
+def _namers(attr: str) -> set[tuple[str, str]]:
+    """Every (module, function) that names *attr*: an attribute, a keyword, or a
+    getattr/setattr string."""
+    found: set[tuple[str, str]] = set()
+    for path in sorted((REPO / "src" / "kiro_crew").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if attr not in text:
+            continue
+        tree = ast.parse(text)
+        parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+        module = ".".join(path.relative_to(REPO / "src").with_suffix("").parts)
+        for node in ast.walk(tree):
+            hit = (
+                (isinstance(node, ast.Attribute) and node.attr == attr)
+                or (isinstance(node, ast.Name) and node.id == attr)
+                or (isinstance(node, ast.keyword) and node.arg == attr)
+                or (
+                    isinstance(node, ast.Constant)
+                    and node.value == attr
+                    and isinstance(parents.get(node), ast.Call)
+                )
+            )
+            if not hit:
+                continue
+            chain, cur = [], parents.get(node)
+            while cur is not None:
+                if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    chain.append(cur.name)
+                cur = parents.get(cur)
+            found.add((module.removesuffix(".__init__"), ".".join(reversed(chain))))
+    return found
+
+
+_SP = "kiro_crew.crew_log.session_tree_projection"
+_SEED = "kiro_crew.crew_log.session_tree_projection_seed"
+_ST = "kiro_crew.crew_log.session_tree"
+_H = "kiro_crew.acp."
+
+#: State written off and read only on (S7, S10, S13): every function that names it.
+NAMERS = {
+    "http_listen_fd": {  # S7
+        ("kiro_crew.mcp_gateway.daemon.cli", "_amain"),
+        ("kiro_crew.mcp_gateway.gatewayd", "run_gatewayd"),
+        ("kiro_crew.mcp_gateway.gatewayd_fabric", "start_front"),
+    },
+    "spare_evicted": {  # S10
+        (_ST, "SessionTree.__init__"),
+        (_ST, "SessionTree._records_with_fault"),
+        (_ST, "_ScanFaults"),
+        (_SEED, "_replay_tail"),
+        (_SEED, "_seed_inner"),
+    },
+    "_spare_evicted": {  # S13
+        (_SP, "SessionTreeProjection.__init__"),
+        (_SP, "SessionTreeProjection._reconcile_spawned"),
+        (_SP, "SessionTreeProjection.forget"),
+        (_SEED, "_install_seed_locked"),
+        (_SEED, "_seed_inner"),
+        (_SEED, "ensure_seeded"),
+        ("kiro_crew.crew_log.spawn_eviction_fabric", "evict_spawned"),
+    },
+    "_spawns_cut": {
+        (_SP, "SessionTreeProjection.__init__"),
+        (_SP, "SessionTreeProjection._reconcile_spawned"),
+        (_SP, "SessionTreeProjection.reading"),
+        (_SEED, "_seed_inner"),
+        (_SEED, "ensure_seeded"),
+        ("kiro_crew.crew_log.spawn_eviction_fabric", "evict_spawned"),
+    },
+    "_spawns_hidden": {
+        (_SP, "SessionTreeProjection.__init__"),
+        (_SP, "SessionTreeProjection.forget"),
+        (_SP, "SessionTreeProjection.reading"),
+        (_SEED, "_install_seed_locked"),
+        (_SEED, "_seed_inner"),
+        (_SEED, "ensure_seeded"),
+    },
+    "_closes_in_flight": {
+        (_H + "runtime_class", "AcpRuntime.__init__"),
+        (_H + "runtime_session_registry", "_set_close_in_flight"),
+        (_H + "runtime_session_registry", "settled_unconfirmed_teardowns"),
+        # A module-level registry of the same name, not the runtime's attribute.
+        ("kiro_crew.dashboard.snapshot_commit", ""),
+        ("kiro_crew.dashboard.snapshot_commit", "close_in_flight"),
+        ("kiro_crew.dashboard.snapshot_commit", "slots_with_a_close_in_flight"),
+    },
+    "_park_state": {
+        (_H + "fabric_session_handle_dispatch", "DispatchFabric.model_writing"),
+        (_H + "session_handle_class", "AcpSessionHandle.__init__"),
+        (_H + "session_handle_updates", "_note_park"),
+        (_H + "turn_park", "note_park_state"),
+    },
+    "_native_child_call_subtask": {
+        (_H + "session_handle_class", "AcpSessionHandle.__init__"),
+        (_H + "session_handle_native_children", "kas_asking_subagent"),
+        (_H + "session_handle_turn", "_run_turn"),
+        (_H + "session_handle_updates", "_handle_update_frame"),
+    },
+}
+
+
+@pytest.mark.parametrize("attr", sorted(NAMERS))
+def test_state_written_off_is_named_by_exactly_the_reviewed_functions(attr):
+    assert _namers(attr) == NAMERS[attr]
+
+
+def test_s8_the_policy_cache_lock_is_one_plain_lock():
+    import threading
+
+    from kiro_crew import mcp_shared_policy
+
+    assert type(mcp_shared_policy._policy_cache_lock) is type(threading.Lock())
+    assert _namers("_policy_cache_lock") == {
+        ("kiro_crew.mcp_shared_policy", ""),
+        ("kiro_crew.mcp_shared_policy", "_drop_retired"),
+        ("kiro_crew.mcp_shared_policy", "_resolve_tool_policy"),
+    }

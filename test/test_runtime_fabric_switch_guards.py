@@ -35,6 +35,27 @@ def _load_guards() -> ModuleType:
 g = _load_guards()
 DATA = g.load_data()
 
+
+def _load_settings_guard() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "rf_switch_guards_settings", REPO / "scripts" / "rf_switch_guards_settings.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+gs = _load_settings_guard()
+
+
+def _need_main() -> None:
+    """Skip, naming MAIN_BASE, when this clone lacks main's commit (CI's depth-2 merge
+    holds it only while it is main's tip); a check that reads main never passes then."""
+    if not gs.main_present(DATA.MAIN_BASE, REPO):
+        pytest.skip(gs.main_missing(DATA.MAIN_BASE))
+
+
 FAKE = SimpleNamespace(
     FABRIC_ONLY={"kiro_crew.fab": "LX", "kiro_crew.pkg.fab2": "LX"},
     FABRIC_ONLY_PLANNED={},
@@ -570,6 +591,7 @@ def test_failed_ids_reads_junit_with_classes_and_dirs(tmp_path: Path) -> None:
 
 
 def test_main_tests_skips_source_paths_and_files_main_does_not_have() -> None:
+    _need_main()
     keep, skipped = g.runnable_main_tests(
         [
             "src/kiro_crew/cli.py",
@@ -831,22 +853,19 @@ def test_rows_round_trip_through_the_tsv(tmp_path: Path) -> None:
 
 @_DRAFT
 def test_every_seam_keeps_its_pinned_off_projection() -> None:
+    """Tree and data only, so it runs at any clone depth: every row, kind main too,
+    holds its off projection's digest."""
     seams = g.guard4_seams(REPO, DATA)
-    found = g.check_projection(seams, g.read_rows(), DATA, REPO, DATA.MAIN_BASE)
+    found = g.check_projection(seams, g.read_rows(), DATA, REPO, None)
     assert not found, "\n".join(map(str, found))
 
 
-def _load_settings_guard() -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        "rf_switch_guards_settings", REPO / "scripts" / "rf_switch_guards_settings.py"
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-gs = _load_settings_guard()
+@_DRAFT
+def test_every_main_row_is_mains_function_at_main_base() -> None:
+    _need_main()
+    seams = g.guard4_seams(REPO, DATA)
+    found = g.check_projection(seams, g.read_rows(), DATA, REPO, DATA.MAIN_BASE)
+    assert not [f for f in found if f.rule == "G4-not-main"], "\n".join(map(str, found))
 
 
 def test_off_settings_passes_exactly_the_ruled_extra_path() -> None:
