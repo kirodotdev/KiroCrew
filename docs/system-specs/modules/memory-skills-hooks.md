@@ -7074,7 +7074,12 @@ where it is off is not told to pin anything.
   agent whose prompt has no `pinned_memory` line gets it on its next turn. A stage
   armed on a turn that cannot carry it (pinning off, a minimal or read-blocked turn) is
   not spent: a context stage is armed again by the next reading, and a size stage stays
-  armed for the next turn that can carry it. `full`: the pinned block reaches 80% of `HARD_CHARS`,
+  armed for the next turn that can carry it. A line or intro built into a prompt the
+  backend did not keep (`_kiro_cli_kept_the_prompt`, the first-turn history's rule: a
+  Stop, an error before any output, an empty answer that did no work) is given again by
+  the turn's settle (`_turn_settle_debts`) while its stage holds: the same fill, the
+  pins at the share, or the same pins left out; a build that outlives its stopped turn
+  (`pinned_memory_upkeep.building`) gives neither. `full`: the pinned block reaches 80% of `HARD_CHARS`,
   measured at each pin, unpin and send (`pinned_memory.measure`); once until it drops
   under that share. `over`: the size guard leaves pins out; the line names them, and is
   given again when that set changes. One line a turn, the most urgent; the others are

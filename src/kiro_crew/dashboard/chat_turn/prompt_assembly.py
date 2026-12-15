@@ -5,8 +5,9 @@ The prompt phase ``_turn_build_prompt`` runs the steps in order and makes the
 ContextBuilder call; each step reads what it is handed and returns what it adds. The
 context-composition record is written in ``_turn_dispatch_gates``, once the gates pass.
 When the turn ends, ``_turn_settle_debts`` settles what it owed its prompts: the replay,
-the re-injection flag, the skill bodies, the first-turn history debt and the drained
-sub-agent notices. Ahead of a cold start's session-start build, ``_prewarm_startup_query``
+the re-injection flag, the skill bodies, the first-turn history debt, the pinned-memory
+intro and reminder, and the drained sub-agent notices. Ahead of a cold start's
+session-start build, ``_prewarm_startup_query``
 starts the first message's embedding and memory reads on the recall pool.
 """
 
@@ -1056,12 +1057,16 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # injection receipt _turn_dispatch_gates writes beside it.
         # The memories the build used are kept only for a session that may keep them.
         # An incognito session writes no receipt, so its build stamps the store.
+        # So does the pinned-memory build: one that outlives its stopped turn gives nothing.
+        from kiro_crew import pinned_memory_upkeep
+
         with (
             context_omissions.collect() as _ctx_omitted,
             injection_receipts.collect(
                 recorded=injection_receipts.records_session(getattr(slot, "memory_mode", ""))
             ) as _ctx_receipts,
             memory_usage.collect() as _ctx_uses,
+            pinned_memory_upkeep.building(session_key),
         ):
             full_message, _ = await run_in_embed_pool(
                 state.context_builder.build_message,
@@ -1220,7 +1225,7 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     """Settle the turn's prompt debts.
 
     The replay, re-injection, skill bodies, first-turn history, owed agentSpawn
-    output and drained sub-agent notices.
+    output, pinned-memory intro and reminder, and drained sub-agent notices.
     """
     _replay_accepted_this_turn = turn._replay_accepted_this_turn
     _responsive_recovery = turn._responsive_recovery
@@ -1411,6 +1416,13 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
             logger.debug("settling first-turn history debt failed", exc_info=True)
         # A conductor context-cap trim's seed rode in that history.
         _spend_context_cap_seed(session_key)
+    # The pinned-memory intro and reminder reached the agent only in a prompt the backend
+    # kept, by the same rule, or one whose empty answer did work (ran tools, thought or
+    # showed text), which is never asked again; any other exit gives them back.
+    from kiro_crew import pinned_memory_upkeep
+
+    _did_work = turn._had_empty_response_verdict and not turn._empty_verdict_left_prompt_unanswered
+    pinned_memory_upkeep.settle(session_key, kept=_first_turn_history_delivered or _did_work)
 
 
 async def _expand_prompt_mention_off_loop(

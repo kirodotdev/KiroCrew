@@ -37,7 +37,7 @@ import { renderMcpOAuthMessage } from '../pages/chat/McpOAuthBanner'
 import SubagentCompletionCard from '../pages/chat/SubagentCompletionCard'
 import NudgeCard from '../pages/chat/NudgeCard'
 import ElicitationCard from '../pages/chat/ElicitationCard'
-import NoticeCard from '../pages/chat/NoticeCard'
+import NoticeCard, { noticeCommands } from '../pages/chat/NoticeCard'
 import { isNewestProjectHooksRow, isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
 import SpecHooksRunNowhereNotice, {
   ProjectHookFilesNotice,
@@ -991,7 +991,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     render: (m, ctx) => {
       const notice = resolveGatewayNotice(m, ctx.messages, ctx.index)
       if (notice?.card === 'notice') return ctx.row(<NoticeCard content={notice.text} tone={notice.tone} />)
-      return ctx.row(<NoticeCard content={m.content} />)
+      return ctx.row(<NoticeCard content={m.content} commands={noticeCommands(m.meta)} />)
     },
   },
   {
