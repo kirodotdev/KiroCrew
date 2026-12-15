@@ -48,6 +48,37 @@ export function useCopy() {
   return { copied, copy }
 }
 
+/**
+ * An item's tags as a list. The store writes them as a JSON array string
+ * (`item_rows.py`, `json.dumps(tags or [])`), so an item with none arrives as
+ * the text "[]"; a tag edit sends a comma-separated string. Empty entries drop.
+ */
+export function itemTags(tags: string | readonly string[] | undefined): string[] {
+  // A read that already decoded the array hands it over as one.
+  if (Array.isArray(tags)) return tags.map(t => String(t).trim()).filter(Boolean)
+  const text = (typeof tags === 'string' ? tags : '').trim()
+  if (!text) return []
+  if (text.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(text)
+      if (Array.isArray(parsed)) return parsed.map(t => String(t).trim()).filter(Boolean)
+    } catch { /* not JSON: read it as a comma list */ }
+  }
+  return text.split(',').map(t => t.trim()).filter(Boolean)
+}
+
+/**
+ * The part of a source's URI a person can use: a file path or a web address.
+ * Internal handles (`artifact://`, `upload://`, `agent://`, `code://`,
+ * `bedrock-kb://`) give nothing beyond the source's name, so they show nothing.
+ */
+export function sourceLocation(uri: string | undefined): string {
+  const text = (uri ?? '').trim()
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(text)
+  if (!scheme) return text
+  return /^(https?|file)$/i.test(scheme[1]) ? text : ''
+}
+
 // API type vocabulary, mirroring the backend's `item_type` enum. These are
 // DISCRIMINANTS, not copy: they are submitted as the filter/create value and
 // compared server-side, so the literals must stay verbatim in every locale.

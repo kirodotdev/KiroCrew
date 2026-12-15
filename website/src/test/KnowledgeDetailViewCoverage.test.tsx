@@ -307,6 +307,22 @@ describe('DetailView — tag editor', () => {
     expect(await screen.findByText('No tags')).toBeInTheDocument()
   })
 
+  // The store writes tags as a JSON array string: "[]" is no tags, and a
+  // stored list shows one chip per tag and opens the editor as a comma list.
+  it('reads the stored JSON tag string: "[]" as no tags, a list as chips', async () => {
+    itemFixture = item({ tags: '[]' })
+    const { unmount } = renderDetail()
+    expect(await screen.findByText('No tags')).toBeInTheDocument()
+    expect(screen.queryByText('[]')).not.toBeInTheDocument()
+    unmount()
+    itemFixture = item({ tags: '["ops","ledger"]' })
+    renderDetail()
+    expect(await screen.findByText('ops')).toBeInTheDocument()
+    expect(screen.getByText('ledger')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'edit' }))
+    expect(screen.getByLabelText('Comma-separated tags')).toHaveValue('ops, ledger')
+  })
+
   it('saves edited tags on Enter and closes the editor', async () => {
     itemFixture = item({ tags: 'ops' })
     renderDetail()
@@ -335,6 +351,22 @@ describe('DetailView — tag editor', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'edit' }))
     fireEvent.change(screen.getByLabelText('Comma-separated tags'), { target: { value: 'dropped' } })
     fireEvent.click(screen.getByRole('button', { name: 'cancel' }))
+    expect(await screen.findByRole('button', { name: 'edit' })).toBeInTheDocument()
+    expect(callsTo('PATCH')).toHaveLength(0)
+  })
+
+  // The field shows tags as a comma list, so a stored tag holding a comma
+  // ("a,b") would be saved back as two tags. Saving the field unchanged must
+  // write nothing, from Enter and from the button.
+  it('writes nothing when the field is saved as it opened, so a tag holding a comma survives', async () => {
+    itemFixture = item({ tags: '["a,b","c"]' })
+    renderDetail()
+    expect(await screen.findByText('a,b')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'edit' }))
+    expect(screen.getByLabelText('Comma-separated tags')).toHaveValue('a,b, c')
+    fireEvent.keyDown(screen.getByLabelText('Comma-separated tags'), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('button', { name: 'edit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'save' }))
     expect(await screen.findByRole('button', { name: 'edit' })).toBeInTheDocument()
     expect(callsTo('PATCH')).toHaveLength(0)
   })

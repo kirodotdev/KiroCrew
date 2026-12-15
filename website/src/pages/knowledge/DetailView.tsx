@@ -8,7 +8,7 @@ import MarkdownRenderer from '../../components/MarkdownRenderer'
 import ErrorNotice from '../../components/ErrorNotice'
 import { errMessage } from '../../utils/thunkError'
 import { knowledgeApi } from './api'
-import { typeBadgeVariant, formatDate, useCopy, itemTypeLabel, itemStatusLabel } from './helpers'
+import { typeBadgeVariant, formatDate, useCopy, itemTypeLabel, itemStatusLabel, itemTags } from './helpers'
 import type { KnowledgeItem, Entity } from './types'
 import { fmtNumber } from '../../i18n/format'
 
@@ -89,7 +89,17 @@ function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: strin
   const ime = useImeGuard()
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
+  // Stored as a JSON array string ("[]" when empty) or, after an edit, a comma list.
+  const tags = itemTags(currentTags)
+  const prefill = tags.join(', ')
   const [value, setValue] = useState(currentTags)
+  // The field shows the tags as a comma list, so a stored tag that holds a
+  // comma reads back as two. Saving the field as it opened therefore writes
+  // nothing: only a real edit replaces the stored tags.
+  const save = () => {
+    if (value === prefill) close()
+    else saveMutation.mutate(value)
+  }
   // The Edit button that opens the field. Closing the field unmounts whatever
   // had focus in it (the input, or its Save or Cancel button), and a browser
   // then drops focus to document.body, so every close hands focus back here
@@ -125,14 +135,14 @@ function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: strin
     return (
       <div className="flex items-center gap-2 text-[12px]">
         <Tag size={11} className="text-muted" />
-        {currentTags ? (
+        {tags.length > 0 ? (
           <div className="flex flex-wrap gap-1">
-            {(typeof currentTags === 'string' ? currentTags.split(',') : []).map((t, i) => (
-              <span key={i} className="px-1.5 py-0.5 bg-bg-elevated border border-border rounded text-[11px] text-text">{t.trim()}</span>
+            {tags.map((t, i) => (
+              <span key={i} className="px-1.5 py-0.5 bg-bg-elevated border border-border rounded text-[11px] text-text">{t}</span>
             ))}
           </div>
         ) : <span className="text-muted">{i18nT('pages.knowledge.detailView.no_tags')}</span>}
-        <button ref={triggerRef} onClick={() => { setValue(currentTags); setEditing(true) }} className="text-accent text-[11px] bg-transparent border-none cursor-pointer hover:underline">{i18nT('pages.knowledge.detailView.edit')}</button>
+        <button ref={triggerRef} onClick={() => { setValue(prefill); setEditing(true) }} className="text-accent text-[11px] bg-transparent border-none cursor-pointer hover:underline">{i18nT('pages.knowledge.detailView.edit')}</button>
       </div>
     )
   }
@@ -143,11 +153,11 @@ function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: strin
       <Tag size={11} className="text-muted shrink-0" />
       <input aria-label={i18nT('pages.knowledge.detailView.comma_separated_tags')} value={value} onChange={e => setValue(e.target.value)} placeholder={i18nT('pages.knowledge.detailView.tag1_tag2_tag3')}
         className="flex-1 px-2 py-1 text-[12px] bg-bg-elevated border border-border rounded outline-hidden focus-ring"
-        {...ime.bindEnter({ onEnter: () => saveMutation.mutate(value), onEscape: close })}
+        {...ime.bindEnter({ onEnter: save, onEscape: close })}
         autoFocus />
       {/* `aria-disabled` plus the guard, NOT `disabled`, which leaves the tab
           order and drops a keyboard user's focus while the save is in flight. */}
-      <button type="button" onClick={() => { if (!saveMutation.isPending) saveMutation.mutate(value) }}
+      <button type="button" onClick={() => { if (!saveMutation.isPending) save() }}
         aria-disabled={saveMutation.isPending || undefined} aria-busy={saveMutation.isPending || undefined}
         className="text-[11px] text-accent bg-transparent border-none cursor-pointer aria-disabled:opacity-50 aria-disabled:cursor-default">{i18nT('pages.knowledge.detailView.save')}</button>
       <button onClick={close} className="text-[11px] text-muted bg-transparent border-none cursor-pointer">{i18nT('pages.knowledge.detailView.cancel')}</button>
