@@ -19,6 +19,8 @@ import { Routes, Route, UNSAFE_createBrowserHistory, unstable_HistoryRouter as H
 import { createTestStore } from './helpers'
 import { deleteSlot, switchSlot } from '../store/chatSlice'
 import { sessionEntryState } from '../utils/sessionUrlHistory'
+import { RouteHistoryTracker } from '../components/NavHistoryArrows'
+import { _resetRouteHistoryPositionForTest, canGoForward } from '../lib/routeHistoryPosition'
 import { sseSlots } from '../store/dashboardSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
@@ -142,6 +144,7 @@ function renderOnBrowserHistory() {
         <ThemeProvider>
           <HistoryRouter history={router.history}>
             <CommittedLocation />
+            <RouteHistoryTracker />
             <Routes>
               <Route path="/chat/:slug?" element={<ChatPage />} />
             </Routes>
@@ -190,6 +193,7 @@ async function openOrigin() {
 beforeEach(() => {
   localStorage.clear()
   committedPath = ''
+  _resetRouteHistoryPositionForTest()
   window.history.replaceState(null, '', `/chat?sid=${ORIGIN.key}`)
 })
 
@@ -482,5 +486,28 @@ describe('one Back entry per session open, none per close', () => {
 
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
     expect(liveSid()).toBe(ORIGIN.key)
+  })
+
+  it('leaves nothing to go Forward to after an open that navigated itself lands below the top', async () => {
+    const { store, router } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    await act(async () => { await store.dispatch(switchSlot(THIRD.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/gamma'))
+    await traverseTo(store, 'back', NEW.key)
+    await traverseTo(store, 'back', ORIGIN.key)
+    expect(canGoForward()).toBe(true)
+
+    router.hold()
+    await act(async () => {
+      void store.dispatch(switchSlot({ key: NEW.key, announceOnMissing: true, gesture: true }))
+      router.history.push('/chat')
+    })
+    await act(async () => { router.release() })
+
+    await waitFor(() => expect(liveSid()).toBe(NEW.key))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
+    expect(idx()).toBe(1)
+    expect(canGoForward()).toBe(false)
   })
 })
