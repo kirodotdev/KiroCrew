@@ -2818,7 +2818,8 @@ is a code channel's. Every other caller meets exactly the refusals above.
   overlay path that is not a readable file both record);
 - *channel state* -- not archived or Stop-fenced, workspace admitted, admitted by the
   per-channel policy ceiling (`channel_policy.channel_refusal`, audited), and confirmed neither
-  archived nor shared outside the workspace from a `conversations.info` reading at most five
+  archived nor shared with another organisation (Slack Connect or a pending invitation; a share
+  only between workspaces of the same Enterprise org does not count) from a `conversations.info` reading at most five
   minutes old (Slack's own `is_archived`, since an archive made while the gateway was offline
   sent no event to stamp)
   (`slack/code_channels/audience.py`; missing, stale or failed readings refuse and start one

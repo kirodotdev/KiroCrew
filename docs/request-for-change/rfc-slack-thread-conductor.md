@@ -145,8 +145,8 @@ One switch, `slack.thread_conductor`, default off, turns it on.
   Section 4 admits their messages and keeps those the owner's; `!stop` is the
   owner's and the thread starter's.
 - Group DMs (`mpim`). The app holds no `mpim:*` scope.
-- Channels shared outside the workspace (Slack Connect). They stay excluded, as
-  for code channels.
+- Channels shared with another organisation (Slack Connect). They stay
+  excluded, as for code channels.
 - A per-thread git worktree. Section 2 states what workers share.
 - A dashboard UI. The conductor's dashboard chat is an ordinary chat.
 - Changing code channels. They keep every rule they have.
@@ -211,8 +211,8 @@ What it does, in order:
      the thread's metadata, read by `_read_thread_overrides`): "This thread
      runs a Bot. Start a Conductor in a new thread."
    - The room is not admitted (section 4, "Where"): a public channel without
-     the opt-in, a group DM, or a channel shared outside the workspace (or whose
-     share state is unknown): "Conductor threads are not available here." with
+     the opt-in, a group DM, or a channel shared with another organisation (or
+     whose share state is unknown): "Conductor threads are not available here." with
      the reason.
 2. **Open the conductor's chat.** A new dashboard slot is opened on the
    conductor mode agent, `crew_mode.crew_mode_agent`
@@ -446,7 +446,7 @@ binding found, every clause holds as it is, with these differences:
 | Switch (`_switch_refusal`) | `slack.code_channels` on and capable, `slack.code_channel_dispatch` true | `slack.thread_conductor` true; the same degraded-config and torn-file checks |
 | Who drives (`_sender_refusal`) | every routed Slack author is the owner, by `is_owner` | the same; the start records the owner (section 1, step 4) |
 | Audience (`_audience_refusal`) | the slot publishes only to `(channel, anchor)` | the same tuple, which for a thread is the thread itself |
-| Channel state (`_channel_state_refusal`) | archived, Stop, workspace admitted, channel policy, not shared outside | the same, plus: ended, and the room is admitted (below) |
+| Channel state (`_channel_state_refusal`) | archived, Stop, workspace admitted, channel policy, not shared with another organisation | the same, plus: ended, and the room is admitted (below) |
 | Reach | `EXEMPT_TARGET_OPERATIONS` (status, send, close, stop, end_wait), creator fence, one level deep (`code_channel_root`) | the same |
 
 So only the owner can start a Conductor thread, and only turns the owner drove
@@ -501,7 +501,7 @@ input) are posted into the thread, so its readers are the room's members. So:
 - **Public channels:** only with `slack.thread_conductor_public_channels: true`
   (default off). Its description says that every member of the channel can read
   the workers' titles, states and approval cards.
-- **Never:** group DMs, channels shared outside the workspace, and any room
+- **Never:** group DMs, channels shared with another organisation, and any room
   whose share or privacy reading is unknown. `audience.channel_shared` and
   `channel_archived` (`src/kiro_crew/slack/code_channels/audience.py`) already
   read `conversations.info` and fail closed while unread; PR A adds
@@ -779,8 +779,8 @@ changes.
 - **Audience.** A thread is read by its room's members, unlike a code channel,
   which the bot makes for the work. So the default rooms are the owner's DM
   with the app and private channels; a public channel takes an explicit opt-in
-  whose description names what its members will see; a room shared outside the
-  workspace is never admitted, and the room is re-judged on every dispatch.
+  whose description names what its members will see; a room shared with another
+  organisation is never admitted, and the room is re-judged on every dispatch.
   What is posted is only the `WorkerRow` fields, defused and redacted as a code
   channel's board is, and redacted approval cards; worker transcripts are never
   read into the thread (`read` and `summary` stay outside
