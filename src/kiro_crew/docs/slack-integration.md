@@ -398,8 +398,9 @@ confirmed by Slack: remove them, or fix what their row says, first.
   A person new to the list starts as a guest with no name, and removing someone
   drops their role and name. Making someone a member needs a confirm. The page
   also shows the permission lines saved for each person and for everyone on the
-  list. Names and roles are saved now and do not yet change what a listed person
-  can do: everyone on the list still acts as the owner. They are kept in the
+  list. A role decides one thing so far, the agent's memory tools (see **Memory
+  by role** below); in everything else, everyone on the list still acts as the
+  owner, and the permission lines limit nobody yet. Names and roles are kept in the
   Kiro Crew data folder (`routing/slack-people.json` and
   `routing/slack-permissions.json`), not in `config.json`, and the agent's file
   tools cannot open that folder.
@@ -419,8 +420,8 @@ confirmed by Slack: remove them, or fix what their row says, first.
   person holds at most 5 lines of 120 characters, 500 in total (`everyone`: 5
   lines, 400 in total). A new line is compared with the saved ones first, so a
   line that is already covered is not saved twice and a wider line can replace
-  several. Lines are saved now and, like roles, do not yet limit what a listed
-  person can do.
+  several. Lines are saved now and do not yet limit what a listed person can do.
+  A role decides the agent's memory tools only (see **Memory by role** below).
 - **Checking with Slack.** Set `slack.shared_access.verify_with_slack` to `true`
   to have each ID checked with Slack (`users.info`, which needs `users:read`)
   before it is used: same workspace as the bot (`auth.test`), a person rather than
@@ -478,6 +479,34 @@ confirmed by Slack: remove them, or fix what their row says, first.
   and with a private "not authorized" note in one not yet bound, and they cannot
   open one). Other buttons answer a shared user with "Only the bot owner can do
   that."
+- **Memory by role.** Each person on the list is a **Member** or a **Guest** (a
+  guest unless you say otherwise). A session a shared person writes in is refused
+  the Crew tools that reach your other conversations, saved memory, lessons,
+  artifacts, runs and schedules. A session only members wrote in keeps two of
+  them: looking up memory and listing lessons. In a turn a member's own message
+  opened, the agent can also save a lesson for them. It is kept as a tip: stored
+  with the member's Slack ID and name, as a past finding and never a standing
+  rule, and it cannot change, replace or remove a lesson you typed. Like any
+  other finding, it can replace a similar finding the agent learned by itself.
+  A tip needs the vector memory store: on the file store, and with a memory
+  provider that replaces Crew's memory, the save is refused. Each such save
+  writes one security log row with the member's ID and no lesson text. Changing
+  and removing lessons, and opening the conversation behind a memory, stay
+  yours. If a guest writes in a member's thread, memory closes for that thread
+  until you write there yourself. After a restart, memory stays closed in a thread
+  a shared person wrote in before it, until you write there yourself. When a role
+  cannot be read, the person counts as a guest.
+- **What a shared thread teaches.** History consolidation takes no lesson and no
+  fact about you (`pref.*`, `user.*`, the preferences file) from a stretch of a
+  conversation a listed person wrote in, member or guest. Notes of the chat and
+  project facts are still kept in Crew's own memory. With a memory provider that
+  takes extracted items, no fact is kept from such a stretch, only the notes. A
+  member who wants something kept asks the agent
+  to remember it. Conversations no listed person wrote in are learned from as
+  before. This holds while the person is on the list: once you remove someone or
+  turn sharing off, a later consolidation run reads their earlier messages like
+  anyone else's. A memory provider that takes whole conversations is not
+  filtered.
 - **Changes apply to the next event.** Removing someone, or turning the switch
   off, stops their next message, including one already waiting in the Slack
   queue (one already queued on a linked dashboard chat still runs). No restart
