@@ -897,6 +897,7 @@ async def test_intermittent_movement_restarts_the_remote_quiet_clock(
     """A stream that moves bytes on every other probe is never cut off, even
     though each flat probe in between carries the remote_flat tag."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(
         check_after_secs=0.01,
         tool_stall_suspect_secs=999.0,

@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import session_handle_dispatch, session_handle_turn
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
 from kiro_crew.acp.types import (
@@ -235,6 +236,7 @@ async def test_a_long_consumer_park_does_not_trip_the_tool_stall_arm(
     # polls below are measured.
     manual_clock.install(monkeypatch, session_handle_dispatch)
     manual_clock.install(monkeypatch, session_handle_turn)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(
         check_after_secs=0.05,
         stale_window_secs=0.9,
