@@ -38,6 +38,21 @@ def _assert_nothing_spawned(spawns: dict) -> None:
         assert not mock.called, f"{name} was called for a remote request"
 
 
+@pytest.fixture(autouse=True)
+def _sensitive_gate_admits():
+    """Admit every path at the sensitive-path gate the route runs first.
+
+    These tests exercise the branches after that gate. Left real, the gate resolves
+    the path through the bounded resolver pool, and a loaded host's pool refuses
+    fail-closed, so the route answers 403 whatever branch the test is about. The
+    gate's own denial is tested below by patching it to True inside the test.
+    """
+    with patch(
+        "kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False
+    ):
+        yield
+
+
 @pytest.fixture
 def mock_sel():
     with patch("kiro_crew.sel.sel") as m:
