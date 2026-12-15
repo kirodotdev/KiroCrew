@@ -1485,9 +1485,9 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         # This row is in the interpreter set (``_INTERPRETER_RULE_IDS``), so it is also
         # matched against the copy of the text with adjacent string literals joined, a
         # ``%`` format applied and simple name bindings inlined.  On Windows the
-        # host-process check accepts every caller
-        # (``member_memory_auth._verified_host_process``), so the floor and this row
-        # are the stop there.
+        # host-process check (``member_memory_auth._verified_host_process``) tells an
+        # agent's process apart by job membership and ancestry, not a sandbox, so
+        # the floor and this row stay the stop for a process outside both.
         pattern=(
             "[^\\s\\S]self-protection-grants-approve-argv is matched in code; "
             "every hit spells crew"

@@ -233,10 +233,11 @@ def may_be_running(pid: object) -> bool:
 
 
 def join(pid: int) -> bool:
-    """Put *pid* in the agent job. Call it while *pid* is suspended when possible.
+    """Put the suspended *pid* in the agent job.
 
-    Failure is logged and answers False: the owner-token check then still has
-    the parent-pid walk for this process.
+    Failure is logged and answers False; both callers then kill the child before
+    it runs (``acp.client_spawn_env.finish_suspended_spawn``,
+    ``cron_script_procs._contain_suspended_child``).
     """
     if not platform_compat.IS_WINDOWS or type(pid) is not int or pid <= 0:
         return False

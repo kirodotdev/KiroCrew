@@ -934,7 +934,7 @@ take the hold in `cli.main` after argument parsing.
   `is_dashboard_user` not `False`), else `403 restart_caller_not_cli`. Off POSIX
   restart mode then refuses with `403 restart_in_place_unsupported` before any
   provenance lookup: an exec there starts a new process, and the host-owner
-  check below admits any same-user peer outside an agent runtime's process tree there (`win32-same-user-outside-agents`); the CLI
+  check below admits any same-user peer outside the agent job and every agent runtime's process tree there (`win32-same-user-outside-agents`); the CLI
   never asks it there. The caller's
   shape is only headers and claims, and the local secret is readable inside the
   agent sandbox, so second the kernel-identified peer: the check

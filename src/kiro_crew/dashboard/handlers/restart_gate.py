@@ -246,8 +246,7 @@ async def _restart_in_place(request: web.Request) -> web.Response:
             "an in-place restart is accepted from the CLI on the gateway host only",
         )
     if not platform_compat.IS_POSIX:
-        # Off POSIX the exec starts a new process, so nothing stays in place, and
-        # the host-owner check admits every peer unverified there.
+        # Off POSIX the exec starts a new process, so nothing stays in place.
         return _restart_refusal(
             request,
             403,
