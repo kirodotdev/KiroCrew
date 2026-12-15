@@ -177,6 +177,11 @@ from kiro_crew.dashboard.chat_turn.deny_chokepoints import (  # noqa: F401
     _redact_display_text,
     _steer_policy_notice,
 )
+from kiro_crew.dashboard.chat_turn.dispatch_hooks import (  # noqa: F401
+    note_dispatch_rows,
+    pre_tool_fields,
+    pre_tool_input,
+)
 from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
     _keep_claimed_session,
     _resolve_slot_bindings,
@@ -1516,6 +1521,7 @@ async def _run_chat(
                 _on_model_fallback(turn, event)
             elif event.kind == EVENT_SUBAGENT_LIST:
                 await _on_subagent_list(turn, event)
+                await note_dispatch_rows(turn, event)
             elif event.kind == EVENT_SUBAGENT_ACTIVITY:
                 await _on_subagent_activity(turn, event)
                 await _on_child_tool_finished(turn, event)

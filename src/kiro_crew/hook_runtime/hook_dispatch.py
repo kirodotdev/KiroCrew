@@ -90,17 +90,19 @@ def persisted_hook_store() -> ScriptHookStore:
 def hook_tool_input(raw_params: dict | None, display_input: str | None) -> dict | None:
     """The ``tool_input`` a PreToolUse hook's stdin payload carries, or ``None``.
 
-    The invariant: the hook never sees more than the approval card shows. Built from
-    the call's STRUCTURED params (``AcpEvent.raw_tool_params``) when the event
-    carries them: the params are dumped and redacted exactly as the tool-call parser
-    builds the card's input text (``json.dumps(..., indent=2)``, then the tool-row
-    scrub ``agent_sdk.tool_row_text`` over the whole text, once), in full whatever the owner's
-    redaction setting. One pass over the whole text keeps every pairing a rule
-    needs: an access-key ID beside its secret, a header name beside its token, a
-    listed credential name beside its value. The loaded credential policy's own
-    patterns (``redact_via_context``) then run over that same text; they only
-    mask more, so the hook can see less than the card, never more. When the redacted
-    text parses to an object, a last ``redact_via_context`` pass scans every string
+    The invariant: the hook gets the params masked at least as much as the approval
+    card's text. For a KAS sub-agent dispatch the card shows the agent and a cut task,
+    and the hook gets the whole ``rawInput`` after the same masking (carried by
+    ``dispatch_hooks.pre_tool_input``). Built from the call's STRUCTURED params
+    (``AcpEvent.raw_tool_params``) when the event carries them: the params are dumped and
+    redacted exactly as the tool-call parser builds the card's input text
+    (``json.dumps(..., indent=2)``, then the tool-row scrub ``agent_sdk.tool_row_text`` over
+    the whole text, once), in full whatever the owner's redaction setting. One pass over
+    the whole text keeps every pairing a rule needs: an access-key ID beside its secret, a
+    header name beside its token, a listed credential name beside its value. The loaded
+    credential policy's own patterns (``redact_via_context``) then run over that same text;
+    they only mask more, so the hook's text is masked at least as much as the card's. When the
+    redacted text parses to an object, a last ``redact_via_context`` pass scans every string
     value and key in its nested dicts and lists. This catches credentials inside
     JSON file content whose quotes the dump escapes, without breaking the parsed
     object. When the text does not parse to an object (a mask replaced a number

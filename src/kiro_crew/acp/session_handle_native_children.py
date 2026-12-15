@@ -171,6 +171,7 @@ def _handle_kas_subagent(self: AcpSessionHandle, update: dict) -> list[AcpEvent]
         # frame is still a PARENT sub-agent frame either way, so the list
         # event is emitted (returning None would re-render it as an
         # ordinary tool call).
+        carry: tuple[str, dict[str, Any]] | None = None
         if self._note_native_child(subtask_id):
             self._kas_subagent_roster[subtask_id] = {
                 "sessionId": subtask_id,
@@ -180,7 +181,8 @@ def _handle_kas_subagent(self: AcpSessionHandle, update: dict) -> list[AcpEvent]
                 "status": {"type": status, "message": ""},
                 **_dispatch_details(update, status),
             }
-        return _kas_roster_event(self)
+            carry = (subtask_id, _dispatch_hook_carry(update, status))
+        return _kas_roster_event(self, carry)
 
     # Child nested tool_call/tool_call_update (has agentSubtaskId but NOT
     # kind:"agent-subtask" or pipeline) → return None so the caller falls
@@ -189,9 +191,17 @@ def _handle_kas_subagent(self: AcpSessionHandle, update: dict) -> list[AcpEvent]
     return None
 
 
-def _kas_roster_event(handle: AcpSessionHandle) -> list[AcpEvent]:
-    """The KAS roster, after the text each subtask it settles still holds."""
+def _kas_roster_event(
+    handle: AcpSessionHandle, carry: tuple[str, dict[str, Any]] | None = None
+) -> list[AcpEvent]:
+    """The KAS roster, after the text each subtask it settles still holds.
+
+    *carry* is a dispatch frame's hook data, put on this event's copy of its row only,
+    so the stored row, and every later roster, hold none of it.
+    """
     rows = list(handle._kas_subagent_roster.values())
+    if carry is not None and carry[1] and carry[0] in handle._kas_subagent_roster:
+        rows = [{**row, **carry[1]} if row["sessionId"] == carry[0] else row for row in rows]
     return flush_closed_child_text(handle, rows) + [
         AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=rows)
     ]
@@ -229,6 +239,28 @@ def _dispatch_details(update: dict, status: str) -> dict[str, str]:
     if status == "failed" and isinstance(reason, str) and reason:
         details["failure"] = _kept_to_show(reason, NATIVE_CHILD_LABEL_CAP)
     return details
+
+
+def _dispatch_hook_carry(update: dict, status: str) -> dict[str, Any]:
+    """What a dispatch frame hands the dashboard's hooks: the call's params and its reply.
+
+    ``input`` is ``rawInput`` and ``output`` is ``rawOutput``, both by reference and neither
+    scanned nor cut: the hooks' redaction runs over the whole value. ``finished`` says the
+    status closes the card, by the rule ``closed_child_sid`` reads.
+    """
+    carry: dict[str, Any] = {}
+    call = update.get("toolCallId")
+    if not isinstance(call, str) or not call:
+        return carry
+    raw = update.get("rawInput")
+    if isinstance(raw, dict) and raw:
+        carry["input"] = raw
+    if status.lower() not in NATIVE_CHILD_RUNNING_STATUSES:
+        carry["finished"] = True
+        reply = update.get("rawOutput")
+        if isinstance(reply, str):
+            carry["output"] = reply
+    return carry
 
 
 def _kept_to_show(text: str, shown: int) -> str:
