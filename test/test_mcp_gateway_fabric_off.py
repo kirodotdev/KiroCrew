@@ -330,18 +330,88 @@ async def test_the_restart_replay_sends_claims_then_bindings_and_no_regrant(
     assert sent == [("claims", (sock,)), ("bindings", (sock,))]
 
 
+_UNIT_A = "kirocrew-pc-0123456789abcdef.scope"
+_UNIT_B = "kirocrew-pc-fedcba9876543210.scope"
+
+
+def _scope_stops(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record main's scope stop off; the copy's own stop must never be asked."""
+    from kiro_crew import session_scope_reap
+
+    seen: list[str] = []
+
+    def _stop(unit: str) -> bool:
+        seen.append(unit)
+        return True
+
+    monkeypatch.setattr(session_scope_reap, "_systemctl_stop", _stop)
+    assert _plant(monkeypatch, "per_chat_copy", stop_scope=True) == []
+    return seen
+
+
 @pytest.mark.asyncio
-async def test_a_reap_leaves_a_copy_scope_rows_unit_running(
+async def test_a_reap_stops_the_copy_scopes_an_on_record_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An on daemon that died leaves its copies' scopes; off stops them before the unlink."""
+    from kiro_crew.mcp_gateway import backend_record
+
+    stops = _scope_stops(monkeypatch)
+    record = tmp_path / ".backends"
+    record.write_text(f"{_gone_pid()} s1 {_UNIT_A}\n- - {_UNIT_B}\n", encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.mcp_gateway.backend_record"):
+        await backend_record.reap(record, reason="test")
+    assert stops == [_UNIT_A, _UNIT_B]
+    assert not record.exists()
+    assert "stopped 2 of 2 per-chat copy scope(s)" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_main_shaped_record_reaps_as_main_does(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every record main writes: no stop is asked, no scope module is loaded, main's line only."""
+    import kiro_crew
+    from kiro_crew.mcp_gateway import backend_record
+
+    # Unloaded, so an import of main's scope module (the only way to a stop) shows.
+    monkeypatch.delitem(sys.modules, "kiro_crew.session_scope_reap", raising=False)
+    monkeypatch.delattr(kiro_crew, "session_scope_reap", raising=False)
+    copy_stops = _plant(monkeypatch, "per_chat_copy", stop_scope=True)
+    record = tmp_path / ".backends"
+    record.write_text(f"{_gone_pid()} s1\n{_gone_pid() + 1} s2\n333\n", encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.mcp_gateway.backend_record"):
+        assert await backend_record.reap(record, reason="test") == 0
+    assert not record.exists()
+    assert "kiro_crew.session_scope_reap" not in sys.modules and copy_stops == []
+    # Main's one summary line (2497a43d4f5), nothing else.
+    assert [r.getMessage().split(" from ")[0] for r in caplog.records] == [
+        "mcp-gateway: reaped 0 orphaned backend tree(s)"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_reap_stops_no_row_that_is_not_a_copy_scope_name(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from kiro_crew.mcp_gateway import backend_record
 
-    stops = _plant(monkeypatch, "per_chat_copy", stop_scope=True)
+    stops = _scope_stops(monkeypatch)
     record = tmp_path / ".backends"
-    record.write_text("- - kirocrew-pc-0123456789abcdef.scope\n", encoding="utf-8")
-    assert await backend_record.reap(record, reason="test") == 0
-    assert not record.exists()
+    record.write_text(
+        "- - kirocrew-rt-0123456789abcdef.scope\n"
+        f"- - /run/user/1/{_UNIT_A}\n"
+        f"- - --user={_UNIT_A}\n"
+        f"- - -{_UNIT_A}\n"
+        "- - --all\n"
+        "- - kirocrew-pc-0123456789ABCDEF.scope\n"
+        "- - kirocrew-pc-0123456789abcde.scope\n"
+        f"- - {_UNIT_A};true\n",
+        encoding="utf-8",
+    )
+    await backend_record.reap(record, reason="test")
     assert stops == []
+    assert not record.exists()
 
 
 @pytest.mark.asyncio

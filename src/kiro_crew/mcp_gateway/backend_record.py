@@ -335,6 +335,15 @@ async def reap(path: Path, *, reason: str) -> int:
                 stopped += 1
             else:
                 failed.append(unit)
+    else:
+        units = parse_units(raw)  # a dead on daemon's copies; main's records name none
+        for unit in units:
+            from kiro_crew import session_scope_reap  # noqa: PLC0415 -- main's module
+
+            if await asyncio.to_thread(session_scope_reap._systemctl_stop, unit):
+                stopped += 1
+            else:
+                failed.append(unit)
     with contextlib.suppress(OSError):
         path.unlink()
     if units:

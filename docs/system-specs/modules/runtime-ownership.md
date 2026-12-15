@@ -1062,7 +1062,12 @@ by whoever finds its record" in `mcp-gateway-daemon-lifecycle.md`): the copy's r
 in `<socket>.backends` carries its unit name as a third field, written before
 systemd-run makes the scope (`- - <unit>` until the process exists), and the next
 gatewayd at boot, holding the socket's singleton lock, or the manager after it
-SIGKILLs a wedged daemon, stops each named unit with `stop_scope`. The unit is the
+SIGKILLs a wedged daemon, stops each named unit with `stop_scope`. A gatewayd with
+the runtime fabric switch off that meets such a record (an on daemon died) stops
+the same units with the scope reaper's own `session_scope_reap._systemctl_stop`,
+so off loads no fabric module; a unit systemd already collected then shows as not
+stopped in the log line. A record with no unit, every record main writes, makes no
+stop call and loads no scope module. The unit is the
 dead owner's identity: a random name only that gatewayd gave a scope, recorded under
 its own socket, so pid reuse cannot redirect it, and for a record nobody else
 changed the reap stops no live gatewayd's copy, no engine's scope (`kirocrew-rt-`)
