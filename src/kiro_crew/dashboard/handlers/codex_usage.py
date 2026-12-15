@@ -21,7 +21,7 @@ from typing import Any
 
 from kiro_crew import platform_compat
 
-#: Rollout logs looked at, most recently written first; the newest one holding a block wins.
+#: Rollout logs looked at, most recently written first; the newest reading among them wins.
 _MAX_ROLLOUTS = 5
 #: Bytes read from the end of each log. A turn ends with its ``token_count`` line, so the
 #: newest block sits in the tail and a long session costs no more than a short one.
@@ -182,6 +182,7 @@ def read_codex_rate_limits() -> dict[str, Any] | None:
     now = time.time()
     sessions = _sessions_dir()
     kept = _last_reading[1] if _last_reading is not None and _last_reading[0] == sessions else None
+    newest: dict[str, Any] | None = None
     for mtime, path in _newest_rollouts(sessions):
         try:
             lines = _tail_lines(path)
@@ -191,12 +192,15 @@ def read_codex_rate_limits() -> dict[str, Any] | None:
             reading = _reading(line, now)
             if reading is not None:
                 reading["source_mtime"] = mtime
-                if kept is not None and _newer(kept, reading):
-                    # This log's newest block is older than the kept reading; an older
-                    # log can still hold a newer block.
-                    break
-                _last_reading = (sessions, dict(reading))
-                return reading
+                # A log's modification time also moves for lines that carry no block, so
+                # the most recently written log need not hold the newest block: each log's
+                # newest reading competes.
+                if newest is None or _newer(reading, newest):
+                    newest = reading
+                break
+    if newest is not None and (kept is None or not _newer(kept, newest)):
+        _last_reading = (sessions, dict(newest))
+        return newest
     if kept is not None:
         return _restale(kept, now)
     return None

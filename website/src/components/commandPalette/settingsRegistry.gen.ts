@@ -2258,6 +2258,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.show-section-markers",
+    "label": "Show section markers",
+    "labelKey": "pages.settings.chatPanel.show_section_markers",
+    "hint": "Draw a labelled divider where the agent marks the end of one unit of work.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "transcript"
+    }
+  },
+  {
     "id": "chat.show-thinking-inline",
     "label": "Show Thinking Inline",
     "labelKey": "pages.settings.chatPanel.show_thinking_inline",
@@ -2626,6 +2638,25 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "computer-use",
     "type": "toggle",
     "occurrence": 1
+  },
+  {
+    "id": "computer-use.live-view-of-the-agent-s-window",
+    "label": "Live view of the agent's window",
+    "labelKey": "pages.settings.computerUsePanel.live_view",
+    "description": "Teammates never see it.",
+    "tab": "computer-use",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "computer_use.live.enabled"
+  },
+  {
+    "id": "computer-use.max-frame-rate",
+    "label": "Max frame rate",
+    "labelKey": "pages.settings.browserPanel.max_fps_label",
+    "tab": "computer-use",
+    "type": "select",
+    "occurrence": 1,
+    "configKey": "computer_use.live.max_fps"
   },
   {
     "id": "computer-use.max-tree-nodes",
@@ -3110,6 +3141,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Shared Crew",
     "labelKey": "sharedCrew.preview_title",
     "hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
+    "id": "developer.usage-limit-windows",
+    "label": "Usage limit windows",
+    "labelKey": "pages.developer.featurePreviewsTab.usage_limit_windows",
+    "hint": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

@@ -61,6 +61,7 @@ from kiro_crew.messaging.renderer import (
     new_approval_nonce,
     redaction_notice,
     split_options_trailer,
+    take_back_buffered,
 )
 from kiro_crew.messaging.tables import TABLE_POLICY_CARDS
 from kiro_crew.messaging.transport import TransportCapabilities
@@ -322,6 +323,17 @@ class WebexRenderer(Renderer):
         its frame, and the final answer replaces it either way.
         """
         self._buf.clear()
+        await self._refresh_status_frame()
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        """Drop the refused text, and take it off the status frame if it shows it."""
+        if not take_back_buffered(self._buf, text):
+            return False
+        await self._refresh_status_frame()
+        return True
+
+    async def _refresh_status_frame(self) -> None:
+        """Redraw the status frame from what the buffer holds now, within the edit budget."""
         if (
             not self._last_frame
             or self._placeholder_id is None

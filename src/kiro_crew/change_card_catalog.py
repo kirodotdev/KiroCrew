@@ -849,6 +849,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _clean_bool,
         _clean_cron,
         _clean_str,
+        _connectable_slugs,
         _fail,
         _goal_text,
         _import_parts,

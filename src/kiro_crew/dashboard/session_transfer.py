@@ -97,7 +97,7 @@ from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
     session_transcript_remains,
     session_was_deleted,
 )
-from kiro_crew.dashboard.chat_regenerate import _turn_opening_inject_kind
+from kiro_crew.dashboard.chat_regenerate import _opens_wake_turn, _turn_opening_inject_kind
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     _sync_dashboard_slots,
     effective_session_key,
@@ -568,6 +568,12 @@ def _assemble_bundle(
             continue
         role = m.get("role")
         injected = _turn_opening_inject_kind(m)
+        if not injected and _opens_wake_turn(m):
+            if not m.get("content"):
+                continue
+            # A sub-agent report or a monitor or AutoNudge wake that opened a
+            # turn travels the same way, named by its role.
+            injected = role
         meta = m.get("meta")
         if (
             role == "user"
@@ -578,10 +584,11 @@ def _assemble_bundle(
             # goes out as the generic one and the next import withholds it too.
             injected = "injected"
         if injected:
-            # A cron notification, an app message, a workflow or heartbeat wake:
-            # the chat shows it and the next reply answers it, so leaving it out
-            # drops a turn. It travels as the ``user`` prompt the model received,
-            # which every importer accepts, and the additive ``injected`` key says
+            # A cron notification, an app message, a workflow or heartbeat wake,
+            # a sub-agent report, or a monitor or AutoNudge wake: the chat shows
+            # it and the next reply answers it, so leaving it out drops a turn.
+            # It travels as a ``user`` row holding the stored row's text, which
+            # every importer accepts, and the additive ``injected`` key says
             # who sent it: the importer withholds the person's authority from it,
             # and the Markdown heading names the sender.
             role = "user"

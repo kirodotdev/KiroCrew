@@ -22,6 +22,7 @@ import { usePersistedBool } from '../hooks/usePersistedBool'
 import { useTeammatePrincipal, useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import Clickable from './Clickable'
 import ErrorNotice from './ErrorNotice'
+import { UsageWindowBars } from './KiroUsageWindows'
 import Modal from './Modal'
 import { Btn } from './ui'
 
@@ -835,59 +836,64 @@ export function CreditUsage({
   const pct = usage.limit > 0 ? (usage.used / usage.limit) * 100 : 0
   const remaining = Math.max(usage.limit - usage.used, 0)
   const progressNow = Math.min(Math.max(usage.used, 0), Math.max(usage.limit, 0))
+  // A reading of usage windows alone (no credit plan) draws only its bars.
+  const creditsShown = !usage.windows || usage.limit > 0
 
   return (
     <div className="flex flex-col gap-3">
       {usage.plan && <DetailRow label={i18nT('app.plan')} value={usage.plan} />}
-      <div>
-        <div className="mb-2 flex items-baseline gap-2">
-          <span className="text-2xl font-bold text-text">{fmtNumber(usage.used)}</span>
-          <span className="text-sm text-muted">/ {fmtNumber(usage.limit)} {i18nT('app.credits')}</span>
-          <span className="ml-auto rounded-md bg-accent px-2 py-0.5 text-[12px] font-medium text-accent-fg">
-            {fmtPercent(pct / 100)}
-          </span>
-        </div>
-        <div
-          role="progressbar"
-          aria-label={i18nT('components.kiroAccountModal.kiro_credit_usage')}
-          aria-valuemin={0}
-          aria-valuemax={Math.max(usage.limit, 0)}
-          aria-valuenow={progressNow}
-          className="h-2 w-full overflow-hidden rounded-full bg-border"
-        >
+      {usage.windows && <UsageWindowBars windows={usage.windows} pack={usage.pack} />}
+      {creditsShown && (<>
+        <div>
+          <div className="mb-2 flex items-baseline gap-2">
+            <span className="text-2xl font-bold text-text">{fmtNumber(usage.used)}</span>
+            <span className="text-sm text-muted">/ {fmtNumber(usage.limit)} {i18nT('app.credits')}</span>
+            <span className="ml-auto rounded-md bg-accent px-2 py-0.5 text-[12px] font-medium text-accent-fg">
+              {fmtPercent(pct / 100)}
+            </span>
+          </div>
           <div
-            className="h-full rounded-full bg-accent transition-all"
-            style={{ width: `${Math.min(Math.max(pct, 0), 100)}%` }}
-          />
+            role="progressbar"
+            aria-label={i18nT('components.kiroAccountModal.kiro_credit_usage')}
+            aria-valuemin={0}
+            aria-valuemax={Math.max(usage.limit, 0)}
+            aria-valuenow={progressNow}
+            className="h-2 w-full overflow-hidden rounded-full bg-border"
+          >
+            <div
+              className="h-full rounded-full bg-accent transition-all"
+              style={{ width: `${Math.min(Math.max(pct, 0), 100)}%` }}
+            />
+          </div>
+          <div className="mt-2 flex items-center justify-between gap-4 text-[12px] text-muted">
+            <span>
+              {i18nT('components.kiroAccountModal.remaining_credit_balance', {
+                count: fmtNumber(remaining),
+              })}
+            </span>
+            {usage.resets && <span>{i18nT('app.resets')} {formatResetDate(usage.resets)}</span>}
+          </div>
+          <CreditForecastLine usage={usage} onClose={onClose} handoff={handoff} />
         </div>
-        <div className="mt-2 flex items-center justify-between gap-4 text-[12px] text-muted">
-          <span>
-            {i18nT('components.kiroAccountModal.remaining_credit_balance', {
-              count: fmtNumber(remaining),
-            })}
-          </span>
-          {usage.resets && <span>{i18nT('app.resets')} {formatResetDate(usage.resets)}</span>}
+        <div className="rounded-lg border border-border px-3">
+          <DetailRow label={i18nT('app.overage_used')} value={`${fmtNumber(usage.overage)} ${i18nT('app.credits')}`} />
+          {usage.overageRate != null && (
+            <DetailRow
+              label={i18nT('app.overage_rate')}
+              value={i18nT('components.kiroAccountModal.overage_rate_value', {
+                rate: fmtCurrency(usage.overageRate),
+              })}
+            />
+          )}
+          {usage.costUsd != null && (
+            <DetailRow
+              label={i18nT('components.kiroAccountModal.estimated_overage_cost')}
+              value={fmtCurrency(usage.costUsd)}
+            />
+          )}
         </div>
-        <CreditForecastLine usage={usage} onClose={onClose} handoff={handoff} />
-      </div>
-      <div className="rounded-lg border border-border px-3">
-        <DetailRow label={i18nT('app.overage_used')} value={`${fmtNumber(usage.overage)} ${i18nT('app.credits')}`} />
-        {usage.overageRate != null && (
-          <DetailRow
-            label={i18nT('app.overage_rate')}
-            value={i18nT('components.kiroAccountModal.overage_rate_value', {
-              rate: fmtCurrency(usage.overageRate),
-            })}
-          />
-        )}
-        {usage.costUsd != null && (
-          <DetailRow
-            label={i18nT('components.kiroAccountModal.estimated_overage_cost')}
-            value={fmtCurrency(usage.costUsd)}
-          />
-        )}
-      </div>
-      {usage.bonusCredits && <BonusCredits grants={usage.bonusCredits} />}
+        {usage.bonusCredits && <BonusCredits grants={usage.bonusCredits} />}
+      </>)}
       {/* A compact Refresh beside every reading, with when this session last
           refreshed it. A dimmed (stale) reading says so plainly: the gateway is
           showing an earlier value because its latest refresh returned none.
@@ -904,9 +910,11 @@ export function CreditUsage({
         {refreshButton(true)}
       </div>
       {refreshNotice}
-      <p className="text-[11px] leading-relaxed text-muted">
-        {i18nT('components.kiroAccountModal.usage_scope')}
-      </p>
+      {creditsShown && (
+        <p className="text-[11px] leading-relaxed text-muted">
+          {i18nT('components.kiroAccountModal.usage_scope')}
+        </p>
+      )}
     </div>
   )
 }

@@ -17,16 +17,18 @@ def _reset_history_archive_segment_memo():
     """Start each test with the archive-segment memo empty and its byte count at zero.
 
     ``history_archive_text`` memoizes parsed ``rotate`` segments in a module-level
-    ``_segment_memo`` (a byte-bounded ``_LRUCache``), so a test that searches rotated
-    archives would otherwise leave its cached segment text and spent budget for the next
-    test on the same worker.
+    ``_segment_memo`` (a byte-bounded ``_LRUCache``), and the row digests a rotation
+    compares against in ``_digest_memo``, so a test that searches or rotates archives
+    would otherwise leave its cached segments and spent budget for the next test on the
+    same worker.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.history_archive_text")
-        memo = getattr(module, "_segment_memo", None)
-        if memo is not None:
-            memo.clear()  # the shared LRU cache clears under its own lock
+        for name in ("_segment_memo", "_digest_memo"):
+            memo = getattr(module, name, None)
+            if memo is not None:
+                memo.clear()  # the shared LRU cache clears under its own lock
 
     clear()
     try:

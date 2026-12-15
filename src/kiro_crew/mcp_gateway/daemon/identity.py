@@ -59,8 +59,10 @@ class _StubConn:
     start token (``platform_compat.get_process_start_id``), the PID-recycle
     guard: a later ``claim`` naming a PID whose token does not match is
     targeting a DIFFERENT process that recycled the number, and must not
-    retarget this connection. ``None`` means "identity unknown" (Windows,
-    unreadable /proc) and never counts as a mismatch.
+    retarget this connection. ``None`` means the token could not be read (the
+    process was gone or its record unreadable, or the platform has no reader).
+    It is a mismatch against a claim or binding that carries a token, since it
+    cannot rule out a recycled PID, and a match against one that carries none.
 
     ``stub_session_token`` names WHICH of the ACP sessions the runtime hosts
     this connection serves (``claim.mint_stub_session_token``). Every PID-keyed
@@ -278,11 +280,13 @@ def _token_caller(
     the walk from it is gatewayd's own, so the chain cannot be authored by the
     registrant.
 
-    *pid_start_ids* is this connection's register-time snapshot, and supplying it
-    adds the generation term: membership alone lets a binding whose process died
-    be satisfied by whatever inherits its pid NUMBER, which is what the pid factor
-    exists to bound. Only a DEFINITE mismatch denies — an unknown on either side
-    is a match, as on Windows — mirroring the guard in :func:`_apply_claim`.
+    *pid_start_ids* is this connection's register-time snapshot, and it adds the
+    generation term: membership alone lets a binding whose process died be
+    satisfied by whatever inherits its pid NUMBER, which is what the pid factor
+    exists to bound. When the binding carries a start token, only an equal
+    snapshot matches: a snapshot that could not be read cannot rule out a
+    recycled pid, so it denies. A binding with no start token checks membership
+    alone, mirroring the guard in :func:`_apply_claim`.
 
     An empty chain therefore answers ``None`` for a bound token rather than
     trusting it: a connection whose ancestry the kernel did not attest is not
@@ -300,8 +304,7 @@ def _token_caller(
     caller, bound_pid, bound_start_id = entry
     if bound_pid not in set(attested_pids):
         return None
-    registered = (pid_start_ids or {}).get(bound_pid)
-    if bound_start_id is not None and registered is not None and registered != bound_start_id:
+    if bound_start_id is not None and (pid_start_ids or {}).get(bound_pid) != bound_start_id:
         return None
     return caller
 
@@ -462,8 +465,9 @@ def _token_agents(
 
     The same two factors as :func:`_token_caller`, for the same reason: the
     token rides an ``env`` pair another process at this uid may read, so the
-    binding also has to name a runtime the peer's host chain is under, and a
-    definite pid start-token mismatch denies.
+    binding also has to name a runtime the peer's host chain is under, and when
+    the binding carries a start token, a snapshot that is missing or differs
+    denies.
     """
     if not token:
         return frozenset()
@@ -473,8 +477,7 @@ def _token_agents(
     agents, bound_pid, bound_start_id = entry
     if bound_pid not in set(attested_pids):
         return frozenset()
-    registered = (pid_start_ids or {}).get(bound_pid)
-    if bound_start_id is not None and registered is not None and registered != bound_start_id:
+    if bound_start_id is not None and (pid_start_ids or {}).get(bound_pid) != bound_start_id:
         return frozenset()
     return agents
 
@@ -812,9 +815,9 @@ async def _resolve_register_identity(
 
     # PID-recycle guard: snapshot each indexed PID's start token NOW, while
     # the register-time process tree is still alive. A later claim carries
-    # the claimed runtime's own token; a definite mismatch means the OS
-    # recycled the PID to a different process and the claim must not land
-    # here. Computed server-side so old stubs are covered with no wire
+    # the claimed runtime's own token; a different or unreadable token here
+    # means the PID may have been recycled to a different process, and the
+    # claim must not land here. Computed server-side so old stubs are covered with no wire
     # change. subprocess_executor: a /proc read can wedge on a D-state
     # target, so keep it off the event loop, matching the
     # _resolve_peer_identity walk above.
@@ -823,7 +826,7 @@ async def _resolve_register_identity(
             subprocess_executor(),
             lambda: {p: facade._get_process_start_id(p) for p in indexed_pids},
         )
-    except Exception:  # graceful degradation: unknown tokens never deny claims
+    except Exception:  # degrade to no snapshot: only tokenless claims then land
         logger.exception("pid start-id snapshot failed for stub %s", stub_uuid)
         pid_start_ids = {}
 

@@ -658,8 +658,9 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
       </div>
       {/* What a live YOLO does to these rules, in the same danger color as the
         * YOLO mode text: a rule that offers an override card is allowed once with
-        * no card; floors, the credential and self-protection families,
-        * governance pins and sub-agent calls get no card. */}
+        * no card, sub-agent calls and background turns of the chat included;
+        * floors, the credential and self-protection families and governance
+        * pins get no card. */}
       <div className="text-[12px] text-danger mb-2 leading-relaxed" data-testid="denied-yolo-unlocked">
         {i18nT('pages.settings.securityPanel.yolo_skips_unlocked_deny_rules')}
       </div>

@@ -124,7 +124,11 @@ export function markerOnHand(messages: readonly ChatMessage[], seenTail: string 
   return false
 }
 
-export function findUnreadRun(messages: readonly ChatMessage[], seenTail: string | null): UnreadRun | null {
+export function findUnreadRun(
+  messages: readonly ChatMessage[],
+  seenTail: string | null,
+  undrawn?: (m: ChatMessage) => boolean,
+): UnreadRun | null {
   if (!seenTail || messages.length === 0) return null
   // Over the rows that have a server identity only: the reader's own queued or
   // optimistic send is theirs, not unseen, and its id is renamed when the
@@ -136,8 +140,11 @@ export function findUnreadRun(messages: readonly ChatMessage[], seenTail: string
   for (let i = rows.length - 1; i >= 0; i--) {
     if (durableMessageId(rows[i]) === seenTail) { at = i; break }
   }
-  if (at < 0 || at >= rows.length - 1) return null
-  const startId = durableMessageId(rows[at + 1])
+  if (at < 0) return null
+  // Only drawn rows start or count a run, or the divider would sit over nothing.
+  const unseen = rows.slice(at + 1).filter((m) => !undrawn?.(m))
+  if (unseen.length === 0) return null
+  const startId = durableMessageId(unseen[0])
   if (!startId) return null
-  return { startId, count: rows.length - 1 - at }
+  return { startId, count: unseen.length }
 }

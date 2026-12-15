@@ -377,6 +377,18 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "dashboard_user_ws_count": ("function", False, False, "(self) -> 'int'"),
     "delete_cron_folder": ("function", False, False, "(self, folder_id: 'str') -> 'bool'"),
     "delete_notification": ("function", True, False, "(self, ts: 'str') -> 'bool'"),
+    "deliver_ws_host_owners": (
+        "function",
+        True,
+        False,
+        "(self, msg_type: 'str', data: 'WsPayload') -> 'int'",
+    ),
+    "deliver_ws_host_owners_bytes": (
+        "function",
+        True,
+        False,
+        "(self, payload: 'bytes') -> 'int'",
+    ),
     "deliver_ws_owners": (
         "function",
         True,

@@ -1497,6 +1497,14 @@
       "guidable": true
     },
     {
+      "id": "chat.show-section-markers",
+      "label": "Show section markers",
+      "tab": "chat",
+      "route": "/settings/chat/transcript?highlight=chat.show-section-markers",
+      "hint": "Draw a labelled divider where the agent marks the end of one unit of work.",
+      "guidable": true
+    },
+    {
       "id": "chat.show-thinking-inline",
       "label": "Show Thinking Inline",
       "tab": "chat",
@@ -1749,6 +1757,23 @@
       "route": "/settings/computer-use?highlight=computer-use.keep-the-screen-awake-while-computer-use-runs",
       "description": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac.",
       "hint": "Keeps the display on while the agent drives your desktop, and for up to five minutes after its last action.",
+      "guidable": false
+    },
+    {
+      "id": "computer-use.live-view-of-the-agent-s-window",
+      "label": "Live view of the agent's window",
+      "tab": "computer-use",
+      "route": "/settings/computer-use?highlight=key%3Acomputer_use.live.enabled",
+      "description": "Teammates never see it.",
+      "configKey": "computer_use.live.enabled",
+      "guidable": false
+    },
+    {
+      "id": "computer-use.max-frame-rate",
+      "label": "Max frame rate",
+      "tab": "computer-use",
+      "route": "/settings/computer-use?highlight=key%3Acomputer_use.live.max_fps",
+      "configKey": "computer_use.live.max_fps",
       "guidable": false
     },
     {
@@ -2089,6 +2114,14 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.shared-crew",
       "hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart.",
+      "guidable": true
+    },
+    {
+      "id": "developer.usage-limit-windows",
+      "label": "Usage limit windows",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.usage-limit-windows",
+      "hint": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
       "guidable": true
     },
     {

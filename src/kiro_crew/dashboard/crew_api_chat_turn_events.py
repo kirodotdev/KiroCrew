@@ -219,6 +219,12 @@ def publish_chat_turn_end(
             with contextlib.suppress(TypeError):  # a slot with no weak reference holds nothing
                 _DETACHED_ENDS[slot] = (state, turn, result)
             return None
+        from kiro_crew.dashboard import crew_api_chat_list_events
+
+        # A chat the list events have not opened (new, held by a partial list, or
+        # closed by a list taken while a failed close had it out) is opened first, on
+        # the same chain, so its chat.created is queued before this end.
+        crew_api_chat_list_events.ensure_opened(state, slot)
         row = state.serialize_slot(slot)
         owner_id = str(getattr(state, "owner_id", "") or "")
         loop = asyncio.get_running_loop()
@@ -377,6 +383,12 @@ async def open_chat_turn_streams(_app: Any) -> None:
     task = asyncio.create_task(asyncio.to_thread(_open_streams))
     _OPEN_TASKS.add(task)
     task.add_done_callback(_opened)
+    from kiro_crew.dashboard import crew_api_chat_list_events
+
+    # The chat list's events start with the streams they are written to.
+    state = _app.get("state") if hasattr(_app, "get") else None
+    if state is not None:
+        crew_api_chat_list_events.serve(state)
 
 
 __all__ = [

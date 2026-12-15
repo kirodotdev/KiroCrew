@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Lock } from 'lucide-react'
-import { SettingsSection, SettingsCard, SettingsToggle, SettingsInput } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsToggle, SettingsInput, SettingsSelect } from '../../components/settings'
 import { Badge, Btn, FormSkeleton } from '../../components/ui'
 import { LockedByPolicyBadge, lockedNote } from '../../components/settingRef/LockedByPolicyBadge'
 import { api } from '../../api/client'
@@ -142,6 +142,16 @@ function MacUpstreamRecovery({
   return <ComputerUseSetupStatus part="summary" onOpenSetup={onOpenSetup} permissions={permissions} locked={locked} handoff />
 }
 
+/**
+ * The settings a save is expected to leave, shown until the PUT answers: the patch
+ * over `prev`, with `live` merged key by key as the PUT merges it, so saving the
+ * switch keeps the frame rate and its choices.
+ */
+export function optimisticConfig(prev: ComputerUseConfigData, patch: Partial<ComputerUseConfigSave>): ComputerUseConfigData {
+  const { live, ...flat } = patch
+  return { ...prev, ...flat, ...(live && prev.live ? { live: { ...prev.live, ...live } } : {}) }
+}
+
 export function ComputerUsePanel() {
   const qc = useQueryClient()
   const [saveError, setSaveError] = useState('')
@@ -193,7 +203,7 @@ export function ComputerUsePanel() {
     onMutate: async patch => {
       await qc.cancelQueries({ queryKey: QK })
       const prev = qc.getQueryData<ComputerUseConfigData>(QK)
-      if (prev) qc.setQueryData<ComputerUseConfigData>(QK, { ...prev, ...patch })
+      if (prev) qc.setQueryData<ComputerUseConfigData>(QK, optimisticConfig(prev, patch))
       setRestarted(false)
       return { prev }
     },
@@ -455,6 +465,30 @@ export function ComputerUsePanel() {
                 onChange={v => save({ cursor_motion: v })}
                 disabled={busy}
               />
+            )}
+            {/* The owner's live view: a display preference in config.json, never an enable. */}
+            {cfg.live && (
+              <>
+                <SettingsToggle
+                  label={i18nT('pages.settings.computerUsePanel.live_view')}
+                  description={i18nT('pages.settings.computerUsePanel.live_view_summary')}
+                  configKey="computer_use.live.enabled"
+                  checked={cfg.live.enabled}
+                  onChange={v => save({ live: { enabled: v } })}
+                  disabled={busy}
+                />
+                {cfg.live.enabled && (
+                  <SettingsSelect
+                    label={i18nT('pages.settings.browserPanel.max_fps_label')}
+                    configKey="computer_use.live.max_fps"
+                    value={String(cfg.live.max_fps)}
+                    options={cfg.live.max_fps_choices.map(String)}
+                    optionLabels={cfg.live.max_fps_choices.map(n => i18nT('pages.settings.browserPanel.fps_value', { fps: n }))}
+                    onChange={v => save({ live: { max_fps: Number(v) } })}
+                    disabled={busy}
+                  />
+                )}
+              </>
             )}
             <SettingsInput
               label={i18nT('pages.settings.computerUsePanel.max_tree_nodes')}

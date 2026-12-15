@@ -575,6 +575,22 @@ AWS_HANDOUT_LINE = (
     "no AWS access."
 )
 
+#: The sign-in of an AWS project (a profile ``aws login`` made) is the owner's own
+#: step. It can ask for a code, which is typed into the owner's terminal and never
+#: into a chat, so the agent hands the command over and asks for nothing. It names
+#: the profile flag in words: :data:`AWS_PROFILE_LINE` spells it, and precedes this
+#: line wherever both are quoted. The flag follows the profile whose sign-in ran
+#: out, not how many projects there are: the owner's terminal has no ``AWS_PROFILE``
+#: of the chat's, so a bare ``aws login`` would sign the default profile in.
+AWS_PROJECT_LOGIN_LINE = (
+    "When the owner must sign in to an AWS project (a profile made with `aws "
+    "login`), the sign-in is theirs to run: hand them `aws login` in a code block "
+    "opened with ```run-yourself, with the profile flag naming the profile that "
+    "needs the sign-in unless it is the default one, and with `--remote` when this "
+    "host has no browser. The sign-in code goes into their own terminal: never ask "
+    "for it in a chat."
+)
+
 #: agent, in the present tense, naming the sanctioned path concretely enough to
 #: act on without a further round-trip to the user.
 REMEDIATION: dict[str, str] = {

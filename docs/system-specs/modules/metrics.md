@@ -1675,7 +1675,11 @@ fail the read: `_parse_token_history` reads a token or `cost` field that is not 
 finite number (a null, a string, an int wider than a double) as 0;
 `cost_breakdown` counts a row with no credits as a turn that billed none and
 skips one whose `credits` is not a finite number, and `slot_spend` skips both,
-all through `usage_spend._finite_number`.
+all through `usage_spend._finite_number`. One row's bad name does not fail it
+either: `_parse_token_history` reads a `model` or `provider` that is not a string
+(a null, a number, a bool, a list, an object) as a missing one, so the row still
+counts in the totals and the daily rows, and only the groupings by that name
+leave it out.
 
 **Subagent turns are excluded from both readers.** `usage.is_session_slot(slot)`
 drops any row whose `telemetry_channel_of` is `subagent`, at the point the row is
@@ -1899,7 +1903,9 @@ ints are accepted directly because `math.isfinite` would overflow on an
 oversized int; a non-finite float is dropped).
 
 **Per-turn usage rows for one session.** `usage.slot_turn_usage(slot, days)` is
-the per-turn drill-down under `slot_spend`'s aggregate: one row per turn with
+the per-turn drill-down under `slot_spend`'s aggregate: one row per turn, oldest
+first by `ts` (whatever order the directory lists the daily shards in, and when a
+change of the host's time zone puts a later turn in an earlier day's shard), with
 `ts`, `model`, and the numeric fields named by `usage.TURN_USAGE_FIELDS`
 (tokens in/out, cache create/read, `credits`, `cost`, `duration_ms`, and the
 context meter pair), plus `delivered` when the row carries a boolean one (the
@@ -2452,7 +2458,11 @@ taken once the item's `closed_at` is at or before the current round's `round_sta
 round's anchor links to the previous round's. `bind_turn` finds the anchor by reading
 the board header (the worker's through its binding) on a worker thread, so nothing is
 kept open and a restart re-derives the same ids; a turn a delivered run joins (a
-sub-agent completion) keeps that join. Anchors are written only by the ledger write
+sub-agent or workflow completion) keeps that join, and its spend goes to the round's
+or item's roll-up all the same, the one roll-up that sums it (a conductor turn that
+ends after its round advanced finds the round's roll-up closed, as any turn does).
+Anchors are written
+only by the ledger write
 that brings their key into being, so nothing is written twice: the board's first
 write, a goal write that changes the goal key or the round (it re-emits each item
 still open under the new round, and ends the old round `conductor_mode outcome advanced`), and

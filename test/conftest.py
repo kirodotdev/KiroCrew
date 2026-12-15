@@ -277,6 +277,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     forget_env_at_teardown,
     healthy_host_memory,
     host_abs,
+    in_process_path_resolution,
     interpreter_root,
     isolate_mcp_host_paths,
     make_escaping_link,
@@ -289,6 +290,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
 
 # The thread-CPU ReDoS check and its budgets, read as ``from conftest import ...``.
 from conftest_redos import (  # noqa: E402,F401 -- bound for pytest and importers
+    REDOS_BASELINE_SPAN_SECONDS,
     REDOS_LARGE_BUDGET_SECONDS,
     REDOS_LARGE_PUMPS,
     REDOS_SCALING_FLOOR_SECONDS,
@@ -437,6 +439,9 @@ from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
 )
+from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_browser_windows,
+)
 from conftest_resets_chat_slot_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_chat_slot_crew_log_budgets,
 )
@@ -448,6 +453,7 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
     _fresh_computer_use_driver_runtime,
     _fresh_computer_use_gateway_facts,
     _fresh_computer_use_warning,
+    _fresh_macos_keyboard_layout,
     _fresh_windows_uia_client_facts,
 )
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -479,8 +485,10 @@ from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and im
 from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
     _isolate_cron_auto_vouch_state,
 )
+from conftest_resets_cron_deny_allow import _forget_cron_deny_allow_once  # noqa: E402,F401
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
     _forget_open_mcp_questions,
@@ -635,6 +643,7 @@ from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest
 from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pytest and importers
     _patient_cold_skill_catalog,
 )
+from conftest_resets_slack_role_files import _fresh_slack_role_file_warnings  # noqa: E402,F401
 from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_shared_session_marks,
 )
@@ -681,6 +690,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _reset_code_channel_senders,
     _reset_conductor_thread_notices,
     _reset_options_control_state,
+    _reset_permission_cards,
     _reset_thread_board,
     _reset_thread_messages,
     _reset_thread_openers,

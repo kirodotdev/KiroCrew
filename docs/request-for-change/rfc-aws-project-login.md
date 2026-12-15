@@ -6,7 +6,7 @@ created: 2026-12-07
 last-audited: 2026-12-07
 audited-at: 25b1696aef
 doc-pr: null
-implementation-prs: []
+implementation-prs: [53160]
 tracking-issues: [48909]
 supersedes: []
 superseded-by: []
@@ -17,10 +17,11 @@ superseded-by: []
 **Status:** accepted. Maintainer bolichen97 accepted this document as written on
 2026-12-08, in
 [the sign-off on this PR](https://github.com/kirodotdev/KiroCrew/pull/48917#pullrequestreview-6232985985).
-Nothing built; this document changes no code. It answers
+PR 1 (§6.1) is on main, with PR 2's words (§6.2) and no Run button: an
+app's page has no seam to the Terminal panel. It answers
 [#48909](https://github.com/kirodotdev/KiroCrew/issues/48909). The sign-off does not
 name the one ruling this document asks for (§8, R1). R1 stays open with a
-maintainer, and the entry of PR 2 waits on it (§10). Amended 2026-12-15, after the
+maintainer, and PR 2's Run button waits on it (§10). Amended 2026-12-15, after the
 sign-off: the "Spend" line in §7 and the setup-prompt line in §12 now follow
 `docs/decisions/2026-12-09-built-in-denied-command-rules-ship-off-and-owners-turn-them-on.md`;
 those two lines were read at `origin/main` `7657cb7833`. Every other Kiro Crew claim was read at `origin/main`

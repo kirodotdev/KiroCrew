@@ -1672,73 +1672,20 @@ installApiTransport({
   request: (input, init) => jfetch(input, init),
 })
 
-// The Kiro credit-usage wire payload and the view model normalized from it stay
-// defined here, side by side: `KiroAccountModal` and `api/kiroUsage.ts` read
-// them from this module, and `./client/telemetry` imports them as types.
-export interface KiroBonusCreditGrantPayload {
-  name: string
-  used: number
-  total: number
-  days_left?: number
-}
-
-export interface KiroUsagePayload {
-  available?: boolean
-  /**
-   * Why usage is unavailable when `available` is false (`signin_required`,
-   * `account_unproven` when the account is named but its reading could not be
-   * tied to it, `api_key` when the sessions run on a `KIRO_API_KEY` whose balance
-   * cannot be read, or `plan_without_limit` when the account's plan reports no
-   * credit limit); absent when the gateway simply holds no reading.
-   */
-  reason?: string
-  /** With `reason: signin_required`: the API refused a credential it was shown. */
-  credential_rejected?: boolean
-  credits_used?: number
-  credits_covered?: number
-  credits_overage?: number
-  credits_plan?: number
-  resets?: string
-  plan?: string
-  cost_usd?: number
-  overage_rate?: number | string
-  bonus_credits?: KiroBonusCreditGrantPayload[]
-  stale?: boolean
-  account?: string
-  email?: string
-  account_type?: string
-  start_url?: string
-}
-
-/** `POST /api/sessions/usage/refresh` — the GET envelope plus the declined-scrape marker. */
-export interface KiroUsageRefreshResponse {
-  usage?: KiroUsagePayload
-  skipped?: 'scrape_parked'
-  retry_after?: number
-}
-
-export interface KiroBonusCreditGrant {
-  name: string
-  used: number
-  total: number
-  daysLeft?: number
-}
-
-export interface KiroCreditUsage {
-  used: number
-  limit: number
-  overage: number
-  resets?: string
-  plan?: string
-  costUsd?: number
-  overageRate?: number
-  bonusCredits: KiroBonusCreditGrant[]
-  stale: boolean
-  account?: string
-  email?: string
-  accountType?: string
-  startUrl?: string
-}
+// The Kiro credit-usage wire payload and its view model live in
+// `./kiroUsageTypes`; `KiroAccountModal`, `api/kiroUsage.ts` and
+// `./client/telemetry` read them from this module.
+export type {
+  KiroBonusCreditGrant,
+  KiroBonusCreditGrantPayload,
+  KiroCreditUsage,
+  KiroUsageBar,
+  KiroUsagePackPayload,
+  KiroUsagePayload,
+  KiroUsageRefreshResponse,
+  KiroUsageWindow,
+  KiroUsageWindowPayload,
+} from './kiroUsageTypes'
 
 // Every endpoint owner under `./client/` is built on this one transport: the
 // helper objects just installed as the blessed `apiTransport`, plus the recovery
