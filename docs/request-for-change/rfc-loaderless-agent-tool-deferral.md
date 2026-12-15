@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Defer MCP tools on KAS for an agent whose spec grants no Tool Search loader
 
-**Status:** draft, ready for acceptance. The maintainer answered the open questions
+**Status:** draft, ready for acceptance. Maintainer buluoray answered the open questions
 on 2026-12-09 (section 8). Nothing is built, and this document changes no code. It
 answers [#49320](https://github.com/kirodotdev/KiroCrew/issues/49320). Crew claims
 were checked at `origin/main` `41fc0c77648`; citations name a file and a symbol.
@@ -430,7 +430,7 @@ Known limits:
 
 ## 8. Answered questions
 
-Answered by the maintainer (owner decision 2026-12-09), recorded in
+Answered by maintainer buluoray (owner decision 2026-12-09), recorded in
 [this comment on #49321](https://github.com/kirodotdev/KiroCrew/pull/49321#issuecomment-7742725858).
 
 1. #40609 (Connection tools refused through the loader): the build does not wait
