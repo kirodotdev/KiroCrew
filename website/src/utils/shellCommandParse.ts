@@ -509,11 +509,41 @@ function findExcludedTests(tail: string[]): Set<number> {
   return excluded
 }
 
-function parseFindQueryAndPath(tail: string[]): { query?: string; path?: string } {
-  let path: string | undefined
-  for (const a of tail) {
-    if (!a.startsWith('-') && a !== '!' && a !== '(' && a !== ')') { path = shortDisplayPath(a); break }
+// The first start path of a `find` command, or undefined when it gives none. Start paths stand
+// before the expression: the walk skips `-D` and the debug option after it, `-O` with its level
+// (`-O3`) and any word made only of the letters `H L P E X d s x` (the symbolic-link options, and
+// the BSD and macOS options `-E`, `-X`, `-d`, `-s` and `-x`, alone or bundled as `-Ex`). `-f`,
+// alone or last in such a bundle (`-Ef`), names a start path with the word after it. A `--` that
+// follows the options is stepped over. The word reached is the start path when it does not begin
+// with `-` and is not `!`, `(` or `)`; otherwise the command has no start path and searches the
+// current folder, so the word after a test such as `-type` is never a folder.
+function findStartPath(tail: string[]): string | undefined {
+  const optionLetters = (s: string): boolean => [...s].every(c => 'HLPEXdsx'.includes(c))
+  let i = 0
+  while (i < tail.length) {
+    const a = tail[i]
+    if (a === '-D') {
+      i += 2
+    } else if (a.startsWith('-O') && isDigits(a.slice(2))) {
+      i += 1
+    } else if (a.length > 1 && a.startsWith('-') && optionLetters(a.slice(1))) {
+      i += 1
+    } else if (a.startsWith('-') && a.endsWith('f') && optionLetters(a.slice(1, -1))) {
+      return tail[i + 1]
+    } else {
+      break
+    }
   }
+  if (i < tail.length && tail[i] === '--') i += 1
+  if (i < tail.length && !tail[i].startsWith('-') && tail[i] !== '!' && tail[i] !== '(' && tail[i] !== ')') {
+    return tail[i]
+  }
+  return undefined
+}
+
+function parseFindQueryAndPath(tail: string[]): { query?: string; path?: string } {
+  const start = findStartPath(tail)
+  const path = start !== undefined ? shortDisplayPath(start) : undefined
   let query: string | undefined
   const excluded = findExcludedTests(tail)
   for (let i = 0; i < tail.length; i++) {
