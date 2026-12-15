@@ -21,7 +21,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
 from kiro_crew.cron_history import CronHistoryStore
-from kiro_crew.cron_service.claims import _manual_run_refused, _RunClaim
+from kiro_crew.cron_service.claims import RUN_CLAIM, _manual_run_refused, _RunClaim
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -209,10 +209,14 @@ def run_teardown(self: CronService, job_id: str) -> str:
     """Which teardown has taken a job's running run: ``"cancelled"``, ``"reaped"`` or ``""``.
 
     ``""`` for a job with no run and for a run no teardown has taken. Read by
-    the gateway's failure handler while the teardown's kill makes the turn
-    raise: the claim is still stored then, taken and flagged.
+    the gateway's cron callback while the teardown's kill makes the turn
+    raise. There the run's own claim answers (``RUN_CLAIM``): a turn in its
+    own task, as fair admission runs it, can read its error after the
+    teardown's ``finish_taken`` popped the stored one. Elsewhere the stored
+    claim does.
     """
-    claim = self._runs.claims.get(job_id)
+    own = RUN_CLAIM.get()
+    claim = own[1] if own is not None and own[0] == job_id else self._runs.claims.get(job_id)
     if claim is None or not claim.taken:
         return ""
     if claim.cancelled:
