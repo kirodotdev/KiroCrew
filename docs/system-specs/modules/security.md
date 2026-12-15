@@ -5779,7 +5779,21 @@ the session handle). So `ls` is answered and `sudo ls` prompts, and a command KA
 did not split (a login shell outside the dialects it parses, an unresolved
 substitution: no `triggeringResource`) or matched to a rule keeps its prompt. An
 unscoped rule, an unreadable glob or a meta capability still withholds the whole
-shell. Pinned by `test_kas_scoped_shell_ask.py`.
+shell. A rule with an `exclude` rides as `askedRules` (its `match` and `exclude`
+patterns, counted in the 64): it covers a command a `match` pattern may match
+unless an `exclude` pattern matches the plain command whole, so a catch-all
+`deny` `*` whose `exclude` lists the allows leaves those allows answered; an
+`exclude` glob Crew cannot read carves nothing out, and when the carve-outs do not
+fit in the 64 each such rule rides by its `match` patterns alone. Under a
+PreToolUse hook on the shell, the projection's own unscoped shell `ask`
+(`kas_hook_coverage`) is what KAS names for a command no deny matched, so a consent
+with `askType` `explicit` whose `matchedRule` is exactly that `ask` counts as
+matched to no rule, only when the projection added it (`hookShellAsk` on the
+record, never for an unscoped `ask` the spec or the merged policy wrote) and only
+on the session agent's own request (a sub-agent's own rules may hold the same bare
+`ask`, so its call keeps the prompt); the hook runs before any answer, and a
+consent naming an author's scoped `ask` keeps its prompt. Pinned by
+`test_kas_scoped_shell_ask.py`.
 Any other key beside the deny (`fallbackAction`, an unscoped authored `ask`) still withholds
 the grant; a boolean shell `autoAllowReadonly` does not, and `denyByDefault` withholds
 only the whole-tool shell grant, never the `allowedCommands` beside it, which refuses
