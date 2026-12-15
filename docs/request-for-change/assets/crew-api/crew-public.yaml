@@ -2514,6 +2514,125 @@ paths:
         chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a
         gateway restart the read starts again. The one ETag covers every page.'
       x-crew-stability: preview
+  /v1/crew/chats/{chat_id}/items:
+    get:
+      operationId: get_v1_crew_chats_chat_id_items
+      summary: Read one chat's messages, paged
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: chat_id
+        in: path
+        required: true
+        description: A chat id GET /v1/crew/chats lists to the caller.
+        schema:
+          type: string
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      - $ref: ./components.yaml#/components/parameters/Order
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChatItemList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          description: '403: owner_only, a caller that is not the machine owner: an app credential, a person the
+            owner let into a Shared Crew, or any other dashboard caller.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                owner_only:
+                  summary: The caller is not the machine owner.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: The caller is not the machine owner.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          description: '409: chat_busy (amendment, 2026-12-15, proposed), work holds the chat: a turn runs or is
+            reserved, a run holds its linked cron session, or a send waits in its queue. Read again after
+            chat.turn.completed, or after Retry-After seconds.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              $ref: ./components.yaml#/components/headers/Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                chat_busy:
+                  summary: A turn holds the chat.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: chat_busy
+                      message: a turn holds the chat; read again once it ends
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                      retry_after: 5
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/slot_detail.py (the chat's transcript, the window and the rows kept on disk
+        before it)
+      - src/kiro_crew/dashboard/crew_api_chat_rows.py (listed and chat_id, the chat list's own rule and ids)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2026-12-15, proposed: (1) The machine owner reads one chat''s messages as message
+        items, the user''s and the assistant''s text, oldest first in asc and newest first in desc, the default.
+        No scope serves it to an app yet. The chat''s tool calls and approvals (function_call, mcp_call and
+        mcp_approval_request) are not listed yet; a later amendment adds them (#53322). (2) The chat ids are
+        exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary
+        chat''s included, is 404 not_found, the same answer as an id nobody made. (3) While work holds the chat
+        (a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue) the
+        answer is 409 chat_busy with Retry-After: 5, and the reader reads again after chat.turn.completed: the
+        transcript does not record which rows a finished turn wrote, so none is listed while a turn may still
+        be writing. Once the chat is idle every message is listed. (4) The texts are the chat''s full texts,
+        redacted as the dashboard sends them. Only the rows the chat draws as speech are listed: system
+        notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a
+        cron tab''s display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after
+        is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what
+        the parameters allow.'
   /v1/crew/artifacts:
     get:
       operationId: get_v1_crew_artifacts
@@ -4388,6 +4507,66 @@ paths:
         and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments
         of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04). Its `entitlements` are those the owner gave in the
         decision and has not taken back (proposed amendment, 2026-12-07).
+  /v1/crew/token:
+    post:
+      operationId: post_v1_crew_token
+      summary: Trade an entry grant's client id and secret for an access token
+      tags:
+      - crew
+      security: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: ./components.yaml#/components/schemas/EntryTokenRequest
+      responses:
+        '200':
+          description: A 5-minute access token of the entry grant. No refresh token.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/EntryToken
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: none
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: app
+      x-crew-reuses:
+      - The access token and verification of local authorization.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Proposed amendment, 2026-12-14. Takes no bearer on the entry port, and is served there only.
+        On the gateway''s own port it needs a credential like any Crew API route, so a request without one is 401
+        `invalid_token`, and a request that passes that check is 404, as is one the relay delivered. The body is a
+        form of at most 1 KiB with `grant_type=client_credentials`, `client_id` and `client_secret` of an entry grant
+        the owner made (POST /v1/crew/owner/grants). An unknown client id, a wrong secret and a paused, revoked or
+        expired grant all get the same 401 `invalid_client`. After 10 failures in 5 minutes for one client id, or
+        100 from the connection that delivers the request, a failure is answered 429 `rate_limited` with
+        `Retry-After` (the numbers are proposals); a correct secret is still served. The answer has no
+        `crew_endpoint`. The token is honoured on the entry port only.'
 components:
   securitySchemes:
     delegatedCredential:

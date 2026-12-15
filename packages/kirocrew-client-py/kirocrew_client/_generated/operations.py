@@ -236,6 +236,16 @@ OPERATIONS: dict[str, Operation] = {
     "list_chats": Operation(
         "listChats", "get_v1_crew_chats", "GET", "/v1/crew/chats", "public", "1b", "available", None
     ),
+    "list_chat_items": Operation(
+        "listChatItems",
+        "get_v1_crew_chats_chat_id_items",
+        "GET",
+        "/v1/crew/chats/{chat_id}/items",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
     "list_events": Operation(
         "listEvents",
         "get_v1_crew_events",
@@ -362,6 +372,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "create_owner_entry_grant": Operation(
+        "createOwnerEntryGrant",
+        "post_v1_crew_owner_grants",
+        "POST",
+        "/v1/crew/owner/grants",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
     "update_owner_grant": Operation(
         "updateOwnerGrant",
         "patch_v1_crew_owner_grants_grant_id",
@@ -389,6 +409,16 @@ OPERATIONS: dict[str, Operation] = {
         "/v1/crew/owner/grants/{grant_id}/resume",
         "owner",
         "2",
+        "available",
+        None,
+    ),
+    "create_entry_token": Operation(
+        "createEntryToken",
+        "post_v1_crew_token",
+        "POST",
+        "/v1/crew/token",
+        "public",
+        "1b",
         "available",
         None,
     ),
@@ -1184,6 +1214,44 @@ def list_chats(
     return result
 
 
+def list_chat_items(
+    t: Transport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    after: str | None = None,
+    limit: int | None = None,
+    order: Literal["asc", "desc"] | None = None,
+) -> m.ChatItemList:
+    """Read one chat's messages, paged
+
+    Amendment, 2026-12-15, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. The chat's tool calls and approvals (function_call, mcp_call and mcp_approval_request) are not listed yet; a later amendment adds them (#53322). (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While work holds the chat (a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue) the answer is 409 chat_busy with Retry-After: 5, and the reader reads again after chat.turn.completed: the transcript does not record which rows a finished turn wrote, so none is listed while a turn may still be writing. Once the chat is idle every message is listed. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow.
+    """
+    result: m.ChatItemList = t.call(
+        "GET",
+        "/v1/crew/chats/{chat_id}/items",
+        path_params={"chat_id": chat_id},
+        query={"after": after, "limit": limit, "order": order},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.ChatItemList},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 def list_events(
     t: Transport,
     *,
@@ -1612,6 +1680,32 @@ def list_owner_grants(
     return result
 
 
+def create_owner_entry_grant(
+    t: Transport,
+    body: m.CreateEntryGrantRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.EntryGrantCreated:
+    """Make an entry grant for an app on another machine
+
+    Proposed amendment, 2026-12-14. The host owner gives an app that reaches this gateway through its entry port a grant of kind `entry`: its scopes, its Bots and its expiry (`expires_in_days`, 90 when left out, at most 365; both numbers are proposals). The answer carries the grant, its `client_id` and its `client_secret`; the gateway keeps only a digest of the secret, so it is shown once. The app trades them at POST /v1/crew/token for an access token. The grant is listed, paused, resumed and revoked like any other. No entitlement is given to an entry grant. Through the entry port this route is 403 like every Owner route.
+    """
+    result: m.EntryGrantCreated = t.call(
+        "POST",
+        "/v1/crew/owner/grants",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.EntryGrantCreated},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
 def update_owner_grant(
     t: Transport,
     grant_id: str,
@@ -1704,6 +1798,40 @@ def resume_owner_grant(
             403: m.Error,
             404: m.Error,
             409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def create_entry_token(
+    t: Transport,
+    body: m.EntryTokenRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.EntryToken:
+    """Trade an entry grant's client id and secret for an access token
+
+    Proposed amendment, 2026-12-14. Takes no bearer on the entry port, and is served there only. On the gateway's own port it needs a credential like any Crew API route, so a request without one is 401 `invalid_token`, and a request that passes that check is 404, as is one the relay delivered. The body is a form of at most 1 KiB with `grant_type=client_credentials`, `client_id` and `client_secret` of an entry grant the owner made (POST /v1/crew/owner/grants). An unknown client id, a wrong secret and a paused, revoked or expired grant all get the same 401 `invalid_client`. After 10 failures in 5 minutes for one client id, or 100 from the connection that delivers the request, a failure is answered 429 `rate_limited` with `Retry-After` (the numbers are proposals); a correct secret is still served. The answer has no `crew_endpoint`. The token is honoured on the entry port only.
+    """
+    result: m.EntryToken = t.call(
+        "POST",
+        "/v1/crew/token",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="form",
+        auth=[],
+        ok={200: m.EntryToken},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,

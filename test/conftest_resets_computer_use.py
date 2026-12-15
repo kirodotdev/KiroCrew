@@ -31,16 +31,16 @@ def _fresh_computer_use_driver_runtime():
 
     The shared supervisor keeps the data home it was first built for (and a child),
     ``install.PROGRESS`` the last install's outcome, ``setup._install_thread`` and
-    the setup handler's ``_inflight`` the last action, and ``stuck_windows._held``
-    the calls into each window that have not returned, all process-wide. So do the
-    live view's two: ``computer_use_live_hub._hub``, the gateway's one live hub, which
-    building the dashboard app binds to that app's senders and event loop and a
-    watcher gives a thread, and ``live_source._shared_driving``, which keeps which
-    session drives which window, when a model capture last returned an image, the key
-    fold the routes install and every hub's listener. A later test on the same worker
-    would otherwise send through an earlier test's senders, or read its model image as
-    the macOS capture consent. A test that never imported a module pays one dict
-    lookup.
+    the setup handler's ``_inflight`` the last action, ``setup._macos_check`` a macOS
+    desktop check that may still wait on macOS, and ``stuck_windows._held`` the calls
+    into each window that have not returned, all process-wide. So do the live view's
+    two: ``computer_use_live_hub._hub``, the gateway's one live hub, which building
+    the dashboard app binds to that app's senders and event loop and a watcher gives a
+    thread, and ``live_source._shared_driving``, which keeps which session drives
+    which window, when a model capture last returned an image, the key fold the routes
+    install and every hub's listener. A later test on the same worker would otherwise
+    send through an earlier test's senders, or read its model image as the macOS
+    capture consent. A test that never imported a module pays one dict lookup.
     """
 
     def clear():
@@ -53,6 +53,7 @@ def _fresh_computer_use_driver_runtime():
         setup = sys.modules.get("kiro_crew.computer_use.setup")
         if setup is not None:
             setup._install_thread = None
+            setup._macos_check = None
         handler = sys.modules.get("kiro_crew.dashboard.handlers.computer_use_setup")
         if handler is not None:
             handler._inflight = None
@@ -91,6 +92,27 @@ def _fresh_computer_use_gateway_facts():
         module = sys.modules.get("kiro_crew.computer_use.windows_program_identity")
         if module is not None:
             module.reset_gateway_facts()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fresh_macos_keyboard_layout():
+    """Start and end every test with no keyboard layout bound or remembered.
+
+    ``macos_keyboard_layout._carbon`` keeps the Carbon handle bound on first use and
+    ``_tables`` each layout's table by input source, so a fake Carbon or a fake layout
+    one test installed would otherwise answer a later test's key press.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.macos_keyboard_layout")
+        if module is not None:
+            module.reset()
 
     clear()
     try:

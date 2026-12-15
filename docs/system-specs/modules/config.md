@@ -121,7 +121,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 | `config/loader_writeback.py` | Write-back persistence: `_persist_config_migration`, the backup (taken only once the write may go ahead: a pending file is refused by `refuse_save_if_pending` before any `.bak` is copied), and the `_apply_document_migrations` seam that passes `record_adoptions` to the transform. |
 | `config/loader_config.py` | `KiroCrewConfig`: fields, `load`, `to_dict`, `save`, model, effort and credential resolution, and the provider factory. |
 | `config/loader_pipeline.py` | The load pipeline (`ConfigDocument`, `read_config_document`, `build_config`, `persist_write_back`) and the one-call loaders built on the class (`workspace_dir_for`, `default_project_dir`, `load_config_with_content_stamp`, `load_loop_stall_exit_after`). |
-| `config/syntax_report.py` | The person-facing report of a `config.json` / `config.local.json` that does not parse: `find_config_syntax_errors` reads each file as it is on disk (read-only, never repaired or moved, a FIFO or device refused through `loosening_provenance.read_regular_with_retry` as the loader refuses it) and returns the path, line, column, the parser's reason, one fix (a missing comma names the line it belongs at the end of, or its column when the line goes on; a comma is added only before a next value and removed only before a closing bracket, else the fix names the line and column) and the `<path>.bak` migration copy when one exists. It quotes no text of the file, so a credential on the broken line (quoted or not) never reaches the terminal, the log or the bell. A broken `config.local.json` says `config.json` still applies, since the loader drops only the overlay. Where the sandbox seals these files `loosening_provenance.reconcile` serves a parseable endorsed copy instead of the disk bytes (the report asks `reconcile` itself), so the report says the last approved settings are in effect and the fixed edit must be applied in Settings > Security or with `kirocrew config pending`, not that defaults run. The gateway prints it to stderr and the log once it is ready and keeps one critical `system.agent` bell note keyed `config-syntax-error` (`notifications/config_syntax_note.py`): a restart whose stored note carries the same body rings nothing, and the first start that finds the files parse removes it. The report's "will not save over the file" sentence rests on `save()` and `read_config_for_update()` refusing an unparseable file (above), and names the interactive writer that resets the reported file on purpose (`on_corrupt="reset"`): `kirocrew config set --local` for the overlay, `kirocrew config set --file` for `config.json`. |
+| `config/syntax_report.py` | The person-facing report of a `config.json` / `config.local.json` that does not parse: `find_config_syntax_errors` reads each file as it is on disk (read-only, never repaired or moved, a FIFO or device refused through `loosening_provenance.read_regular_with_retry` as the loader refuses it) and returns the path, the line and column the loader stops at (line ends read as `read_config_text` reads them, so a lone CR ends a line), the parser's reason, one fix (a missing comma names the line it belongs at the end of, or its column when the line goes on; a comma is added only before a next value and removed only before a closing bracket, else the fix names the line and column) and the `<path>.bak` migration copy when one exists. It quotes no text of the file, so a credential on the broken line (quoted or not) never reaches the terminal, the log or the bell. A broken `config.local.json` says `config.json` still applies, since the loader drops only the overlay. Where the sandbox seals these files `loosening_provenance.reconcile` serves a parseable endorsed copy instead of the disk bytes (the report asks `reconcile` itself), so the report says the last approved settings are in effect and the fixed edit must be applied in Settings > Security or with `kirocrew config pending`, not that defaults run. The gateway prints it to stderr and the log once it is ready and keeps one critical `system.agent` bell note keyed `config-syntax-error` (`notifications/config_syntax_note.py`): a restart whose stored note carries the same body rings nothing, and the first start that finds the files parse removes it. The report's "will not save over the file" sentence rests on `save()` and `read_config_for_update()` refusing an unparseable file (above), and names the interactive writer that resets the reported file on purpose (`on_corrupt="reset"`): `kirocrew config set --local` for the overlay, `kirocrew config set --file` for `config.json`. |
 
 **Sandbox-loosening content provenance.** `config/loosening_provenance.py` stores the exact
 bytes of every gateway write of `config.json` / `config.local.json` (at
@@ -1479,13 +1479,18 @@ loaded config does not hold and the schema does not declare exits 1 with
 `config.local.json` outranks `config.json`, so a key nothing reads stored there
 (`memory.enabled`) would look pinned while doing nothing. A key plain
 `config set` refuses is refused on `--local` too, such as a field of a map member
-not stored yet (`agents.<name>.model`). `--local` also accepts a key `to_dict()`
+not stored yet (`agents.<name>.model`). Both forms also accept a key `to_dict()`
 writes from outside its section (`_SECTION_KEYS_EMITTED_ELSEWHERE`, e.g.
-`slack.dm_activation`), because the loader reads it there. Its value is still
-checked: against the registry row for the field's dataclass spelling
-(`slack_dm_activation`, `observe_max_messages`), and for `slack.dm_activation`
-against the activation modes. The enum, beacon and
-tailnet gates also run before the local/base split, so they apply to both. So does
+`slack.dm_activation`), stored or not, because the loader reads it there. Its
+value is still checked, `null` included: against the registry row for the field's
+dataclass spelling (`slack_dm_activation`, `observe_max_messages`), and for
+`slack.dm_activation` against the activation modes. A write of one of those rows
+(`slack_dm_activation`, `slack_channels`, `observe_max_messages`,
+`observe_ttl_hours`) exits 1 on both forms and names the `slack.*` key to set,
+because the loader never reads the top-level spelling; a write of a key under
+`slack_channels` (`slack_channels.C1.activation`) exits 1 too and says nothing reads
+it. The enum, beacon and tailnet gates also run before the local/base split, so
+they apply to both. So does
 the model pin check (`_model_pin_error`): the installer copies
 `knowledge.extraction_model` into the knowledge agent's spec as written, and the
 decision gate scrubs a `decisions.nudge_wake.llm_model` outside the bare-id grammar
@@ -2378,7 +2383,8 @@ reader:
 
 - An omitted key that does not read the field default:
   - `agent.sandbox_allow_unsandboxed_exec` folds in the platform default
-    (`unsandboxed_exec_platform_default`).
+    (`unsandboxed_exec_platform_default`), except while a present config file
+    could not be read: that file may hold the declaration, so it reads `false`.
   - `agent.kas_bundle` reads `False` when omitted, but is still a resolved key:
     a packaged build PREFERS Kiro Crew's own engine for an unset key, per spawn,
     never by folding a value into the field (`acp/kas_build_default`, `kas_route`
@@ -3787,7 +3793,9 @@ shares `apply_log_level` with the Logs page's `POST /api/logs/level`, and that
 one function moves the `kiro_crew` logger only — which is the ONLY level gate
 on the way to `gateway.log`: the file handler and the queue handler
 `cli._setup_cli_logging` installs carry no level of their own (kiro_crew
-records are gated at the kiro_crew logger, third-party records on the detached
+records are gated at the kiro_crew logger, an admitted edition companion's
+records with them because discovery makes its top-level logger a child of
+`kiro_crew` (`platform.discovery._log_through_kiro_crew`), third-party records on the detached
 gateway's root-attached handler at the root logger's WARNING), so the runtime
 change reaches the file with nothing else to update. A level set on either
 handler would be a boot-time copy that nothing updates, so a gateway booted at

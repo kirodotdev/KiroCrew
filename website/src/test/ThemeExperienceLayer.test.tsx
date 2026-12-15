@@ -1153,7 +1153,13 @@ describe('ThemeExperienceLayer', () => {
     }
   })
 
-  it('plays no frame-requested sound at notification volume 0, and plays it again above 0', () => {
+  const silentSoundCards: Array<[string, Record<string, unknown>]> = [
+    ['at notification volume 0', { volume: 0 }],
+    ['while notification sound is switched off', { enabled: false }],
+    ['while a timed mute runs', { mutedUntil: Number.MAX_SAFE_INTEGER }],
+    ['outside the sound hours', { schedule: { on: true, days: [null, null, null, null, null, null, null] } }],
+  ]
+  it.each(silentSoundCards)('plays no frame-requested sound %s, and plays it again once sound is back', (_, silent) => {
     const origAudio = (globalThis as unknown as { Audio: unknown }).Audio
     const srcs: string[] = []
     class FakeAudio {
@@ -1171,7 +1177,7 @@ describe('ThemeExperienceLayer', () => {
     ;(globalThis as unknown as { Audio: unknown }).Audio = FakeAudio
     try {
       localStorage.setItem('mc-theme-consent-bikini-bottom', 'consented-v2')
-      localStorage.setItem('mc-notification-sound', JSON.stringify({ volume: 0 }))
+      localStorage.setItem('mc-notification-sound', JSON.stringify(silent))
       setTheme({
         assets: l2Assets({
           overlays: [],
@@ -1316,7 +1322,7 @@ describe('ThemeExperienceLayer', () => {
     }
   })
 
-  it('plays no activate, deactivate or ambient sound at notification volume 0, and plays them above 0', () => {
+  it.each(silentSoundCards)('plays no activate, deactivate or ambient sound %s, and plays them once sound is back', (_, silent) => {
     const origAudio = (globalThis as unknown as { Audio: unknown }).Audio
     class FakeAudio {
       src: string
@@ -1361,7 +1367,7 @@ describe('ThemeExperienceLayer', () => {
           setColorTheme,
         }
       }
-      localStorage.setItem('mc-notification-sound', JSON.stringify({ volume: 0 }))
+      localStorage.setItem('mc-notification-sound', JSON.stringify(silent))
       showTheme('alpha-town', 'a')
       const { rerender } = render(<ThemeExperienceLayer />)
       showTheme('beta-town', 'b')
@@ -1370,7 +1376,7 @@ describe('ThemeExperienceLayer', () => {
       })
       // Activating A, leaving it and activating B made no sound at all.
       expect(instances).toHaveLength(0)
-      // Turned back up, leaving B and activating A play all three sounds.
+      // With sound back on, leaving B and activating A play all three sounds.
       localStorage.setItem('mc-notification-sound', JSON.stringify({ volume: 0.35 }))
       showTheme('alpha-town', 'a')
       act(() => {

@@ -359,6 +359,17 @@ export type ChatInstance = {
 };
 
 /**
+ * One page of a chat's message items. Amendment, 2026-12-15, proposed.
+ */
+export type ChatItemList = {
+    data: Array<MessageItem>;
+    first_id?: string | null;
+    has_more: boolean;
+    last_id?: string | null;
+    object: 'list';
+};
+
+/**
  * The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
  */
 export type ChatList = {
@@ -505,6 +516,30 @@ export type CreateConversationRequest = {
     metadata?: Metadata;
 };
 
+export type CreateEntryGrantRequest = {
+    /**
+     * Bots of this Kiro Crew the app may use. Left out, none.
+     */
+    bots?: Array<string>;
+    /**
+     * Whether a grant that holds the chat list scope lists titles. Left out, it does.
+     */
+    chat_titles?: boolean;
+    /**
+     * The app's name as the owner wants to read it in the grant list.
+     */
+    client_name: string;
+    /**
+     * Left out, 90 (proposal).
+     */
+    expires_in_days?: number;
+    kind: 'entry';
+    /**
+     * Scopes that need no entitlement, except bots:chat and bots:wake. An entry grant cannot hold either yet; a body that asks for one is 400 invalid_request and makes nothing.
+     */
+    scopes: Array<string>;
+};
+
 /**
  * Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
  */
@@ -604,6 +639,33 @@ export type Deleted = {
  * What Kiro allows an app to ask for. It is a second gate beside scope: an entitlement decides whether the app may ask, a scope whether the user granted it. The crew checks ent from phase 1 on; phase 1 has only local-development entitlements, which an owner sets for apps they registered themselves; review by Kiro starts in phase 2. Open enum.
  */
 export type Entitlement = 'memory.read' | 'memory.global' | 'knowledge.read' | 'workflows.run' | 'schedules.manage' | 'notifications.send' | 'quota.elevated' | 'bots.create';
+
+export type EntryGrantCreated = {
+    client_id: string;
+    /**
+     * Shown in this answer alone.
+     */
+    client_secret: string;
+    grant: Grant;
+};
+
+export type EntryToken = {
+    access_token: string;
+    crew_endpoint?: string;
+    expires_in: number;
+    grant_id: string;
+    scope: string;
+    token_type: 'Bearer';
+};
+
+/**
+ * Other form fields are ignored, as an OAuth token endpoint ignores unrecognized request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+ */
+export type EntryTokenRequest = {
+    client_id: string;
+    client_secret: string;
+    grant_type: 'client_credentials';
+};
 
 /**
  * Unified error body. Shape follows OpenAI. Clients treat an unknown code by its HTTP status.
@@ -757,9 +819,9 @@ export type Grant = {
     grant_type?: 'backend' | 'embed';
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.
      */
-    kind?: 'remote' | 'local' | 'installed';
+    kind?: 'remote' | 'local' | 'installed' | 'entry';
     last_used_at?: number | null;
     /**
      * Team Crew: the member who granted it.
@@ -979,9 +1041,9 @@ export type GrantSelf = {
     entitlements?: Array<Entitlement>;
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.
      */
-    kind: 'remote' | 'local' | 'installed';
+    kind: 'remote' | 'local' | 'installed' | 'entry';
     memory_global?: boolean;
     object: 'grant';
     /**
@@ -2993,6 +3055,81 @@ export type ListChatsResponses = {
 
 export type ListChatsResponse = ListChatsResponses[keyof ListChatsResponses];
 
+export type ListChatItemsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the caller.
+         */
+        chat_id: string;
+    };
+    query?: {
+        /**
+         * Start after this id.
+         */
+        after?: string;
+        limit?: number;
+        order?: 'asc' | 'desc';
+    };
+    url: '/v1/crew/chats/{chat_id}/items';
+};
+
+export type ListChatItemsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: chat_busy (amendment, 2026-12-15, proposed), work holds the chat: a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue. Read again after chat.turn.completed, or after Retry-After seconds.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type ListChatItemsError = ListChatItemsErrors[keyof ListChatItemsErrors];
+
+export type ListChatItemsResponses = {
+    /**
+     * Success
+     */
+    200: ChatItemList;
+};
+
+export type ListChatItemsResponse = ListChatItemsResponses[keyof ListChatItemsResponses];
+
 export type ListEventsData = {
     body?: never;
     headers?: {
@@ -3874,6 +4011,61 @@ export type ListOwnerGrantsResponses = {
 
 export type ListOwnerGrantsResponse = ListOwnerGrantsResponses[keyof ListOwnerGrantsResponses];
 
+export type CreateOwnerEntryGrantData = {
+    body: CreateEntryGrantRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/owner/grants';
+};
+
+export type CreateOwnerEntryGrantErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateOwnerEntryGrantError = CreateOwnerEntryGrantErrors[keyof CreateOwnerEntryGrantErrors];
+
+export type CreateOwnerEntryGrantResponses = {
+    /**
+     * The grant, its client_id and its client_secret. The secret is in this answer alone.
+     */
+    201: EntryGrantCreated;
+};
+
+export type CreateOwnerEntryGrantResponse = CreateOwnerEntryGrantResponses[keyof CreateOwnerEntryGrantResponses];
+
 export type RevokeOwnerGrantData = {
     body?: never;
     headers?: {
@@ -4065,6 +4257,65 @@ export type ResumeOwnerGrantResponses = {
 };
 
 export type ResumeOwnerGrantResponse = ResumeOwnerGrantResponses[keyof ResumeOwnerGrantResponses];
+
+export type CreateEntryTokenData = {
+    body: EntryTokenRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/token';
+};
+
+export type CreateEntryTokenErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateEntryTokenError = CreateEntryTokenErrors[keyof CreateEntryTokenErrors];
+
+export type CreateEntryTokenResponses = {
+    /**
+     * A 5-minute access token of the entry grant. No refresh token.
+     */
+    200: EntryToken;
+};
+
+export type CreateEntryTokenResponse = CreateEntryTokenResponses[keyof CreateEntryTokenResponses];
 
 export type ListModelsData = {
     body?: never;

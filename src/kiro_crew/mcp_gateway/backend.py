@@ -740,6 +740,19 @@ async def spawn_backend(
     # runs before the temp allocation, so a spawn cancelled while it waits
     # holds no per-process temp dir that only the spawn-failure branch reclaims.
     await asyncio.to_thread(_restore_default_work_dir, work_dir, pool_key.server_name)
+    launch_command = command
+    if platform_compat.IS_WINDOWS and os.path.isabs(command) and not managed_control_plane:
+        # Imported here so the facade's star-import surface stays as it was.
+        from kiro_crew.env import saved_command_casing
+        from kiro_crew.kas_env_shim import windows_child_command
+
+        # CreateProcess adds no extension to a path, so an extension-less
+        # launcher with its .exe beside it fails with WinError 193. Start the
+        # PATHEXT match, as cmd.exe and the per-chat fallback do. A managed
+        # control plane starts the very binary the daemon attested.
+        launch_command = await asyncio.to_thread(
+            lambda: saved_command_casing(windows_child_command(command, spawn_env) or command)
+        )
     # Per-process temp containment. Safe re: the pooled-backend
     # PoolKey invariant for the same reason as the marker above -- the value
     # is derived from the key's own digest plus a token generated AFTER
@@ -821,7 +834,7 @@ async def spawn_backend(
     sandbox_cleanup: Optional[str] = None
     try:
         argv, sandbox_cleanup, sandboxed = await _sandboxed_backend_argv(
-            [command, *args],
+            [launch_command, *args],
             spawn_env,
             backend_tmp,
             secret_env_keys,

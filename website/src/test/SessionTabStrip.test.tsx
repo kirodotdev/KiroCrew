@@ -11,6 +11,8 @@ import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, renderHook, act } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { createTestStore, expectWheelToScrollRow, openAllTabsMenu } from './helpers'
+import { sseDisconnected } from '../store/dashboardSlice'
+import en from '../i18n/locales/en.manual.json'
 import type { RootState } from '../store'
 import SessionTabStrip from '../components/SessionTabStrip'
 import { useSessionTabs } from '../hooks/useSessionTabs'
@@ -411,9 +413,11 @@ describe('SessionTabStrip interaction', () => {
     // The assertions name the REASON rather than checking the title is truthy:
     // the session name always satisfies truthy, so a weak assertion passed while
     // an ordering bug (spreading offlineProps before `title`) clobbered the
-    // explanation entirely.
+    // explanation entirely. An outage: the first socket has closed.
+    const store = makeStore()
+    store.dispatch(sseDisconnected())
     render(
-      <Provider store={makeStore()}>
+      <Provider store={store}>
         <SessionTabStrip tabs={['chat-1', 'chat-2']} activeKey="chat-1" connected={false} onSelect={vi.fn()} onClose={vi.fn()} onReorder={vi.fn()} />
       </Provider>,
     )
@@ -423,6 +427,24 @@ describe('SessionTabStrip interaction', () => {
     // Screen-reader users hear the reason too, not just a disabled state.
     expect(tab.getAttribute('aria-label')).toBe('Debugging the reaper disabled — gateway offline')
     expect(tab.className).toContain('cursor-not-allowed')
+  })
+
+  it('while the first socket opens the tab keeps its name and says it is connecting (#52479)', () => {
+    const store = makeStore()
+    render(
+      <Provider store={store}>
+        <SessionTabStrip tabs={['chat-1', 'chat-2']} activeKey="chat-1" connected={false} onSelect={vi.fn()} onClose={vi.fn()} onReorder={vi.fn()} />
+      </Provider>,
+    )
+    const tab = screen.getByTestId('session-tab-chat-2')
+    expect(tab.getAttribute('aria-disabled')).toBe('true')
+    expect(tab.getAttribute('title')).toBe(en.app.gateway_connecting)
+    expect(tab.getAttribute('aria-label')).toBe('Debugging the reaper')
+    // The strip is memoized and `connected` stays false when the first socket
+    // fails, so only the strip's own read of the flag can repaint it.
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(tab.getAttribute('title')).toBe('Gateway offline — reconnect to switch sessions')
+    expect(tab.getAttribute('aria-label')).toBe('Debugging the reaper disabled — gateway offline')
   })
 
   it('keeps the session name as the title while connected', () => {

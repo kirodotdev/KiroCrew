@@ -263,8 +263,8 @@ def section_marker(name: str, args: dict[str, Any]) -> str:
         },
         "Section end requested. If this turn is user-facing, it is recorded at "
         "the end of this turn, after this turn's closing message — but this tool "
-        "does not apply it, so do not assume it was recorded. The dashboard does "
-        "not show section ends yet, so do not tell the user one appeared. It "
+        "does not apply it, so do not assume it was recorded. The dashboard draws "
+        "section ends only when the user turns on Show section markers. It "
         "changes only the transcript — no model context is dropped.",
     )
 

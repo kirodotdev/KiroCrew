@@ -1497,6 +1497,14 @@
       "guidable": true
     },
     {
+      "id": "chat.show-section-markers",
+      "label": "Show section markers",
+      "tab": "chat",
+      "route": "/settings/chat/transcript?highlight=chat.show-section-markers",
+      "hint": "Draw a labelled divider where the agent marks the end of one unit of work.",
+      "guidable": true
+    },
+    {
       "id": "chat.show-thinking-inline",
       "label": "Show Thinking Inline",
       "tab": "chat",
@@ -2106,6 +2114,14 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.shared-crew",
       "hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart.",
+      "guidable": true
+    },
+    {
+      "id": "developer.usage-limit-windows",
+      "label": "Usage limit windows",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.usage-limit-windows",
+      "hint": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
       "guidable": true
     },
     {

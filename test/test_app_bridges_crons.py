@@ -773,6 +773,7 @@ class TestCronServiceBridge:
             timeout_secs=0,
             strict_schedule=False,
             auto_pause_after_failures=None,
+            alert_after_failures=None,
             folder_id="",
             app_manifest_digest=ANY,
         )
@@ -953,6 +954,7 @@ class TestCronServiceBridge:
             timeout_secs=0,
             strict_schedule=False,
             auto_pause_after_failures=None,
+            alert_after_failures=None,
             folder_id="",
             app_manifest_digest=ANY,
         )

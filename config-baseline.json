@@ -7551,6 +7551,10 @@
           "max_ops": 0,
           "max_repeats": 0,
           "max_minutes": 0
+        },
+        "windows": {
+          "max_open": 4,
+          "idle_minutes": 15
         }
       }
     },
@@ -7895,6 +7899,51 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
+    },
+    {
+      "path": "browser.windows",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Chat windows",
+      "help": "Each chat browses in a window of its own, at the same time as other chats: how many such windows may be open, and when an idle one closes.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "max_open": 4,
+        "idle_minutes": 15
+      }
+    },
+    {
+      "path": "browser.windows.max_open",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Most chat windows at once",
+      "help": "Each chat browses in a browser window of its own, and chats in different windows browse at the same time. This is how many such windows may be open at once. A chat that needs one more waits up to about two minutes for another chat's window to close, then is told the browser is busy. Each window costs memory, about as much as one open tab.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4
+    },
+    {
+      "path": "browser.windows.idle_minutes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Close an idle chat window after (minutes)",
+      "help": "A chat's browser window closes on its own after this many minutes without a browser step, and when the chat ends. The chat's next step opens a new one; shared sign-ins stay, a separate chat's own cookies do not.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 15
     },
     {
       "path": "decisions",
@@ -9799,7 +9848,7 @@
         "telegram"
       ],
       "label": "Allowed User IDs",
-      "help": "Numeric Telegram user IDs permitted to DM the bot. Empty = deny all (fail closed): a Telegram bot is globally reachable by @username.",
+      "help": "Numeric Telegram user IDs allowed to use this Crew (they run your tools). Empty = deny all (fail closed): a Telegram bot is globally reachable by @username.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -10001,7 +10050,7 @@
         "telegram"
       ],
       "label": "Allowed User IDs",
-      "help": "Numeric Telegram user IDs permitted to DM this bot account.",
+      "help": "Numeric Telegram user IDs allowed to use this Crew through this bot account (they run your tools).",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -12476,6 +12525,20 @@
       "tags": [],
       "label": "Feature preview: session_harness",
       "help": "Turn on the 'session_harness' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.usage_limit_windows",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: usage_limit_windows",
+      "help": "Turn on the 'usage_limit_windows' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

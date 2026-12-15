@@ -1159,7 +1159,14 @@ def _unsigned_crew_may_be_reprobed(job: lj.LaunchJob) -> bool:
     registered with an instance to probe, and not already signed in. Never a job
     a worker is driving, and never a signed-in one: this is one probe per unsigned
     crew the owner is looking at, not a poll of every job.
+
+    Only on the built-in lane: the probe asks over SSM with the job's
+    ``instance_id`` and ``profile``, which hold an EC2 instance and an AWS profile
+    only there. Another lane stores its own values in them, so the probe could
+    only fail, and that lane's crew is signed in again through its own engine.
     """
+    if job.provider_id != BUILTIN_PROVISIONER_ID:
+        return False
     if not job.terminal or job.signin_detected or not job.instance_id:
         return False
     if lj.target_is_unreadable(job):

@@ -25,6 +25,7 @@ import CardResultLine from './CardResultLine'
 import { runCardPlan, userFields } from './runPlan'
 import { isTerminalProblem, problemFrom, problemText, wantsRefresh, type CardProblem } from './refusals'
 import ConnectionNoSignInNotice, { noSignInOutcome, useCrewSignInRead } from './ConnectionNoSignInNotice'
+import { ConnectionDraftHoldContext, useConnectionAppNeed } from './ConnectionAppSetup'
 import { useCardCorners } from './cardCorners'
 import { useCardAuthor } from './cardAuthor'
 import { ImportNameField, isImportNameEditable } from './ImportNameField'
@@ -146,6 +147,12 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const noSignInSlug = card.status === 'failed' && card.error?.code === 'mint_no_sign_in_request' && typeof card.params.slug === 'string' ? card.params.slug : null
   const noSignInRead = useCrewSignInRead(noSignInSlug)
   const retryUseless = noSignInSlug !== null && !noSignInOutcome(noSignInRead).retry
+  // A Connect whose provider has no OAuth app yet: the card shows the app's form,
+  // and the press waits for the app, since the sign-in is refused without one.
+  const appNeed = useConnectionAppNeed(card)
+  // A form on the card that holds unsaved input also holds the press: the
+  // finished card shows no body, so the input would be dropped.
+  const [appDrafted, setAppDrafted] = useState(false)
   // When the time passes, or the status row takes Try again away, under the
   // person's focus on the button, focus moves to the control that is still
   // there instead of falling to the page.
@@ -187,6 +194,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     && (card.status === 'pending' || card.status === 'failed' || stranded)
     && fields.every(f => (inputs[f] ?? '').trim().length > 0)
     && !(nameEditable && nameHeld)
+    && !appNeed.needsApp && !appNeed.checking && !appDrafted
 
   const preview = useCallback((params: Record<string, unknown>) => {
     setPreviewing(true)
@@ -460,7 +468,11 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                       </>}
                 </CardRow>
               )}
-              {spec && <spec.Body card={card} disabled={busy || expired} preview={preview} />}
+              {spec && (
+                <ConnectionDraftHoldContext.Provider value={setAppDrafted}>
+                  <spec.Body card={card} disabled={busy || expired} preview={preview} />
+                </ConnectionDraftHoldContext.Provider>
+              )}
               <UserInputs fields={fields} values={inputs} disabled={busy || expired} onChange={(f, v) => setInputs(prev => ({ ...prev, [f]: v }))} />
               {/* The reason is one more row of the same grid: same label
                   column, same divider, so it reads like Goal or Affects. */}
