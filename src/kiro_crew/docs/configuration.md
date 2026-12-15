@@ -1070,7 +1070,7 @@ edited on Settings → Browser and applies without a restart.
 
 ### Hooks
 
-The `hooks` section holds script-hook definitions; two keys there are declared on
+The `hooks` section holds script-hook definitions; the keys below are declared on
 the config schema (like `hooks.confirm_tools`), so they are recognized config
 settings with defaults and help, editable in `config.json`:
 
@@ -1107,6 +1107,17 @@ settings with defaults and help, editable in `config.json`:
   `warning` and the call returns the usual accept receipt. The Settings page
   shows it read-only, because it sends agent output to an outside caller. See
   [Inbound Webhooks](inbound-webhooks.md#waiting-for-the-answer).
+- **`hooks.fail_closed_unattended`** (boolean, default `false`). When `true`, a
+  workflow step, and a sub-agent's report delivered to a parent that no open
+  dashboard tab shows (a channel, session or cron parent), are judged as unattended
+  turns, the way cron and heartbeat turns always are: if the governance check itself
+  fails (a profile that cannot be evaluated), the tool call is refused instead of
+  allowed, and its security event says it failed closed. A call governance can judge
+  gets the same answer either way. A message you send in a chat, and a report an
+  open tab shows as a turn of that chat, are judged as before. Set it with
+  `kirocrew config set hooks.fail_closed_unattended true`; it is read on each turn,
+  so the change applies to the next turn with no restart. The Settings page shows it
+  read-only.
 
 ### MCP Gateway
 
