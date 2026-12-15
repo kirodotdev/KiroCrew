@@ -1551,6 +1551,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_rss_pages,
         _rss_ceiling_inert_warned,
         _rss_mb_from_tree,
+        _session_and_tree,
         _session_member_pids,
         _warn_rss_ceiling_inert_once,
         _windows_tree_and_job_mb,

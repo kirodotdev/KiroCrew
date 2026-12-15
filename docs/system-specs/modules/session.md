@@ -3065,7 +3065,9 @@ against sweep completeness, and are torn down at `close_all`.
   the tree alone. The orphan kill paths build their own map
   without session members. **Leftovers** (`session_pid.find_session_leftovers`:
   members of the runtime's session outside its live parent tree, read twice
-  around their start identities while the root is alive) are then handled by
+  around their start identities while the root is alive; on Linux each reading
+  is one `/proc` pass, `platform_compat.linux_session_snapshot`, and a first
+  reading with nothing outside the tree is the answer) are then handled by
   `session_cleanup_leftovers`: a recycled session's leftovers, read before
   `reset`, are ended after it through `platform_compat.terminate_pids_pinned`
   once the runtime root is no longer the process it was (`end_after_recycle`;
@@ -6660,7 +6662,7 @@ cannot either, since nothing was recorded.  Linux only; see
 Every `/proc/<pid>/stat` and `status` read on these teardown, sweep and reclaim
 paths is a BYTES read through `platform_compat` (`read_proc_stat`,
 `read_proc_status_int`, `linux_pgroup_members`, `proc_child_map`,
-`get_process_start_identity`), so a process whose name is not UTF-8 -- a
+`linux_session_snapshot`, `get_process_start_identity`), so a process whose name is not UTF-8 -- a
 multibyte script name cut at the kernel's 15 bytes is enough -- is seen like any
 other. That covers the root's exit check (`_pid_exited_but_unreaped`: a zombie
 or a pid that is gone has exited, a present pid whose state cannot be read has
