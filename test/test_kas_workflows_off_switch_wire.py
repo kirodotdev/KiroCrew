@@ -173,8 +173,8 @@ async def _new_and_load(
     from types import SimpleNamespace
 
     from kiro_crew.acp.harness import SessionExtras
-    from kiro_crew.acp.workflow_sink import _SinkUntilRouter
     from kiro_crew.acp.types import METHOD_SESSION_LOAD
+    from kiro_crew.acp.workflow_sink import _SinkUntilRouter
     from kiro_crew.config import live
     from kiro_crew.kas_workflows import router as router_mod
 
