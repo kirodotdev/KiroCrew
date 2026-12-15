@@ -91,10 +91,8 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "budget_total": {
                         "type": "integer",
-                        "description": (
-                            "Optional token budget to warn at. A run that passes it logs "
-                            "one warning and keeps going; it is not stopped"
-                        ),
+                        # Short on purpose: the real-adapter tool-spec byte ceiling has ~0 headroom.
+                        "description": "Token budget: one warning, run not stopped",
                     },
                     "title": {
                         "type": "string",
