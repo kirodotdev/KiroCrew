@@ -431,6 +431,7 @@ def _write_goal(
             current.round = checked_round
         if checked_concurrency is not None:
             current.concurrency_cap = checked_concurrency
+            current.kept_cap = None
             if runtime_fabric_on():
                 # Kept by a later goal write that omits the cap, new_goal included.
                 current.concurrency_cap_set = True

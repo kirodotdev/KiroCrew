@@ -580,6 +580,7 @@ def _rebuild_locked(
                 record,
                 concurrency_cap=existing.concurrency_cap,
                 concurrency_cap_set=existing.concurrency_cap_set,
+                kept_cap=existing.kept_cap,
                 goal_items_base=existing.goal_items_base,
             )
             # A trusted header from before the per-goal count keeps its legacy
