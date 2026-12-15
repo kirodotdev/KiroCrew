@@ -837,6 +837,57 @@ judged by its entropy, so an unlabelled secret in a format the table does not
 know reaches the output; see
 [the redaction tier decision](../decisions/2026-10-20-redaction-classifies-by-what-a-value-can-do.md).
 
+**An installed app's code is not sealed from a sandboxed shell.** Under
+`apps/<name>/` the OS sandbox seals only the app's `app.json` and the
+directories its manifest declares in `agentReadOnlyDirs`, and hides the files
+it declares in `credentialMasks` and the few app data paths Kiro Crew's own
+tables hide; the agent's file-edit tools refuse those and a few more app data
+files the core tables list (with the app's record while it holds such a fence). The registry checkouts
+under `app-sources/` are sealed whole, but the gateway does not run an app from
+its checkout: installs and updates copy it into `apps/<name>/`, and the rest of
+that tree (the backend, `ui/`, `dist/`, skills and agents) is writable from a
+sandboxed shell. The gateway runs code from it later. In-process hooks and
+route handlers run inside the gateway with its privileges, and the hook
+reconciler reloads them when their files change on disk, with no restart. A
+file backend runs the changed code on its next start, under the `standard`
+sandbox where a sandbox backend applies and unconfined where none does
+(Windows, or a host whose operator turned isolation off). A former built-in's
+seams load from the tree once per gateway process. This part applies to a
+default install: an adopted former built-in runs from `apps/<name>/`, and 17 of
+the 20 apps pinned in `src/kiro_crew/apps/adoption-pins.json` no longer ship a
+copy in the package, so once adopted that tree is their only code. What holds
+it today is the tool approval prompt, which a new dashboard chat shows by
+default (`dashboard.default_approval_mode` `normal`) and an auto-approving mode
+does not; the built-in denied-command rules ship off, and none of them covers a
+write into this tree. An operator can make the tree read-only to a
+sandboxed shell with `agent.sandbox_readonly_paths` set to `~/.kiro/crew/apps`
+and one `agent.sandbox_readonly_exceptions` entry per app's
+`~/.kiro/crew/apps/<name>/data`
+([Read-only paths](../../src/kiro_crew/docs/configuration.md#read-only-paths)).
+The layer binds every sandboxed spawn the gateway makes for an app as well, so
+it does not suit every app:
+
+- An app's backend can then write only in its `data/`. A Node backend whose
+  packages are not installed yet, as after every install or update, cannot
+  install them into its own folder and starts without them.
+- An app installed after the layer is set has no writable `data/`, for its
+  backend either, until its entry is added, and nothing logs that.
+- An exception that would re-open a path Kiro Crew seals or hides is skipped
+  with a `SECURITY: ignoring agent.sandbox_readonly_exceptions` line, so an app
+  whose manifest declares `agentReadOnlyDirs` or `credentialMasks` cannot have
+  one. Its `data/` then stays read-only to the agent's shell and to the install
+  of its Python requirements, so its backend starts without them; the backend
+  of an app that declares `credentialMasks` cannot write its `data/` either.
+- The layer is not enforced on Windows, with `agent.sandbox` `off`, or for a
+  macOS spawn delegated to kiro-cli's own sandbox.
+
+Sealing `apps/` in the sandbox is not in place because each app's
+`data/` must stay writable, a seal on single files can be renamed around so
+`apps/` would have to be sealed whole, an app installed during a session would
+get no writable `data/` until the next spawn, a third-party backend may write
+in its own tree, and running apps from a gateway-owned copy instead needs a
+design. **Status: open, tracked in #51361; not sealed today.**
+
 **Write protection covers Kiro Crew's own trust root, not the user's shell
 startup files.** The agent's file tools refuse both reads and writes of the
 credential directories and the keystone. For a command the agent spawns, the OS
