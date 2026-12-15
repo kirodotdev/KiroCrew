@@ -838,8 +838,15 @@ know reaches the output; see
 [the redaction tier decision](../decisions/2026-10-20-redaction-classifies-by-what-a-value-can-do.md).
 
 **Write protection covers Kiro Crew's own trust root, not the user's shell
-startup files.** Credential directories and the keystone are read+write blocked,
-and `config.json` plus the migration marker are write-blocked, but ordinary
+startup files.** The agent's file tools refuse both reads and writes of the
+credential directories and the keystone. For a command the agent spawns, the OS
+sandbox hides the credential directories its tier masks from reads (the default
+`standard` tier leaves `~/.aws`, `~/.ssh` and `~/.kube` readable; `strict` hides
+those too), and the keystone's governance trust root (`security_policy.json`,
+`profiles/`, `admission_policy.json`) is `READONLY`; each tier's masks and how
+each backend enforces them are in
+[`security.md` § OS-Level Sandbox](../system-specs/modules/security.md).
+`config.json` plus the migration marker are write-blocked, but ordinary
 persistence targets such as `~/.bashrc` or `~/.zshrc` are not: they are not
 credential stores, and blocking the whole home directory would make the agent
 useless for its normal work. An agent write there is therefore a real persistence
