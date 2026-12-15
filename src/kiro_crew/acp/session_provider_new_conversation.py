@@ -225,7 +225,9 @@ async def new_conversation(
         # instead and its delete goes to the ``released_sessions`` sweep, due at once
         # (``_release_ending``; an incognito or temporary one is still deleted here).
         old.defer_record_delete = True
-    ending = _end_replaced_session(self._session_key, self._runtime, old)
+    # Awaited (every switch-off call): key and runtime are read after destroy, as on main.
+    captured = (self._session_key, self._runtime) if end_old_in_background else None
+    ending = _end_replaced_session(self, old, captured)
     if not end_old_in_background:
         await ending
         return
@@ -238,7 +240,9 @@ async def new_conversation(
 _ENDING: set[asyncio.Future[None]] = set()
 
 
-async def _end_replaced_session(session_key: str, runtime: object, old: object) -> None:
+async def _end_replaced_session(
+    owner: AcpSessionProvider, old: object, captured: tuple[str, object] | None
+) -> None:
     """End *old* on its shared process so its context does not linger (RSS growth).
 
     Best-effort: a destroy that raised or returned with the close unconfirmed
@@ -251,6 +255,7 @@ async def _end_replaced_session(session_key: str, runtime: object, old: object) 
     except Exception:
         logger.debug("new_conversation: old session destroy failed", exc_info=True)
         _destroy_failed = True
+    session_key, runtime = captured or (owner._session_key, owner._runtime)
     old_sid = getattr(old, "session_id", None)
     if _destroy_failed or not teardown_confirmed(runtime, old_sid, killed=False):  # type: ignore[arg-type]
         try:
