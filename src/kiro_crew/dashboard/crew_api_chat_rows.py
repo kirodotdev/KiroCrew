@@ -28,8 +28,9 @@ out. It leaves out:
 A chat's ``id`` is ``chat_`` and a keyed hash, under this gateway's own secret, of the
 chat's history key, which stays the same across restarts where a slot key does not.
 Every caller and every grant sees the same id for one chat, so a renewed grant keeps
-its ids. The id does not reverse to a key, and no route outside the chat list and
-one chat's items (``crew_api_chat_items``) accepts it.
+its ids. The id does not reverse to a key. Only the chat list, the chat events of
+the instance stream, one chat's items (``crew_api_chat_items``) and
+``GET /v1/crew/events?chat=`` accept it.
 """
 
 from __future__ import annotations

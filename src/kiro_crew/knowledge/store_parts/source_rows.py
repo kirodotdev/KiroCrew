@@ -19,6 +19,7 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -69,6 +70,245 @@ def is_auto_registered(props: dict) -> bool:
     return (
         props.get(AUTO_ADDED_PROP) is True and props.get(AUTO_REGISTRATION_RETIRED_PROP) is not True
     )
+
+
+# The name and properties each of the two removed folder auto-registration paths
+# wrote into the row it created: the drop folder, and a project's docs folder
+# (named after the folder, the row's uri). The scan funnel's park adds the retired
+# marker to either. Both paths wrote ``local_folder`` and these exact values.
+_DROP_FOLDER_NAME = "Workspace Documents"
+_DROP_FOLDER_PROPS: dict = {AUTO_ADDED_PROP: True}
+_PROJECT_DOCS_PROPS: dict = {
+    AUTO_ADDED_PROP: True,
+    "source_kind": "project_docs",
+    "max_files": 2000,
+    "confine_to_root": True,
+    "include_extensions": [".docx", ".md", ".org", ".pdf"],
+    "ignore_patterns": [
+        "*SKILL.md",
+        "*.egg-info/*",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "KIRO.md",
+        "GEMINI.md",
+        "CHANGELOG.md",
+        "CODE_OF_CONDUCT.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "AUTHORS.md",
+        "NOTICE.md",
+        "CODEOWNERS",
+        "LICENSE*",
+    ],
+    "extra_skip_dirs": [
+        "__snapshots__",
+        "_vendor",
+        "builtin_skills",
+        "coverage",
+        "examples",
+        "fixtures",
+        "htmlcov",
+        "i18n",
+        "locales",
+        "migrations",
+        "scratch",
+        "site-packages",
+        "skills",
+        "snapshots",
+        "temp",
+        "test-data",
+        "testdata",
+        "tmp",
+        "vendor",
+    ],
+    "min_file_bytes": 2048,
+}
+
+# Property keys that only machine code writes onto a folder row, never a person's
+# route: the ingest finalize's ``content_hash`` plus the reader metadata it merges
+# (ingestion.py, readers.py), the sweep's ``sweep_attempted_at`` (watcher.py) and
+# the extraction backfill's two stamps (folder_extraction_backfill.py). They are
+# left out of the comparison; any other key the expected shape lacks keeps the row.
+_MACHINE_ONLY_PROPS = frozenset(
+    {
+        "content_hash",
+        "format",
+        "title",
+        "file_size",
+        "extension",
+        "line_count",
+        "truncated",
+        "page_count",
+        "slide_count",
+        "sheet_count",
+        "content_type",
+        "paragraph_count",
+        "sweep_attempted_at",
+        "extraction_backfill",
+        "extraction_backfill_since",
+    }
+)
+
+
+def _person_visible(props: dict) -> str:
+    """*props* without the machine-only keys, as canonical JSON (``true`` is not ``1``)."""
+    return json.dumps(
+        {k: v for k, v in props.items() if k not in _MACHINE_ONLY_PROPS}, sort_keys=True
+    )
+
+
+def may_remove_auto_folder(
+    source_type, name, uri, props, sync_status, last_synced, *, edited, shared, unscanned
+) -> bool:
+    """True only for a folder an older Kiro Crew registered and nobody touched since.
+
+    Every condition must hold; any other row is kept, because a kept stray folder
+    costs one Remove click and a wrong delete cannot be undone:
+
+    - ``local_folder``, the one type the removed paths wrote;
+    - ``name`` and the properties still exactly what one of those paths wrote,
+      plus the retired marker, once the machine-only keys are set aside: a
+      rename, any ignore patterns, a pause's ``scan_paused`` or any key nobody
+      expects keeps the row;
+    - parked by the scan funnel: ``pending_confirmation``;
+    - synced on this machine (``last_synced`` set: an import never writes it);
+    - no item it owns was edited (*edited*: ``created_at <> updated_at``);
+    - nothing shared (*shared*): no item it owns is linked to another source and
+      it holds no location on an item another source owns;
+    - every item it owns came from its own folder scan (*unscanned* is false):
+      each one is listed in the ``item_ids`` of one of its ``folder_file_state``
+      rows. An import files a bundle's items under a local row with the same uri
+      and writes no such row, so imported content keeps the folder.
+
+    :func:`remove_auto_registered_folders` passes the facts it reads from the store.
+    """
+    if not (
+        source_type == "local_folder"
+        and isinstance(props, dict)
+        and sync_status == "pending_confirmation"
+        and last_synced is not None
+        and not edited
+        and not shared
+        and not unscanned
+    ):
+        return False
+    shapes = (
+        (_DROP_FOLDER_NAME, _DROP_FOLDER_PROPS),
+        (f"{Path(uri).name or uri} docs", _PROJECT_DOCS_PROPS),
+    )
+    current = _person_visible(props)
+    return any(
+        name == expected_name
+        and current == _person_visible({**expected_props, AUTO_REGISTRATION_RETIRED_PROP: True})
+        for expected_name, expected_props in shapes
+    )
+
+
+def _may_remove_source_row(db, row) -> bool:
+    """:func:`may_remove_auto_folder` for a ``sources`` row, its facts read from *db*."""
+    try:
+        props = json.loads(row["properties"] or "{}")
+    except (ValueError, TypeError, RecursionError):
+        return False
+    facts = db.execute(
+        "SELECT s.name, s.uri, s.last_synced, "
+        "EXISTS(SELECT 1 FROM items i WHERE i.source_id = s.id "
+        "AND i.created_at <> i.updated_at) AS edited, "
+        "(EXISTS(SELECT 1 FROM source_locations l JOIN items i ON i.id = l.item_id "
+        "WHERE i.source_id = s.id AND l.source_id <> s.id) "
+        "OR EXISTS(SELECT 1 FROM source_locations l LEFT JOIN items i ON i.id = l.item_id "
+        "WHERE l.source_id = s.id AND i.source_id IS NOT s.id)) AS shared, "
+        # Needs JSON1; without it the query raises and the caller removes nothing.
+        "EXISTS(SELECT 1 FROM items i WHERE i.source_id = s.id AND NOT EXISTS("
+        "SELECT 1 FROM folder_file_state f, json_each(CASE WHEN json_valid(f.item_ids) "
+        "THEN f.item_ids ELSE '[]' END) AS j "
+        "WHERE f.source_id = s.id AND j.value = i.id)) AS unscanned "
+        "FROM sources s WHERE s.id = ?",
+        (row["id"],),
+    ).fetchone()
+    return facts is not None and may_remove_auto_folder(
+        row["source_type"],
+        facts["name"],
+        facts["uri"],
+        props,
+        row["sync_status"],
+        facts["last_synced"],
+        edited=bool(facts["edited"]),
+        shared=bool(facts["shared"]),
+        unscanned=bool(facts["unscanned"]),
+    )
+
+
+# How long one sweep's removal pass waits for ingestion to drain. New ingests wait
+# at the gate for as long as the window waits, and a skipped pass costs nothing
+# (the next sweep retries), so the wait is short rather than the default.
+_AUTO_FOLDER_REMOVAL_WAIT_SECS = 5.0
+
+
+def remove_auto_registered_folders(
+    self: KnowledgeStore, on_removed: Callable[[dict], None] | None = None
+) -> list[dict]:
+    """Delete every folder :func:`may_remove_auto_folder` allows.
+
+    Returns the sources it removed as ``{"id", "uri", "items"}`` dicts.
+    *on_removed*, when given, is called with each one right after its delete
+    commits, so the caller audits every removal even when a later one raises.
+    Each row goes through :meth:`delete_source_cascade`
+    with the predicate re-read under the write lock, so a folder a person
+    confirms, pauses or edits while this runs is kept, and with ``prune="own"``,
+    so only entities the removed items referenced can go. Files on disk are never
+    touched. A write lock it cannot take leaves the rest for the next sweep.
+
+    The deletes run inside :meth:`maintenance_window`, and each re-reads its
+    candidate's facts under the write lock, so no ingest is writing an item under
+    a candidate while it is checked and deleted. A pass with no candidate returns
+    before taking the window, so it never holds new ingests at the gate. When
+    ingestion does not drain within ``_AUTO_FOLDER_REMOVAL_WAIT_SECS`` nothing is
+    removed and ``[]`` is returned; the next sweep tries again.
+
+    The watcher runs it at the start of every sweep. An untouched auto row that is
+    still ``active`` is parked by that sweep's scan funnel and removed by the next.
+
+    Synchronous, waits on the ingestion gate and takes the write lock, so
+    event-loop callers hand it to ``asyncio.to_thread``.
+    """
+    placeholders = ",".join("?" for _ in _WALKING_SOURCE_TYPES)
+    # Narrows the read to the one status the predicate accepts; the predicate decides.
+    rows = self.db.execute(
+        "SELECT s.id, s.uri, s.source_type, s.properties, s.sync_status, "
+        "(SELECT COUNT(*) FROM items i WHERE i.source_id = s.id) AS items "
+        f"FROM sources s WHERE s.source_type IN ({placeholders}) "  # noqa: S608
+        "AND s.sync_status = 'pending_confirmation'",
+        _WALKING_SOURCE_TYPES,
+    ).fetchall()
+    # Read before the window, so a sweep with nothing to remove never holds new
+    # ingests at the gate; the delete re-checks each candidate under the lock.
+    rows = [row for row in rows if _may_remove_source_row(self.db, row)]
+    if not rows:
+        return []
+    with self.maintenance_window(_AUTO_FOLDER_REMOVAL_WAIT_SECS) as quiescent:
+        if not quiescent:
+            return []
+        removed: list[dict] = []
+        try:
+            for row in rows:
+                if self.delete_source_cascade(
+                    row["id"],
+                    only_if=lambda current: _may_remove_source_row(self.db, current),
+                    prune="own",
+                ):
+                    entry = {"id": row["id"], "uri": row["uri"], "items": row["items"]}
+                    removed.append(entry)
+                    if on_removed is not None:
+                        on_removed(entry)
+        except sqlite3.OperationalError:
+            logger.warning(
+                "Could not finish removing folders an older Kiro Crew registered by itself "
+                "(%d removed so far); the next sweep retries",
+                len(removed),
+                exc_info=True,
+            )
+        return removed
 
 
 # Source types whose scan walks a directory tree, and therefore the only ones

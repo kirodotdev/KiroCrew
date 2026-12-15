@@ -877,8 +877,8 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Sweep foreign agent backups",
-      "help": "When true, the agents-directory janitor also deletes aged backup files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro agents directory. OFF by default: Kiro Crew does not author those backups, so every one it would delete belongs to another tool whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep (24h) always runs and reclaims most of the growth at near-zero risk; enable this only if you also want foreign backups in that directory reaped.",
+      "label": "Sweep agent backups",
+      "help": "When true, the agents-directory janitor also deletes aged backup files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro agents directory, including a JSON template's recovery copy (<name>.json.bak.<epoch>, not a symlink) aged from the delete, or from its last edit if the delete could not reset its timestamp. OFF by default: every other such backup belongs to another tool whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep (24h) always runs and reclaims most of the growth at near-zero risk; enable this only if you also want the backups in that directory reaped.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -14752,6 +14752,20 @@
       "tags": [],
       "label": "Webhook answer return",
       "help": "Off by default. When true, a POST /api/hooks/agent call that sends wait (seconds, at most 300) is held until its run ends or the wait runs out, and a run that finished its turn answers with its outcome and the redacted text delivery sends (a timeout or error run, with its outcome alone). Without it, wait is ignored with a warning and the call returns the accept receipt.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "hooks.fail_closed_unattended",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Fail closed on unattended workflow and report turns",
+      "help": "Off by default. When true, a workflow step and a sub-agent report delivered to a parent no open dashboard tab shows are judged as unattended turns, as cron and heartbeat turns are: when the governance check itself fails, their tool call is refused instead of allowed. A call governance can judge is unchanged. Read on each turn; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

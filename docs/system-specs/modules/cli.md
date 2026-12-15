@@ -1625,11 +1625,18 @@ or other legacy Windows stream sees inert ASCII escapes for characters it cannot
 represent. This is an authorization surface: OSC 52 writes the clipboard, and
 CSI can move the cursor and erase what is drawn, so a model-authored title could
 otherwise repaint the question a human is answering and hide what is being approved.
-Scope is the permission prompt only — ordinary streamed model output is printed
-raw by `_send_and_print` (it drops only a line that quotes a session-directive
-marker, `QuotedDirectiveFilter`, and the alternation placeholder a prompt's text
-opens with, `alternation_echo.drop_echo`) and is unchanged, which is a surface-wide rendering
-question rather than part of answering a permission request.
+Scope is the permission prompt only. Ordinary streamed model output is printed by
+`_send_and_print` after it drops a line that quotes a session-directive marker
+(`QuotedDirectiveFilter`) and the alternation placeholder a prompt's text opens with
+(`alternation_echo.drop_echo`). Printed (to a terminal or a pipe alike), it goes through
+`terminal_safe.streamed_terminal_text`: every whole control code `TERMINAL_CODE_RE` reads
+is dropped, with the character a backspace in the same chunk strikes out, and so is every
+carriage return and NUL, while tab, newline and SGR colour codes stay, so a reply without a
+control code prints as written. A code still running at a chunk's end is held for the next
+chunk; one still unfinished when the stream is cut before a permission prompt, on a refusal
+hop, at the turn's end or on a timeout is dropped. This only renders the reply: nothing is
+refused or withheld, and `--json` hands the reply over as written. A colour code can still
+leave conceal or colour state behind, which the prompt's reset undoes.
 
 **An authorization-boundary failure is itself a refusal.** If the shared gate
 raises, the CLI records `gate_failed` best-effort and rejects the request. If TTY

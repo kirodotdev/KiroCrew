@@ -45,6 +45,8 @@ $VenvPytest = Join-Path $VenvDir "Scripts\pytest.exe"
 # work before any interpreter is known to exist.
 $MinPyMajor = 3
 $MinPyMinor = 12
+# Set when Test-PythonUsable skips a 3.12+ interpreter as 32-bit.
+$Py32Found = $false
 
 function Write-Step($msg) { Write-Host "  -> $msg" -ForegroundColor Cyan }
 function Write-Ok($msg) { Write-Host "  [ok] $msg" -ForegroundColor Green }
@@ -115,7 +117,7 @@ function Read-Marker($path) {
 function Ensure-Python {
     if ($Py) {
         if (Test-PythonUsable $Py) { return (Resolve-PythonPath $Py) }
-        throw "'$Py' is not a usable Python >= $MinPyMajor.$MinPyMinor"
+        throw "'$Py' is not a usable 64-bit Python >= $MinPyMajor.$MinPyMinor"
     }
 
     # A recorded interpreter from a previous bootstrap, same contract as the
@@ -148,7 +150,11 @@ function Ensure-Python {
         }
     }
 
-    Write-Err "No Python >= $MinPyMajor.$MinPyMinor found."
+    if ($Py32Found) {
+        Write-Err "32-bit Python found, install 64-bit Python $MinPyMajor.$MinPyMinor."
+    } else {
+        Write-Err "No Python >= $MinPyMajor.$MinPyMinor found."
+    }
     Write-Host "         Install one, then re-run:" -ForegroundColor Yellow
     Write-Host "           winget install Python.Python.3.12" -ForegroundColor Yellow
     Write-Host "         or point this target at an existing interpreter:" -ForegroundColor Yellow
@@ -194,8 +200,12 @@ function Test-PythonUsable($path) {
     # Print rather than exit-code the comparison: Invoke-Probe already treats a
     # non-zero exit as "unusable", so a version below the floor is reported as
     # output instead of being indistinguishable from a failure to run at all.
-    $code = "import sys; print('ok' if sys.version_info >= ($MinPyMajor, $MinPyMinor) else 'old')"
-    return ((Invoke-Probe $path @("-c", $code)) -eq "ok")
+    # 64-bit only: pywinpty, required on Windows, has no 32-bit wheel, so pip
+    # would try to build it from source.
+    $code = "import sys; print(('ok' if sys.maxsize > 2**32 else '32-bit') if sys.version_info >= ($MinPyMajor, $MinPyMinor) else 'old')"
+    $verdict = Invoke-Probe $path @("-c", $code)
+    if ($verdict -eq "32-bit") { $script:Py32Found = $true }
+    return ($verdict -eq "ok")
 }
 
 # Resolve through symlinks/shims before recording. A python-build-standalone
@@ -332,7 +342,7 @@ function Invoke-Backend {
     # that) is equally unusable, and Test-PythonUsable already reports both as
     # false.
     if ((Test-Path $VenvPython) -and -not (Test-PythonUsable $VenvPython)) {
-        Write-Step "recreating .venv (existing interpreter unusable or < $MinPyMajor.$MinPyMinor)"
+        Write-Step "recreating .venv (existing interpreter unusable, 32-bit or < $MinPyMajor.$MinPyMinor)"
         Remove-PathForce $VenvDir
     }
     if (-not (Test-Path $VenvPython)) {

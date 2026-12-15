@@ -757,7 +757,12 @@ file go only after it succeeded, so a refused rename leaves both the live file
 and the previous recovery copy in place; the sweep matches a genuine grave only,
 `<name>.bak.<digits>[.<digits>]`, never a spec — a glob's `*` crosses dots, and
 `foo.json.bak.5` is a legal template name written to `foo.json.bak.5.json`), a suffix discovery never reads and the agents-directory
-janitor already treats as an aged backup, so the tab's one irreversible action
+janitor already treats as an aged backup (swept only when `agent.sweep_agents_backups`
+is on, 14 days after the delete: a rename keeps the mtime the janitor ages a
+backup by, so `_tombstone` stamps it just before the rename, skipping a
+symlinked spec; a spec whose stamp is refused, such as another user's file we
+cannot write, is renamed untouched, so its grave keeps its last-edit age), so the tab's one
+irreversible action
 is undoable by hand; the SEL row names the tombstone. A row's `filename` is a discovery string,
 never a path: the
 delete resolves it only as a plain basename to a regular file directly under
@@ -3124,7 +3129,9 @@ the limit in short unit words too), "Hit its check limit" (`cycle_cap`),
 `verdict_stall`, `completion_evidence_unavailable`, `invalid_monitor_record`,
 `unsupported_monitor_version`: "It could not keep watching the way it was set
 up") is an error and renders through
-`ErrorNotice` under the row, each ending "Resume to try again"; line three then
+`ErrorNotice` under the row, each ending "Resume to try again"; a held
+`unverified_row` renders the same way and reads "Its saved record was
+changed outside the gateway. Check it, then Resume." Line three then
 carries only the open-item count. While the row is present the list's empty line
 reads "No schedules yet." (`selfWaking`), as it does with the Heartbeat on. The budget bookkeeping
 the loop record carries (check count and cap, runtime clock and budget) is

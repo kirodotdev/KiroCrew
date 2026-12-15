@@ -394,7 +394,7 @@ export type ChatSummary = {
      */
     created_at: Timestamp | null;
     /**
-     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat, and no route outside the chat list accepts it.
+     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
      */
     id: string;
     /**
@@ -3152,6 +3152,10 @@ export type ListEventsData = {
          * With it, a conversation stream; without it, the instance stream.
          */
         conversation?: string;
+        /**
+         * With it, the stream of one dashboard chat, a `chat_` id GET /v1/crew/chats lists to the machine owner. Machine owner only; not with `conversation`.
+         */
+        chat?: string;
         /**
          * Instance stream only: receive bot.reply and bot.turn.completed for these Bots only; may be repeated. Needs bots:wake; each one must be in the grant's Bot range, else 404. Only turns this grant woke are sent.
          */

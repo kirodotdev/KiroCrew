@@ -48,9 +48,11 @@ export function importRefusal(e: unknown): string {
  * card. A card left pending lives under the reserved `owner:crewmate-import`
  * slot, so opening this again shows it instead of asking for a file.
  */
-export default function CrewmateImportDialog({ open, onOpenChange }: {
+export default function CrewmateImportDialog({ open, onOpenChange, onCloseAutoFocus }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Where focus goes once the dialog has closed; Radix's own restore when unset. */
+  onCloseAutoFocus?: (e: Event) => void
 }) {
   const { t } = useTranslation()
   const { cards, error: readError, isSuccess: cardsRead, store, refresh, remove } = useChangeCards(open ? CREWMATE_IMPORT_SLOT : null)
@@ -117,7 +119,7 @@ export default function CrewmateImportDialog({ open, onOpenChange }: {
         data-testid="crewmate-import-input"
       />
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent maxWidth={560} data-testid="crewmate-import-dialog">
+        <DialogContent maxWidth={560} onCloseAutoFocus={onCloseAutoFocus} data-testid="crewmate-import-dialog">
           <DialogHeader>
             <DialogTitle>{t('pages.membersPage.import_title')}</DialogTitle>
           </DialogHeader>

@@ -102,9 +102,13 @@ name: PR Readiness Self-Heal Sweep
 #      observable and waits for a push or a manual dispatch.
 on:
   schedule:
-    # Every 5 minutes, which is the shortest cadence GitHub schedules. This is
-    # the verdict's delivery latency: a lane that completes waits at most one
-    # tick plus the publish lag below before its recompute is dispatched.
+    # Every 5 minutes, which is the shortest cadence GitHub schedules, but
+    # GitHub starts it only about every 11 minutes. So a run that succeeds
+    # starts the next one itself ("Start the next sweep" below), the cadence
+    # follows the run time, and this schedule is the backstop. The cadence is
+    # the verdict's delivery latency: a lane that completes is read by the
+    # run in progress or the next one, so its recompute is dispatched within
+    # about two run times plus the publish lag below.
     # Dispatches are bounded by the heads whose verdict the stale test below
     # finds out of date; the GraphQL scan, on its own pool, reads the whole
     # open set on every run.
@@ -112,7 +116,7 @@ on:
   workflow_dispatch: {}
 
 permissions:
-  actions: write        # dispatch pr-readiness.yml (workflow_dispatch)
+  actions: write        # dispatch pr-readiness.yml and the next sweep (workflow_dispatch)
   checks: read          # GraphQL statusCheckRollup CheckRun fields
   contents: read
   pull-requests: read   # list open PRs
@@ -265,6 +269,7 @@ jobs:
           echo "$pool" > "$RUNNER_TEMP/readiness-read-pool"
 
       - name: Re-fire readiness for stale pull requests
+        id: refire
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           READINESS_READ_TOKEN: ${{ secrets.PR_READINESS_READ_TOKEN }}
@@ -572,6 +577,7 @@ jobs:
           total=0
           [ -z "$scan" ] || total="$(printf '%s\n' "$scan" | wc -l | tr -d ' ')"
           echo "Scanning $total open pull request(s) for stale PR Readiness."
+          echo "scanned=$total" >> "$GITHUB_OUTPUT"
 
           # First pass: COLLECT every stale PR; do NOT dispatch inline. Inline
           # dispatch in SCAN order plus a cap starves whichever stale PRs land
@@ -1172,6 +1178,24 @@ jobs:
           rm -f "$stale_file" "$active_wd_pairs"
 
           echo "Re-fired $dispatched recompute(s); $skipped_active stale PR(s) skipped (dispatch already active); $skipped_cap stale PR(s) deferred to next sweep by MAX_DISPATCH=$MAX_DISPATCH; $skipped_reserve deferred by the rate-limit reserve."
+
+      # GitHub starts the schedule above only about every 11 minutes and a
+      # sweep runs about 6, so a sweep that succeeds queues the next one here,
+      # through the same GITHUB_TOKEN dispatch as pr-readiness.yml's. It waits
+      # in the concurrency group, which keeps one pending run, so the chain
+      # never stacks. A run that failed, was cancelled or read no pull request
+      # (the scan above ends empty when GraphQL is down), a fork and another
+      # branch skip this step and leave the next start to the schedule.
+      - name: Start the next sweep
+        if: >-
+          github.repository == 'kirodotdev/KiroCrew' && github.ref == 'refs/heads/main' &&
+          steps.refire.outputs.scanned > 0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh workflow run pr-readiness-sweep.yml --repo "$REPO" --ref main \
+            || echo "::warning::Could not start the next sweep; the schedule starts it."
 
       # Counts only, never arguments or responses. `basis=gh-invocations`:
       # a `--paginate` call is one `rest` however many pages it read, and

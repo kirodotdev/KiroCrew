@@ -580,9 +580,11 @@ server it placed on the session array (`permission_requests.claude_mcp_identity`
 `mcp__<server>__<tool>` as the tool_call frame stamped it), so a heartbeat core read
 such as `kirocrew-core` `spawn_list` is approved there. Its built-ins and the servers of
 the user's own `~/.claude` config still carry no trusted name. Crew reads the built-in
-stamp (`_meta.claudeCode.toolName`) for two things only: the name a hook matcher meets
-(`harness_tool_id`, `acp/harness_tool_names.CLAUDE_TOOL_IDS_BY_KIRO_TOOL`), on every
-session, and the read-only proof, on a Side Chat session only (`claude-code-provider.md`,
+stamp (`_meta.claudeCode.toolName`) for three things only: the name a hook matcher meets
+(`harness_tool_id`, `acp/harness_tool_names.CLAUDE_TOOL_IDS_BY_KIRO_TOOL`) and whether
+the call is one of claude's file writes, for the spec write allowlist
+(`ToolCall.stated_file_write`), on every session, and the read-only proof, on a Side
+Chat session only (`claude-code-provider.md`,
 "A Side Chat session"); that key is not a row of `_MCP_IDENTITY_META_CHANNELS`.
 opencode sends `kind="other"` and no identity (`acp/_dispatch_parts/tool_call_identity.py`,
 `classify_tool_call`), and so does MiMo Code, its fork. On opencode and MiMo Code, and

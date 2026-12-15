@@ -1070,7 +1070,7 @@ edited on Settings → Browser and applies without a restart.
 
 ### Hooks
 
-The `hooks` section holds script-hook definitions; two keys there are declared on
+The `hooks` section holds script-hook definitions; the keys below are declared on
 the config schema (like `hooks.confirm_tools`), so they are recognized config
 settings with defaults and help, editable in `config.json`:
 
@@ -1082,7 +1082,11 @@ settings with defaults and help, editable in `config.json`:
   quotes a value the session had not seen yet: a sha, an item, session or
   artifact id, or a PR or run number. The model cannot have that value from a
   call that has not returned, so the write is rejected with a note to resend it
-  once the calls return. A write that quotes only values seen before runs. A
+  once the calls return. A write that quotes only values seen before runs. In a
+  file write, `#` and digits (a colour such as `#333`) is not read as a PR
+  number. On Claude Code, calls of a Workflow or background helper agent are not
+  part of the lead's batch, and a refused call's reason reaches the model through
+  the refusal recovery, since that backend cannot steer it into the turn. A
   discipline guard, not a security control: the security floor runs
   first and is unchanged. On the KAS backend it also covers Kiro Crew's own write
   tools (ledger, report and send) that an agent's `allowedTools` auto-approves:
@@ -1107,6 +1111,17 @@ settings with defaults and help, editable in `config.json`:
   `warning` and the call returns the usual accept receipt. The Settings page
   shows it read-only, because it sends agent output to an outside caller. See
   [Inbound Webhooks](inbound-webhooks.md#waiting-for-the-answer).
+- **`hooks.fail_closed_unattended`** (boolean, default `false`). When `true`, a
+  workflow step, and a sub-agent's report delivered to a parent that no open
+  dashboard tab shows (a channel, session or cron parent), are judged as unattended
+  turns, the way cron and heartbeat turns always are: if the governance check itself
+  fails (a profile that cannot be evaluated), the tool call is refused instead of
+  allowed, and its security event says it failed closed. A call governance can judge
+  gets the same answer either way. A message you send in a chat, and a report an
+  open tab shows as a turn of that chat, are judged as before. Set it with
+  `kirocrew config set hooks.fail_closed_unattended true`; it is read on each turn,
+  so the change applies to the next turn with no restart. The Settings page shows it
+  read-only.
 
 ### MCP Gateway
 

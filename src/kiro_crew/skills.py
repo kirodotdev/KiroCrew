@@ -489,29 +489,13 @@ class SkillsLoader:
         # SKILL.md source roots via McpToolingProvider.extra_skills(); the public
         # Default returns [] so this is a no-op for the standalone edition.
         # Lowest precedence (appended last, after local + configured extra_paths),
-        # sensitivity- and
-        # existence-checked exactly like the configured extra_paths. Deferred
-        # context read via the sel.py pattern so skills.py never imports the
-        # platform package at module load; fails closed to no extra paths.
-        from kiro_crew.platform.context import current_context, safe_context_call
-
-        edition_skill_paths: list[Path] = safe_context_call(
-            lambda: list(current_context().mcp_tooling.extra_skills()),
-            fallback_factory=list,
-            log_message="extra_skills lookup failed; using none",
+        # sensitivity- and existence-checked exactly like the configured
+        # extra_paths; fails closed to no extra paths. Each catalog walk asks again
+        # (_refresh_edition_paths), so a root the edition replaces is followed.
+        self._edition_extra_paths: list[Path] = (
+            _discovery._read_edition_paths(self._extra_paths) or []
         )
-        self._edition_extra_paths: list[Path] = []
-        for edition_path in edition_skill_paths:
-            resolved = Path(edition_path).expanduser().resolve()
-            if resolved in self._extra_paths:
-                continue
-            if is_sensitive_path(str(resolved)):
-                logger.warning("Skipping sensitive edition skill path: %s", edition_path)
-            elif resolved.is_dir():
-                self._extra_paths.append(resolved)
-                self._edition_extra_paths.append(resolved)
-            else:
-                logger.debug("Edition skill path does not exist: %s", edition_path)
+        self._extra_paths.extend(self._edition_extra_paths)
 
         # Persistent usage ledger for hotness-ranked lazy skill injection.
         # Co-located with the skills root's parent (the KiroCrew home) so it
@@ -591,6 +575,7 @@ class SkillsLoader:
     reconfigure = _discovery.reconfigure
     _screen_extra_paths = staticmethod(_discovery._screen_extra_paths)
     _adopt_extra_paths = _discovery._adopt_extra_paths
+    _refresh_edition_paths = _discovery._refresh_edition_paths
     # ── Skill body reads: ``kiro_crew.skills_body_reads`` ──
     _trusted_project_key = _body_reads._trusted_project_key
     _audit_project_skill_enforcement = _body_reads._audit_project_skill_enforcement

@@ -161,6 +161,20 @@ def test_the_runners_mcp_session_token_is_hidden_from_a_test_and_put_back_after(
         floor.undo()
 
 
+@pytest.fixture(scope="module")
+def _markers_a_module_fixture_sees() -> list[str]:
+    # Names only: a value would print the runner's token into the failure report.
+    return [name for name in conftest._INHERITED_AGENT_MARKERS if name in os.environ]
+
+
+def test_a_module_scoped_fixture_sees_none_of_the_runners_agent_markers(
+    _markers_a_module_fixture_sees,
+):
+    # A module-scoped fixture is set up before the per-test guard, so only the
+    # conftest's import-time clearing keeps a child it starts from inheriting them.
+    assert _markers_a_module_fixture_sees == []
+
+
 def test_guards_set_up_in_order_and_tear_down_in_reverse(guard):
     events: list[str] = []
 

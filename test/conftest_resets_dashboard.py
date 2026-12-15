@@ -106,6 +106,34 @@ def _forget_chat_list_event_books():
 
 
 @per_test_guard
+def _forget_chat_event_streams():
+    """Start and end each test with no gateway chat-stream log and no chat-stream
+    state (``crew_api_chat_event_records``, ``crew_api_chat_events``).
+
+    The log holds one data home's file ends, open markers, closed flag and the loop
+    its waits belong to; the publisher's tables hold each state's opened chats and id
+    key and each slot's running turn. Read from ``sys.modules``, so the floor does not
+    import the modules.
+    """
+
+    def clear():
+        records = sys.modules.get("kiro_crew.dashboard.crew_api_chat_event_records")
+        if records is not None:
+            with records._gateway_lock:
+                records._gateway = None
+        events = sys.modules.get("kiro_crew.dashboard.crew_api_chat_events")
+        if events is not None:
+            for table in (events._CHATS, events._TURNS, events._SEEN, events._TURN_CHATS):
+                table.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_creator_titles():
     """Give every test an EMPTY last-known-title registry (``dashboard.creator_titles``).
 
