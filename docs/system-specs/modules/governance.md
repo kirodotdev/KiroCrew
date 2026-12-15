@@ -722,6 +722,9 @@ in an oss build). One fetch is the Kiro control plane's
   `standard` set none, the same as no entry, because Crew's default already runs at
   `standard` and the sandbox enforcer treats any floor as a governed host (the
   first-party no-backend carve-out and the unsandboxed-exec allowance both close).
+  It does not refuse a kiro-cli spawn handed to kiro-cli's own sandbox (Windows, and
+  macOS with that sandbox on): that spawn is not a no-backend run, so its `delegated`
+  SEL record names the floor instead (`security.md`).
   Any other value is not a level the organisation picked, so it sets no floor and
   logs a warning (Crew adds no strictness of its own). The floor is part of the cached
   document, so `UNCHANGED`, a refresh and a cache-only child keep it, and a local

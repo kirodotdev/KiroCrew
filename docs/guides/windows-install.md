@@ -388,7 +388,11 @@ at `%USERPROFILE%\.kiro\crew\config.json`:
 ```
 
 A declared value always wins over the platform default, in either direction, and
-a `sandbox.min_level` governance floor overrides both fleet-wide.
+a `sandbox.min_level` governance floor overrides both fleet-wide. The floor does
+not stop the Kiro CLI delegation above: those spawns are left to kiro-cli's own
+sandbox, which Kiro Crew does not check on Windows. Each one's audit record names
+the floor, and so does the gateway log's delegation warning when the floor is
+already set at the first delegation.
 
 **`kirocrew setup` surfaces this decision.** Because Windows has no OS-level
 sandbox backend, the wizard detects that and states the exposure once, then offers
