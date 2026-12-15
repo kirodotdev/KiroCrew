@@ -1,0 +1,171 @@
+name: Publish @aws/kiro-crew to npm
+
+# Builds packages/crew-sdk/typescript and publishes it to npm as `@aws/kiro-crew`.
+# Runs on a pushed tag `kiro-crew-ts-v<version>`, or by hand on such a tag
+# (workflow_dispatch with "Use workflow from" set to the tag), to retry a
+# publish that failed after the tag was pushed.
+#
+# The publish uses npm trusted publishing: npm trusts this repository, this
+# file name and the `npm` environment, and the publish job proves that with a
+# short-lived OIDC token. No npm token or secret is stored anywhere. The build
+# runs in a job without `id-token`, so the code that builds the package never
+# holds the publish credential; the publish job only publishes the tarball the
+# build job checked. A prerelease version (one with a `-`, such as
+# 1.0.0-preview.0) goes to the `preview` dist-tag, so `latest` does not move.
+
+on:
+  push:
+    tags: ["kiro-crew-ts-v*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  # One publish per tag at a time, and never cancel one half way through.
+  group: publish-crew-sdk-ts-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and check @aws/kiro-crew
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      dist_tag: ${{ steps.version.outputs.dist_tag }}
+    defaults:
+      run:
+        working-directory: packages/crew-sdk/typescript
+    steps:
+      - name: Refuse a run that is not on a kiro-crew-ts tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        working-directory: .
+        run: |
+          case "$REF_TYPE:$REF_NAME" in
+            tag:kiro-crew-ts-v?*) ;;
+            *)
+              echo "::error::run this workflow on a kiro-crew-ts-v<version> tag, not $REF_TYPE '$REF_NAME'"
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          # No package cache: these are the bytes that go to npm, and an Actions
+          # cache is writable from any branch (zizmor cache-poisoning).
+          package-manager-cache: false
+
+      - name: Check the tag matches the package version
+        id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG_VERSION="${REF_NAME#kiro-crew-ts-v}"
+          PKG_VERSION=$(node -p 'require("./package.json").version')
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::tag version $TAG_VERSION does not match package.json version $PKG_VERSION"
+            exit 1
+          fi
+          case "$PKG_VERSION" in
+            *-*) DIST_TAG=preview ;;
+            *) DIST_TAG=latest ;;
+          esac
+          echo "dist_tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Install, build and run the offline tests
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm test
+
+      - name: Copy the repository's LICENSE and NOTICE into the package
+        run: cp ../../../LICENSE ../../../NOTICE .
+
+      - name: Pack
+        id: pack
+        run: |
+          set -euo pipefail
+          mkdir ../pack
+          TARBALL=$(npm pack --ignore-scripts --pack-destination ../pack | tail -n 1)
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+          echo "TARBALL=../pack/$TARBALL" >> "$GITHUB_ENV"
+
+      - name: Check the tarball
+        run: |
+          set -euo pipefail
+          tar -tzf "$TARBALL" | sort > ../pack/entries.txt
+          cat ../pack/entries.txt
+          # Only the built library and the four top-level files: no sources,
+          # no tests, no source maps.
+          if grep -v -E '^package/(package\.json|README\.md|LICENSE|NOTICE|dist/src/.+\.(js|d\.ts))$' ../pack/entries.txt; then
+            echo "::error::the tarball holds files outside the allowlist (above)"
+            exit 1
+          fi
+          for f in package.json README.md LICENSE NOTICE dist/src/index.js dist/src/index.d.ts; do
+            grep -qx "package/$f" ../pack/entries.txt || { echo "::error::the tarball has no $f"; exit 1; }
+          done
+          mkdir ../pack/x
+          tar -xzf "$TARBALL" -C ../pack/x
+          # LICENSE and NOTICE ship byte-identical to the repository's own.
+          cmp ../../../LICENSE ../pack/x/package/LICENSE
+          cmp ../../../NOTICE ../pack/x/package/NOTICE
+          if grep -r -l -E 'sourceMappingURL|/home/runner/' ../pack/x/package; then
+            echo "::error::the built files point at source maps or runner paths (above)"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: kiro-crew-ts-tarball
+          path: packages/crew-sdk/pack/${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish @aws/kiro-crew to npm
+    needs: build
+    # A fork's copy of this file has no trusted publisher on npm; skip it there.
+    if: github.repository == 'kirodotdev/KiroCrew'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # npm's trusted publisher for @aws/kiro-crew names this environment.
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@aws/kiro-crew
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kiro-crew-ts-tarball
+          path: pack
+
+      - name: Publish with trusted publishing
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+          DIST_TAG: ${{ needs.build.outputs.dist_tag }}
+        run: |
+          set -euo pipefail
+          # Trusted publishing needs npm 11.5.1 or newer.
+          NPM_VERSION=$(npm --version)
+          if [ "$(printf '%s\n' 11.5.1 "$NPM_VERSION" | sort -V | head -n 1)" != 11.5.1 ]; then
+            echo "::error::npm $NPM_VERSION is older than 11.5.1, which trusted publishing needs"
+            exit 1
+          fi
+          # The leading ./ makes npm read a local file: a bare pack/<name>.tgz
+          # parses as GitHub shorthand and would be fetched from github.com.
+          npm publish "./pack/$TARBALL" --access public --tag "$DIST_TAG" --provenance
