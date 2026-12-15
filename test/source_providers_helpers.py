@@ -100,6 +100,7 @@ def _app(
     app.router.add_post("/api/source/issue", source.api_issue_source)
     app.router.add_post("/api/source/issues", source.api_issue_search)
     app.router.add_post("/api/source/contributors", source.api_app_contributors)
+    app.router.add_post("/api/source/title", source.api_source_title)
     return app
 
 

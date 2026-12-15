@@ -1,13 +1,18 @@
 /**
  * Source-control provider panels (/api/source): the pull-request source,
  * checks and statuses, review threads and comments, auto-merge, ready, pending
- * review and submission, the issue source, and repository contributors.
+ * review and submission, the issue source, chip titles, and repository
+ * contributors.
  */
 
 import type { PullRequestSource, PullRequestCheck, PullRequestStatusBatch, IssueSource, IssueSearchRequest, IssueSearchResponse, AppContributor } from '../../types'
+import { gatedRead } from '../readGate'
 import type { ClientTransport } from './transport'
 
-export function createSourceControlEndpoints({ post, j }: ClientTransport) {
+/** The react-query key prefix of the owner-only chip titles (`components/markdown/sourceTitleTip.tsx`). */
+export const SOURCE_TITLE_QUERY_KEY = ['source-title'] as const
+
+export function createSourceControlEndpoints({ post, j, jSourceTitle }: ClientTransport) {
   const providers = {
     pullRequestSource: (url: string, refresh = false) => post('/api/source/pull-request', { url, refresh }).then(j) as Promise<PullRequestSource>,
     pullRequestChecks: (url: string) => post('/api/source/pull-request/checks', { url }).then(j) as Promise<{ checks: PullRequestCheck[] }>,
@@ -30,6 +35,12 @@ export function createSourceControlEndpoints({ post, j }: ClientTransport) {
     fetchIssueSource: (url: string, refresh = false) => post('/api/source/issue', { url, refresh }).then(j) as Promise<IssueSource>,
     /** One page of issues from any issue provider; `cursor` is the previous page's `nextCursor`. */
     fetchIssues: (query: IssueSearchRequest) => post('/api/source/issues', query).then(j) as Promise<IssueSearchResponse>,
+    /**
+     * The change or issue title a source chip shows on hover; `''` when the gateway has none. Owner-gated.
+     * A read sent as a POST, so it takes its turn at the read gate like a GET; an
+     * aborted *signal* drops it from the gate's line, never once it is sent.
+     */
+    sourceTitle: (url: string, signal?: AbortSignal) => gatedRead('/api/source/title', signal, () => post('/api/source/title', { url })).then(jSourceTitle) as Promise<{ title: string }>,
     /** Top contributors to an app's source repo (GitHub only). Owner-gated. */
     appContributors: (url: string, refresh = false) => post('/api/source/contributors', { url, refresh }).then(j) as Promise<{ contributors: AppContributor[] }>,
   }

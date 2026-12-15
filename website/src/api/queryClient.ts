@@ -29,6 +29,23 @@ export const isDeadlineError = (error: unknown): boolean =>
   && (error as { name?: unknown }).name === 'TimeoutError'
 
 /**
+ * A deliberate cancellation rather than a failure: an unmount, a navigation, or
+ * a react-query key that was superseded aborts the in-flight request on purpose.
+ * `fetch` rejects such a request with an `AbortError` DOMException. Recording it
+ * would evict a real report from the 20-deep ring for a request nobody was still
+ * waiting on — so these are the one transport rejection the journal skips.
+ *
+ * A `withDeadline` expiry is NOT an abort in this sense: it aborts with a
+ * `TimeoutError`-named reason (see lib/withDeadline), which `isDeadlineError`
+ * recognises and which is a genuine failure worth keeping.
+ */
+export function isDeliberateAbort(error: unknown): boolean {
+  if (isDeadlineError(error)) return false
+  return typeof error === 'object' && error !== null
+    && (error as { name?: unknown }).name === 'AbortError'
+}
+
+/**
  * Retry up to 4 times on 429 throttles; never retry a deadline we set ourselves;
  * keep the previous single retry otherwise.
  *
