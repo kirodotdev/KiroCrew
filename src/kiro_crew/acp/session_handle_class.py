@@ -1124,7 +1124,7 @@ class AcpSessionHandle:
 
     @property
     def session_activity_at(self) -> float | None:
-        """Monotonic time the runtime last routed a frame for this session."""
+        """Monotonic time the runtime last routed a frame for this session, re-sent state aside."""
         return self._runtime.session_activity_at(self._session_id)
 
     @property
