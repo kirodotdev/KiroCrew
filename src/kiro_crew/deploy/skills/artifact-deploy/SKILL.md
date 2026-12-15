@@ -133,6 +133,8 @@ state           DynamoDB single table (--table), read via os.environ["TABLE_NAME
 ```
 
 Static-only apps need just `public/`. No auth in MVP (content is public).
+`<app>/api/` is never published as static content, including for an app with
+no `public/`, where `deploy-app.sh` uploads the app folder itself as the site.
 
 ## Adapter playbook — wrap, don't rewrite
 
