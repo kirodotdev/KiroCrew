@@ -964,9 +964,11 @@ proven holder gets a dialog naming its pid, executable path and version, with
 **Stop it and restart**, **Use it** (only when the ordinary adopt decision
 would reuse it, so not for the other release family) and **Quit**. The stop
 re-proves the holder right before acting and requires the same pid and command
-line, then ends that process tree with `taskkill /T /F` behind the same
-command-line check, waits for the port to clear and starts this app's own
-gateway. **Use it** re-proves the holder the same way, then adopts it as a
+line. It then asks that gateway to shut down through its authenticated
+`/api/shutdown`, as `kirocrew stop` does, and waits for the port to clear and the
+process to exit. Only a gateway that refuses, or is still running after the
+wait, has its process tree ended with `taskkill /T /F`, behind the same
+command-line check. Then the app starts its own gateway. **Use it** re-proves the holder the same way, then adopts it as a
 plain local gateway. Any holder that
 is not proven keeps the `foreign-holder` refusal and is never stopped.
 
