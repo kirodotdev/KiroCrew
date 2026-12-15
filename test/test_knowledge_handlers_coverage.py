@@ -363,7 +363,10 @@ class TestGetEntityItems:
         store.add_item("Pasted", "Alice again", "note")
         async with _client(_make_app(store)) as client:
             data = await (await client.get("/api/knowledge/entities/by-name/Alice/items")).json()
-        assert {i["title"]: i.get("_file_path") for i in data} == {"Intro": "/x/docs/intro.md", "Pasted": None}
+        assert {i["title"]: i.get("_file_path") for i in data} == {
+            "Intro": "/x/docs/intro.md",
+            "Pasted": None,
+        }
 
     @pytest.mark.asyncio
     async def test_double_quote_in_name_is_escaped_not_a_syntax_error(self, store):
