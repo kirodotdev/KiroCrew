@@ -606,7 +606,7 @@ def test_a_relative_deny_with_no_session_directory_grants_nothing(tmp_path: Path
 
 
 _windows_only = pytest.mark.skipif(
-    sys.platform != "win32", reason="the local-drive alias fold is identity off Windows"
+    sys.platform != "win32", reason="the Windows spelling folds are identity off Windows"
 )
 
 
@@ -649,6 +649,47 @@ def test_an_alias_whose_plain_spelling_no_deny_covers_is_not_refused_or_granted_
     out, grant = _project(str(tmp_path), **_write_spec(tmp_path))
     verdict = _judge(_write(target(tmp_path)), out, grant)
     assert verdict.tier != "spec-denies" and verdict.action != TOOL_AUTO_APPROVE
+
+
+def _missing_file_spec(tmp_path: Path) -> dict[str, Any]:
+    """:func:`_write_spec` plus a deny on ``autopilot/hook.ps1``, a file not made yet."""
+    spec = _write_spec(tmp_path)
+    spec["toolsSettings"]["write"]["deniedPaths"].append(f"{tmp_path}/autopilot/hook.ps1")
+    return spec
+
+
+@_windows_only
+@pytest.mark.parametrize(
+    "target",
+    [
+        lambda t: str(t / "autopilot" / "hook.ps1") + ".",
+        lambda t: str(t / "autopilot" / "hook.ps1") + " ",
+        lambda t: str(t / "autopilot" / "hook.ps1") + ". ",
+        lambda t: str(t / "autopilot" / "secret") + ".\\key.txt",
+        lambda t: "\\\\.\\" + str(t / "autopilot" / "hook.ps1") + ".",
+        lambda t: str(t / "autopilot" / "...") + "\\..\\hook.ps1.",
+    ],
+    ids=["dot", "space", "dot-space", "folder-dot", "device-alias-dot", "parent-after-dots"],
+)
+def test_a_missing_denied_name_spelled_with_a_trailing_dot_or_space_is_refused_on_windows(
+    tmp_path: Path, target: Any
+) -> None:
+    """Win32 drops a name's trailing dots and spaces when it opens the path, so the
+    write lands on the denied name, which does not exist yet, and the deny refuses it."""
+    (tmp_path / "autopilot").mkdir()
+    out, grant = _project(str(tmp_path), **_missing_file_spec(tmp_path))
+    verdict = _judge(_write(target(tmp_path)), out, grant)
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
+
+
+@_windows_only
+def test_a_trailing_dot_on_a_name_no_deny_covers_keeps_the_grant_on_windows(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "autopilot").mkdir()
+    out, grant = _project(str(tmp_path), **_missing_file_spec(tmp_path))
+    verdict = _judge(_write(str(tmp_path / "autopilot" / "run-report.md") + "."), out, grant)
+    assert (verdict.action, verdict.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
 
 
 # ── plumbing ──────────────────────────────────────────────────────────────────
