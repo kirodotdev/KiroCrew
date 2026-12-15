@@ -51,6 +51,7 @@ from typing import Any
 
 from kiro_crew.apps.browser_sdk import GRANT_FAMILY as BROWSER_KEY
 from kiro_crew.apps.browser_sdk import declared_verbs as declared_browser_verbs
+from kiro_crew.apps.builtin_adoption_pins import AdoptionPin, adoption_pin
 from kiro_crew.apps.chat_launch import MANIFEST_KEY as CHAT_LAUNCH_KEY
 from kiro_crew.apps.chat_launch import parse_chat_launch
 from kiro_crew.apps.desktop_capabilities import GRANT_FAMILY as DESKTOP_CAPABILITIES_KEY
@@ -780,6 +781,36 @@ def _coordinates(source: Any) -> dict[str, str] | None:
     return {"url": url, "commit": commit, "subdirectory": subdir or ""}
 
 
+def newer_adoption_pin(name: str, source: Any, version: str) -> AdoptionPin | None:
+    """This build's adoption pin for *name* when it is newer than the catalog row, else None.
+
+    The catalog lists what the newest STABLE release pins: its gate refuses a ref
+    whose ``app.json`` needs a newer Kiro Crew. So on a newer build the row can name
+    an older version than the pin this wheel ships, and installing or updating from
+    the row would put that older version back. The pin is a constant of this build,
+    so it is trusted as far as the wheel is. It applies only to the same repository
+    at its root, and only when this build's App Kit level meets the pin's minimum.
+    The install still reads the pinned commit's own ``minKiroCrewVersion`` before it
+    builds anything. A row with no readable ``version`` never takes the pin
+    (``_version_newer`` answers False), which keeps the catalog's commit.
+
+    shortcut: the row keeps the catalog's disclosed permissions, which describe the
+    older version; held grants still stay held (``card_consent`` only narrows).
+    Upgrade when the pin table carries its own disclosure.
+    """
+    pinned = adoption_pin(name)
+    if pinned is None or not isinstance(source, dict) or source.get("subdir"):
+        return None
+    if source.get("url") != pinned.repository:
+        return None
+    from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
+    from kiro_crew.apps.registry_pipeline.catalog import _version_newer
+
+    if pinned.min_app_sdk_level > APP_SDK_LEVEL or not _version_newer(pinned.version, version):
+        return None
+    return pinned
+
+
 def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Materialise installable rows from the catalog's ``git`` entries.
 
@@ -854,6 +885,9 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["subdirectory"] = coords["subdirectory"]
         if version := _curated_str(entry.get("version")):
             row["version"] = version
+        if pinned := newer_adoption_pin(name, entry.get("source"), row.get("version", "")):
+            row["commit"] = pinned.commit
+            row["version"] = pinned.version
         if display := _curated_str(entry.get("displayName")):
             row["displayName"] = display
         if summary := _curated_str(entry.get("summary")):
@@ -1188,6 +1222,11 @@ def list_catalog_rows() -> list[dict[str, Any]]:
         # tell an update this Kiro Crew is too old to install.
         if min_version := _curated_str(entry.get("minKiroCrewVersion")):
             row["minKiroCrewVersion"] = min_version
+        if pinned := newer_adoption_pin(name, entry.get("source"), row.get("version", "")):
+            # The catalog's floor is the older version's. The install reads the
+            # pinned commit's own floor before it builds anything.
+            row["version"] = pinned.version
+            row.pop("minKiroCrewVersion", None)
         if tags := _curated_tags(entry.get("tags")):
             row["tags"] = tags
         if manifest := _disclosed_permissions_manifest(entry):

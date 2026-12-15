@@ -822,6 +822,7 @@ class TestDowngradeGateRefusesAnOlderVersionBeforeTheBuild:
         assert result["ok"] is False
         assert result["code"] == "would_downgrade"
         assert "v1.0.0 is older than the installed v1.0.1" in result["error"]
+        assert "Keep using v1.0.1 until the store lists a newer version." in result["error"]
         build.assert_not_awaited()
         assert not app_source.exists(), "the refused clone this run made is removed"
         assert f"Refusing update: {result['error']}" in log_lines
