@@ -129,6 +129,38 @@ async def test_only_a_run_an_agent_starts_or_that_names_servers_takes_the_step_d
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source,names", [("task_run", None), ("dashboard", ["slack"])], ids=["tool", "named"]
+)
+async def test_with_the_fabric_off_no_run_takes_the_step_default(
+    tmp_path, monkeypatch, source, names
+):
+    """Off, ``start_background(mcp_servers=)`` builds main's execution: no step scope."""
+    from kiro_crew import automated_mcp_scope
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    calls: list[object] = []
+
+    def step_execution(execution, mcp_servers, **_kw):
+        calls.append(mcp_servers)
+        return execution
+
+    monkeypatch.setattr(automated_mcp_scope, "step_execution", step_execution)
+    runner = _task_runner(tmp_path)
+
+    async def fake_run(_spec_path, *, task_id, **_kwargs):
+        return None
+
+    monkeypatch.setattr(runner, "run", fake_run)
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Step 1\nsearch the code", encoding="utf-8")
+
+    await runner.start_background(spec, source=source, mcp_servers=names)
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_person_started_task_reply_names_nothing_left_out(
     tmp_path, monkeypatch, runtime_fabric_on
 ):
@@ -181,7 +213,8 @@ async def test_the_task_route_ignores_mcp_servers_with_the_fabric_off(tmp_path, 
     assert runner.start_background.await_args.kwargs.get("mcp_servers") is None
 
 
-def test_ctx_agent_refuses_the_keyword_as_main_does_with_the_fabric_off(monkeypatch):
+@pytest.mark.parametrize("value", [["x"], [], "x", ("x",)], ids=["list", "empty", "str", "tuple"])
+def test_ctx_agent_refuses_the_keyword_as_main_does_with_the_fabric_off(monkeypatch, value):
     """Off, ``ctx.agent(mcp_servers=...)`` raises the TypeError main's signature raises,
     before the call counts against the budget."""
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
@@ -192,9 +225,9 @@ def test_ctx_agent_refuses_the_keyword_as_main_does_with_the_fabric_off(monkeypa
             return None
 
     with pytest.raises(TypeError) as on_main:
-        asyncio.run(_RunContextOnMain().agent("p", mcp_servers=["x"]))
+        asyncio.run(_RunContextOnMain().agent("p", mcp_servers=value))
     ctx = object.__new__(_RunContext)
     with pytest.raises(TypeError) as off:
-        asyncio.run(ctx.agent("p", mcp_servers=["x"]))
+        asyncio.run(ctx.agent("p", mcp_servers=value))
     mains = str(on_main.value).rsplit("<locals>.", 1)[-1]  # a class at module level
     assert str(off.value) == mains.replace("_RunContextOnMain", "_RunContext")
