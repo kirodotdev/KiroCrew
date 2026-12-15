@@ -645,7 +645,7 @@ for a code-channel scope.
    and worker cards are the owner's; `!stop` is the owner's and the starter's.
 2. By default only the app's DM and private channels. Public channels need
    `slack.thread_conductor_public_channels`. Never group DMs, channels shared
-   outside the workspace, code channels, or threads already linked to a
+   with another organisation, code channels, or threads already linked to a
    dashboard chat or running a Bot.
 3. Workers are one level deep, run at most at the thread's approval mode, and
    share the conductor's project checkout.
