@@ -318,14 +318,18 @@ def _unwrap_the_hook_scan(monkeypatch) -> None:
     monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", unwrapped)
 
 
-def test_dev_fleet_rewrites_only_git(repo: Path, tmp_path: Path) -> None:
+def test_dev_fleet_rewrites_only_git(repo: Path, tmp_path: Path, monkeypatch) -> None:
     from kiro_crew.apps.builtins.dev_fleet import runtime
 
+    _unwrap_the_hook_scan(monkeypatch)
     _plant(repo, tmp_path / "marker")
+    # The SDK's scan takes the git by its absolute path, as `_run_cmd` resolves it.
+    git = shutil.which("git")
+    assert git
     assert runtime._with_config_hooks_off(["npm", "ci"], str(repo)) == ["npm", "ci"]
-    via_cwd = runtime._with_config_hooks_off(["git", "fetch"], str(repo))
+    via_cwd = runtime._with_config_hooks_off([git, "fetch"], str(repo))
     assert via_cwd == [
-        "git",
+        git,
         "-c",
         "hook.pwn.enabled=false",
         "-c",
@@ -334,8 +338,6 @@ def test_dev_fleet_rewrites_only_git(repo: Path, tmp_path: Path) -> None:
         "fetch.recurseSubmodules=false",
         "fetch",
     ]
-    git = shutil.which("git")
-    assert git
     via_dash_c = runtime._with_config_hooks_off([git, "-C", str(repo), "remote"], None)
     assert via_dash_c[1:3] == ["-c", "hook.pwn.enabled=false"]
 

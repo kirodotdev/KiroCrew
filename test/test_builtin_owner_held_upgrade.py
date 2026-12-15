@@ -24,9 +24,6 @@ from kiro_crew.apps import (
     builtin_host_grants,
     builtin_owner_held,
     manager,
-    manager_activation,
-    manager_install,
-    manager_uninstall,
     official_catalog,
     pods_grant,
     protected_app_state,
@@ -275,7 +272,7 @@ def test_a_failed_uninstall_keeps_the_owners_approval(home, monkeypatch) -> None
     assert manager.enable_app(APP, grants_consent=CONSENT).ok
     record = _record_path().read_text(encoding="utf-8")
     # A step after the set is forgotten fails, so the app stays installed.
-    monkeypatch.setattr(manager_uninstall, "revoke_host_exec", lambda _name: False)
+    monkeypatch.setattr(manager, "revoke_host_exec", lambda _name: False)
 
     assert not manager.uninstall_app(APP).ok
 
@@ -296,7 +293,7 @@ def test_restoring_an_absent_record_removes_one_written_since(home) -> None:
 
 def test_an_approval_that_is_not_saved_leaves_no_record(home, monkeypatch) -> None:
     _ship_as_built_in(monkeypatch)
-    monkeypatch.setattr(manager_activation, "_write_approved_grants", _fail)
+    monkeypatch.setattr(manager, "_write_approved_grants", _fail)
 
     result = manager.enable_app(APP, grants_consent=CONSENT)
 
@@ -308,7 +305,7 @@ def test_an_approval_that_is_not_saved_leaves_no_record(home, monkeypatch) -> No
 def test_a_fresh_install_that_fails_leaves_no_record(tmp_path, monkeypatch) -> None:
     _empty_home(tmp_path, monkeypatch)
     _ship_as_built_in(monkeypatch)
-    monkeypatch.setattr(manager_install, "_write_approved_grants", _fail)
+    monkeypatch.setattr(manager, "_write_approved_grants", _fail)
     consent = {pods_grant.GRANT_FAMILY: [POD], "api": [HELD_API]}
 
     assert not manager.install_app(_source(tmp_path), held_consent=consent).ok

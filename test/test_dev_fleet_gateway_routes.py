@@ -465,13 +465,19 @@ class TestThePodButtonsAndTheRelayAreGated:
             "kiro_crew.apps.host_exec_grants.host_exec_granted", lambda name: name == "dev-fleet"
         )
         calls: list[tuple[str, dict[str, Any]]] = []
-        for verb in _POD_BUTTONS:
+        # The page's Restart has a verb of its own: the agent tool's refuses on Windows.
+        responses = {
+            "up": "pod_up_response",
+            "restart": "page_pod_restart_response",
+            "down": "pod_down_response",
+        }
+        for verb, attr in responses.items():
 
             async def _respond(body: dict[str, Any], verb: str = verb) -> web.Response:
                 calls.append((verb, body))
                 return web.json_response({"ok": True})
 
-            monkeypatch.setattr(agent_pod_api, f"pod_{verb}_response", _respond)
+            monkeypatch.setattr(agent_pod_api, attr, _respond)
         return calls
 
     @pytest.fixture
