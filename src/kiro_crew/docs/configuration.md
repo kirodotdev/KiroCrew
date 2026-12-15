@@ -1537,7 +1537,9 @@ Use a dedicated directory for `KIROCREW_HOME`. Startup applies owner-only
 permissions or an owner-only Windows ACL to the data home, including homes that
 use only named stores. A deliberately group-shared directory will have those
 permissions tightened. This is shared data-home hardening and affects V1 as well
-as V2 installations.
+as V2 installations. On Windows the gateway does not start on a `KIROCREW_HOME`
+folder another account owns, and says so: move your data to a new folder your own
+account created, copying only files you trust.
 
 `kirocrew service install` writes the `KIROCREW_HOME` it is run with into the
 service, so the service runs the same data home rather than a new, empty one in
