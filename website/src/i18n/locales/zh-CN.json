@@ -18314,7 +18314,22 @@
         "not_applied_on": "共享仍处于关闭状态：开启操作已保存，但尚未应用。",
         "not_applied_off": "共享仍处于开启状态：关闭操作已保存，但尚未应用。",
         "not_applied_add": "{{name}} 尚未加入 Slack 使用的列表：添加操作已保存，但尚未应用。",
-        "not_applied_remove": "{{name}} 仍在 Slack 使用的列表中：移除操作已保存，但尚未应用。"
+        "not_applied_remove": "{{name}} 仍在 Slack 使用的列表中：移除操作已保存，但尚未应用。",
+        "roles_pending": "名称和角色会保存在这里，但目前还不会改变列表中任何人能做的事。",
+        "name_label": "{{id}} 的名称",
+        "name_placeholder": "名称",
+        "name_invalid": "请使用不超过 {{max}} 个字符的单行文本，其中要有字母或数字，不能包含 {{chars}} 中的任何字符，也不能是“{{word}}”这个词。",
+        "role_label": "{{name}} 的角色",
+        "role_guest": "访客",
+        "role_member": "成员",
+        "member_confirm_title": "将“{{name}}”设为成员？",
+        "member_confirm_body": "角色生效后，成员可以要求执行会做出更改的工作，可以保存经验，还可以查阅已保存记忆，包括你其他聊天的笔记。",
+        "member_confirm_label": "设为成员",
+        "lines_label": "可以要求",
+        "lines_size": "{{lines}}/{{maxLines}} 行，{{chars}}/{{maxChars}} 个字符",
+        "lines_unusable": "修复 {{productName}} 数据文件夹中的 {{file}}。在此之前，此列表里的条目都不生效。",
+        "everyone_label": "列表中的每个人都可以要求",
+        "record_unreadable": "请修复或删除 {{productName}} 数据文件夹中的 {{file}}，然后重试。在此之前，列表中的每个人都按访客对待。"
       },
       "slackPanel": {
         "add": "添加",

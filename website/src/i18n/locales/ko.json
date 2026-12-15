@@ -18314,7 +18314,22 @@
         "not_applied_on": "공유가 아직 꺼져 있습니다: 켜기는 저장되었지만 아직 적용되지 않았습니다.",
         "not_applied_off": "공유가 아직 켜져 있습니다: 끄기는 저장되었지만 아직 적용되지 않았습니다.",
         "not_applied_add": "{{name}}은(는) 아직 Slack이 사용하는 목록에 없습니다: 추가는 저장되었지만 적용되지 않았습니다.",
-        "not_applied_remove": "{{name}}은(는) 아직 Slack이 사용하는 목록에 있습니다: 제거는 저장되었지만 아직 적용되지 않았습니다."
+        "not_applied_remove": "{{name}}은(는) 아직 Slack이 사용하는 목록에 있습니다: 제거는 저장되었지만 아직 적용되지 않았습니다.",
+        "roles_pending": "이름과 역할은 여기에 저장되지만, 목록에 있는 사람이 할 수 있는 일은 아직 바뀌지 않습니다.",
+        "name_label": "‘{{id}}’의 이름",
+        "name_placeholder": "이름",
+        "name_invalid": "문자나 숫자가 들어간 {{max}}자 이하의 한 줄을 사용하세요. {{chars}} 문자는 쓸 수 없고 ‘{{word}}’(이)라는 단어도 쓸 수 없습니다.",
+        "role_label": "‘{{name}}’의 역할",
+        "role_guest": "게스트",
+        "role_member": "멤버",
+        "member_confirm_title": "‘{{name}}’을(를) 멤버로 지정하시겠습니까?",
+        "member_confirm_body": "역할이 적용되면 멤버는 무언가를 변경하는 작업을 요청하고, 학습 내용을 저장하고, 다른 채팅의 노트를 포함해 저장된 메모리를 조회할 수 있게 됩니다.",
+        "member_confirm_label": "멤버로 지정",
+        "lines_label": "요청할 수 있는 것",
+        "lines_size": "{{maxLines}}줄 중 {{lines}}줄, {{maxChars}}자 중 {{chars}}자",
+        "lines_unusable": "{{productName}} 데이터 폴더의 ‘{{file}}’을(를) 고치세요. 그때까지 이 목록의 줄은 모두 적용되지 않습니다.",
+        "everyone_label": "목록의 모든 사람이 요청할 수 있는 것",
+        "record_unreadable": "{{productName}} 데이터 폴더의 ‘{{file}}’을(를) 고치거나 삭제한 다음 다시 시도하세요. 그때까지 목록의 모든 사람은 게스트로 취급됩니다."
       },
       "slackPanel": {
         "add": "추가",
