@@ -1619,8 +1619,13 @@ through `_for_consent`, which redacts as above and then replaces ESC, the C0 set
 spaces before collapsing whitespace, so the result is always a single line. Lone
 UTF-16 surrogate code points (`U+D800`–`U+DFFF`) are removed by the same boundary:
 they are not Unicode scalar values, so even a strict UTF-8 stream cannot encode
-them. The result is then round-tripped through the destination stream's codec
-with `backslashreplace`. UTF-8 terminals retain ordinary Unicode; a strict cp1252
+them. Each format character (category `Cf`, such as a bidi override or a
+zero-width space) and each other default-ignorable code point, such as a
+variation selector, is then shown as a visible `[U+XXXX]` marker, after
+redaction, so none of them can reorder or hide part of the line; `U+2028` and
+`U+2029` collapse with the rest of the whitespace. The result is then
+round-tripped through the destination stream's codec with `backslashreplace`.
+UTF-8 terminals show every other character as itself; a strict cp1252
 or other legacy Windows stream sees inert ASCII escapes for characters it cannot
 represent. This is an authorization surface: OSC 52 writes the clipboard, and
 CSI can move the cursor and erase what is drawn, so a model-authored title could

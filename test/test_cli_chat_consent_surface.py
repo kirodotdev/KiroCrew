@@ -193,6 +193,29 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
         assert line == "Command: echo ]52;c;x hi ls"
 
     @pytest.mark.asyncio
+    async def test_format_characters_show_as_markers_and_the_request_is_unchanged(
+        self, monkeypatch, capsys
+    ):
+        # A bidi control reorders what is drawn around it and a zero-width or
+        # default-ignorable character draws as nothing, so each shows as a marker.
+        # Redaction reads the text first, so a key split by one is still redacted.
+        secret = github_classic(seed=151)
+        split = f"{secret[:10]}\u200b{secret[10:]}"
+        command = f"echo \u202eolleh\u202c && ec\u200bho {split}"
+        event = self._event(title="Say \u2066hi\u2069\ufe0f", command=command)
+        provider, _, _ = await self._drive(monkeypatch, event=event, answer="y")
+
+        lines = capsys.readouterr().out.splitlines()
+        title = next(ln for ln in lines if ln.startswith("Permission required:"))
+        shown = next(ln for ln in lines if ln.startswith("Command:"))
+        assert title == "Permission required: Say [U+2066]hi[U+2069][U+FE0F]"
+        assert shown == (
+            "Command: echo [U+202E]olleh[U+202C] && ec[U+200B]ho [REDACTED: credential]"
+        )
+        assert provider.calls == [("approve", 7, False)]
+        assert event.shell_command == command
+
+    @pytest.mark.asyncio
     async def test_an_unverifiable_execute_request_is_never_put_to_the_user(
         self, monkeypatch, capsys
     ):
