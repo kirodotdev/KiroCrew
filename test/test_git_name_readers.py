@@ -145,6 +145,7 @@ _HOST_OUTPUT_SETTINGS = [
     ("diff.context", "0", ("diff", "HEAD~1", "HEAD", "--", "c.txt")),
     ("diff.srcPrefix", "x/", ("diff", "HEAD~1", "HEAD", "--", "c.txt")),
     ("diff.dstPrefix", "y/", ("diff", "HEAD~1", "HEAD", "--", "c.txt")),
+    ("log.follow", "true", ("log", "--format=%s", "--", "a2.txt")),
 ]
 
 
@@ -611,7 +612,7 @@ def test_diff_signals_takes_a_body_that_names_the_quoted_spelling(
 def test_pr_hygiene_feeds_the_take_away_check_a_pinned_diff() -> None:
     workflow = (ROOT / ".github" / "workflows" / "pr-hygiene.yml").read_text(encoding="utf-8")
     step = workflow[: workflow.index("take_away_check.py")]
-    command = step[step.rindex("git diff") :]
+    command = step[step.rindex("git -c diff.renameLimit=1000 diff") :]
     for flag in (
         "--no-color",
         "--no-ext-diff",
@@ -667,3 +668,93 @@ def test_update_check_compares_an_assume_unchanged_quoted_name(
     assert update_governance.hidden_worktree_edits(str(repo)) == []
     (repo / 'say"hi".py').write_text("edited behind the bit\n", encoding="utf-8")
     assert update_governance.hidden_worktree_edits(str(repo)) == ['say"hi".py']
+
+
+#: Exported by a hook or launcher for its own checkout, each would make a reader read
+#: another repository or index; a trace written to stdout lands in the output parsed.
+_FOREIGN_GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_TRACE", "GIT_TRACE2")
+
+
+def test_runner_envs_drop_relocation_and_trace_variables() -> None:
+    names = _load("scripts/git_names.py", "git_names_foreign_env")
+    tool_argv = load_skill_script(
+        "prepare_pr_tool_argv_foreign_env", PREPARE_PR / "scripts" / "_tool_argv.py"
+    )
+    environ = {key: "x" for key in _FOREIGN_GIT_ENV} | {"GIT_CONFIG_COUNT": "0", "PATH": "/bin"}
+    for env in (names.git_env(environ), tool_argv.git_output_env(environ)):
+        assert env == {"GIT_CONFIG_COUNT": "0", "PATH": "/bin"}
+
+
+@pytest.mark.parametrize("key", ["GIT_DIR", "GIT_TRACE"])
+def test_readers_read_the_repository_they_run_in(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    odd_repo: tuple[Path, str, str],
+    key: str,
+) -> None:
+    skip = _load("scripts/ci_main_red_skip.py", "ci_main_red_skip_foreign_env")
+    sibling = _load(".github/scripts/sibling_list_check.py", "sibling_list_check_foreign_env")
+    repo, base, head = odd_repo
+    (tmp_path / "elsewhere").mkdir()
+    other = _repo(tmp_path / "elsewhere", {"other.py": "x = 1\n"})
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv(key, str(other / ".git") if key == "GIT_DIR" else "/dev/stdout")
+    assert skip.changed_paths(base) == {*ODD, GLOB, DECOY}
+    assert sibling.changed_paths(base, head) == {*ODD, GLOB}
+
+
+def _gitlink_repo(tmp_path: Path) -> tuple[Path, str]:
+    """``(repo, base)``: ``base..HEAD`` moves a gitlink whose ``.gitmodules`` entry, in
+    the tree itself, says ``ignore = all``."""
+    repo = _repo(tmp_path, {".gitmodules": '[submodule "sm"]\n\tpath = sm\n\turl = ./sm\n'})
+    one = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{one},sm")
+    _git(repo, "commit", "-q", "-m", "gitlink")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "update-index", "--cacheinfo", f"160000,{base},sm")
+    (repo / ".gitmodules").write_text(
+        '[submodule "sm"]\n\tpath = sm\n\turl = ./sm\n\tignore = all\n', encoding="utf-8"
+    )
+    _git(repo, "add", ".gitmodules")
+    _git(repo, "commit", "-q", "-m", "move it, ignored")
+    return repo, base
+
+
+def test_readers_list_a_gitlink_the_tree_says_to_ignore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skip = _load("scripts/ci_main_red_skip.py", "ci_main_red_skip_gitlink")
+    sibling = _load(".github/scripts/sibling_list_check.py", "sibling_list_check_gitlink")
+    repo, base = _gitlink_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    # Positive control: plain git leaves the gitlink out.
+    assert "sm" not in _git(repo, "diff", "--name-only", base, "HEAD").split()
+    assert skip.changed_paths(base) == {".gitmodules", "sm"}
+    assert sibling.changed_paths(base, "HEAD") == {".gitmodules", "sm"}
+
+
+def test_patch_runners_pin_the_diff_algorithm_and_list_every_gitlink() -> None:
+    names = _load("scripts/git_names.py", "git_names_patch_options")
+    tool_argv = load_skill_script(
+        "prepare_pr_tool_argv_options", PREPARE_PR / "scripts" / "_tool_argv.py"
+    )
+    wanted = ["--ignore-submodules=none", "--diff-algorithm=myers", "--indent-heuristic"]
+    for argv in (names.git_argv("diff", "HEAD"), tool_argv.git_output(["git", "log", "HEAD"])):
+        assert all(flag in argv for flag in wanted), argv
+    assert list(names._PATCH_OPTIONS) == list(tool_argv._PATCH_OPTIONS)
+
+
+def test_remote_git_panel_reads_its_own_root_with_a_short_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.remote_session import workspace_tools as wt
+
+    repo = _repo(tmp_path, {"a.txt": "a\n"})
+    (tmp_path / "elsewhere").mkdir()
+    other = _repo(tmp_path / "elsewhere", {"b.txt": "b\n"})
+    _git(other, "commit", "-q", "--allow-empty", "-m", "elsewhere")
+    _git(repo, "config", "core.abbrev", "no")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    rows = wt.browse(wt.Workspace(str(repo)), {"op": "git_log"})["output"].splitlines()
+    assert [row.split("\t")[3] for row in rows] == ["base"]
+    assert len(rows[0].split("\t")[0]) < 40

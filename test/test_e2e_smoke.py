@@ -338,6 +338,39 @@ def test_chat_send_receives_reply(acp_gateway):
     assert "pong from the fake ACP backend" in json.dumps(reply)
 
 
+def test_a_chat_turn_writes_nothing_under_the_real_home(tmp_path, monkeypatch):
+    """A harness gateway's chat folders land beside its own home, never under HOME.
+
+    The suite's floor exports a per-test ``KIROCREW_WORKSPACE``; a harness used
+    outside it (a module-scoped gateway, a real-gateway check script) has none,
+    so it is cleared here, and HOME points at a folder this test owns.
+    """
+    from kiro_crew.testing import fake_acp_backend
+    from kiro_crew.testing.harness import harness_workspace_root, spawn_feature_gateway
+
+    os_home = tmp_path / "os-home"
+    os_home.mkdir()
+    monkeypatch.setenv("HOME", str(os_home))
+    monkeypatch.setenv("USERPROFILE", str(os_home))
+    monkeypatch.delenv("KIROCREW_WORKSPACE", raising=False)
+    monkeypatch.setenv("KIROCREW_KIRO_BIN", str(fake_acp_backend.__file__))
+    with spawn_feature_gateway(fixture="minimal", approval="reads") as handle:
+        created = _api_post(handle, "/api/chat/slots", {})
+        slot = created["key"]
+        _api_post(
+            handle,
+            "/api/chat?ws=1",
+            {"message": "ping", "slot": slot, "agent": created["agent"]},
+        )
+        _await_assistant_reply(handle, slot)
+        # The gateway creates its workspace root as it resolves it at boot.
+        made_beside = harness_workspace_root(handle.home).is_dir()
+    # Only the workspace root: the sign-in staging folder is anchored to HOME on
+    # purpose (``kiro_prerequisite_identity_store``).
+    assert not (os_home / "workplace").exists()
+    assert made_beside
+
+
 def test_chat_tool_call_renders(acp_gateway):
     """A ``[[TOOL]]`` prompt drives the fake's tool-call path end-to-end.
 

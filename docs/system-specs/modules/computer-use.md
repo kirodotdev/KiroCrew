@@ -962,7 +962,10 @@ inject arbitrary frames into every owner window's live view. See
 max_tree_nodes, max_tree_depth, text_limit, attach_screenshot, screenshot_max_px,
 screenshot_jpeg_quality, cursor_motion, cursor_motion_supported, keep_screen_awake,
 keep_screen_awake_locked_by_policy, allowed_apps, extra_denied_apps, policy_error, permissions{accessibility,
-screen_recording, responsible_hint}, limits{field: [min, max]}}`.
+screen_recording, responsible{kind, name}, responsible_hint}, limits{field: [min, max]}}`.
+`responsible_hint` is always the empty string: the responsible app is
+`responsible` (see
+[Permission probes are ADVISORY](#permission-probes-are-advisory-never-a-gate)).
 
 - `permissions` comes from a short-lived child,
   `<gateway interpreter> [-s] -P -m kiro_crew.computer_use.permission_probe`
@@ -1083,6 +1086,7 @@ and gives a downstream edition one place to reintroduce a decision.
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
 | A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
 | A macOS Cmd chord that is a menu shortcut of a background native app | `menu_bar_macos.background_chord_refusal`, in `macos_driver.press_key` | macOS hands a Cmd shortcut to the frontmost app, so one posted to a background app can do nothing while the result says it was sent. Before the post, a Cmd chord to an app that does not read as frontmost, is not a browser and is not an Electron app is matched against the app's menu shortcuts; a match refuses, naming the item and whether it is enabled, and no key is sent. The rule and what keeps the key route are under [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_menu_chords_macos.py`. |
+| A macOS character key the current keyboard layout does not type | `macos_keyboard_layout.parse_key`, in `macos_driver.press_key` | A macOS key code is a key position on a US keyboard, so on a French layout `cmd+a` sent on the US code arrives as Cmd+Q, and on a German one `cmd+z` arrives as Cmd+Y. A character key goes on the key that types it on the current layout; a character no key of it types with or without Shift, or a layout that cannot be read, refuses with nothing sent and no menu or focus read, because the US code would press a different key. Named keys are not asked. See [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_macos_keyboard_layout.py`. |
 | Launch query that is not a name | `floors.check_launch_query`, in `service.launch_app` | A path, a flag or a URL would make `computer_launch_app` run an arbitrary program. Checked before any driver is called, so it holds for every driver, not only for the ones whose catalog happens to match no path. Shell syntax is refused only on the downloaded driver's backend, whose driver accepts a command line: a native driver compares the query with its catalog's names, and an installed app's name can hold `&`. |
 | A real-pointer gesture while another session's holds the pointer for longer than the lane's bound | `service._pointer_lane`, in `service.click` and `service.drag` | Two sessions' posted events interleaved on the one cursor, and a click could land in the other session's window. A pointer-moving gesture on a driver that sets `serializes_real_pointer` (macOS, Windows) holds one process-wide lane; a second one waits up to `POINTER_LANE_WAIT_SECS` and then refuses with nothing sent (`ERR_POINTER_LANE_BUSY`). See [Threading](#one-real-pointer-gesture-at-a-time-the-pointer-lane). |
 | A coordinate gesture on a window that moved since it was read, or was never read | `service.check_point_frame` + `floors.check_window_unmoved`, in `tools._run` before the agent cursor is drawn and again in `service._aimed` once the call holds the pointer lane, right before the driver call | A screen point names a control only while the window stays where the snapshot recorded it, so a stale screenshot would click whatever is there now. On the native macOS and Windows drivers (`binds_points_to_snapshot`) a click at x/y, an `auto` point resolved to a control, or a drag needs this session's unexpired snapshot of the window and a live rect within 1 point of the one it recorded; nothing is drawn or sent otherwise. A live rect the backend cannot report refuses with the backend's own reason when it gives one (`window_bounds_refusal`: on macOS, an app-modal dialog, reached by `element_index`). A window that moved or a snapshot that expired while the gesture waited for another session's is refused too, with nothing sent, though the agent cursor may already have drawn its glide to the point. See [Image pixels to screen points](#image-pixels-to-screen-points). |
@@ -1948,12 +1952,14 @@ a Zoom annotation overlay: every public method refused or silently did nothing.
   changes a byte offset or drops a symbol has one review boundary. The SkyLight
   framework and its recipe live in `macos_skylight.py`, the only module that loads a
   private framework. `macos_ffi.py` and its owners load none, which keeps them
-  reviewable against Apple's documentation. Their one private-but-stable lookup,
-  `_AXUIElementGetWindow`, is an optional row of `_OPTIONAL_FN_SPECS` in
-  `macos_ffi_bind.py` with a documented fallback, and `macos_ffi_ax.py` reads the
-  bound function through that file's `ax_get_window_function()`. Their one private
-  dictionary key, the session dictionary's `CGSSessionScreenIsLocked`, is held and
-  read in `macos_ffi_window.py` alone, and its absence reads as unlocked.
+  reviewable against Apple's documentation. Their two private-but-stable lookups,
+  `_AXUIElementGetWindow` and libproc's `responsibility_get_pid_responsible_for_pid`,
+  are optional rows of `_OPTIONAL_FN_SPECS` in `macos_ffi_bind.py`, each with a
+  documented fallback, and their callers read the bound function through that file's
+  `ax_get_window_function()` (`macos_ffi_ax.py`) and `responsible_pid_function()`
+  (`macos_ffi_window.py`). Their one private dictionary key, the session dictionary's
+  `CGSSessionScreenIsLocked`, is held and read in `macos_ffi_window.py` alone, and its
+  absence reads as unlocked.
   `test_computer_use_skylight.py` pins each private symbol to its one file. It reads
   the code of every module in the computer-use package. Comments, docstrings and
   `if TYPE_CHECKING:` blocks are skipped, because they never run. A second file fails
@@ -3108,6 +3114,66 @@ the up still sets its flags explicitly (an explicit zero for a Command-only chor
 `test_post_key_sends_the_mask_on_the_down_and_drops_command_on_the_up` pins both
 halves.
 
+**A macOS key code names a key position, not a character.** A `kVK_*` code is
+the key in that place on a US keyboard, and the character it types is whatever the
+current keyboard layout puts there. Read from the installed layout data with Command
+held, the French layout types `q` on code 0 and `a` on code 12, so `cmd+a` sent on the
+US code arrives as Cmd+Q; on the German layout `cmd+z` arrives as Cmd+Y. So
+`macos_keyboard_layout.parse_key` sends a character key (a letter, a digit, one of the
+punctuation keys `keymap.KEY_CHARACTERS` names, or a shifted glyph) on the key that
+types that character on the current layout. The layout is read with
+`TISCopyCurrentKeyboardLayoutInputSource`, falling back to
+`TISCopyCurrentASCIICapableKeyboardLayoutInputSource` for an input method with no
+layout data of its own, then `TISGetInputSourceProperty` with
+`kTISPropertyUnicodeKeyLayoutData` and `UCKeyTranslate` under `LMGetKbdType()`, as
+Apple's Text Input Sources and `UCKeyTranslate` references describe.
+
+- **With Command or Control a character is looked up in the layout's Command map
+  first**: what each key types with Command held, unshifted. Then come what the key
+  types plain and with Shift. AppKit matches a key equivalent against the event's
+  characters with Command held, or against its characters without modifiers, so a
+  layout whose Command map is QWERTY (Dvorak - QWERTY Command) sends `cmd+c` on the
+  QWERTY C key, and a layout with no Latin letters (Russian) gets its shortcuts from
+  its Command map. Without Command or Control the plain map comes first, then Shift.
+  Control takes the Command map because the layout data does: read from all 249
+  layouts installed on a Mac, the Command map and the plain map put a letter on
+  different keys only on Dvorak - QWERTY Command (24 letters), Lao (1) and Anjal
+  (1), and on each of those `UCKeyTranslate` with Control held types the letter's
+  control character on the Command map's key (U+0003 on the QWERTY C key for
+  `ctrl+c`) and not on the plain map's (U+0009 on the Dvorak C key).
+- **A capital letter in a chord is Shift and its letter's Command key**, so `cmd+Z`
+  goes as `cmd+shift+z` does, as `keymap.parse_spec` already makes them one spec.
+  The Command map is read without Shift and holds no capital, so the capital is not
+  looked up in the plain map, where Dvorak - QWERTY Command puts `Z` on the key that
+  types `/` with Command and a layout with no Latin letters (Russian) has no `Z` at
+  all. Without Command or Control a capital is what the layout types with Shift.
+- **A glyph's implied Shift is dropped before the lookup** (`@` is `shift+2` only on
+  a US layout), and Shift is added only when the layout's key needs it. A `shift+`
+  the caller wrote stays.
+- **A named key keeps its fixed code.** Return, Tab, Space, Escape, the arrows and
+  the function keys sit in the same place on every layout, so no layout is read for
+  them.
+- **It fails closed.** A character no key of the layout types with or without Shift
+  (it may need Option, which is not added), or a layout that cannot be read, refuses
+  with nothing sent and points at `computer_type_text` and the element routes:
+  guessing the US code is the bug itself. A key with no modifier refuses on the same
+  rule.
+- **One table per input source.** The table is built once per input source id and
+  kept (at most `TABLE_CACHE_LIMIT`), so a layout switch is read on the next key
+  press that names a character. `TextInputSources.h` says the API is not thread safe
+  and that a process with no user interface must not call it from more than one
+  thread at once; the gateway has no AppKit main loop, so every call runs under one
+  module lock. Whether a process with no run loop sees a switch made after its first
+  read is not yet measured.
+- **The layout bytes are checked before `UCKeyTranslate` reads them**: format
+  `0x1002`, every offset inside the data, and at most 1 MiB. Any fault while
+  binding, reading or translating gives no table, which refuses.
+- `computer_type_text` is unchanged: `post_text` sends the text as Unicode, not as
+  key codes. `menu_bar_macos.item_chord` turns a menu item's character into a chord
+  through the same table, so the menu-shortcut check below compares like with like.
+
+Pinned by `test_computer_use_macos_keyboard_layout.py`.
+
 Two smaller findings encoded the same way: **the advertised action list lies** —
 an `AXScrollArea` advertising `AXScrollDownByPage` returned
 `-25205 (kAXErrorActionUnsupported)`, so `scroll` attempts the AX action and
@@ -3317,8 +3383,9 @@ frontmost it asks `menu_bar_macos.background_chord_refusal`:
 - **Otherwise the app's menu bar is read**, skipping its first item, the Apple menu,
   which belongs to the system. An item's shortcut is its `AXMenuItemCmdChar` with
   `AXMenuItemCmdModifiers`, turned by `menu_bar_macos.item_chord` into the
-  `(keycode, flags)` pair `keymap.parse_key` gives a chord, so `cmd+shift+s` and an
-  item drawn as Shift-Cmd-S compare equal, and a letter's case never adds Shift. The
+  `(keycode, flags)` pair `macos_keyboard_layout.parse_key` gives a chord on the same
+  table of the current keyboard layout, so `cmd+shift+s` and an item drawn as
+  Shift-Cmd-S compare equal, and a letter's case never adds Shift. The
   chord's Fn and Caps Lock bits are left out of the comparison. The first item that
   matches, in menu order, refuses the chord, naming the item's path from the bar and
   whether it is enabled. No key is sent and no item is pressed in its place: the
@@ -3327,8 +3394,8 @@ frontmost it asks `menu_bar_macos.background_chord_refusal`:
   app's own focus does not move either.
 - **A walk names nothing past its bounds**: `MAX_MENU_ITEMS` items, `MAX_MENU_DEPTH`
   menu levels below a bar item, or `MENU_READ_BUDGET_SECS` of reading. An item whose
-  character the US keymap does not type (an arrow, a function key, Delete) is never
-  matched. A menu bar that cannot be read names nothing too. In each of these cases
+  character no key of the current layout types (an arrow, a function key, Delete) is
+  never matched. A menu bar that cannot be read names nothing too. In each of these cases
   the key is sent as below.
 
 A chord that is not refused is posted, and when the app is not frontmost the result
@@ -3730,6 +3797,18 @@ Files land in `os.path.join(tempfile.gettempdir(), "kirocrew-computer-shots")`
 through `platform_compat.restrict_to_owner`, ring-trimmed to
 `SCREENSHOT_KEEP = 200`. Only the **path** is ever relayed; the bytes never enter
 a result.
+
+On Linux that folder is used only when `os.lstat` shows a real directory this account owns
+(`service._own_spool`, through `platform_compat.stat_owned_by_current_user`), and the
+mode is re-asserted only on such a folder. The name is fixed and the Linux temp folder
+is shared, so another account (an attacker, or a second Kiro Crew user) can hold it
+first. The spool then moves to `$XDG_RUNTIME_DIR/kirocrew-computer-shots` when the
+runtime folder is a directory this account owns that no other account can write into;
+otherwise the capture degrades to the tree-only `capture_failed` result. Known limits
+of that fallback: the ring sits in the RAM-backed runtime tmpfs; with linger off, a
+sandboxed runtime started before logind remade `/run/user/<uid>` may not see the
+folder; and a filesystem that reports another owner for this account's folders
+(vfat, exFAT, a squashed share) always takes it.
 
 **The window is re-read around the capture** (`capture_identity.py`, platform-free, with
 the macOS read in `macos_ffi_window.window_identity`). The capture reads one window's
@@ -4414,9 +4493,13 @@ install` again while signed in at the Mac, for the login service). Two readers:
   out of `ready` is kept and a process outside the window server is `KIND_NONE` too.
   Nobody signed in comes first, then a window server that answers no session, then
   another user at the console; setup reads `temporarily_unavailable` /
-  `no_desktop_session` with the cause's sentence. It reads the session of the process
-  that asks, so `kirocrew computer setup` answers for its own shell (its usage text
-  says so).
+  `no_desktop_session` with the cause's sentence. The code itself travels as the setup
+  document's `session.cause` (`SessionInfo.cause`, empty for every session that was not
+  refused and on every other platform); the handler keeps it only from its own copy of
+  the set (`_SESSION_CAUSES`, pinned equal to the keys of `CAUSE_TEXT`) and sends `""`
+  for anything else, and the dialog picks its body from it (see Setup). It reads the
+  session of the process that asks, so `kirocrew computer setup` answers for its own
+  shell (its usage text says so).
 - **The dispatch chokepoint**, through `MacOSBackend.session_refusal()`
   (`REFUSAL_UNSUPPORTED` with the cause's sentence). It refuses only when the window
   server answers no session (`dispatch_cause`): with no session nothing lists, walks,
@@ -4546,8 +4629,8 @@ behind the same seam. No upstream code ships in the wheel.
 - **Install dir protection**: `<data-home>/computer-use/` is a READONLY crew-home
   leaf and a protected path, like the keystone and the Browser Harness prefix, so a
   sandboxed process cannot replace the driver, rewrite its record, edit setup
-  progress or write a pass into the built-in Linux driver's desktop check record
-  (`desktop-check.json`).
+  progress or write a pass into the built-in Linux and macOS drivers' desktop check
+  record (`desktop-check.json`).
 - **Selection** (`backend.select_default_backend`): the keystone's `driver` key
   (`auto` / `native` / `upstream`). Linux and Windows `auto` and `native` are the
   native driver, and only `upstream` (set in the owner-only `computer_use.json`)
@@ -4689,9 +4772,9 @@ press goes to the operator's keyboard focus, taken first for an addressed elemen
 (`WindowsBackend._focus`). The other four capabilities keep the session's values. The
 session's one limitation, `desktop_session.LIMIT_WINDOWS_BACKGROUND_SURFACES` (background
 clicks some surfaces refuse), describes the upstream driver only, so it is dropped,
-and no native line replaces it: `limitations` is backend English the Settings card
-and the setup dialog render as-is, so the localized capability row in the card's
-Diagnostics list (`cap_background_input`, No) carries the fact. The keystone-off and
+and no native line replaces it: `limitations` is backend English the Settings card's
+Diagnostics list renders as-is, so the localized capability row beside it
+(`cap_background_input`, No) carries the fact. The keystone-off and
 policy-locked documents make the same claim; the Session 0 and unreadable-id
 documents are unchanged (no capabilities, the reason in `problem`), and so are the
 upstream driver's Windows document and the native macOS and Linux documents.
@@ -4941,8 +5024,8 @@ incidental. Each was measured on Windows 11:
   a bare `c`. An implied shift (`$`, `A`) is folded into `modifiers`, so
   `parse_spec("A") == parse_spec("shift+a")`. The folded key of a glyph is its US
   base key, the keystroke only on a US layout, so a driver that reads the live
-  layout takes the glyph from `keymap.shifted_glyph` (the native Linux driver
-  does). What `win` MEANS stays a per-platform
+  layout takes the glyph from `keymap.shifted_glyph` (the native Linux and macOS
+  drivers do; macOS reads every character key through `keymap.key_character`). What `win` MEANS stays a per-platform
   decision — it is canonical rather than folded onto `cmd`, since macOS's shared
   `FLAG_COMMAND` is that platform's answer and not a cross-platform fact.
 - **Frames are window-local or absent, never unlabelled.** `_local_frame` returns
@@ -6484,7 +6567,8 @@ things:
 - **What leaves.** `shape_document` keeps only the documented keys, maps every
   enumeration outside its vocabulary to a neutral value (an invented `state`
   becomes `error`), whitespace-collapses and caps every string, and keeps a step
-  as its `id` and `status` only. A raised exception, including a missing setup module, becomes a
+  as its `id` and `status` only. The session leaves as `kind`, `detail` and
+  `cause` (a key of `session_macos.CAUSE_TEXT`, else `""`). A raised exception, including a missing setup module, becomes a
   shaped `error` document whose sentence is the handler's own, never the
   exception text.
 
@@ -6504,16 +6588,17 @@ limit that blocks it) or, without one, the state's sentence, and `recoverable`
 is false only where no action here can help (no native driver, no desktop
 driver for this OS, a session the driver cannot use). `user_action` stays the
 next step. `limitations` holds standing platform limits only (no uinput), and a
-session limit that is itself the failure is moved out of it so it is shown once. The card and the dialog render the problem, with
-the next step appended, through `ErrorNotice`; a plain `user_action` line is
-shown only when there is no problem. A launch the system blocked
+session limit that is itself the failure is moved out of it so it is shown once. The card and the dialog render the problem's own
+reason through `ErrorNotice` (`problemText`); neither renders `user_action`, the
+next step `kirocrew computer setup` and the agent read, because each view's
+heading and buttons already say it. A launch the system blocked
 (`install_blocked`, `launch_blocked`) shows the localized blocked reason (in the
-dialog under its own heading, "Something on this computer stopped the driver",
-never "The driver is not answering") and a **Use the built-in driver** button,
-and the reason ends "or keep using the built-in driver" (`install.blocked_message`,
-`blockedKey`). Only the upstream driver is ever blocked, and it runs only on Linux
-and Windows, which both have a built-in driver, so neither the text nor the button
-has a second form; macOS `driver: upstream`
+dialog under its own heading, "Allow the open-source driver", never "Restart the
+driver") and a **Use the built-in driver** button. The backend's reason ends "or
+keep using the built-in driver" (`install.blocked_message`); the dialog's
+(`blockedKey`) asks only to allow it, beside that button. Only the upstream driver
+is ever blocked, and it runs only on Linux and Windows, which both have a built-in
+driver, so neither the text nor the button has a second form; macOS `driver: upstream`
 (`unsupported_platform`) shows the same button. The `use_builtin_driver` action
 sets the keystone's `driver` back to `auto` (the built-in driver on Linux, macOS
 and Windows) and uninstalls nothing; on an OS with no built-in driver it does nothing.
@@ -6535,16 +6620,17 @@ false, a missing
 `linux_session.capabilities` as they are.
 
 The setup document carries no grant readings at all: the native macOS driver's
-walk is `ready` alone (see below), and nothing in the setup read calls
+walk is `verify`, `ready` (see below), and nothing in the setup read calls
 `permissions.probe()` in the gateway, where a ctypes fault cannot be caught. The
-Settings card's two advisory grant rows, the `responsible_hint` line and the two
-**Open … Settings** buttons read the config payload's `permissions` (the out-of-process probe of
-`GET /api/computer-use/config`), and so does the card's Needs permission badge;
+Settings card's two advisory grant rows, the responsible-app line and the
+**Open System Settings** button read the config payload's `permissions` (the out-of-process probe of
+`GET /api/computer-use/config`), and so do the card's Needs permission badge and the
+dialog's permission steps (below);
 on macOS the panel's config query re-polls that probe every 5 s, never starting a
 poll read while one is in flight, while either grant reads anything but `granted` or
 `unsupported`, so a grant made in System Settings shows on its row without a
 reload. `unknown` (a probe that timed out or could not run) is retried, not
-final. The poll stops after 3 minutes, and each **Open … Settings** click starts
+final. The poll stops after 3 minutes, and each **Open System Settings** click starts
 those 3 minutes again without a read of its own. Windows and Linux never poll:
 the Windows probe answers `granted`, `unsupported`, or `unknown` after a
 timeout, and a retried `unknown` would spawn a probe child every 5 s for
@@ -6561,12 +6647,14 @@ and the real cursor moves only for a click or drag the agent names as a
 real-cursor one. On Linux one short line says the agent's key presses take the
 keyboard focus; the guide explains the rest (`ComputerUsePanel.test.tsx`).
 Check again in the dialog re-reads the document (every read re-detects the
-session and the driver), or posts `verify` after a failed desktop check.
+session and the driver). After a desktop check that did not pass (`verify_failed`
+or `verify_waiting`, `retriesCheck`) the same button posts `verify` and is named
+Run check, so one action keeps one name.
 
 None of the actions turns the feature on. The intro's Turn on Computer Use is the existing
 keystone PUT (`{"enabled": true}`), and `ready` is the setup module's verdict.
-On the upstream driver and on the built-in Linux driver it requires both the
-keystone and a passed desktop check.
+On the upstream driver and on the built-in Linux and macOS drivers it requires
+both the keystone and a passed desktop check.
 
 **On the built-in Linux driver `ready` means a passed desktop check for this
 desktop on this version of Kiro Crew.** There `verify` runs
@@ -6601,8 +6689,8 @@ desktop on this version of Kiro Crew.** There `verify` runs
   with `no_capture_route` counts the same. A listing that failed, no permitted
   window, no readable tree among the windows read, and every other capture that
   brought no image on the window that decided fail it, with a detail naming which (`CAPTURE_REASONS` names each
-  `OMITTED_*` code `x11_capture` stamps and each floor that withheld the image; a code
-  only another platform's capture stamps never reaches the check). On route `x` the
+  `OMITTED_*` code `x11_capture` and `capture_macos` stamp and each floor that withheld
+  the image; a code only the Windows capture stamps never reaches the check). On route `x` the
   listing runs from the top of the stack, and a window another one covers, Kiro
   Crew's own included, fails as `OMITTED_OBSCURED`. The app's name and the driver's own
   sentence pass `policy.redact_result` (the sentence is also capped at
@@ -6617,12 +6705,16 @@ desktop on this version of Kiro Crew.** There `verify` runs
   pass. It is a bounded map (`MAX_ENTRIES`, 8; past it the oldest entry is
   dropped), each entry keyed by the platform's identity and Kiro Crew's version
   (`kiro_crew.__version__`) and holding `passed`, the time and a short `detail`
-  (`MAX_DETAIL_CHARS`; a longer one is cut and ends in `CUT_MARK`). The identity is
+  (`MAX_DETAIL_CHARS`; a longer one is cut and ends in `CUT_MARK`). An entry
+  recorded before its check ended also holds `"waiting": true` (stored only then;
+  a non-boolean value makes the entry malformed). The identity is
   `SessionInfo.check_identity`, which `linux_session.setup_session_info` fills for a
   supported session (`_check_identity`) with the route, the X server's vendor, the
   display, the uid, `WAYLAND_DISPLAY`, the program name of the compositor listening
   on that socket and `XDG_CURRENT_DESKTOP`, each `""` where the session has none and
-  each cut to `MAX_FIELD_CHARS` by `check_record`; macOS and Windows supply none.
+  each cut to `MAX_FIELD_CHARS` by `check_record`; `desktop_session.detect_macos`
+  fills it for a supported session with `macos_check_identity()` (see the macOS
+  check below); Windows supplies none.
   Each field names which desktop, never which run of it (no pid, socket inode,
   cookie or path that changes per login), so the same desktop after a new login or a
   compositor restart keeps its check. The compositor's name is the kernel's name for
@@ -6645,7 +6737,7 @@ desktop on this version of Kiro Crew.** There `verify` runs
   cannot be placed or whose name cannot be read) the identity is `()`, which no
   record matches: the session's limitations end with
   `linux_session.LIMIT_UNNAMED_DESKTOP`, and `verify` runs no check and records
-  nothing. `build_status` reports such a supported session as `error`, with `verify`
+  nothing. `build_status` reports such a supported Linux session as `error`, with `verify`
   failed and the problem `unnamed_desktop` (recoverable) whose message and
   `user_action` are that limitation, ahead of the keystone, a check in flight and any
   record it is handed. So setup never says `ready` there, never asks for the check,
@@ -6661,7 +6753,8 @@ desktop on this version of Kiro Crew.** There `verify` runs
   A supported session with no identity is `error` (`unnamed_desktop`, above). With
   no record the state is `not_configured` with `verify` current ("Run the desktop
   check."); while the check runs it is `validating`; a failed one is `error` with
-  `verify` failed and the problem `verify_failed` carrying the detail; a passed one
+  `verify` failed and the problem `verify_failed` carrying the detail (or
+  `verify_waiting` for an entry recorded `waiting`, below); a passed one
   goes on to the keystone, as on the upstream driver (`disabled` with `ready`
   current while it is off, otherwise `ready`). A record for another desktop or
   another version does not count, so a new display, X server, route, user, Wayland
@@ -6670,14 +6763,90 @@ desktop on this version of Kiro Crew.** There `verify` runs
   and uid matches no desktop.
 - `reset` leaves the record in place: it removes the open-source driver's
   install, which the built-in driver has none of, so the dialog's error view offers
-  no Reset on the built-in driver, only Check again, which posts `verify`.
+  no Reset on the built-in driver, only Run check, which posts `verify`.
 
-**The built-in macOS and Windows drivers run no desktop check yet, and setup never
-claims one.** There `ready` means only that the keystone is on and the desktop
-session is supported; the macOS grants show on the card, from the config route's
-probe. So:
+**On the built-in macOS driver `ready` means a passed desktop check for this
+install on this version of Kiro Crew.** `verify` runs the same `desktop_check.run`,
+with three differences, all in `setup._macos_verify`:
 
-- their walk keeps the `verify` id with the status `not_applicable` in
+- **The capture is measured in memory.** The macOS backend's `snapshot` spools its
+  frame to a file (`persist_jpeg`), so the check passes
+  `measure=capture_macos.measure_snapshot_image`: `desktop_check` asks the driver
+  for the tree alone (`TREE_REQUEST`), runs `floors.harden_snapshot`, and only then
+  hands the snapshot to the callable, which applies `floors.screenshot_permitted`
+  and encodes the one window at `MIN_SCREENSHOT_MAX_PX` through
+  `capture_window_frame`, the same re-checked in-memory capture an agent's screenshot
+  and the owner's live stream take (`capture_identity`, then
+  `_encode_window` with the blank-frame check). So a blank frame fails the check
+  as `OMITTED_BLANK_FRAME` and a window that changed across the capture as
+  `OMITTED_WINDOW_CHANGED`, each named in the detail (`CAPTURE_REASONS`).
+  The frame stays in memory and is only measured; nothing is spooled. A callable
+  that raises counts as `OMITTED_CAPTURE_FAILED`, and with no capture route
+  (`capture=False`) it is never called.
+- **The identity is the install and its holder.** macOS grants belong to the app it
+  holds responsible, so `desktop_session.macos_check_identity()` keys the record by
+  whether the desktop app hosts the gateway (`hosted_by_desktop()`, the
+  `KIROCREW_DESKTOP_GATEWAY` flag), the interpreter's real path
+  (`realpath(sys.executable)`), the macOS major version, and the holder:
+  `permissions.holder_identity(os.getpid())` as `holder` and `holder_path`. That is
+  the record and the first rules `responsible_app` reads, without the reads that only
+  choose its words (the parent, the process-table pass), so a status read pays two
+  libproc reads for it: `self` with no path, `app` with the bundle's path, `program`
+  with the executable's path, or `unknown` with no path when macOS names no holder
+  (no record, an unreadable holder, any failure). A gateway started from a terminal,
+  the same install under another terminal, an editor's terminal or as a service macOS
+  holds responsible for itself (`self`), another app copy or a macOS upgrade asks for
+  the check again, so a pass recorded while Terminal held the grants never makes setup
+  Ready under iTerm. `unknown` is its own value: it never matches a pass recorded under
+  a named holder or `self`, and a pass recorded under it counts only while macOS still
+  names none (a macOS without the lookup reads `unknown` every time). An entry
+  recorded before the holder was part of the identity has three fields, so it never
+  matches and the check is asked for again. Every writer and reader builds it the same
+  way: `_macos_verify` records under the session `detect_macos()` reads at the click,
+  and `_native_check` looks up under the session the status read detects, both through
+  `macos_check_identity()`; `kirocrew computer doctor` reads no record. Only a
+  supported session carries it; a refused one (`session_macos.refusal_cause`) records
+  nothing.
+- **The check is bounded.** On macOS 15 and later a direct capture can make macOS
+  ask whether the responsible app may capture the screen, and the capture waits
+  for the answer. The check runs on its own daemon worker
+  (`cu-macos-desktop-check`), and the action waits `MACOS_CHECK_TIMEOUT_SECS` (20 s,
+  under the handler's 25 s `verify` deadline). Past it the action records
+  `ERR_MACOS_CHECK_TIMED_OUT` with `waiting`, so the card leaves Validating with the
+  problem `verify_waiting`, not `verify_failed`: the grants may be on, and the way
+  on is to answer macOS, then run the check. The worker records its own outcome
+  when it ends, however late, so a late answer replaces the timeout and its
+  `waiting`; both writes run under one lock, and
+  the timeout is written only when the worker has not finished, so it never
+  overwrites the worker's outcome. A click while the earlier worker still waits
+  starts no second check and records `ERR_MACOS_CHECK_STILL_WAITING`, also with
+  `waiting` (so `verify_waiting`), under that
+  worker's lock and only while it has not finished, so a click after its outcome
+  is in starts a new check, even while its thread is still ending. A record the
+  worker could not write, when it finished in time, is the action's failure
+  (`action_failed`).
+
+The check runs only on the owner's `verify` POST; a status read never captures,
+so a macOS question appears only after that click. On the built-in macOS driver
+the verify view adds one line (`verify_allow_macos`): stay at the Mac and choose
+Allow if macOS asks. A check on the built-in macOS driver that did not pass reads
+as one step (`checkFailedKey`). A failed one (`verify_failed`) is
+`verify_failed_macos`, which names what the check needs: open a window in another
+app for the check to read, then run the check. A grant that still reads missing
+shows as its own step, so the line names no grant. It names no app: the check reads whichever permitted app has a window,
+and an operator's allowed apps can leave out any one app. One that had not ended
+(`verify_waiting`) is `verify_waiting_macos`: answer the question macOS shows, then
+run the check. A waiting check is no grant step, whatever the probe reads (see the
+permission steps below). That line replaces the check's own
+reason in the dialog's `ErrorNotice` and in the card's notice; the reason itself,
+which names the app and what the check found, stays in the card's folded
+Diagnostics list (`diag_problem`), and the agent and the CLI read it unchanged.
+
+**The built-in Windows driver runs no desktop check yet, and setup never claims
+one.** There `ready` means only that the keystone is on and the desktop session is
+supported. So:
+
+- its walk keeps the `verify` id with the status `not_applicable` in
   every outcome (`ready` and `disabled` included), and the `ready` pass in
   `build_status` never marks a `not_applicable` step done;
 - a native failure (no built-in driver on this OS, no desktop session, a session
@@ -6686,50 +6855,179 @@ probe. So:
   only, so it is false on every native driver, even beside a leftover upstream
   install;
 - the `restart_driver` action acts on the upstream driver only, and so does
-  `verify` outside native Linux. On the effective native driver they return the
+  `verify` on native Windows. On the effective native driver they return the
   document and never build the supervisor, so a direct POST cannot start a
-  leftover upstream install. The card offers neither on macOS and Windows, and the
-  dialog's rail hides a `not_applicable` step, so their rail shows Ready alone.
+  leftover upstream install. The card offers no Restart driver on a native driver
+  and no Run check on Windows, and the dialog's rail hides a `not_applicable` step,
+  so the Windows rail shows Ready alone.
 
 The UI is three pieces under `website/src/pages/settings/`:
 
-- `computerUseSetup.ts`, pure: `viewFor(doc)` maps every contract state to one
+- `computerUseSetup.ts`, pure: `grantStep(doc, permissions, screenRecordingTurnedOn)`
+  is the one readiness derivation for the macOS grants. On the built-in macOS
+  driver at its desktop check (`not_configured` with `verify` current, or a
+  `verify_failed` error: no check runs and none passed), a grant that reads
+  `missing` is the step, Accessibility before Screen Recording. A plain Ready is
+  never a step: a passed check proves the grants for this install, and the probe's
+  reading is advisory (a grant can read `missing` and still work), so after a pass
+  the badge reads Ready and the dialog shows Ready whatever the reading. At the
+  check only, a Screen Recording grant the dialog saw turn from `missing` to
+  `granted` gives the `restart` step, because macOS applies that grant only to an
+  app started after it. `watchScreenRecording` keeps that observation for one
+  gateway: a new start time after a known one clears it and records the config
+  query's `dataUpdatedAt` at that moment, and only a reading that arrived later can
+  read `missing` for it again, so a reading from before the restart, cached or
+  handed out again, never asks for a second one (`sawScreenRecordingTurnOn` is the
+  cue `grantStep` takes). `unknown` and `unsupported` are never a step. `viewFor(doc,
+  permissions, screenRecordingTurnedOn)` shows the `permission` view for any step
+  and `readinessFor(doc, permissions)` reads Needs permission for the same call
+  without the dialog's observation, so the badge and the view cannot disagree
+  (`computerUseSetup.test.ts` pins it over every state and reading); the restart
+  step is the dialog's alone, and the badge reads Needs setup there.
+  `viewFor` otherwise maps every contract state to one
   view (Session 0 and a missing desktop on macOS, Windows or Linux, both reported
-  as `temporarily_unavailable`, get their own views rather than "The driver is not
-  answering"; on macOS the no-desktop view has no body of its own and the problem
-  notice carries the backend's reason; `unsupported` always reads as unsupported),
+  as `temporarily_unavailable`, get their own views rather than "Restart the
+  driver"; the no-desktop view's body replaces the backend's sentence in the
+  problem notice on macOS, by `session.cause` (`MAC_NO_DESKTOP_BODY`, one catalog
+  body per cause; with no cause the notice carries the sentence), and on Windows,
+  and for the downloaded Linux driver, whose one reason names no cause, with one
+  catalog body; for the built-in Linux driver the notice is the body, because its
+  sentence names the cause (no `DISPLAY`, the accessibility bus off). The Session 0 view's heading is the
+  fix, so its notice is not shown; one line names the session kind;
+  `unsupported` always reads as unsupported),
   `readinessFor(doc, permissions)` derives the card's badge, `runsDesktopCheck(doc)`
   says whether the driver has a desktop check to run (the open-source driver and
-  the built-in Linux driver), `stepsFor` falls back to the driver's
+  the built-in Linux and macOS drivers), `stepsFor` falls back to the driver's
   walk when the document carries no steps (the open-source driver: install,
   session, verify, ready; the built-in driver, which is also the walk for an early
-  error document that names no driver: verify, ready on Linux, and ready alone on
-  macOS and Windows, where it has no install step and no desktop check yet; never
-  a permission step),
-  `setupPollInterval` / `waitExpired` bound every wait, and
-  `openSystemSettings` is the only opener of the two panes (used by the card).
+  error document that names no driver: verify, ready on Linux and macOS, and ready
+  alone on Windows, where it has no desktop check yet; the built-in driver has no
+  install step anywhere, and no walk has a permission step),
+  `setupPollInterval` / `waitExpired` bound every wait, `grantPollInterval` bounds
+  the dialog's grant re-read (`GRANT_POLL_MS` and `GRANT_POLL_MAX_MS`, pinned equal
+  to the card's poll), and `openSystemSettings` is the only opener of the two panes
+  (used by the card and the dialog).
 - `ComputerUseSetupDialog.tsx`: the progressive dialog. Progress is the server's
-  document, so closing it loses nothing and reopening lands on the same step.
+  document, so closing it loses nothing and reopening lands on the same step,
+  except the restart step below, which only the open dialog knows of: reopened,
+  it shows the check.
   Rules, each pinned in `ComputerUseSetupDialog.test.tsx`: a moving state
   (`installing`, `validating`) polls every 2 s for at most 2 minutes (5 for
   install), then shows "taking longer than expected" with Check again, so no
   spinner runs forever; the Ready view renders only for `state == "ready"`.
+  The permission view renders one table, `permissionStep(step, responsible,
+  askOffered)` in `computerUseSetup.ts`, which the card renders too: the step's
+  heading (`title`), the one line under it (`line`), the InfoTip beside the heading
+  (`hint`) and its buttons (`primary` on the right, `secondary`), each labelled
+  from `STEP_ACTION_LABEL`, so Run check is the only label that runs the check. Its
+  `need` is `start_again` on every step of a `self` answer, named or not (no app
+  takes the grant then, and a name there would be a program such as Python, which
+  nobody quits), `reopen` on the restart step for any other answer, and `grant`
+  otherwise. A `grant` step
+  names its grant and, where macOS named a holder (`holderName`: a `this_app`,
+  `terminal`, `other_app` or `program` answer with a name), that app, with the hint
+  that macOS gives the permission to the app that started Kiro Crew
+  (`holder_hint`), which the desktop app itself, being Kiro Crew's own, does not
+  get; with no holder named it names the grant alone and its hint adds that the app
+  may be Terminal or the desktop app (`holder_hint_unknown`). Its two buttons: on
+  the Accessibility step with a named holder, where a click can have macOS ask,
+  **Open System Settings**, which opens the step's pane, and **Ask macOS for
+  Accessibility**, until the app answers a click with anything but `no_click`
+  (`offered` from `useAccessibilityAsk`, which the card reads too), since no later
+  click can have macOS ask then; else Run check and **Open System Settings**. A
+  `reopen` step's heading says to quit and reopen the holder, else the app that
+  started Kiro Crew, with `holder_hint`; a `start_again` step's says to start Kiro
+  Crew from the desktop app or a terminal you keep open. For a `self` answer, where
+  no app can take the grant, that fix is the heading of every step. Either kind offers **Close** alone, under a line on
+  what the restart does: open chats restart and messages stay (`restart_cost`).
+  Only the person can quit that app, so the step offers no grant button and no Run
+  check, which would run before the restart, polls nothing, and shows no failed
+  check's notice, since its heading is that check's fix. A click can
+  ask only where the desktop app's bridge exists and the app started the gateway
+  this window shows (`canAskForGrant`: `window.gatewayRestartAPI.available`, the
+  check About's Restart gateway uses, read once per window
+  through one query the card shares). On a gateway the app adopted (one started
+  from a terminal) the app answers every click `not_owner`, so no Ask button is
+  offered there, before or after the read, and no error shows; the `not_owner`
+  answer still covers a gateway that changed hands after the read. Run check
+  stays on every `grant` step without the ask because a reading can be wrong: it runs the check and
+  re-reads the grants beside it, the verify view with its Allow line shows while
+  the check runs, and the outcome picks the view again (a pass shows Ready; a
+  failure while a grant still reads missing returns to the step under
+  `verify_failed_macos`; a check that had not ended shows the error view under
+  `verify_waiting_macos`, with Run check, since a grant reading says nothing about
+  a question macOS still shows). The dialog re-reads the config query (seeded
+  from the panel's payload, never fetched on open) every 5 s while a grant is
+  missing, for at most 3 minutes from its last click or step change; both
+  observers read one query, so their reads land together. That query never goes
+  stale, so a window that regains focus reads nothing, and Run check stays
+  reachable after the 3 minutes. The restart step ends when the status
+  push reports a new gateway start time (`start_time`, the one the uptime reads;
+  the first one the dialog learns of is the gateway already running, and the
+  reading it opened with counts as that gateway's), that is once Kiro Crew
+  started again: the verify view and its Run check follow. A reading that arrived
+  before that push starts no new restart step, however often the cache hands it
+  out; a later one from the gateway that started again that reads Screen
+  Recording missing does, so turning it on then asks for the restart again.
   Focus moves to the new
-  view's heading on every view change, and the step rail marks the current step
-  with `aria-current="step"`. A Wayland session gets one note chosen by
-  `driver.kind`: the downloaded driver's says the desktop may ask to approve
-  screen sharing, and the built-in driver's says it never captures a window or
-  sends keystrokes or clicks at a point there, so no such prompt appears. The
-  verify view's body is also chosen by `driver.kind`: the built-in Linux driver's
-  (`verify_body_native`) says it reads only a window it may use, that its picture
-  is measured and never kept, and that on Wayland it takes none.
+  view's heading on every view change, a permission step change included, and
+  to the heading when the dialog opens on a step with a hint, so the InfoTip's
+  glyph never takes the first focus and opens its tip; the step rail marks the current step
+  with `aria-current="step"`. The verify view adds one line where the check's
+  picture can raise a question: the built-in macOS driver's (`verify_allow_macos`)
+  and, on a Wayland session with the downloaded driver, `wayland_note` (choose
+  Allow if the desktop asks to share the screen); the built-in Linux driver
+  captures no window on Wayland, so it gets none. The dialog shows no session
+  detail and no `limitations` list: those are reference, in the card's folded
+  diagnostics.
+  Every view is a short heading that says what to do, followed by its buttons,
+  with no paragraph explaining a button or saying the dialog moves on by itself;
+  one short line more appears only where the person cannot act without it (the
+  intro's one line, its line that turning the feature on restarts open chats
+  (`intro_body_restart`, a consequence to know before the click) and its policy
+  lock, the line on what a restart does to open chats under every heading that
+  asks for one, on the card too (`restart_cost`), the install failure's hosts to
+  allow, a no-desktop body or the Session 0 kind, the check's Allow line, a
+  click's answer, a problem's reason). A description a step needs once, why macOS
+  wants the grant on that app, sits in the InfoTip beside its heading
+  (`holder_hint`, `holder_hint_unknown`), not in the body. A click's
+  answer names the button it means (`grant_no_click` takes the surface's own
+  label; `grant_not_owner`, which says the product was started outside the desktop
+  app, and `grant_unsupported` name Open System Settings). The why lives in the guide
+  ([decision](../../decisions/2026-12-13-computer-use-setup-says-only-what-to-do.md)).
+  The backend's own texts (`user_action`, `problem.message`, `limitations`) keep
+  their detail, since `kirocrew computer setup` and the agent read them too; the
+  dialog renders `problem.message` only as a reason no catalog line replaces, and
+  never `user_action` or `limitations`.
 - `ComputerUseSetupStatus.tsx`: the Settings card. Readiness, OS support, driver,
-  the two permissions (macOS, from the config payload's `permissions` prop), the
-  desktop session (Windows, Linux), the backend's limitations, one primary action
-  (Set up / Continue setup, none while the page is locked by policy, where every
-  setup step is refused), Restart driver, Run check (once ready or after a failed
-  check, where `runsDesktopCheck` holds), and a folded diagnostics list of wire
-  values.
+  the two permissions (macOS, from the config payload's `permissions` prop, until
+  the check passed), the
+  desktop session (Windows, Linux), and, under the row of the first grant that
+  reads missing on the built-in driver, Accessibility before Screen Recording, that
+  grant's `permissionStep` (one element with a Framer `layoutId`, so it moves from
+  one row to the other instead of being replaced): the dialog's heading for the
+  step, with its hint and, where the heading asks for a restart, its restart line,
+  and of its buttons only the grant ones, two at most in one group: **Open System
+  Settings** for its pane and, for Accessibility in the macOS desktop app with a
+  named holder, on a gateway that app started (`canAskForGrant`), **Ask macOS for
+  Accessibility** until the app answers a click with anything but `no_click`. A
+  step that asks for a restart gets no button there. The card also shows
+  the problem's reason (`verify_failed_macos` for a failed check on the built-in
+  macOS driver, `verify_waiting_macos` for one that had not ended), one primary action
+  (Set up / Continue setup, the latter for Needs permission too, which opens the
+  dialog on its permission step; none while the page is locked by policy, where every
+  setup step is refused), Restart driver, Run check (once ready or after a check
+  that did not pass, where `runsDesktopCheck` holds, read from the document alone,
+  so no grant reading hides it), and a folded diagnostics list of wire values: the
+  state, the platform, the problem's code and message (`diag_problem`) and the
+  backend's `limitations`.
+  No line explains a button
+  or a reading: the card has no advisory note under the grant rows, no hint
+  beside Restart driver, and no `user_action` line. Once the built-in macOS
+  driver's check passed (`macosCheckPassed`: its Ready) the card shows no grant
+  row: no reading badge, no step line and no grant button, so a `missing` the
+  probe child reads never sits beside Ready, which is the card's one status. Run
+  check stays the plain re-run every Ready card with a check has.
 
 The chat entry point is `pages/chat/ComputerUseSetupLink.tsx`: a finished
 `computer_*` row (identified by the trusted `mcp_server` / `tool_name` fields,
@@ -6742,22 +7040,105 @@ clear therefore has to name that page, as `REFUSAL_DISABLED` does.
 ### Permission probes are ADVISORY, never a gate
 
 `AXIsProcessTrusted()` + `CGPreflightScreenCaptureAccess()` only. Never
-`CGRequestScreenCaptureAccess` — it pops a system dialog from a background
-process. macOS attributes a TCC grant to the **responsible parent** of the
-process tree, so both probes read `missing` while a full-fidelity capture
-succeeds; that was observed live. The probe returns a `responsible_hint` naming
-the process a user should actually grant (the packaged app, or the terminal that
-launched a dev gateway), the Settings copy says "Not detected does not always
-mean unavailable", and the feature is **never** gated on the result. Ad-hoc
+`CGRequestScreenCaptureAccess` or `AXIsProcessTrustedWithOptions`: each pops a
+system dialog from a background process. `test_computer_use_ffi_argtypes.py`
+refuses both in the binding table and as a call in any Computer Use module.
+
+Only the macOS desktop app asks, and only for Accessibility
+(`website/electron/computer-use-grant.js`). The one other place macOS may show a
+question is its own reaction to a capture: the owner's Run check on the built-in
+macOS driver takes one direct capture (see Setup), and macOS may then ask for
+Screen Recording or whether the app may capture the screen. That capture runs only
+from the owner's `verify` POST (the handler refuses an app token and every other
+user), never from a status read or a probe. The card's **Ask macOS for
+Accessibility** button calls `window.computerUseGrantAPI.ask("accessibility")`
+from its click handler (`requestGrant` in `computerUseSetup.ts`), and the one
+IPC channel `computer-use:ask-grant` answers the first check that fails, in
+order:
+
+1. The sender is the local dashboard's top document: `assertLocalDashboard`, then
+   the main-frame check. Either refusal throws.
+2. A press (`mouseDown`, `mouseUp`, `rawKeyDown`, `keyDown`, `keyUp`) reached
+   that WebContents in the 2 s before the call arrived, read from its
+   `input-event`, which page script cannot produce, and timed on the monotonic
+   clock (`performance.now()`), so a wall-clock step cannot widen it: else
+   `no_click`.
+3. `getGatewayOwnership()` is `spawned` and `ownsLocalListener()` names this
+   app's child as the launch port's listener: else `not_owner`. Only then does
+   the gateway run under this app's grant.
+4. macOS and the word `accessibility`: else `unsupported` (Screen Recording
+   included).
+5. `isTrustedAccessibilityClient(false)` true: `already_granted`; asked once
+   this run: `already_asked`; else `isTrustedAccessibilityClient(true)` raises
+   macOS's prompt: `asked`.
+
+The answer set is closed on both sides; the card maps each word to a catalog
+line, and anything else, a refusal included, reads as `unsupported`. The card
+and the dialog render the line with one component (`GrantAnswerLine`). An ask
+the app refused or could not make (`not_owner`, `no_click`, `unsupported`:
+`grantAnswerFailed`) shows through `ErrorNotice`, with the agent hand-off in the
+dialog, which holds no draft, and without it on the card, whose More holds the
+limit drafts. `asked`, `already_granted` and `already_asked` are status lines. The bridge
+exists only in the macOS app on a local gateway, so a plain browser, a remote
+window, a terminal or service launch and an adopted gateway keep the pane button
+alone (**Open System Settings** on the card and in the dialog), which
+stays beside the ask in every mode.
+The reading before the ask is the asker's own, never the probe child's, so a
+wrong "missing" reading there cannot prompt for a grant already held. Pinned
+by `website/electron/test/computer-use-grant.test.js` and
+`ComputerUseSetupStatus.grant.test.tsx`.
+
+macOS attributes a TCC grant to the process it holds **responsible**
+for the tree, so both probes read `missing` while a full-fidelity capture
+succeeds; that was observed live. The feature is **never** gated on the result,
+and the guide says the readings are advisory.
+
+The app a user should actually grant is `permissions.responsible_app(pid)`, sent
+as `responsible: {kind, name}`. It reads macOS's own responsibility record
+(`responsibility_get_pid_responsible_for_pid`, an optional libproc row) rather
+than walking the process tree. The walk it replaced named `python3` under every
+terminal: a non-root caller cannot read the full BSD info of the root `login` a
+terminal tab runs under, so it stopped there. The subject is the gateway: the
+probe child passes its parent, and `kirocrew computer doctor` passes the running
+gateway's pid from `gateway.lock`, or its own when none runs (`subject` in its
+JSON). The kinds, in rule order, over the record, executable paths and a
+process's parent and flags (no file is read):
+
+| Kind | When | Name |
+|---|---|---|
+| `unknown` | No record (the lookup is missing, the pid is unreadable, or this is not a Mac) | empty |
+| `self` | The record names the subject itself: a launchd child, or a tree whose starting app quit. macOS answers the same for both, so no holder is named | empty: no app holds the grants, and a live parent there is a program such as the Python that started the gateway, which nobody quits |
+| `program` | The holder is not an app's main executable (`Foo.app/Contents/MacOS/<file>`) | its file name |
+| `this_app` | The holder is the subject's parent and the subject's program lies inside the holder's app | the app |
+| `terminal` | A process the holder is responsible for has a controlling terminal (`PROC_FLAG_CONTROLT`, from one pass over the process table with `PROC_PIDT_SHORTBSDINFO`, which also answers for the root `login`) | the app |
+| `other_app` | Anything else | the app |
+
+An app's name is its bundle's file name without `.app`, with control and format
+characters dropped and capped at 64 characters; no path, bundle id or icon crosses
+HTTP. The config route re-checks the probe child's `responsible` against the
+closed kind set (`responsible.py`). The CLI renders English from the kind; the
+HTTP and `doctor --json` `responsible_hint` field stays, always empty, for one
+release, and the page never reads it. The Settings card renders the dialog's
+heading for the first missing grant's step under the native driver's grant rows
+while a grant reads missing, and none while neither does, with a glyph per kind
+(`holderIcon` in `ComputerUseSetupStatus.tsx`; the words come from `permissionStep`
+over `holderName` in `computerUseSetup.ts`): a named holder's says to turn the grant
+on for that app, with the hint that macOS gives it to the app that started Kiro
+Crew except for `this_app`; `self`, named or not, gives the start-from-the-desktop-app
+remedy (`kirocrew computer doctor` says the same), with the line that open chats restart
+and messages stay (`restart_cost`) and no grant button; a kind outside the set, a
+missing block, or a holder kind with no name reads as `unknown`, which names the
+grant alone, with the hint that the app that started Kiro Crew may be Terminal or
+the desktop app. Ad-hoc
 re-signing anything in the chain can void a grant — the same mechanism that
 permanently broke the reference bundle's Accessibility 3/3 times — so
 `packaging/resign-macos-libs.sh` is a known hazard for this feature.
 
 ### The grant shortcuts MUST use `window.open`, not `location.href`
 
-Each missing macOS grant row on the Settings card offers an **Open … Settings** button that
-targets a macOS System Settings deep link (`SETTINGS_URL_*` in `permissions.py`;
-the frontend mirrors the two constants). It must be handed off with
+The first missing macOS grant on the Settings card offers an **Open System Settings** button that
+targets a macOS System Settings deep link (`PANE_URL` in
+`pages/settings/computerUseSetup.ts`; the backend publishes none). It must be handed off with
 `window.open(pane, '_blank', 'noopener,noreferrer')`, through
 `openSystemSettings()` in `pages/settings/computerUseSetup.ts`, never by
 assigning `window.location.href`.
@@ -6783,8 +7164,8 @@ everything else — so the deep link died there too.
 (cross-origin web + an **allowlisted** non-web URL → `shell.openExternal`), or
 `block`.
 
-The non-web allowlist (`EXTERNAL_URLS`) matches **whole URLs, exactly** — the two
-`SETTINGS_URL_*` panes — not the `x-apple.systempreferences:` scheme. A
+The non-web allowlist (`EXTERNAL_URLS`) matches **whole URLs, exactly** (the two
+`PANE_URL` panes), not the `x-apple.systempreferences:` scheme. A
 scheme-granular rule would admit unbounded attacker-chosen payloads into
 LaunchServices, and that is reachable rather than theoretical: LLM-authored widget
 and artifact content renders in `sandbox="allow-scripts"` iframes whose links the
@@ -6798,8 +7179,8 @@ class: the verdict is computed from `new URL(...)` (WHATWG lowercases the scheme
 strips tabs/newlines inside it, resolves `..`) while the **raw** string is what
 `shell.openExternal` re-parses with NSURL/CFURL; requiring raw equality means the
 validated and forwarded values cannot diverge. Because it is exact-match, the
-constant must stay byte-identical to `permissions.py` and the `PANE_URL`
-mirror in `computerUseSetup.ts` — `external-scheme.test.js` reads both real files and asserts agreement,
+constant must stay byte-identical to `PANE_URL` in `computerUseSetup.ts`, the
+only sender: `external-scheme.test.js` reads that real file and asserts agreement,
 since a drift is a silent dead button.
 
 `file:` is excluded by construction (handing an arbitrary local path to the OS is
@@ -7010,7 +7391,8 @@ Deliberately narrow, so a restart is never gratuitous:
   the old behaviour (the new tool surface appears on the next cold session).
 
 The response carries `sessions_reset` so the panel can EXPLAIN the restart — an
-unexplained session reset reads as a crash. Pinned by
+unexplained session reset reads as a crash. The setup dialog's intro says it before
+the click too (`intro_body_restart`: open chats restart, messages stay). Pinned by
 `test_computer_use_api_keystone.py::TestEnableRestartsSessions`.
 Applying a pending `computer_use.json` edit in Settings > Security that changes whether
 computer use is on runs the same rebuild and reset (`apply_enable_change`, shared with the PUT).
@@ -7259,7 +7641,7 @@ runner's display.
 | `computer_use/types.py` | The import path for every constant + frozen dataclass, re-exporting the two owners below; dependency-free and platform-free |
 | `computer_use/types_tools.py` | The tool names and their read and mutate classes, and the vocabulary and bounds of a call's arguments: click methods, Windows named actions, mouse buttons, coordinate and click-count bounds, drag shapes and steps, tree budgets and length caps, scroll directions and pages |
 | `computer_use/types_cursor_motion.py` | The cosmetic cursor's path, settle-spring and sampling numbers `cursor_motion` reads |
-| `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` for a live-layout driver) over macOS's Carbon keycodes + CG flag masks (`parse_key()`) |
+| `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` and `key_character()` for a live-layout driver) over macOS's Carbon keycodes, which are US key positions, + CG flag masks (`parse_key()`) |
 | `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
@@ -7334,12 +7716,13 @@ runner's display.
 | `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
 | `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`) and the held-button read |
-| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` (the only home of an optional private-but-stable lookup, `_AXUIElementGetWindow`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
+| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
 | `computer_use/macos_ffi_ax.py` | Accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
-| `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
+| `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
 | `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
+| `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; fails closed with `ComputerUseError` |
 | `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), and the refusal for a background native app's menu shortcut (`background_chord_refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
 | `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its single look past the identified Dock backing window and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
@@ -7356,7 +7739,8 @@ runner's display.
 | `computer_use/overlay.py` | Gateway-side overlay SUPERVISOR: the `cursor_motion` opt-in (macOS and Windows), the platform's child (`OVERLAY_WIN_MODULE` on Windows) and its lifecycle, motion commands naming the target window, and the live child's own window number or handle (`overlay_window`). Never raises, never blocks the loop |
 | `computer_use/overlay_proc.py` | The AppKit overlay CHILD (`python -m …overlay_proc`). Its OWN ctypes surface, out of process on purpose; `NSWindowSharingNone` keeps it out of screenshots; draws at the normal level directly above the target window and hides while that window is not on screen. Also the children's shared half: `GlideWindow` (glide, pulse, re-pin) and `serve` (stdin, ready line, exit) |
 | `computer_use/overlay_win_proc.py` | The Win32 overlay CHILD (`python -m …overlay_win_proc`). Its OWN ctypes surface (`_SPECS`); a layered, click-through, no-activate, never-topmost tool window placed with `SWP_NOACTIVATE` directly above the target, hidden while the target is gone, hidden, minimized, cloaked or topmost; `WDA_EXCLUDEFROMCAPTURE` or no window |
-| `computer_use/permissions.py` | Advisory TCC probe + `responsible_hint` |
+| `computer_use/permissions.py` | Advisory TCC probe + `responsible_app()`, the app macOS holds responsible for the grants |
+| `computer_use/responsible.py` | The responsible app's wire vocabulary: the closed kind set, the name cleaning and cap, the tolerant parse the config route applies to the probe child's answer. No native import |
 | `computer_use/permission_probe.py` | The Settings panel's permission-probe CHILD (`python -m …permission_probe`): the driver's `probe_permissions()` as one JSON line, without the CLI's start-up |
 | `computer_use/macos_driver.py` | `MacOSBackend` glue, and the order in which `click` and `drag` ask a coordinate gesture's refusals: `point_refusals_macos`, and `pointer_toolkit_macos` for a toolkit that cannot take a point posted in the background |
 | `computer_use/point_refusals_macos.py` | The refusals a macOS coordinate gesture gets with nothing sent: an `app_post` or `sky_click` point outside the target window (`outside_target_window`), a point on an app-modal dialog (`modal_dialog`, also the driver's `window_bounds_refusal`), a window rect that changed across the driver's reads (`window_moved`), an `app_post` point another window of the app covers (`under_own_window`), and the wording of a `global` gesture the real-pointer guard refused, built from its verdict (`point_not_owned`) |

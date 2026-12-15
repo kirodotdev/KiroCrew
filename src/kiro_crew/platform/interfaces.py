@@ -744,6 +744,8 @@ class McpToolingProvider(Protocol):
         like a configured ``skills.extra_paths`` entry, so an edition's SKILL.md
         catalog (e.g. a PromptFarm-synced tree, an internal recommendation-engine
         skill) is discoverable by trigger matching and the ``$skill`` picker. The
+        loader asks again before each catalog walk, so the answer may change while
+        it runs (a new version folder): a changed answer replaces the old roots. The
         public Default returns ``[]`` (no extra paths — discovery is unchanged).
         """
         ...

@@ -104,8 +104,8 @@ def test_failed_boot_write_leaves_known_servers_pending(home, tmp_path, monkeypa
     _migrate()
     assert not approvals.store_path().exists()
     assert [s.name for s in approvals.pending_servers(folder)] == ["weather"]
-    write.assert_called_once()
-    assert "could not write the first record" in caplog.text
+    assert write.call_count == 2  # the empty record at boot, then the scan's
+    assert caplog.text.count("could not write the first record") == 2
 
 
 @pytest.mark.parametrize("contents", ["{bad json", '{"version": 2}', "[]"])

@@ -285,6 +285,7 @@ PRIVATE_SYMBOL_FILES: dict[str, str] = {
     "SLEventSetIntegerValueField": _SKYLIGHT_FILE,
     "SLPSPostEventRecordTo": _SKYLIGHT_FILE,
     "_AXUIElementGetWindow": _BIND_FILE,
+    "responsibility_get_pid_responsible_for_pid": _BIND_FILE,
 }
 
 #: The public symbols bound as optional rows of ``macos_ffi_bind._OPTIONAL_FN_SPECS``,

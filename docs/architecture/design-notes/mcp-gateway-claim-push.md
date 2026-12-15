@@ -71,8 +71,14 @@ Push (new): gateway rekey() ─────────────────�
    unanswered claim does, and the next claim retries it. A binding's
    confinement-tier read then runs again on the loop's default executor, and
    a tier neither pool can read counts as confined.
-   Fire-and-forget (`schedule_claim`), bounded at 5 s, no-ops cleanly when
-   preconditions are missing. The ack is one of three: `claimed` (connections
+   Started from sync `rekey()` (`schedule_claim`), bounded at 5 s, no-ops
+   cleanly when preconditions are missing. `rekey()` returns the claim task and
+   the signed-mapping publication, and the warm-pool claim in `get_or_create`
+   awaits both (`await_rekey_handoff`, bounded at twice the claim budget)
+   before it hands the session out: until the claim lands, gatewayd stamps the
+   runtime's previous session on the token's stubs, so a write in that window
+   would be recorded against it. The per-turn `reclaim()` is not awaited. The
+   ack is one of three: `claimed` (connections
    retargeted) returns `True` and logs at INFO; `claim-noop` (accepted,
    binding recorded, no connection indexed under the PID yet, which is the
    usual first answer because the claim is pushed before the session's stubs

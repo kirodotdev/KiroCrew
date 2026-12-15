@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from kiro_crew.messaging import tables
 from kiro_crew.messaging.tables import (
     GRID_MAX_DISPLAY_COLUMNS,
     TABLE_POLICIES,
@@ -587,6 +588,29 @@ class TestStreamingContract:
     def test_the_final_pass_converts_what_streaming_deferred(self) -> None:
         assert _auto(_PROVIDER_TABLE, final=False) == _PROVIDER_TABLE
         assert _auto(_PROVIDER_TABLE) == _PROVIDER_GRID
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            _PROVIDER_TABLE + "\n| Gitea | token | Open |\n\nmore",
+            _PROVIDER_TABLE + "\n\n\nfoo",
+            _PROVIDER_TABLE + "\r\n\r\nafter",
+            _PROVIDER_TABLE + "\n> Note | caveat",
+            _PROVIDER_TABLE + "\n[OPTIONS: retry | cancel]",
+            "| a | b |\n|---|---|---|\n| 1 | 2 |",
+            "| a |\n|--|x\n| 1 |",
+        ],
+    )
+    def test_a_run_reported_open_is_still_left_raw(self, text: str) -> None:
+        # A streaming caller skips re-rendering while the helper says the run is open,
+        # so every growth of an open run it vouches for must still be deferred.
+        def open_run(prefix: str) -> bool:
+            return _auto(prefix, final=False) != _auto(prefix)
+
+        for start in range(1, len(text)):
+            for end in range(start + 1, min(start + 41, len(text) + 1)):
+                if open_run(text[:start]) and tables.trailing_run_stays_open(text[:end], start):
+                    assert open_run(text[:end]), (text[:start], text[start:end])
 
 
 class TestContainerAndStreamingBoundaries:

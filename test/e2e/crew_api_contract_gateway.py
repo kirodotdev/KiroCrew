@@ -440,6 +440,44 @@ class Gateway:
         )
         return str(json.loads(ran.body)["conversation"]["id"])
 
+    def _dashboard(self, method: str, target: str, payload: Any) -> Any:
+        """A JSON call as the owner's dashboard page makes it, with the session cookie."""
+        headers = {
+            "Cookie": f"mc_token_{self._handle.port}={self._owner}",
+            "Origin": self.origin,
+            "Content-Type": JSON,
+        }
+        reply = self._must(
+            self._http(method, target, headers=headers, body=json.dumps(payload).encode()),
+            200,
+            f"{method} {target}",
+        )
+        return json.loads(reply.body)
+
+    @functools.cached_property
+    def chat_with_a_turn(self) -> str:
+        """The ``chat_`` id of a dashboard chat the owner ran one finished turn in."""
+        listed = self._chat_ids()
+        key = self._dashboard("POST", "/api/chat/slots", {"agent": "default"})["key"]
+        self._dashboard("POST", "/api/chat?ws=1", {"slot": key, "message": "hello"})
+
+        def finished() -> bool:
+            read = self._must(
+                self.owner_as_dashboard("GET", f"/api/chat/slots/{key}"), 200, "the chat's rows"
+            )
+            body = json.loads(read.body)
+            return not body["running"] and any(
+                row.get("role") == "assistant" for row in body["messages"]
+            )
+
+        wait_until(finished, describe=self.diagnostics)
+        (chat,) = self._chat_ids() - listed
+        return chat
+
+    def _chat_ids(self) -> set[str]:
+        read = self._must(self._owner_call("GET", "/v1/crew/chats"), 200, "GET /v1/crew/chats")
+        return {str(row["id"]) for row in json.loads(read.body)["data"]}
+
     def approval_state(self, approval_id: str) -> str:
         read = self._must(
             self._owner_call("GET", f"/v1/crew/owner/approvals/{approval_id}"),

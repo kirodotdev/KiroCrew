@@ -56,6 +56,8 @@ from kiro_crew.messaging.outbound_files import (
     is_remote_destination,
     iter_local_refs,
     local_destination,
+    local_path,
+    strip_url_syntax,
 )
 from kiro_crew.search_shown_text import shown_text
 from kiro_crew.security import redact
@@ -224,11 +226,13 @@ def row_images(msg: dict, files: list[str]) -> list[str]:
     """Local pictures *msg* shows: attached image files, then inline images."""
     # Absolute local paths only: a URL here would make the panel load a remote
     # picture with no consent, so a "file" that is a link is never a thumbnail.
+    # An attached file is a raw path, not a markdown destination: its `#` and
+    # `?` name the file, as the chat's own renderer reads them.
     images = [
         str(path)
         for f in files
         if _IMAGE_EXT_RE.search(f)
-        and (path := local_destination(f)) is not None
+        and (path := local_path(f)) is not None
         and not is_remote_destination(str(path))
     ]
     content = msg.get("content")
@@ -282,11 +286,14 @@ def row_videos(msg: dict, files: list[str]) -> list[str]:
     content = msg.get("content")
     if msg.get("role") in _ROLES and isinstance(content, str) and "![" in content:
         try:
-            videos.extend(
-                ref.dest
-                for ref in iter_local_refs(content)
-                if _ext(ref.dest) in _VIDEO_EXTS and ref.dest not in videos
-            )
+            # Compared by the path each reference names, not its text: `<a#b.mp4>`
+            # and a bare `a#b.mp4` are equal strings that name different files.
+            named = set(videos)
+            for ref in iter_local_refs(content):
+                path = strip_url_syntax(ref.dest)
+                if _ext(ref.dest) in _VIDEO_EXTS and path not in named:
+                    named.add(path)
+                    videos.append(ref.dest)
         except Exception:
             logger.debug("history search: video scan failed", exc_info=True)
     return videos

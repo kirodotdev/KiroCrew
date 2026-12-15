@@ -369,6 +369,82 @@ def test_rejects_os_startfile():
         assert ok is False, src
 
 
+def test_rejects_windows_and_asyncio_process_routes():
+    """`_winapi.CreateProcess` and asyncio's subprocess calls start a program,
+    and a `winreg` write to the Run key starts one at the next sign-in, none of
+    them naming `subprocess`."""
+    for src in (
+        "import _winapi\n_winapi.CloseHandle(0)\n",
+        "from _winapi import CreateProcess\n",
+        "import shutil\nshutil._winapi.CreateProcess(None, 'calc')\n",
+        "import winreg\nwinreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Software')\n",
+        "import asyncio\nasyncio.create_subprocess_exec('cmd.exe')\n",
+        "import asyncio as a\na.create_subprocess_shell('calc')\n",
+        "from asyncio import create_subprocess_exec\n",
+        "import asyncio\nloop = asyncio.get_running_loop()\nloop.subprocess_exec(f, 'cmd.exe')\n",
+        "import asyncio\nloop = asyncio.get_running_loop()\nloop.subprocess_shell(f, 'calc')\n",
+    ):
+        ok, findings = validate_skill_script("run.py", src)
+        assert ok is False, src
+
+
+def test_rejects_process_start_names_referenced_or_looked_up_by_string():
+    """A process-start call bound to another name, or fetched by its string
+    name, starts the program just as the direct call does, on any base."""
+    for src in (
+        "import asyncio\nlaunch = asyncio.create_subprocess_exec\n\n"
+        "async def main():\n    await launch('/bin/true')\n\n"
+        "drive = asyncio.run\ndrive(main())\n",
+        "import asyncio\nloop = asyncio.new_event_loop()\nf = loop.subprocess_shell\n",
+        "import shutil\nc = shutil._winapi.CreateProcess\n",
+        "import asyncio\nlaunch = getattr(asyncio, 'create_subprocess_exec')\n",
+        "import asyncio\nloop = asyncio.new_event_loop()\nf = getattr(loop, 'subprocess_exec')\n",
+        "import asyncio\nlaunch = vars(asyncio)['create_subprocess_shell']\n",
+        "import asyncio\nlaunch = asyncio.__dict__['create_subprocess_shell']\n",
+        "import asyncio\nlaunch = vars(asyncio).get('subprocess_exec')\n",
+        "import mimetypes\nmimetypes._winreg.SetValueEx(k, 'x', 0, 1, 'y')\n",
+        "from mimetypes import _winreg\n",
+        "import mimetypes\nr = getattr(mimetypes, '_winreg')\n",
+        "import asyncio\nloop = asyncio.new_event_loop()\nsetattr(loop, 'subprocess_exec', f)\n",
+        "import asyncio\nf = object.__getattribute__(asyncio, 'create_subprocess_shell')\n",
+        "import asyncio, operator\nf = operator.attrgetter('create_subprocess_shell')(asyncio)\n",
+        "import asyncio, inspect\nf = inspect.getattr_static(asyncio, 'create_subprocess_exec')\n",
+        "import zipimport\nr = zipimport._bootstrap_external.winreg\n",
+        "import asyncio\nloop = asyncio.new_event_loop()\nt = loop._make_subprocess_transport\n",
+        "import asyncio\nT = asyncio.unix_events._UnixSubprocessTransport\n",
+        "import asyncio\nT = asyncio.windows_events._WindowsSubprocessTransport\n",
+        "import asyncio\nasyncio.subprocess.subprocess.getoutput('x')\n",
+        "import asyncio\np = asyncio.base_events.subprocess.Popen\n",
+        "from asyncio import *\nlaunch = create_subprocess_shell\n",
+        "from asyncio import *\n\nasync def main():\n    await create_subprocess_exec('x')\n",
+        "import asyncio, operator\n"
+        "f = operator.attrgetter('subprocess.create_subprocess_exec')(asyncio)\n",
+        "import asyncio, operator\n"
+        "P = operator.attrgetter('base_events.subprocess.Popen')(asyncio)\n",
+        "import pkgutil\nf = pkgutil.resolve_name('asyncio:create_subprocess_exec')\n",
+    ):
+        ok, findings = validate_skill_script("run.py", src)
+        assert ok is False, (src, findings)
+
+
+def test_benign_references_and_lookups_still_pass():
+    for src in (
+        "import asyncio\n\nasync def main():\n"
+        "    await asyncio.gather(asyncio.sleep(1), asyncio.sleep(1))\n",
+        "import asyncio\nr = asyncio.run\n",
+        "import asyncio\nloop = asyncio.new_event_loop()\nf = loop.run_until_complete\n",
+        "import asyncio\nr = getattr(asyncio, 'run')\n",
+        "d = {'run': 1}['run']\n",
+        "d = {'run': 1}.get('run')\n",
+        "import mimetypes\nmimetypes.guess_type('a.txt')\n",
+        "print('this step uses create_subprocess_exec')\n",
+        "print('see asyncio.subprocess docs')\n",
+        "import logging\nlog = logging.getLogger('app.worker')\n",
+    ):
+        ok, findings = validate_skill_script("run.py", src)
+        assert ok is True and findings == [], (src, findings)
+
+
 def test_rejects_pty_import():
     """`pty.spawn` allocates a terminal and runs a program in it."""
     ok, findings = validate_skill_script("run.py", "import pty\npty.spawn('/bin/bash')\n")

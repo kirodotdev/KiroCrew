@@ -722,6 +722,9 @@ in an oss build). One fetch is the Kiro control plane's
   `standard` set none, the same as no entry, because Crew's default already runs at
   `standard` and the sandbox enforcer treats any floor as a governed host (the
   first-party no-backend carve-out and the unsandboxed-exec allowance both close).
+  It does not refuse a kiro-cli spawn handed to kiro-cli's own sandbox (Windows, and
+  macOS with that sandbox on): that spawn is not a no-backend run, so its `delegated`
+  SEL record names the floor instead (`security.md`).
   Any other value is not a level the organisation picked, so it sets no floor and
   logs a warning (Crew adds no strictness of its own). The floor is part of the cached
   document, so `UNCHANGED`, a refresh and a cache-only child keep it, and a local
@@ -3842,6 +3845,10 @@ write path to a tailnet-opening key (`sections_tailnet.TAILNET_OPENING_PATHS`:
 | `tailnet_serve.publish()` | Refuses to run `tailscale serve`, so the dashboard is never put on the tailnet in the first place. Checked before the spawn — refusing after publishing would be theatre |
 | `PATCH /api/config/kirocrew` (`handlers/core_config_patch.py`) | **403** on any `TAILNET_OPENING_PATHS` key set to `true`, with a `governance_decision` SEL row (`config_patch_dashboard_tailnet`) |
 | `kirocrew config set [--local] …` (`cli_config.py`) | Exits **1** without writing. The generic setter reaches the same key, and `--local` writes the overlay that takes PRECEDENCE over the base file |
+
+The prevent-sleep poll asks the same probe, unaudited, before its `tailscale serve status`
+read (`server_runtime/prevent_sleep._tailnet_publish_keeps_awake`): while pinned it runs
+no CLI and keeps nothing awake for the tailnet, so a stored `enabled: true` does nothing.
 
 `tailnet_serve.unpublish()` is deliberately **not** gated, and the asymmetry is
 load-bearing rather than an oversight. `is_governance_pinned_off` returns true both

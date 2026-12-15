@@ -80,6 +80,7 @@ import { HoldToTalkBar, MicButton, VoiceCaptureStatus } from './chat-input/Voice
 import { AgentChip, ContextUsageControl, ModelChip, SessionControlChips, useContextPopover, useShelfMeasure } from './chat-input/ContextShelf'
 import { useAutoCompactThreshold } from './chat-input/autoCompact'
 import { useOfflinePlaceholder } from './chat-input/offlinePlaceholder'
+import { useGatewayConnecting } from '../hooks/useConnected'
 import { AttachMenu, isUploadFileChord, usePlusMenu } from './chat-input/attach'
 import { ComposerActionMenuItems, useComposerActionMenu } from './chat-input/composerActions'
 import { PromptStashStatusRegion } from './PromptStashStatusLine'
@@ -103,7 +104,7 @@ import { FilePreviewStrip } from './chat-input/FilePreviewStrip'
 import { UploadingStrip } from './chat-input/UploadingStrip'
 import { useComposerUploadsRunning } from '../utils/composerSendHolds'
 import { RaisedBy, TypingLockBanner } from './chat-input/TypingLockBanner'
-import { AskedBySubagent, ApprovalSubagentTask } from './chat-input/ApprovalSubagent'
+import { AskedBySubagent, ApprovalSpawnReason, ApprovalSubagentTask } from './chat-input/ApprovalSubagent'
 import { useTypingLockKeys } from './chat-input/typingLockKeys'
 import { COMPOSER_ONE_ROW_RADIUS, COMPOSER_RIM_FROM_PX, ONE_ROW_CLUSTER_PAD_PX, ONE_ROW_TEXT_PAD } from './chat-input/oneRowLayout'
 import { ComposerAttach } from '../chat-core/composer/Attach'
@@ -351,6 +352,7 @@ function ChatInput({
   // same pattern ChatPane uses for its at-send reads.
   const chatStore = useAppStore()
   const offlinePlaceholder = useOfflinePlaceholder()
+  const gatewayConnecting = useGatewayConnecting()
   const terminal = useTerminalCommand({
     value, slotId, project, target: terminalCommands,
     hasAttachments: pendingFiles.length > 0 || pendingDirs.length > 0 || pendingSessions.length > 0 || !!knowledgeChip,
@@ -957,7 +959,7 @@ function ChatInput({
     ? i18nT('components.chatInput.optimize_prompt_busy_optimizing_another_chat')
     : i18nT('components.chatInput.optimize_prompt')
   const optimizeRowTitle = !connected
-    ? offlineProps(connected, i18nT('utils.offline.optimize')).title
+    ? offlineProps(connected, i18nT('utils.offline.optimize'), undefined, gatewayConnecting).title
     : optimizePending && !optimizing
       ? i18nT('components.chatInput.optimizing_another_chat_please_wait')
       : touchInput ? undefined : i18nT('components.chatInput.optimize_prompt_2', { shortcut: platformShortcut('Cmd+Shift+Enter') })
@@ -1163,14 +1165,14 @@ function ChatInput({
                   )}
                   <ApprovalActions approval={approval} slotId={slotId} />
               </div>
+              <ApprovalSpawnReason reason={approval.approvalSpawnReason} />
               {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} />}
               {approvalSoftConfirm && !approvalDenyRule && <SoftConfirmWarning why={approvalSoftConfirmWhy} />}
-              {/* A1 hint: points at the footer mode picker. Withheld for unattended
-                  sources (the picker governs THIS slot), the ghost state (picker
-                  unmounted), an override card, the B2 nudge, and once the user has
-                  found the picker (this link or a mode change). */}
-              {!showGhost && !approvalIsUnattended && !approvalDenyRule && !approvalSoftConfirm && !approvalModeAdjusted && !approvalNudgeActive && approvalMode && (
-                <div className="flex items-center gap-1.5 flex-wrap px-3.5 pb-2 -mt-1 text-[12px] text-muted select-none">
+              {/* A1 hint: points at the footer mode picker. Withheld for unattended sources (the picker
+                  governs THIS slot), the ghost state (picker unmounted), an override card, the B2 nudge, a spawn
+                  held with a reason (no mode answers it), and once the user has found the picker (link or mode change). */}
+              {!showGhost && !approvalIsUnattended && !approvalDenyRule && !approvalSoftConfirm && !approvalModeAdjusted && !approvalNudgeActive && !approval.approvalSpawnReason && approvalMode && (
+                <div data-testid="approval-mode-hint" className="flex items-center gap-1.5 flex-wrap px-3.5 pb-2 -mt-1 text-[12px] text-muted select-none">
                   <span>{i18nT('components.chatInput.approval_hint_question')}</span>
                   <button
                     type="button"
@@ -1761,7 +1763,7 @@ function ChatInput({
                   disabled={continuing || disabled || optimizing || !connected}
                   title={continueLabel}
                   data-testid="composer-continue"
-                  {...offlineProps(connected, i18nT('utils.offline.continue'), continueLabel)}
+                  {...offlineProps(connected, i18nT('utils.offline.continue'), continueLabel, gatewayConnecting)}
                 >
                   {continuing ? <Loader2 size={14} className="animate-spin" /> : <RotateCw size={14} />}
                   {i18nT('components.chatInput.resume')}
@@ -1773,7 +1775,7 @@ function ChatInput({
                 disabled={(!value.trim() && !pendingFiles.length && !hasSessionRefs && !hasQuote) || disabled || holdSend || optimizing || !connected}
                 title={holdSend ? holdSendReason : undefined}
                 aria-label={i18nT('components.chatInput.send')}
-                {...offlineProps(connected, i18nT('utils.offline.send'), i18nT('components.chatInput.send'))}
+                {...offlineProps(connected, i18nT('utils.offline.send'), i18nT('components.chatInput.send'), gatewayConnecting)}
                 {...uiLocation('composer.send')}
               >
                 <ArrowUp size={18} />

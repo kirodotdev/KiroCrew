@@ -1,7 +1,7 @@
 """The context cap (``docs/request-for-change/rfc-conductor-context-cap.md``).
 
-A goal conductor's KAS chat (and, behind ``session.worker_context_cap``, a dispatched
-worker's) over its line is trimmed at a dashboard turn's start, and only once the
+A goal conductor's or a Bot's own KAS chat (and, behind ``session.worker_context_cap``,
+a dispatched worker's or a Bot's worker's) over its line is trimmed at a dashboard turn's start, and only once the
 prompt cache has expired: a warm cache is never trimmed, at any size. The trim runs
 before the turn claims its session: the KAS conversation ends through
 ``discard_conversation(replay=True)``, and the session the turn then starts is seeded
@@ -132,16 +132,25 @@ async def _context_cap_trim(
     is_slash: bool,
 ) -> str:
     from kiro_crew.autonudge_selfarm import WAKE_RESET_AGENTS
+    from kiro_crew.dashboard.handlers.usage import read_effective_agent
     from kiro_crew.dashboard.session_directive_apply import _slot_has_pending_interaction
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 
     _settle_context_cap_seed(state, session_key)
     # An unreadable config reads as off: a trim is never the fallback.
     if cfg is None:
         return "cap_off"
+    provider = state.sessions.get_provider(session_key)
     agent = str(slot.agent or "")
-    if agent in WAKE_RESET_AGENTS:
+    if provider is not None and read_effective_agent(provider) == MATE_CONDUCTOR_AGENT:
+        # A Bot's own chat: its slot names the Bot, its live session the agent it runs
+        # on. The trim is the gateway's, not the model's reset_conversation, which a
+        # Bot's wake cannot call (the decision entries on a Bot's heartbeat reset and
+        # on a Bot's chat getting the conductor context cap, in docs/decisions/).
+        agent = MATE_CONDUCTOR_AGENT
+    if agent in WAKE_RESET_AGENTS or agent == MATE_CONDUCTOR_AGENT:
         on, line = bool(cfg.session.context_cap), CONTEXT_CAP_IDLE_TOKENS
-    elif agent == "kirocrew-worker":
+    elif agent in ("kirocrew-worker", MATE_WORKER_AGENT):
         on = bool(cfg.session.worker_context_cap)
         line = CONTEXT_CAP_WORKER_TOKENS
     else:
@@ -150,7 +159,6 @@ async def _context_cap_trim(
         return "cap_off"
     if is_slash:
         return "slash_command"
-    provider = state.sessions.get_provider(session_key)
     if provider is None:
         return "no_session"
     backend = getattr(provider, "harness_managed_compaction_backend", None)

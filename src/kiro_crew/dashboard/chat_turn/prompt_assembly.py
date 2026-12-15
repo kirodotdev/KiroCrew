@@ -51,6 +51,7 @@ from kiro_crew.messaging.dispatch import (
     rollback_skill_bodies,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
+from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
 from kiro_crew.user_json import wide_bom_reason
 
@@ -1368,7 +1369,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 _context_is_new,
                 session_key,
                 _admission_held=turn._admission_slot,
-                agent=kiro_agent or slot.agent or None,
+                agent=requested_start_agent(kiro_agent, None, slot.agent),
                 resumed=_provider_has_history,
                 workspace=slot.workspace or None,
                 project=_turn_project or None,
@@ -1698,8 +1699,9 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     # never streamed, so the history did NOT reach the provider and the debt
     # correctly stays armed for the re-queue to rebuild.
     _first_turn_history_delivered = _kiro_cli_kept_the_prompt(turn)
-    # By the same rule, the kept agentSpawn output a first observe turn owed.
-    if turn._agent_spawn_context_resent and _first_turn_history_delivered:
+    # By the same rule, the kept agentSpawn output a first observe turn, or a
+    # rewound prompt, owed.
+    if turn._agent_spawn_context_sent and _first_turn_history_delivered:
         state.sessions.consume_agent_spawn_context_owed(session_key)
     if turn._first_turn_history_assembled and _first_turn_history_delivered:
         try:

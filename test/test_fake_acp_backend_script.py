@@ -153,6 +153,33 @@ def test_a_scripted_error_fails_the_turn_with_its_message(tmp_path, monkeypatch)
     assert msg["error"] == {"code": fake.ERROR_CODE, "message": "model unavailable"}
 
 
+def test_a_scripted_error_object_is_sent_whole(tmp_path, monkeypatch):
+    error = {"code": -32000, "message": "limit reached", "data": {"errorType": "X"}}
+    _script(tmp_path, monkeypatch, {"replies": [{"error": error}]})
+    (msg,) = _turn(monkeypatch, "x")
+    assert msg["error"] == error
+
+
+def test_a_scripted_error_object_without_a_code_takes_the_default(tmp_path, monkeypatch):
+    _script(tmp_path, monkeypatch, {"replies": [{"error": {"message": "m"}}]})
+    (msg,) = _turn(monkeypatch, "x")
+    assert msg["error"] == {"code": fake.ERROR_CODE, "message": "m"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"code": 1},
+        {"message": "m", "code": True},
+        {"message": "m", "data": []},
+        {"message": "m", "x": 1},
+    ],
+)
+def test_a_malformed_error_object_is_dropped(tmp_path, monkeypatch, error):
+    _script(tmp_path, monkeypatch, {"replies": [{"error": error}]})
+    assert _texts(_turn(monkeypatch, "hello")) == [fake.REPLY_TEXT]
+
+
 def test_a_naming_prompt_never_uses_up_a_scripted_turn(tmp_path, monkeypatch):
     _script(tmp_path, monkeypatch, {"replies": [{"text": "first"}]})
     naming = _turn(monkeypatch, fake.NAMING_PROMPT_OPENING + " Title this.")
@@ -266,7 +293,8 @@ def test_entries_that_break_a_rule_are_dropped_and_the_rest_kept(tmp_path, monke
     assert script is not None
     assert script.warnings == [
         "replies.json replies[0]: dropped, an entry must be an object",
-        "replies.json replies[1]: dropped, 'error' must be a string and stand alone",
+        "replies.json replies[1]: dropped, 'error' must be a string or an error object "
+        "and stand alone",
         "replies.json replies[2]: dropped, 'when' must be a non-empty string",
         "replies.json replies[3]: dropped, 'text' must be a string",
         "replies.json replies[4]: ignored unknown key 'colour'",

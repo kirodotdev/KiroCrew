@@ -61,6 +61,7 @@ from kiro_crew import platform_compat
 from kiro_crew.computer_use import enable_state
 from kiro_crew.computer_use import overlay as cursor_overlay
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
+from kiro_crew.computer_use.responsible import KEY_RESPONSIBLE, ResponsibleApp, from_wire
 from kiro_crew.computer_use.screencast import (
     COMPUTER_USE_FRAME_EVENT,
     build_frame_payload,
@@ -239,23 +240,32 @@ async def _dispatch_off_loop(fn, refuse):
 # ── Permission probe (out-of-process, ADVISORY) ──
 
 
-def _permission_block(state: str) -> dict[str, str]:
+def _permission_block(state: str) -> dict[str, Any]:
     """A uniform permission block with both grants reported as *state*.
 
     ``unknown`` (rather than ``missing``) is the degrade value: the rows are
     advisory, and telling a user a grant is missing when we merely failed to ask
-    would send them to System Settings for nothing.
+    would send them to System Settings for nothing. ``responsible_hint`` stays in
+    the block, always empty: the responsible app is ``responsible``, a kind and a
+    name the page renders in the reader's language.
     """
-    return {"accessibility": state, "screen_recording": state, "responsible_hint": ""}
+    return {
+        "accessibility": state,
+        "screen_recording": state,
+        KEY_RESPONSIBLE: ResponsibleApp().as_dict(),
+        "responsible_hint": "",
+    }
 
 
-def _normalize_permissions(raw: object) -> dict[str, str]:
+def _normalize_permissions(raw: object) -> dict[str, Any]:
     """Coerce the probe child's JSON into the payload's permission block.
 
     Tolerant by construction: the probe is a separate process whose exact output
     shape must not be a hard dependency of the Settings page rendering. Accepts
     either a top-level object or one nested under ``permissions``; anything
-    unexpected degrades to ``unknown``.
+    unexpected degrades to ``unknown``. The responsible app is re-checked against
+    the closed kind set and its name cleaned and capped here too, because this is
+    where the child's output becomes the page's.
     """
     if not isinstance(raw, dict):
         return _permission_block(PERMISSION_UNKNOWN)
@@ -266,13 +276,11 @@ def _normalize_permissions(raw: object) -> dict[str, str]:
         value = block.get(key)
         if isinstance(value, str) and value:
             out[key] = value
-    hint = block.get("responsible_hint")
-    if isinstance(hint, str):
-        out["responsible_hint"] = hint
+    out[KEY_RESPONSIBLE] = from_wire(block.get(KEY_RESPONSIBLE)).as_dict()
     return out
 
 
-async def _probe_permissions(platform_id: str) -> dict[str, str]:
+async def _probe_permissions(platform_id: str) -> dict[str, Any]:
     """Probe the platform's capture/automation permissions OUT OF PROCESS.
 
     Spawns ``python -m kiro_crew.computer_use.permission_probe`` instead of calling

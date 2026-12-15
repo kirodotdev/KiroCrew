@@ -63,6 +63,9 @@ _SPACELESS = (
     "\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003134f"
 )
 _SPACELESS_LETTER = re.compile(f"[{_SPACELESS}]")
+#: Characters no reader sees inside a word: the soft hyphen, the zero-width
+#: joiners, the word joiners and the variation selectors.
+_UNSEEN = re.compile("[\u00ad\u200c\u200d\u2060\ufeff\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 
 #: Words too common in memories to name a topic.
 STOPWORDS = frozenset("""
@@ -141,29 +144,44 @@ def known_names(db_path: Path) -> set[str]:
 def looks_like_handle(term: str, names: AbstractSet[str] = frozenset()) -> bool:
     """True for a term that names a person, an account or a code rather than a
     subject: no vowel (``pmm``), any digit (``cr3119``, ``v2``), a short all-caps
-    code (``SDO``), or a known bot or person name."""
+    code (``SDO``), or a known bot or person name. The vowel test is an English
+    one, so only a word :func:`_held_to_vowels` picks is held to it; a word with
+    no letter at all (an emoji, a run of punctuation) still has no vowel."""
     for word in re.split(r"[\s_.-]+", term):
         if not word:
             continue
         low = word.lower()
-        if low in names or _DIGIT.search(word) or not _VOWEL.search(word):
+        if low in names or _DIGIT.search(word):
+            return True
+        if _held_to_vowels(word) and not _VOWEL.search(word):
             return True
         if word.isupper() and len(word) <= 4:
             return True
     return term.lower() in names
 
 
-#: A word of free text: letters only, so ``check-runs``, ``per_page`` and
-#: ``reviewer's`` split into their words and a possessive's "s" falls away.
-_TEXT_WORD = re.compile(r"[A-Za-z]+")
-
-
 def text_terms(text: str) -> set[str]:
     """The two-word phrases of *text*, lower case: two words of 3+ letters, not
-    stop words, side by side. Single words of free text are left to the tags,
-    which name a subject far more often than a stray word does."""
-    words = [w.lower() for w in _TEXT_WORD.findall(text or "")]
-    keep = [w if len(w) >= 3 and w not in STOPWORDS and w not in DANGLING else None for w in words]
+    stop words, side by side. A word is read whole (:func:`_title_words`:
+    ``café``, never ``caf``; a soft hyphen, a joiner or a variation selector
+    inside it is passed over), so ``check-runs``, ``per_page`` and ``reviewer's``
+    split into their words and a possessive's "s" falls away. The stop words are
+    English ones, so only a word in the Latin script makes a phrase, read in its
+    plain letters (NFKC: a fullwidth ``ｆｏｒ`` is the stop word ``for``): a word
+    of any other script is passed over as punctuation is, and one that mixes
+    Latin letters with another script's parts the words on either side. Single
+    words of free text are left to the tags, which name a subject far more often
+    than a stray word does."""
+    words: list[str] = []
+    for word in _title_words(_UNSEEN.sub("", text or "")):
+        if _is_latin(word):
+            words.append(unicodedata.normalize("NFKC", word).lower())
+        elif any(map(_is_latin_letter, _spelling(word))):
+            words.append("")  # under the letter floor: no pair across it
+    keep = [
+        w if sum(map(_is_letter, w)) >= 3 and w not in STOPWORDS and w not in DANGLING else None
+        for w in words
+    ]
     return {f"{a} {b}" for a, b in zip(keep, keep[1:]) if a and b and a != b and "'" not in a + b}
 
 
@@ -185,6 +203,47 @@ def mentions(texts: Iterable[str]) -> set[str]:
 
 def _is_letter(ch: str) -> bool:
     return unicodedata.category(ch).startswith("L")
+
+
+def _spells(ch: str) -> bool:
+    """True for a letter that spells a word. A modifier letter (``ʻ``) only
+    marks one, but another script's sign that stands in a word as a letter (the
+    Arabic tatweel U+0640 or small waw U+06E5) spells it."""
+    if unicodedata.category(ch) == "Lm":
+        return not unicodedata.name(ch, "").startswith("MODIFIER LETTER ")
+    return _is_letter(ch)
+
+
+def _spelling(word: str) -> list[str]:
+    """The letters that spell *word*, read as they show (NFKC: a decomposed ``č``
+    is ``č``, a fullwidth ``ｐ`` is ``p``, ``º`` is ``o``)."""
+    return [ch for ch in unicodedata.normalize("NFKC", word) if _spells(ch)]
+
+
+def _is_latin_letter(ch: str) -> bool:
+    return unicodedata.name(ch, "").startswith("LATIN ")
+
+
+def _held_to_vowels(word: str) -> bool:
+    """True for a word the English vowel test can judge: an ``@handle`` (with a
+    fullwidth ``＠`` too), or a word whose spelling letters (:func:`_spelling`)
+    are all in A-Z or mix A-Z with another script (``pmmй``). A word in one
+    script with a letter outside A-Z (``für``, ``развертывание``, ``デプロイ``)
+    is not held to it. The test itself reads the word as written, so a fullwidth
+    ``ｐｍｍ`` is a handle as ``pmm`` is."""
+    letters = _spelling(word)
+    if unicodedata.normalize("NFKC", word).startswith("@") or all(ch.isascii() for ch in letters):
+        return True
+    return any(ch.isascii() for ch in letters) and not all(map(_is_latin_letter, letters))
+
+
+def _is_latin(word: str) -> bool:
+    """True for a word spelt in Latin letters only (``deploy``, ``Zürich``, and
+    ``Oʻzbekiston``, whose ``ʻ`` is a modifier letter)."""
+    if word.isascii():
+        return True
+    letters = _spelling(word)
+    return bool(letters) and all(map(_is_latin_letter, letters))
 
 
 def _has_words(clause: str) -> bool:

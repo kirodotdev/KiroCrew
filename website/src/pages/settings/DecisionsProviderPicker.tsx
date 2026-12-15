@@ -511,9 +511,13 @@ export function DecisionsProviderPicker({
   // The models an edition added; none on a gateway without one, or an older gateway.
   const entries: DecisionsModelEntry[] = Array.isArray(data.entries) ? data.entries : []
   const entryOf = (id: string) => entries.find(e => e.id === id)
+  // On a host whose glibc is older than the presets' torch needs, the gateway starts
+  // no local model, so each preset is drawn not available, with that floor.
+  const hostGlibc = data.host_glibc ?? null
+  const hostRefused = (id: string) => hostGlibc !== null && data.presets.some(p => p.id === id)
   // An entry that is listed but not available now cannot be chosen either: the gateway
   // refuses the write, so its row is locked the way a refused model's is.
-  const unavailableId = (id: string) => entryOf(id)?.available === false
+  const unavailableId = (id: string) => entryOf(id)?.available === false || hostRefused(id)
   const lockedId = (id: string) => blockedId(id) || unavailableId(id)
   // An older gateway reports no SageMaker fields and would refuse the body.
   const sageMakerOffered = typeof data.sagemaker_available === 'boolean'
@@ -530,7 +534,7 @@ export function DecisionsProviderPicker({
     providerBusy && !pollFailed && polled && typeof polled.runtime === 'object' && Array.isArray(polled.installed) ? polled : undefined
   const presets = live ? data.presets.map(p => ({ ...p, installed: live.installed.includes(p.id) })) : data.presets
   const totalGb = memQ.data
-  const recommended = recommendedPreset(presets.filter(p => !blockedId(p.id)), totalGb)
+  const recommended = recommendedPreset(presets.filter(p => !lockedId(p.id)), totalGb)
   // A refused model still saved in the settings: the gateway reports `active: "none"`
   // for it, but "No model" is not what is saved, so no option is chosen; the saved one
   // is marked as saved and refused instead (`drawnChosen` for what is drawn).
@@ -572,7 +576,10 @@ export function DecisionsProviderPicker({
   const sageMakerReady = !sageMakerChosen || (sageMakerAvailable && smValue.endpoint_name !== '' && smValue.region !== '')
   const canSave = needsSave && sageMakerReady && !frozen && !saveMut.isPending && !lockedId(chosen)
   const save = () => saveMut.mutate(sageMakerChosen ? { preset: chosen, sagemaker: smValue } : { preset: chosen })
-  const removable = presets.filter(p => p.installed && p.id !== data.active && p.id !== runtime?.preset)
+  // Weights whose environment never built are removable too: nothing else frees them.
+  const removable = presets.filter(
+    p => (p.installed || p.downloaded === true) && p.id !== data.active && p.id !== runtime?.preset,
+  )
   // Every option the picker offers is refused; "No model" is then the only choice.
   const allBlocked = allModelsRefused({ ...data, presets })
   // The button names the model it would switch to, so a pending pick under another
@@ -694,11 +701,17 @@ export function DecisionsProviderPicker({
             {i18nT('pages.developer.featurePreviewsTab.decisions_provider_blocked')}
           </span>
         )}
-        {/* An edition's entry that is not available now: its own reason, as given. The
-            administrator's line above wins when both hold. */}
+        {/* An option that is not available now: the glibc floor for a preset, else an
+            edition entry's own reason, as given. The administrator's line above wins
+            when both hold. */}
         {!blockedId(id) && unavailableId(id) && (
           <span className="text-[12px] text-warn" data-testid="decisions-entry-reason">
-            {entryOf(id)?.reason || i18nT('pages.developer.featurePreviewsTab.decisions_entry_unavailable')}
+            {hostGlibc !== null && hostRefused(id)
+              ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_glibc_too_old', {
+                  required: hostGlibc.required,
+                  found: hostGlibc.found,
+                })
+              : entryOf(id)?.reason || i18nT('pages.developer.featurePreviewsTab.decisions_entry_unavailable')}
           </span>
         )}
       </span>
@@ -851,23 +864,29 @@ export function DecisionsProviderPicker({
             <RuntimeStatus
               status={chosenRuntime}
               onRetry={() => saveMut.mutate({ preset: chosenPreset.id })}
-              retryDisabled={frozen || saveMut.isPending || blockedId(chosenPreset.id)}
+              retryDisabled={frozen || saveMut.isPending || lockedId(chosenPreset.id)}
               consentOn={consentOn}
               refused={blockedId(chosenPreset.id)}
             />
           ) : (
             <p className="text-[12px] text-muted m-0" data-testid="decisions-preset-note">
-              {/* A refused model gets the administrator's answer, not steps it cannot
-                  take; "press the button below" only while that button is drawn. */}
+              {/* A refused model gets the administrator's answer and a preset this host
+                  cannot install its glibc floor, not steps they cannot take; "press the
+                  button below" only while that button is drawn. */}
               {blockedId(chosenPreset.id)
                 ? i18nT('pages.developer.featurePreviewsTab.decisions_configured_blocked')
-                : !chosenPreset.installed
-                  ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_download_note', {
-                      size: gigabytes(chosenPreset.download_bytes),
+                : hostGlibc !== null && hostRefused(chosenPreset.id)
+                  ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_glibc_too_old', {
+                      required: hostGlibc.required,
+                      found: hostGlibc.found,
                     })
-                  : needsSave
-                    ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_ready')
-                    : i18nT('pages.developer.featurePreviewsTab.decisions_provider_downloaded')}
+                  : !chosenPreset.installed
+                    ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_download_note', {
+                        size: gigabytes(chosenPreset.download_bytes),
+                      })
+                    : needsSave
+                      ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_ready')
+                      : i18nT('pages.developer.featurePreviewsTab.decisions_provider_downloaded')}
             </p>
           )}
           {/* What running it costs the rest of the machine, before and while it runs. */}

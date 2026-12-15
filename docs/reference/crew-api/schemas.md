@@ -288,6 +288,18 @@ Filtered by the caller's permissions; a delegated credential sees only the agent
 | `display_name` | string or null | yes | A name the owner knows the Kiro Crew by. Not served yet; always null. |
 | `state` | string | yes | An open set: ok (read), unreachable, not_connected, peer_too_old. Only ok is sent yet. |
 
+## ChatItemList
+
+One page of a chat's message items. Amendment, 2026-12-15, proposed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [MessageItem](schemas.md#messageitem) | yes |  |
+| `first_id` | string or null | no |  |
+| `last_id` | string or null | no |  |
+| `has_more` | boolean | yes |  |
+
 ## ChatList
 
 The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
@@ -453,6 +465,17 @@ Create a helper Bot. The prompt and tools come from a template in the manifest t
 | `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
 | `items` | array of any | no | Initial items are not accepted (they would put a conversation that never happened into history). |
 
+## CreateEntryGrantRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `entry` | yes |  |
+| `client_name` | string | yes | The app's name as the owner wants to read it in the grant list. |
+| `scopes` | array of string | yes | Scopes that need no entitlement, except bots:chat and bots:wake. An entry grant cannot hold either yet; a body that asks for one is 400 invalid_request and makes nothing. |
+| `bots` | array of string | no | Bots of this Kiro Crew the app may use. Left out, none. |
+| `chat_titles` | boolean | no | Whether a grant that holds the chat list scope lists titles. Left out, it does. |
+| `expires_in_days` | integer (1 to 365) | no | Left out, 90 (proposal). |
+
 ## CreateFileRequest
 
 | Field | Type | Required | Description |
@@ -539,6 +562,35 @@ Only saved workflows the user marked "allow third parties"; source and intent ar
 What Kiro allows an app to ask for. It is a second gate beside scope: an entitlement decides whether the app may ask, a scope whether the user granted it. The crew checks ent from phase 1 on; phase 1 has only local-development entitlements, which an owner sets for apps they registered themselves; review by Kiro starts in phase 2. Open enum.
 
 Type: `memory.read`, `memory.global`, `knowledge.read`, `workflows.run`, `schedules.manage`, `notifications.send`, `quota.elevated`, `bots.create`.
+
+## EntryGrantCreated
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `grant` | [Grant](schemas.md#grant) | yes |  |
+| `client_id` | string | yes |  |
+| `client_secret` | string | yes | Shown in this answer alone. |
+
+## EntryToken
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `access_token` | string | yes |  |
+| `token_type` | `Bearer` | yes |  |
+| `expires_in` | integer | yes |  |
+| `scope` | string | yes |  |
+| `crew_endpoint` | string | no |  |
+| `grant_id` | string | yes |  |
+
+## EntryTokenRequest
+
+Other form fields are ignored, as an OAuth token endpoint ignores unrecognized request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `grant_type` | `client_credentials` | yes |  |
+| `client_id` | string | yes |  |
+| `client_secret` | string | yes |  |
 
 ## Error
 
@@ -660,7 +712,7 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
-| `kind` | `remote`, `local`, `installed` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. |
+| `kind` | `remote`, `local`, `installed`, `entry` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. |
 | `namespace` | string | no | Stored on every record of local authorization; one fixed value, `default`, today. |
 | `expires_at` | integer or null | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10). |
 
@@ -746,7 +798,7 @@ The app's view of its own grant: which scopes it has, which Bots it may use, its
 | `id` | string | yes |  |
 | `object` | `grant` | yes |  |
 | `client_id` | string | yes |  |
-| `kind` | `remote`, `local`, `installed` | yes | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. |
+| `kind` | `remote`, `local`, `installed`, `entry` | yes | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. |
 | `scopes` | array of string | yes |  |
 | `entitlements` | array of [Entitlement](schemas.md#entitlement) | no |  |
 | `bots` | object | no |  |

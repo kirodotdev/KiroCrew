@@ -22,7 +22,7 @@ from kiro_crew.agent_discovery import (
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.config import KiroCrewConfig, config_dir, load_memo
 from kiro_crew.config.loader import workspace_dir_for
-from kiro_crew.config.paths import project_agents_dir
+from kiro_crew.config.paths import project_agents_dir, spec_dir_for
 from kiro_crew.file_uri import file_uri_path_text, is_windows_drive_uri
 from kiro_crew.frontmatter import STEERING_LOADER, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
@@ -1131,6 +1131,29 @@ def member_inherits_default_resources(project: str | None) -> bool:
     return acp_driver.inherits_default_resources(_admitted_project_root(project))
 
 
+def _crew_writes_spec(template: str, spec_path: Path) -> bool:
+    """Whether *spec_path* is the file Kiro Crew's installer writes for its own agent *template*.
+
+    The installer rewrites that file from the shipped text on every rebuild, so its
+    prompt (a conductor's charter, for one) is Crew's and the user cannot trim it.
+    A project override, a fork or any other file that declares the name is not that
+    file. Ownership is the installer's own rule (:func:`agent.fork_origin_is_owned`,
+    given no fork lineage), so a user's copy at a stem that was once user-creatable
+    does not count. The folder is compared by file identity too, as
+    :func:`agent.is_installed_agents_dir` does: the home folder as the project reads
+    that file by its resolved path, a second spelling when the home folder is a link.
+    """
+    if spec_path.name != f"{template}.json":
+        return False
+    owned = spec_dir_for(template, agent_mod.kiro_agents_dir_path())
+    try:
+        if spec_path.parent != owned and not os.path.samefile(spec_path.parent, owned):
+            return False
+    except OSError:
+        return False
+    return agent_mod.fork_origin_is_owned(template, {})
+
+
 @_managed_roots_scope()
 def documents_for_member(
     template: str,
@@ -1144,6 +1167,7 @@ def documents_for_member(
     inherits_default_resources: bool = True,
     harness_reads_agents_md: bool = False,
     core_sources_out: set[str] | None = None,
+    generated_sources_out: set[str] | None = None,
     template_dir: str | None = None,
     drive_uri_resources: bool = True,
     project_soul: bool = True,
@@ -1171,6 +1195,11 @@ def documents_for_member(
     out. Every other returned document (global and project steering, the
     conditional-guide index, ``AGENTS.md`` and the declared ``file://``
     resources) is a guide the caller may drop whole.
+
+    *generated_sources_out*, when given, receives the label of the persona
+    prompt when it is the inline prompt of the spec Kiro Crew writes for one of
+    its own agents (:func:`_crew_writes_spec`), so the caller can carry that
+    prompt on top of the budget the user's own sources share.
 
     *template_dir*, used only when *project* is ``None``, is searched for the
     template under its ``.kiro/agents`` (and anchors that template's relative
@@ -1481,6 +1510,8 @@ def documents_for_member(
             _make_room(spec_path, refuse=False)
             documents.append((f"{spec_path}#prompt", prompt))
             _mark_core(documents[-1][0])
+            if generated_sources_out is not None and _crew_writes_spec(template, spec_path):
+                generated_sources_out.add(documents[-1][0])
     if context_settings and not native_only:
         import json
 
@@ -1889,8 +1920,15 @@ def _always_steering_documents(root: Path) -> dict[str, str]:
     return documents
 
 
-def render_essentials(documents: list[tuple[str, str]], *, identity: str) -> str:
-    """Reserve complete source text or refuse; never silently cut an essential."""
+def render_essentials(
+    documents: list[tuple[str, str]], *, identity: str, allowance: int = 0
+) -> str:
+    """Reserve complete source text or refuse; never silently cut an essential.
+
+    *allowance* is the length of the prompts Kiro Crew wrote for its own agents
+    (``generated_sources_out`` of :func:`documents_for_member`), carried on top of
+    ``ESSENTIAL_MAX_CHARS``.
+    """
     from kiro_crew.context import _neutralize_structural_markers, _scrub_member_payload
 
     parts = [
@@ -1910,11 +1948,12 @@ def render_essentials(documents: list[tuple[str, str]], *, identity: str) -> str
         )
     parts.append("[END V2 ESSENTIAL CONTEXT]\n\n")
     result = "".join(parts)
-    if len(result) > ESSENTIAL_MAX_CHARS:
+    cap = ESSENTIAL_MAX_CHARS + allowance
+    if len(result) > cap:
         largest = sorted(documents, key=lambda item: len(item[1]), reverse=True)[:3]
         names = ", ".join(f"{source} ({len(body)} characters)" for source, body in largest)
         raise MemberEssentialContextError(
-            f"V2 essential context exceeds {ESSENTIAL_MAX_CHARS} characters; "
+            f"V2 essential context exceeds {cap} characters; "
             f"largest sources: {names}. Shorten these sources before continuing."
         )
     return result

@@ -612,7 +612,9 @@ user's own agent, or a symlink) — none of them is rewritten. Because it sits i
 the same registry as the user's agents, the derived spec is NOT a sub-agent:
 `agent_discovery.is_internal_agent_spec` recognises it by that owner marker, and
 every spawn roster leaves it out while the spawn gate refuses it with
-`agent_internal` (`subagent.md` § Typed rejections). A kiro-cli that refuses the
+`agent_internal` (`subagent.md` § Typed rejections); the skills listing's
+`loaded_by_agents` leaves it out too, so the Skills page credits none of its
+skills to it. A kiro-cli that refuses the
 mode because it started before the spec was published gets
 `side_readonly_spec.unavailable_mode_explanation`, which names the base agent
 instead of telling the user to run `kirocrew setup --agent-only` — setup never
@@ -746,7 +748,7 @@ Any other composition, unknown owner, or shadow makes each DeepSeek side turn
 `REJECT_ALL` (`deepseek_read_only_issue`, refused in `llm_helpers`). strands
 has no pre-approval store in project mode: Crew's gate module makes every Strands
 `Agent` ask once per tool call, and its envelope names the tool's owner, read off
-the tool object Strands resolved. Captured live on Strands CLI 0.6.0 through a real
+the tool object Strands resolved. Captured live on Strands CLI 0.7.0 through a real
 `side_read_only` session under `READ_ONLY` (`acp_frames/strands/side-read-only-live.jsonl`):
 the built-in `read` ran, `shell` running `ls` and `write` were refused.
 A side session (`side_read_only`) launches with no MCP server. Only the

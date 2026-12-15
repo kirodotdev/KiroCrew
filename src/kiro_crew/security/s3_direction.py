@@ -14,7 +14,8 @@ but ``tail``/``head``/``grep``/``wc``, an input redirect, a command
 substitution -- answers False and the rows' deny stands, so this can only narrow a
 row on a command it fully read. A download may carry ``N>&M`` stream copies
 (``2>&1``) and redirects to ``/dev/null`` (``2>/dev/null``), a leading ``time``,
-and an ``AWS_PROFILE``, ``AWS_REGION`` or ``AWS_DEFAULT_REGION`` prefix. A redirect
+an ``AWS_PROFILE``, ``AWS_REGION`` or ``AWS_DEFAULT_REGION`` prefix, and then a
+``timeout`` with one plain duration (``timeout 120``) and no option. A redirect
 to any other target keeps the deny: that file could be the config a transfer reads.
 
 It reads a SEQUENCE of top-level statements split on ``;``, ``&&``, ``||`` and
@@ -286,6 +287,13 @@ def _is_pipe_reader(command: str) -> bool:
     return words[0] in _PIPE_READERS
 
 
+def _is_plain_duration(word: str) -> bool:
+    """Whether *word* is a ``timeout`` duration in plain digits: ``120``, ``1.5``, ``10m``."""
+    number = word[:-1] if word[-1:] in ("s", "m", "h", "d") else word
+    whole, dot, fraction = number.partition(".")
+    return whole.isdigit() and (not dot or fraction.isdigit())
+
+
 def _one_plain_download(command: str) -> bool:
     """Whether *command* is exactly one plain ``aws s3 cp|mv|sync s3://… <local>``.
 
@@ -300,6 +308,9 @@ def _one_plain_download(command: str) -> bool:
         words = words[1:]
     while words and _is_assignment_prefix(words[0]) and words[0].partition("=")[0] in _ENV_PREFIXES:
         words = words[1:]
+    # ``timeout N`` runs the words after N as they are; a ``timeout`` option stays unread.
+    if words and len(words) > 1 and words[0] == "timeout" and _is_plain_duration(words[1]):
+        words = words[2:]
     # A ``file://`` / ``fileb://`` value makes the aws CLI READ a local file and
     # send it (``--sse-c-key fileb://...`` goes out in a request header).
     if words and (

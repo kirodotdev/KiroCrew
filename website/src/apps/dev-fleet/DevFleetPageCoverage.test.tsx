@@ -593,7 +593,7 @@ describe('DevFleetPage pod actions', () => {
     const menu = await openRowMenu()
     fireEvent.click(menu.getByText('Spin up pod'))
     await waitFor(() => expect(screen.getByText('Pod up: wt-a')).toBeInTheDocument())
-    expect(posted).toHaveLength(1)
+    expect(posted).toEqual(['/api/apps/dev-fleet/pod-up'])
   })
 
   it('reports a pod start failure with the server reason', async () => {

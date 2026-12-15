@@ -210,6 +210,17 @@ def _mimocode_version_remedy() -> str:
     )
 
 
+def _mimocode_version_check_remedy() -> str:
+    """What an operator does when the version check itself did not finish."""
+    return (
+        "Kiro Crew runs this check with a time limit and, when one is on, its sandbox, "
+        "so it can fail on a busy computer even when a tested release is installed. "
+        "Send the message again to retry. If it keeps failing, run "
+        f"'{MIMO_BIN} {' '.join(_MIMOCODE_VERSION_ARGS)}' and install a tested release "
+        f"with '{MIMO_INSTALL_COMMAND}' if that command fails too."
+    )
+
+
 #: The first dotted version pair in a harness banner, whose wording is the binary's
 #: to choose: "0.1.15" and a build-prefixed string both carry the pair read here.
 _VERSION_SHAPE = re.compile(r"(?:^|\D)(\d+)\.(\d+)")
@@ -239,29 +250,29 @@ def _mimocode_reported_version(session: ProcessSession, argv: list[str]) -> tupl
     """Run the sandbox-wrapped version child and answer the version it reports.
 
     Blocking, so callers run it off the loop. Its environment is the read-back's
-    (same foreign binary, same trust level) with no config seed. ``None`` for any
-    failure (no run, non-zero exit, no readable version), which the caller refuses.
+    (same foreign binary, same trust level) with no config seed. ``None`` when the
+    child exited 0 with no readable version. A child that would not start, ran out
+    of time or exited non-zero raises ``OSError`` or ``SubprocessError``: the check
+    did not finish, which says nothing about the installed version. The caller
+    refuses both.
     """
     env = _mimocode_child_env(session)
     _apply_mimocode_env(env)
-    try:
-        # In its own process group, so a timeout ends everything the probe started.
-        completed = platform_compat.run_killing_tree_on_timeout(
-            argv,
-            cwd=session._spawn_work_dir,
-            env=env,
-            start_new_session=platform_compat.IS_POSIX,
-            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_MIMOCODE_VERSION_TIMEOUT_S,
-        )
-    except (OSError, subprocess_mod.SubprocessError):
-        return None
+    # In its own process group, so a timeout ends everything the probe started.
+    completed = platform_compat.run_killing_tree_on_timeout(
+        argv,
+        cwd=session._spawn_work_dir,
+        env=env,
+        start_new_session=platform_compat.IS_POSIX,
+        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=_MIMOCODE_VERSION_TIMEOUT_S,
+    )
     if completed.returncode != 0:
-        return None
+        raise subprocess_mod.CalledProcessError(completed.returncode, argv)
     return _parse_mimocode_version(completed.stdout)
 
 
@@ -290,8 +301,15 @@ async def _mimocode_version_refusal(
         extra_expose_files=expose,
         _prepare=wrap_argv,
     )
+    line = _mimocode_tested_label()
     try:
         reported = await asyncio.to_thread(_mimocode_reported_version, session, version_argv)
+    except (OSError, subprocess_mod.SubprocessError):
+        return (
+            "Kiro Crew could not finish checking MiMo Code's version, so it cannot "
+            f"confirm it is the tested {line} release",
+            _mimocode_version_check_remedy(),
+        )
     finally:
         # The same contract as the read-back's artifact: wrap_argv leaves a
         # launcher file the child consumes at exec, reclaimed as soon as the
@@ -300,7 +318,6 @@ async def _mimocode_version_refusal(
             await asyncio.to_thread(launch_mod._unlink_readback_launcher, cleanup)
     if reported == _MIMOCODE_TESTED_VERSION:
         return "", ""
-    line = _mimocode_tested_label()
     if reported is None:
         return (
             "MiMo Code did not report a readable version, so Kiro Crew cannot confirm "

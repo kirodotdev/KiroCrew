@@ -111,10 +111,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PREVIOUS_INHERITANCE,
         _SETTINGS_READ_RETRY_PAUSES,
         _UNREADABLE_SETTINGS_ERRORS,
+        _global_native,
         _inheritance_preference,
+        _previous_inheritance,
         _restore_inheritance,
         _settings,
         _settings_read_sleep,
+        default_resources_opt_out,
         inherits_default_resources,
     )
     from kiro_crew.acp.skill_projection_parts.native_projection import (  # noqa: F401

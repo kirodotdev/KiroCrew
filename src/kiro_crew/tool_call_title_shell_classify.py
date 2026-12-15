@@ -139,6 +139,89 @@ GIT_SUB_FLAGS_WITH_VALS = [
     "-o",
     "--origin",
 ]
+# ``git ls-files`` options whose value is the next word; a value is not the folder
+# listed. ``--abbrev`` is not here: git takes its value only when attached.
+_GIT_LS_FILES_VALUE_FLAGS = (
+    "-x",
+    "--exclude",
+    "-X",
+    "--exclude-from",
+    "--exclude-per-directory",
+    "--with-tree",
+    "--format",
+    "--pathspec-from-file",
+)
+# The same for the other list commands. An option that takes its value only when
+# attached is not here (``ls --hyperlink``, ``ls --classify``, ``du --time``): the
+# word after it is a path. Nor is ``eza --icons``, whose value is optional: the eza
+# releases that take the next word as that value only when it is ``always``,
+# ``auto`` or ``never`` list ``src`` for ``eza --icons src``. Nor is ``ls -T``,
+# which takes a tab size on GNU and no value on BSD and macOS (``ls -lT src``), nor
+# ``tree -o FILE``: skipping its value would hide the file it writes.
+_LS_VALUE_FLAGS = (
+    "-I",
+    "--ignore",
+    "--hide",
+    "-w",
+    "--width",
+    "--tabsize",
+    "--block-size",
+    "--format",
+    "--sort",
+    "--time",
+    "--time-style",
+    "--indicator-style",
+    "--color",
+    "--quoting-style",
+)
+_EZA_VALUE_FLAGS = (
+    "-I",
+    "--ignore-glob",
+    "-L",
+    "--level",
+    "-s",
+    "--sort",
+    "-t",
+    "--time",
+    "--time-style",
+    "-w",
+    "--width",
+    "--color",
+    "--color-scale-mode",
+    "--colour-scale-mode",
+)
+_TREE_VALUE_FLAGS = (
+    "-L",
+    "-P",
+    "-I",
+    "-H",
+    "-T",
+    "--charset",
+    "--filelimit",
+    "--sort",
+    "--timefmt",
+    "--gitfile",
+    "--infofile",
+    "--hintro",
+    "--houtro",
+    "--scheme",
+    "--authority",
+    "--compress",
+)
+_DU_VALUE_FLAGS = (
+    "-d",
+    "--max-depth",
+    "-B",
+    "--block-size",
+    "-t",
+    "--threshold",
+    "--exclude",
+    "-X",
+    "--exclude-from",
+    "--files0-from",
+    "--time-style",
+    "-I",
+)
 GIT_REF_PREFIX_RE = re.compile(r"^(origin|upstream|refs)/")
 NODE_PMS = frozenset(["npm", "pnpm", "yarn", "bun"])
 LINTERS = frozenset(
@@ -366,9 +449,7 @@ def classify_git(tokens: list[str]) -> ToolAction:
         a = parse_grep_like(sub_tail)
         return unknown(tokens) if a["type"] == "unknown" else a
     if sub == "ls-files":
-        p = first_non_flag_operand(
-            sub_tail, ["--exclude", "--exclude-from", "--pathspec-from-file"]
-        )
+        p = first_non_flag_operand(sub_tail, list(_GIT_LS_FILES_VALUE_FLAGS))
         return list_action(short_display_path(p) if p else None)
     if sub not in GIT_SUBCOMMANDS:
         return unknown(tokens)
@@ -645,20 +726,14 @@ def summarize_segment(segment: list[str], single: bool) -> ToolAction:
     )
     head, tail = tokens[0], tokens[1:]
     if head in ("ls", "eza", "exa"):
-        flags = (
-            ["-I", "-w", "--block-size", "--format", "--time-style", "--color", "--quoting-style"]
-            if head == "ls"
-            else ["-I", "--ignore-glob", "--color", "--sort", "--time-style", "--time"]
-        )
-        p = first_non_flag_operand(tail, flags)
+        flags = _LS_VALUE_FLAGS if head == "ls" else _EZA_VALUE_FLAGS
+        p = first_non_flag_operand(tail, list(flags))
         return list_action(short_display_path(p) if p else None)
     if head == "tree":
-        p = first_non_flag_operand(tail, ["-L", "-P", "-I", "--charset", "--filelimit", "--sort"])
+        p = first_non_flag_operand(tail, list(_TREE_VALUE_FLAGS))
         return list_action(short_display_path(p) if p else None)
     if head == "du":
-        p = first_non_flag_operand(
-            tail, ["-d", "--max-depth", "-B", "--block-size", "--exclude", "--time-style"]
-        )
+        p = first_non_flag_operand(tail, list(_DU_VALUE_FLAGS))
         return list_action(short_display_path(p) if p else None)
     if head in ("rg", "rga", "ripgrep-all"):
         # ``--pre <cmd>`` runs a command over every file; the search title would hide it.

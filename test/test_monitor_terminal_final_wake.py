@@ -174,6 +174,7 @@ def _slot(key: str) -> MagicMock:
     slot = MagicMock()
     slot.key = key
     slot.running = False
+    slot._queue = []
     slot.is_closing = False
     slot.mode = ""
     slot.memory_mode = "persistent"
