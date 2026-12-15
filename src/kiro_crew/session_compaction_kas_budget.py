@@ -25,12 +25,9 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-
-if TYPE_CHECKING:
-    from kiro_crew.providers.base import LLMProvider
 
 # KAS's own limit on a manual ``/compact`` summarization call: the ``Act=3e5``
 # module constant in the bundled engine (KAS 0.66.157,
@@ -55,7 +52,7 @@ def _is_kas(provider: Any) -> bool:
     return isinstance(backend, str) and backend == ACP_BACKEND_KAS
 
 
-def compact_run_budget_secs(provider: LLMProvider, budget: float) -> float:
+def compact_run_budget_secs(provider: Any, budget: float) -> float:
     """The budget the in-place ``/compact`` on *provider* runs under.
 
     *budget* is the host's resolved compaction budget. On KAS it is raised to at
@@ -67,7 +64,7 @@ def compact_run_budget_secs(provider: LLMProvider, budget: float) -> float:
     return budget
 
 
-def failed_by_timeout(provider: LLMProvider, elapsed: float) -> bool:
+def failed_by_timeout(provider: Any, elapsed: float) -> bool:
     """Whether a failed KAS ``/compact`` ran out of time rather than being refused.
 
     KAS reports its own timeout as a plain ``failed`` status with no reason, so
@@ -92,7 +89,7 @@ class TimeoutBackoff:
 
 
 def arm_timeout_backoff(
-    backoffs: dict[str, TimeoutBackoff], key: str, provider: LLMProvider, pct: float
+    backoffs: dict[str, TimeoutBackoff], key: str, provider: Any, pct: float
 ) -> None:
     """Hold *key*'s next ``/compact`` after a timeout at reading *pct*."""
     backoffs[key] = TimeoutBackoff(
@@ -103,7 +100,7 @@ def arm_timeout_backoff(
 
 
 def timeout_backoff_declines(
-    backoffs: dict[str, TimeoutBackoff], key: str, provider: LLMProvider, pct: float
+    backoffs: dict[str, TimeoutBackoff], key: str, provider: Any, pct: float
 ) -> float | None:
     """Seconds left on *key*'s backoff when it declines reading *pct*, else ``None``.
 
