@@ -70,6 +70,18 @@ def segments_of(message: str) -> tuple[PromptSegment, ...]:
     return (PromptSegment(SOURCE_USER, message),) if message else ()
 
 
+def sole_user_segment(message: str) -> str | None:
+    """The one user segment of a prompt its producer marked as partly context, else None.
+
+    An API request's flattened prompt has one: its last user message. A plain string,
+    and a segmented prompt with no user segment or with several, have none.
+    """
+    if not isinstance(message, SegmentedPrompt):
+        return None
+    own = [text for source, text in message.segments if source == SOURCE_USER]
+    return own[0] if len(own) == 1 else None
+
+
 def prepend_injected(prefix: str, message: str) -> str:
     """Prepend injected text without losing an assembled prompt's provenance."""
     if not prefix:

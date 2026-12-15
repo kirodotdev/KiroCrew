@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import errno
 import hashlib
 import json
@@ -318,6 +319,46 @@ def test_app_without_startup_entry_gets_no_row(app_home, tmp_path):
     apps = [{"name": "plain"}]
     startup_modules.stamp_startup(apps, owner=True)
     assert "startup" not in apps[0]
+
+
+def test_a_manifest_saved_with_a_byte_order_mark_keeps_its_startup_entry(
+    app_home, tmp_path, no_confinement
+):
+    # Notepad's "UTF-8 with BOM" leads the file with EF BB BF; the installer accepts it.
+    src = _make_app_source(tmp_path, name="ghost", ui=dict(_UI))
+    manifest = src / "app.json"
+    manifest.write_bytes(codecs.BOM_UTF8 + manifest.read_bytes())
+    assert install_app(src).ok
+    assert enable_app("ghost").ok
+    assert (app_dir("ghost") / "app.json").read_bytes().startswith(codecs.BOM_UTF8)
+
+    assert _row() == {
+        "entry": "startup.mjs",
+        "state": "needs-approval",
+        "reason": "the owner has not approved this code",
+    }
+    assert startup_modules.set_approval("ghost", True)["state"] == "admitted"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        codecs.BOM_UTF8 * 2 + json.dumps(_browser_only()).encode(),
+        codecs.BOM_UTF8 + b'{"ui": ',
+        b'{"ui": ',
+        json.dumps(_browser_only()).encode("utf-16"),
+        codecs.BOM_UTF8 + json.dumps([_browser_only()]).encode(),
+    ],
+    ids=["two-marks", "mark-then-broken", "broken", "utf-16", "not-an-object"],
+)
+def test_an_unreadable_manifest_still_declares_no_startup(app_home, tmp_path, no_confinement, data):
+    _install(tmp_path)
+    (app_dir("ghost") / "app.json").write_bytes(data)
+
+    assert _row() is None
+    assert startup_modules.set_approval("ghost", True) == {
+        "error": "app 'ghost' declares no ui.startup"
+    }
 
 
 def _write_startup(code):

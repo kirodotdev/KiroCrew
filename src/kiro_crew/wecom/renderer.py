@@ -6,8 +6,8 @@ frames:
 
 * ``on_turn_start`` -- a "🤔 …" placeholder stream frame.
 * ``on_text_chunk`` -- throttled full-text stream frames (each frame REPLACES
-  the bubble content), with any trailing ``[OPTIONS:]`` markup stripped (WeCom
-  can't render tappable chips).
+  the bubble content), with a trailing ``[OPTIONS:]`` trailer shown as a
+  numbered list (WeCom can't render tappable chips).
 * ``on_tool_call`` -- a transient ``🔧 正在运行：{tool}…`` footer.
 * ``on_prompt_choice`` -- no-op: WeCom has no interactive buttons, and the
   driver only dispatches this for INTERACTIVE + a decider; WeCom runs
@@ -49,6 +49,7 @@ from kiro_crew.messaging.renderer import (
     format_overflow,
     redaction_notice,
     split_options_trailer,
+    take_back_buffered,
 )
 from kiro_crew.messaging.split import (
     bounded_for_delivery,
@@ -137,12 +138,11 @@ SendDocument = Callable[[str, OutboundFile], Awaitable[str | None]]
 SendMessage = Callable[[str, str], Awaitable[str]]
 
 
-def _render_options_as_text(text: str) -> str:
+def _render_options_as_text(text: str, *, hide_partial: bool = True) -> str:
     """Turn a trailing ``[OPTIONS: a | b | c]`` trailer into a numbered list.
 
-    WeCom renders no tappable chips, but deleting the trailer outright -- what
-    this did before -- meant the user never learned the choices existed at all,
-    and the shipped doc claimed they arrive "as plain text". A numbered list is
+    WeCom renders no tappable chips, and deleting the trailer outright would
+    leave the user never learning the choices existed at all. A numbered list is
     the honest degradation: the user answers by typing, which is a plain message
     on every channel, so no reply parser is needed.
 
@@ -153,8 +153,10 @@ def _render_options_as_text(text: str) -> str:
 
     A still-streaming partial ``[OPTIONS…`` fragment (no closing ``]``) is hidden
     rather than rendered, so protocol markup never flashes as raw text mid-stream.
+    The sealed frame passes ``hide_partial=False``: no frame follows it, so a
+    fragment still there is the assistant's own text and is kept.
     """
-    body, choices = split_options_trailer(text, hide_partial=True)
+    body, choices = split_options_trailer(text, hide_partial=hide_partial)
     if not choices:
         return body
     listing = format_overflow(choices, start=0)
@@ -315,6 +317,20 @@ class WeComRenderer(Renderer):
         self._buf.clear()
         self._reasoning.clear()
         self._prev_sent_abs = self._sent_abs = 0
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        """Drop the refused text, so the bubble's next frame shows the answer instead.
+
+        Only while the answer started in this bubble, as :meth:`retract_text`: a
+        rotation froze what it carried. The delivered offsets stop at the cut, as
+        they index the text that is left.
+        """
+        if self._carried or not take_back_buffered(self._buf, text):
+            return False
+        left = len(self._buf[0])
+        self._prev_sent_abs = min(self._prev_sent_abs, left)
+        self._sent_abs = min(self._sent_abs, left)
+        return True
 
     async def on_thinking(self, text: str) -> None:
         """Surface reasoning in WeCom's own collapsed ``<think>`` block.
@@ -499,9 +515,8 @@ class WeComRenderer(Renderer):
         if not (self._stream_ok and await self._send_final_chunk(head)):
             # Stream never started or died mid-turn, so no bubble is showing this
             # text and a push is not a duplicate here -- unlike the sealed-bubble
-            # path. Prefer it: it is CONFIRMED, whereas ``send_reply`` returns None
-            # and its one-shot POST cannot report a failure at all, so a lost head
-            # looked identical to a delivered one.
+            # path. Prefer it: its acceptance is CONFIRMED through its own req_id,
+            # while the single-use ``response_url`` POST below is the last resort.
             delivered = False
             if self._chat_id:
                 delivered = await self._client.send_proactive(self._chat_id, head)
@@ -816,11 +831,13 @@ class WeComRenderer(Renderer):
 
     # -- helpers ------------------------------------------------------------
     def text(self) -> str:
-        """The turn's visible answer so far (OPTIONS stripped, no tool footer).
+        """The turn's visible answer so far (OPTIONS as a numbered list, no tool footer).
 
-        Used both for the final frame and to persist the reply to history.
+        Used both for the final frame and to persist the reply to history. Once
+        ``on_done`` seals the turn no frame follows, so an unclosed ``[OPTIONS:``
+        tail is kept as text rather than held back.
         """
-        return _render_options_as_text("".join(self._buf).strip())
+        return _render_options_as_text("".join(self._buf).strip(), hide_partial=not self._finalized)
 
     def _render_slice(self, body: str, *, final: bool, seams: list[str] | None = None) -> str:
         """Render tables in ONE outgoing slice, never in the whole answer.
@@ -969,10 +986,9 @@ class WeComRenderer(Renderer):
         # WeCom is not documented to ACK an accepted frame and a rejection ACK can
         # land late, so a single boolean cannot say WHICH reasoning frame is on
         # screen. ``_shown_reasonings`` therefore carries every candidate still
-        # possibly visible (collapsed to the newest once an unrejected frame
-        # supersedes the rest; see ``_push``), and all of them become seams —
-        # over-grading one the reader does not see is cosmetic, missing the one they
-        # do see leaks the key.
+        # possibly visible (``_push`` never collapses it to the newest), and all of
+        # them become seams — over-grading one the reader does not see is cosmetic,
+        # missing the one they do see leaks the key.
         #
         # UNION, not replace: a reasoning-only bubble can seal, roll to a fresh
         # bubble that is ALSO refused before any answer (846605 refuses every
@@ -1138,10 +1154,7 @@ class WeComRenderer(Renderer):
             # prefix, which after a rotation repeats every throttled frame. Offload
             # it so it does not block the event loop — the same reason ``on_done``
             # threads its splits and both sibling channels thread this helper.
-            if seams:
-                rendered = self._render_slice(raw, final=False, seams=seams)
-            else:
-                rendered = self._render_slice(raw, final=False)
+            rendered = self._render_slice(raw, final=False, seams=seams)
             return reopen + rendered if rendered else rendered
 
         body = await asyncio.to_thread(_render, body)

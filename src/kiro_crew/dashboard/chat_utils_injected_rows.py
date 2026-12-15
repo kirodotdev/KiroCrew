@@ -679,6 +679,16 @@ TEXT_INJECTED_META_KEY = "textInjected"
 #: editor's own.
 MENTION_TYPED_WORDS_META_KEY = "mentionTypedWords"
 
+#: Queue-entry and row meta key: the one user segment of a message its producer
+#: marked as partly context (an API request's last user message), as a string. A
+#: recovery requeue and a Resume record of such a turn write it, and so does the
+#: API route on the request's row, because the text they keep is a plain string
+#: that does not say where that segment is. The drain runs the entry, and
+#: Regenerate the row, with ``_carried_user_segment``, which ``_turn_dispatch_prep``
+#: reads as what the person asked, so a replay of the request reads the earlier
+#: messages for no ``$skill`` and no skill trigger. An edit drops it.
+CARRIED_USER_SEGMENT_META_KEY = "carriedUserSegment"
+
 #: Queue-entry meta key: this entry is an AUTOMATION steer (a work-ledger wake)
 #: that the running turn ended before taking. Its value is the row's
 #: ``meta.nudge`` (``{"cycle", "loop_id"}``). The drain writes the entry as a
@@ -689,6 +699,12 @@ AUTOMATION_STEER_META = "automation_steer"
 #: entry carrying :data:`AUTOMATION_STEER_META`, so the client never draws its
 #: card as the person's own words.
 AUTOMATION_STEER_WIRE_KEY = "automationSteer"
+
+#: Queue-entry meta key: the entry is a turn the chat answers from its whole text
+#: (a Kiro Agent workflow launch, reconnect or observe marker,
+#: ``dashboard/handlers/kas_workflows.py``), so it drains alone. Merged with another
+#: message it would be part of the prompt, and the turn would go to the model as text.
+DRAINS_ALONE_META = "drains_alone"
 
 
 def releases_past_subagent_hold(item: dict) -> bool:
@@ -813,7 +829,8 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
     A merge run stops at a system injection, at an attachment-bearing entry
     (see :func:`carries_attachments`), at a possibly-delivered steer
     (``STEER_POSSIBLY_DELIVERED_META``), at a requeued automation steer
-    (:data:`AUTOMATION_STEER_META`), at an entry a decision steered
+    (:data:`AUTOMATION_STEER_META`), at a turn read from its whole text
+    (:data:`DRAINS_ALONE_META`), at an entry a decision steered
     (``meta.decisions_strip``) and where the stamped turn actor
     changes, so an app's queued send never folds into the user's own words, and
     where the stamped source channels change, so a turn admission refuses for one
@@ -844,6 +861,8 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
                 or (item.get("meta") or {}).get(STEER_POSSIBLY_DELIVERED_META)
                 # Automation text, never folded into a person's row.
                 or (item.get("meta") or {}).get(AUTOMATION_STEER_META)
+                # A marker the chat's turn matches whole; merged, no run starts.
+                or (item.get("meta") or {}).get(DRAINS_ALONE_META) is True
                 # A decision's receipt names one message; a merged row has one meta.
                 or (item.get("meta") or {}).get("decisions_strip")
             ):

@@ -253,6 +253,32 @@ def edited_launch_names(
     return frozenset(pair.rsplit(":", 1)[0] for pair in launches(before) ^ launches(after))
 
 
+def app_servers_kept_alive(stubs: Collection[str]) -> frozenset[str]:
+    """Names in *stubs* an installed, enabled app mounts in the agent spec. BLOCKING.
+
+    Every chat mounts an enabled app's servers, so a chat that starts after the
+    shared backend idled out waits for it to start again before its first turn.
+    The broker keeps these backends for its run, as it does the servers named in
+    ``mcp_gateway.keep_alive_servers``. Ownership is the app-source stamp
+    (``agent._app_owned_mcp_server_apps``), so a user's own server keeps the idle
+    drain whatever it is called. A switched-off or removed app leaves the shared
+    set, and the broker restart that follows drops its backend. An unreadable
+    spec keeps nothing alive.
+    """
+    from kiro_crew.agent import AGENT_FILENAME, _app_owned_mcp_server_apps, kiro_agents_dir_path
+    from kiro_crew.agent_discovery import _read_agent_spec
+
+    spec = _read_agent_spec(
+        kiro_agents_dir_path() / AGENT_FILENAME,
+        operation="mcp_app_keep_alive",
+        source="unknown",
+    )
+    servers = spec.get("mcpServers") if isinstance(spec, dict) else None
+    if not isinstance(servers, dict):
+        return frozenset()
+    return frozenset(_app_owned_mcp_server_apps(servers)) & frozenset(stubs)
+
+
 def _overlay_section() -> dict:
     """``mcp_gateway`` from ``config.local.json``, read as the loader reads it, or ``{}``."""
     from kiro_crew.config.loader import config_local_path, read_endorsed_config_text

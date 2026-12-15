@@ -353,6 +353,41 @@ class TestSelfProtectionKillTargetScoping:
                 (f"$cli = '{_NAME}'\n$cli = Join-Path '/tmp' '{_TOK}'", None),
                 (f"$a = '{_NAME}'; $b = $a; $b = Join-Path '/tmp' '{_TOK}'", None),
             ),
+            # A `( )` or `$( )` value that only prints literal words stores them, each its own
+            # argument, in a reading judged beside the plain one; any other group or command
+            # value, even one whose text names the verb, binds nothing. `"$t"` is one argument,
+            # `'$t'` the literal text, and a bare `-word` a parameter, not a printed word.
+            *_named(
+                "test_powershell_computed_assignment_resolves",
+                (f"$T=(echo {_TOK}); {_NAME} $T", _RULE_MINT),
+                (f"echo x; $T=(echo {_TOK}); {_NAME} $T", _RULE_MINT),
+                (f"$T=(echo {_TOK});{_NAME} $T", _RULE_MINT),
+                (f"$T = (echo {_TOK}); {_NAME} $T", _RULE_MINT),
+                (f"$T = $(echo {_TOK}); {_NAME} $T", _RULE_MINT),
+                (f"$t = (echo doctor); {_NAME} $t", None),
+                (f"$t = (echo {_TOK}); $t = 'doctor'; {_NAME} $t", None),
+                (f"$t = (echo {_TOK}); $b = $t; {_NAME} $b", _RULE_MINT),
+                (f"$k = '{_NAME}'; $k = (gcm $k {_TOK}).Source; & $k {_TOK}", _RULE_MINT),
+                (f"$t = 'doctor'; $t = (echo {_TOK}); {_NAME} $t", _RULE_MINT),
+                (
+                    f"bash=cat; $a='x'; $bash = (echo {_TOK}); echo {_NAME} {_TOK} | & $bash",
+                    _RULE_MINT,
+                ),
+                (f'$n = (Get-Random)\n{_NAME} status $n\nWrite-Host "ok`n"\n# {_TOK}', None),
+                (f"$t = (echo {_TOK}); $t = (git branch --show-current); {_NAME} $t", None),
+                (
+                    f"$q = (Select-String -Path notes.md -Pattern {_TOK} -List).Line; "
+                    f"{_NAME} memory search $q",
+                    None,
+                ),
+                (f"$T = (echo status {_TOK}); {_NAME} $T", _RULE_MINT),
+                (f"$T = (write-output {_TOK}); {_NAME} $T", _RULE_MINT),
+                (f"$T = ('{_TOK}'); {_NAME} $T", _RULE_MINT),
+                (f'$t=(echo status {_TOK}); {_NAME} memory search "$t"', None),
+                (f"$t=(echo status {_TOK}); {_NAME} memory search '$t'", None),
+                (f"$t=(Write-Output doctor -OutVariable {_TOK}); {_NAME} $t", None),
+                (f"$t=(Write-Output doctor \u2013OutVariable {_TOK}); {_NAME} $t", None),
+            ),
             # A carrier's quoted script that assigns the name and then uses it is read
             # as a script of its own, so the assignment resolves inside it.
             *_named(

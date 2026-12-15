@@ -1370,6 +1370,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_entry import admission_pending
 
     admission_queued = admission_pending(key)
+    background_queued = bool(slot._background_waits)
     # A turn another path runs on this slot's linked session (the Slack thread a
     # channel-born tab is bound to) has no task here but IS in flight: the same
     # read the slots summary makes, so the open pane and the sidebar agree and
@@ -1567,6 +1568,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 # started yet (``shared_crew.admission_entry.admission_pending``).
                 "running": running,
                 "admission_queued": admission_queued,
+                "background_queued": background_queued,
                 **turn_identity,
                 "stopping": stopping,
                 "stop_state": stop_state,

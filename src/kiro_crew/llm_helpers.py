@@ -211,6 +211,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _UNFINGERPRINTED,
         _UNFINISHED_TURN_STOP_REASONS,
         _call_fingerprint,
+        _discard_failed_prompt,
         _join_continued,
         _without_retried_stalls,
         stream_and_collect,
@@ -236,6 +237,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import (  # noqa: F401
+        model_registry,
         name_grant,
         permission_floor,
     )
@@ -264,6 +266,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         resolve_billing_stats,
     )
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401
+        EVENT_SUBAGENT_ACTIVITY,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
         STOP_RECOVERY_MAX_RETRIES,
@@ -328,6 +331,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.platform.context import redact_via_context  # noqa: F401
     from kiro_crew.platform.tool_paths import (  # noqa: F401
+        DOCUMENT_BODY_KEYS,
         FETCH_PATH_FREE_FIELDS,
     )
     from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS as _WRITE_PLANE_KINDS  # noqa: F401

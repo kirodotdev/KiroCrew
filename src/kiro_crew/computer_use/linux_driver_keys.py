@@ -2,8 +2,11 @@
 
 Text goes in through AT-SPI ``EditableText`` where the element has it. Anything else
 takes X and AT-SPI keyboard focus, verifies it, and sends XTest keys; how far the focus
-moved is reported (:class:`_Moves`), never worded here. The ``LinuxBackend``
-members here are bound in its one class body in ``linux_driver``, the import path.
+moved is reported (:class:`_Moves`), never worded here. Routes ``wa`` and ``wx``
+send no raw input, so there a key press and typing outside a text field get the one
+raw-input refusal, and every XTest send opens its X connection through
+``_input_session``, which refuses every route but ``x``. The ``LinuxBackend`` members
+here are bound in its one class body in ``linux_driver``, the import path.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from kiro_crew.computer_use.linux_driver_texts import (
     _ERR_FOCUS_NOT_HELD,
     _ERR_NEEDS_INDEX,
     _ERR_NO_KEY_FOCUS,
+    _ERR_NO_RAW_INPUT,
     _ERR_READ_ONLY,
     _ERR_TAB_OR_BREAK,
     _ERR_UNITS_UNKNOWN,
@@ -154,6 +158,8 @@ def type_text(
         from kiro_crew.computer_use import x11_input
 
         if rec is None:
+            if self._raw_input_off():
+                return _fail(_ERR_NO_RAW_INPUT)
             return _fail(_ERR_NEEDS_INDEX.format(tool=TOOL_TYPE_TEXT))
         if any(ord(ch) in x11_input.CONTROL_CHARS for ch in text):
             return _fail(x11_input.ERR_CONTROL_CHAR)
@@ -202,9 +208,11 @@ def _type(
                         ok=True, text=_RESULT_TYPED.format(n=len(text), index=rec.index)
                     )
                 raise atspi_actions.short_insert_refusal(result, index=rec.index, app_label=label)
+        if self._raw_input_off():
+            return _fail(_ERR_NO_RAW_INPUT)
         if any(ch in _TAB_AND_BREAKS for ch in text):
             return _fail(_ERR_TAB_OR_BREAK.format(index=rec.index))
-        with self._session(deadline) as sess:
+        with self._input_session(deadline) as sess:
             opcode = x11_input.require_xtest(sess.conn, what=_WHAT_TYPING)
             if not self._focus_for_keys(
                 sess,
@@ -239,6 +247,8 @@ def press_key(
     def run() -> DriverResult:
         from kiro_crew.computer_use import x11_input
 
+        if self._raw_input_off():
+            return _fail(_ERR_NO_RAW_INPUT)
         spec = keymap.parse_spec(key)
         if rec is None:
             return _fail(_ERR_NEEDS_INDEX.format(tool=TOOL_PRESS_KEY))
@@ -246,7 +256,7 @@ def press_key(
         deadline = self._deadline()
         with self._client(deadline) as client:
             refs, ref, node = self._resolve(app, rec, client, for_write=True, deadline=deadline)
-            with self._session(deadline) as sess:
+            with self._input_session(deadline) as sess:
                 opcode = x11_input.require_xtest(sess.conn, what=_WHAT_KEY)
                 if not self._focus_for_keys(
                     sess,

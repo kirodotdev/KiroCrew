@@ -18,6 +18,7 @@ import pytest
 from kiro_crew.computer_use import desktop_session, setup
 from kiro_crew.computer_use.driver_runtime import backend as upstream_backend
 from kiro_crew.computer_use.driver_runtime import install as install_mod
+from kiro_crew.computer_use.driver_runtime import pin
 from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.driver_runtime import supervisor as sup_mod
 from kiro_crew.computer_use.driver_runtime.pin import OS_LINUX, OS_MACOS, OS_WINDOWS
@@ -83,13 +84,14 @@ def test_a_windows_spawn_refused_by_policy_is_a_block() -> None:
     assert install_mod.blocked_how(error=err, os_id=OS_WINDOWS) == "blocked by policy"
 
 
-def test_the_message_offers_the_built_in_driver_only_where_one_exists() -> None:
-    assert install_mod.blocked_message("access denied", OS_WINDOWS).endswith(
-        "Ask your IT team to allow the open-source driver, or keep using the built-in driver."
-    )
-    assert install_mod.blocked_message("signal 9", OS_LINUX).endswith(
-        "allow the open-source driver."
-    )
+def test_every_block_offers_the_built_in_driver() -> None:
+    # Only the downloaded driver is ever blocked, and it runs only on Linux and
+    # Windows, which both have a built-in driver: no other OS has an asset.
+    assert {os_id for os_id, _arch in pin.ASSETS} == {OS_LINUX, OS_WINDOWS}
+    for how in ("access denied", "signal 9"):
+        assert install_mod.blocked_message(how).endswith(
+            "Ask your IT team to allow the open-source driver, or keep using the built-in driver."
+        )
 
 
 @posix_only
@@ -140,7 +142,7 @@ def test_a_successful_install_clears_a_running_supervisors_latch(
 
 def test_a_blocked_resolve_is_reported_as_the_block(tmp_path: Path) -> None:
     def resolve():  # type: ignore[no-untyped-def]
-        raise install_mod.DriverBlocked("signal 9", OS_WINDOWS)
+        raise install_mod.DriverBlocked("signal 9")
 
     sup = DriverSupervisor(tmp_path / "home", resolve_binary=resolve, backoff=(0.0,))
     with pytest.raises(DriverUnavailable, match="keep using the built-in driver"):
@@ -148,15 +150,15 @@ def test_a_blocked_resolve_is_reported_as_the_block(tmp_path: Path) -> None:
     assert sup.status()["blocked"] == "signal 9"
 
 
-def _blocked_progress(os_id: str = OS_LINUX) -> dict:
+def _blocked_progress() -> dict:
     """The progress snapshot a ``DriverBlocked`` install leaves."""
-    return {"error": install_mod.blocked_message("signal 9", os_id), "blocked": "signal 9"}
+    return {"error": install_mod.blocked_message("signal 9"), "blocked": "signal 9"}
 
 
 def _status(**kw):  # type: ignore[no-untyped-def]
     args = dict(
         platform=PLATFORM_LINUX,
-        choice="auto",
+        choice="upstream",
         keystone_enabled=True,
         locked=False,
         install_state=INSTALLED,
@@ -174,7 +176,7 @@ def test_a_blocked_install_is_install_failed_with_the_plain_reason() -> None:
         choice="upstream",
         session=WIN,
         install_state=MISSING,
-        install_progress=_blocked_progress(OS_WINDOWS),
+        install_progress=_blocked_progress(),
     )
     assert doc["state"] == setup.INSTALL_FAILED
     assert doc["blocked"] == "signal 9"
@@ -197,7 +199,7 @@ def test_a_retried_install_while_running_no_longer_reads_as_blocked() -> None:
 
 def test_a_blocked_install_still_in_progress_memory_is_install_failed() -> None:
     progress = install_mod.InstallProgress()
-    progress.error, progress.blocked = install_mod.blocked_message("signal 9", OS_LINUX), "signal 9"
+    progress.error, progress.blocked = install_mod.blocked_message("signal 9"), "signal 9"
     doc = _status(install_state=MISSING, install_progress=progress.snapshot())
     assert doc["state"] == setup.INSTALL_FAILED and doc["user_action"] == progress.error
 
@@ -227,7 +229,7 @@ def _fail_installs_with(monkeypatch: pytest.MonkeyPatch, outcomes: "list[Excepti
 def test_a_retried_install_that_fails_otherwise_no_longer_reads_as_blocked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception, detail: str
 ) -> None:
-    outcomes: list[Exception] = [install_mod.DriverBlocked("signal 9", OS_LINUX), error]
+    outcomes: list[Exception] = [install_mod.DriverBlocked("signal 9"), error]
     _fail_installs_with(monkeypatch, outcomes)
     blocked: list[str] = []
     for _ in range(2):
@@ -249,11 +251,12 @@ def test_an_install_outcome_is_never_written_to_the_setup_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     outcomes: list[Exception] = [
-        install_mod.DriverBlocked("signal 9", OS_LINUX),
+        install_mod.DriverBlocked("signal 9"),
         install_mod.InstallError(install_mod.STAGE_VERIFYING, "sha256 mismatch"),
     ]
     _fail_installs_with(monkeypatch, outcomes)
     monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
+    monkeypatch.setattr(setup, "_keystone", lambda: {"driver": "upstream"})
     monkeypatch.setattr(upstream_backend, "detect_session", lambda platform: X11)
     monkeypatch.setattr(setup, "asset_for", lambda os_id: object())
     for _ in range(2):
@@ -297,7 +300,7 @@ def test_our_own_handshake_timeout_kill_is_not_read_as_a_block(tmp_path: Path) -
         sup.stop()
 
 
-def test_a_linux_launch_gets_the_fixed_system_path_not_the_gateways(
+def test_a_linux_launch_gets_the_system_path_and_never_the_bridge_off_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from kiro_crew.computer_use import launch_linux
@@ -306,14 +309,22 @@ def test_a_linux_launch_gets_the_fixed_system_path_not_the_gateways(
     seen: list[dict] = []
     monkeypatch.setattr(launch_linux, "spawn_detached", lambda target, env: seen.append(dict(env)))
     monkeypatch.setenv("PATH", "/opt/agent-writable/bin:/usr/bin")
+    monkeypatch.setenv("NO_AT_BRIDGE", "1")
     backend = cua_backend.CuaBackend(supervisor=object(), home=Path("/nonexistent"), os_id=OS_LINUX)  # type: ignore[arg-type]
     backend._launch_functions()["spawn"](object())
-    assert seen and seen[0]["PATH"] == launch_linux.SYSTEM_PATH
+    assert [(env["PATH"], "NO_AT_BRIDGE" in env) for env in seen] == [
+        (launch_linux.SYSTEM_PATH, False)
+    ]
 
 
 @pytest.mark.parametrize(
     ("platform", "after"),
-    [(PLATFORM_MACOS, "auto"), (PLATFORM_WINDOWS, "auto"), (PLATFORM_LINUX, "upstream")],
+    [
+        (PLATFORM_MACOS, "auto"),
+        (PLATFORM_WINDOWS, "auto"),
+        (PLATFORM_LINUX, "auto"),
+        ("unknown", "upstream"),
+    ],
 )
 def test_use_builtin_driver_returns_to_auto_only_where_a_built_in_driver_exists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, after: str
@@ -404,7 +415,7 @@ _NO_CONSOLE = desktop_session.detect_windows(0)
         # A signed-in desktop and a driver killed at launch: the block is THE problem,
         # ahead of anything that could only matter once the driver runs.
         (
-            dict(install_state=MISSING, install_progress=_blocked_progress(OS_WINDOWS)),
+            dict(install_state=MISSING, install_progress=_blocked_progress()),
             setup.PROBLEM_INSTALL_BLOCKED,
         ),
         (dict(supervisor_status={"blocked": "signal 9"}), setup.PROBLEM_LAUNCH_BLOCKED),
@@ -434,7 +445,7 @@ _NO_CONSOLE = desktop_session.detect_windows(0)
             dict(
                 session=_NO_CONSOLE,
                 install_state=MISSING,
-                install_progress=_blocked_progress(OS_WINDOWS),
+                install_progress=_blocked_progress(),
             ),
             setup.PROBLEM_NO_DESKTOP_SESSION,
         ),
@@ -458,9 +469,9 @@ def test_a_caught_action_failure_is_a_problem_never_a_limitation(
     from kiro_crew.computer_use import enable_state
 
     monkeypatch.setattr(enable_state, "locked_by_policy", lambda: False)
-    # A host where ``auto`` is the upstream driver: verify runs only there.
+    # The upstream driver is chosen: verify runs it only there.
     monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
-    monkeypatch.setattr(setup, "_keystone", lambda: {})
+    monkeypatch.setattr(setup, "_keystone", lambda: {"driver": "upstream"})
     monkeypatch.setattr(
         setup,
         "get_setup_status",

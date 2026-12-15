@@ -18,11 +18,6 @@ ends (:func:`note_turn_end`, from ``chat_turn.queue_cycle._end_turn_tail``): a
 few short tries, each re-checking that it is idle, since the turn end itself
 runs while the turn still holds the slot, and that the reload is still owed, so
 one owed reload runs once however many turn ends start a try.
-
-The same reload turns a crewmate's conductor onto its new tool list when the
-user applies the card that lets it ask for tools (``mate_tool_access``): the
-conductor then mounts ``request_capabilities`` and is woken to raise that card
-for what its worker was missing.
 """
 
 from __future__ import annotations

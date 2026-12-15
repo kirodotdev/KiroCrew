@@ -143,11 +143,10 @@ def build_scenario(rows: list[dict], name: str) -> tuple[dict[str, Any], Omitted
         ):
             open_turn = False
         elif role == "tool" and not dropped:
-            meta = row.get("meta")
-            meta = meta if isinstance(meta, dict) else {}
+            meta = row_meta if isinstance(row_meta, dict) else {}
+            call_id = meta.get("tool_call_id")
             if not open_turn:
                 # One call's rows count once, as inside a captured turn.
-                call_id = meta.get("tool_call_id")
                 if not (isinstance(call_id, str) and call_id in automated_ids):
                     automated += 1
                 if isinstance(call_id, str) and call_id:
@@ -155,7 +154,6 @@ def build_scenario(rows: list[dict], name: str) -> tuple[dict[str, Any], Omitted
                 continue
             tool = meta.get("tool_name")
             called = _clean(tool) if isinstance(tool, str) and tool else None
-            call_id = meta.get("tool_call_id")
             # A denied or approved call writes a second row under the same call id.
             if isinstance(call_id, str) and call_id in seen[-1]:
                 if called and calls[-1][seen[-1][call_id]] is None:

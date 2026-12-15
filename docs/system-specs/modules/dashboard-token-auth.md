@@ -15,6 +15,15 @@ Kiro CLI prerequisite gate. A cold browser with a stale access cookie can
 therefore rotate its refresh cookie even while the main dashboard tree is not
 yet mounted, rather than being trapped behind the setup screen.
 
+The scheduler fires one hour before `session_exp`, measured on the page's clock,
+and never sooner than 5 s. Its delay is also capped at `2 ** 31 - 1` ms (about
+24.8 days), the longest delay `setTimeout` honours. A longer delay overflows and
+fires at once, so a page clock months behind the gateway's would refresh on every
+load, and a second context presenting the same refresh token would revoke the
+chain (`useRefreshScheduler.test.tsx`). When `session_exp` is further away than
+the cap, the refresh runs early at the cap and the next timer is scheduled from
+the rotated `session_exp`.
+
 The first-run Kiro CLI routes (`GET /api/kiro-prerequisite` and
 `POST /api/kiro-prerequisite/repair-specs` — Kiro Crew neither installs the CLI
 nor signs in, so there is no install or login route) are deliberately **not**
@@ -623,7 +632,7 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      | The pattern is in `OWNER_ONLY_PUBLIC_ROUTES` and no key of `APP_SERVED_ROUTES` names it (`app_owner_only_routes()`): read before the table, whatever the row says | `403 owner_only` | `owner_only` |
      | No row: a path with no route, or a route the spec does not have | `403 owner_only` | `owner_only:no-row` |
      | The row's tier is Owner | `403 owner_only` | `owner_only` |
-     | The row names an entitlement the credential lacks (`LocalCredential.entitlements`: those both the token's `ent` and the grant's record hold) | `403 entitlement_required`; the body's `entitlement` is the first one the spec lists that the credential lacks | `entitlement_required` |
+     | The row names an entitlement the credential lacks (`LocalCredential.entitlements`: those both the token's `ent` and the grant's record hold; `LocalCredential.kind` and `.app` are the grant record's, never a claim) | `403 entitlement_required`; the body's `entitlement` is the first one the spec lists that the credential lacks | `entitlement_required` |
      | The row's scope is `embed` | `403 approval_requires_first_party` | `approval_requires_first_party` |
      | The credential holds none of the row's scopes | `403 insufficient_scope`, the message names them | `insufficient_scope` |
      | The row admits it (its scope is `any`, or the credential holds one) and the route is not in `APP_SERVED_ROUTES` | `403 owner_only` | `owner_only:no-app-route` |
@@ -661,8 +670,14 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      holds `bots:read` or `bots:chat`, and `GET /v1/crew/bots/{bot_id}/goals`
      and `GET /v1/crew/bots/{bot_id}/reports` (`crew_api_bot_goals`), which read
      one of those Bots for a credential that holds `bots:read`, and
+     `POST /v1/crew/bots/{bot_id}/wake` (`crew_api_bot_wake`), which wakes a Bot
+     of its grant's range with a ref alone for a credential that holds
+     `bots:wake`, and
      `GET /v1/crew/chats` (`crew_api_chats`), which lists the user's chats as
      metadata to a credential that holds `chats:list`, and
+     `POST /v1/crew/knowledge/search` (`crew_api_knowledge`), which searches the
+     user's knowledge library for a credential that holds the entitlement
+     `knowledge.read` and the scope `knowledge:read`, and
      `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
      `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
      list and read the artifacts of its own grant for a credential that holds
@@ -686,7 +701,10 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `conversations:read`, any other conversation being `404 not_found`, and
      its own grant's instance stream for a credential that holds `chats:list`
      (`chat.turn.completed` for the chats its chat list shows,
-     `crew_api_chat_turn_events`), `403 insufficient_scope` without it; the
+     `crew_api_chat_turn_events`, and `chat.created`, `chat.updated`,
+     `chat.closed` and `chat.turn.started` for the same chats,
+     `crew_api_chat_list_events`) or `bots:wake` (`bot.turn.completed` for its
+     own wakes, `crew_api_bot_wake`), `403 insufficient_scope` without either; the
      credential is judged again
      (`app_credential_refusal_now`) while its stream or its wait is open (a
      revoke also removes the grant's instance stream, which wakes them), and
@@ -706,7 +724,11 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      (`request["crew_api_credential"]`) is judged by the table; a first-party
      session (`request["is_dashboard_user"] is True` with `request["app"] == ""`)
      passes to the route's own gate; any other request, one with neither marker
-     included, is `403 owner_only`.
+     included, is `403 owner_only`. After reading a GitHub command's body,
+     `crew_api_github_commands` calls `recheck_app_credential` to reuse token auth's
+     judgement of grant state, pause, expiry, App availability, preview, scope and
+     entitlement with one bearer verification, then checks installed kind and the
+     admitted App identity on that same credential before running the command.
 
      This table is not `route_access.ROUTES`, which labels every gateway route with
      an action name and a stability tier and is read by no request.
@@ -1418,8 +1440,10 @@ update tree swap, gives no effective scopes, and so does a grant made for an ear
 install of the App's name; no token is issued for such a grant, and its earlier token
 verifies as paused, with the grant's own stored scopes, which reach only its own view. Issuance then returns a token with an
 empty scope set, and scope-gated requests and new Bot turns are refused. A turn already
-running is not ended for an empty effective set, known limit
-[#50750](https://github.com/kirodotdev/KiroCrew/issues/50750). The stored grant
+running on such a grant is ended when its App is off or reinstalled, or when the
+approval, read and settled, keeps none of the grant's scopes (app-kit-platform, the
+running-turn sweep); an approval that cannot be read or an update in flight ends none.
+The stored grant
 is unchanged, so access recovers when approval is readable again. This rule does not
 change local (non-installed) grants.
 
@@ -1838,6 +1862,28 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   OpenAI error shape, before any slot is created. The aws-control container front
   posts here with `X-Internal-Secret` and no app token from the host, so it keeps
   user origin.
+- On both routes the stored request row names the `crew` actor (`turnActor`) and
+  never carries `personRequest`, and `chat_regenerate` withholds user origin from a
+  row whose actor is not the person unless the person's own mark is on it (an edit
+  of that queued card), so a Regenerate the person presses on that answer keeps the
+  first run's limits. A row whose marks name no sender is covered by its first run
+  instead: a turn that runs without the person's authority (an app's one-message
+  request, a peer session's send, an App SDK send, a queued card a restart hands
+  back), or narrowed as a linked channel's turn whoever typed it (a Slack thread,
+  a channel hand-off's queued reply), marks its row `personAuthorityWithheld`
+  (`turn_entry`), and the Regenerate withholds user origin from a row with that
+  mark, so it never runs as the person's own turn. A channel's text also marks
+  its row `channelOrigin`, and the Regenerate runs that row with channel origin,
+  so every check a channel turn meets (YOLO's reach, the guide's channel refusal,
+  a code channel's sender check) holds on it too. A steer opens no turn, so
+  `steer_into_running_turn` marks its own row: a peer's or a channel's steer
+  carries `personAuthorityWithheld`, and a channel's `channelOrigin`. Both marks
+  are only ever written as `true`, so a hand-edited one can only take authority
+  away. A row written before the marks existed is read from its other marks
+  alone for the person's authority, and regenerates without channel origin. A
+  Regenerate, and a recovery attempt that took over its target, is never allowed
+  to end quietly with `nothing_to_do`, whoever sent the row: the person pressed
+  it to get a new answer.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
   `…/fork` and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
@@ -1965,6 +2011,21 @@ process's memory (never on disk, in the environment or a log) and rotated on eve
 from an earlier connection is refused. An ingress built off refuses `bind_host`
 and `stamp_headers`.
 
+**A host connection whose hand-offs keep failing.** A failed hand-off ends only its
+own stream, so on its own a Crew whose loopback listener is gone would stay
+connected, keep renewing its host token and answer every request with
+`crew_unreachable`. Each host connection therefore counts consecutive hand-offs
+that failed on this side (`relay_client/handoff_watch.py`): the listener refused,
+reset or timed out the connection, or the hand-off was unbound. A refused access
+token is not counted, and any hand-off the web server answers, a refused WebSocket
+upgrade included, resets the count. At 10 the client checks the listener once
+(`LoopbackIngress.probe`: the hand-off is bound and a plain TCP connect succeeds
+within 3 seconds), at most once per 30 seconds on one connection. A failed check
+logs one warning with its reason and closes the connection with 1000, so the
+client's usual reconnect registers the Crew again and binds the hand-off afresh;
+a passing check logs once and resets the count
+(`test_relay_client_handoff_watch.py`).
+
 **Who a relayed request is.** A relayed request is a clone with every relay header
 removed, `request.remote` set to `kiro-relay` (not an address, so no
 loopback-trusting check reads it as local: the internal-secret branch, the no-Origin
@@ -1990,7 +2051,25 @@ frame's `user`. The stamp then names the verified `sub`. A token that fails any
 check is never stamped: the HTTP request ends with a `crew_unreachable` error
 frame naming the refusal, a WebSocket with a refused close, and the refusal is a
 rate-limited `relay_access_check=refused reason=<code>` warning plus a denied SEL
-row (`relay_token_<code>`). A frame with no token is handed over as the relay
+row (`relay_token_<code>`). A token whose key ID the Crew does not hold is
+refused `key_set_unreachable` when the last fetch of the key set failed (no
+answer, a timeout, a non-200 answer or a document that does not parse), and
+`unknown_key` when that fetch succeeded without the key ID; which tokens are
+refused, the 10-second refetch bound and the keys kept after a failed fetch are
+the same either way. So a Crew whose egress, DNS or TLS to the issuer is broken
+says so rather than reading like a bad token: the `key_set_unreachable` warning
+adds `key_set=<url> error=<exception class>`, the fetch failure is its own
+`relay issuer key set fetch failed: <url> (<exception class>)` warning, and the
+relay provider's `status_snapshot()` carries `access_check`
+(`{key_set_url, key_set_error, key_set_error_at, key_set_ever_fetched}`) while
+the host is bound and the last fetch failed, and drops it on the next fetch that
+succeeds. `access_check` is left out of `state` and `error`, which keep
+describing the host connection. `TunnelManager` projects it onto
+`TunnelStatus.access_check`, `/api/tunnel/status` adds it as `access_check` only
+while it is set, and `kirocrew doctor` reads that route as the owner and prints a
+`relay keys:` row naming the URL and the host to allow, counted as an issue
+(`test_tunnel_manager.py`, `test_cli_doctor_gateway_row.py`). No response body or
+token is recorded. A frame with no token is handed over as the relay
 named it, counted in `LoopbackIngress.tokenless_frames` and logged as one
 `relay_access_check=absent` warning per 10 minutes; requiring the token waits for
 the relay to send it. The token is never logged or part of a `repr`

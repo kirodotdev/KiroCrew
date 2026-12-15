@@ -83,7 +83,7 @@ begin on its own line; the assembly newline-terminates the caller's
 | 16 | `[Skills:]` (pinned bodies, then discovery) | `skill_runtime/delivery.py` → `get_context` | see §4 |
 | 17 | `[Learned corrections …]`, then `[Learned experience …]` | vector `get_lessons_context`, else `lessons.jsonl` | `lessons` group; standing rules in the first block, `on_topic` past findings in the second, which a request overlapping none of them leaves as a notice only |
 | 18 | `## Recent Session Context` | `conversation_log.recent_with_provenance` | `memory` group; left out on the first turn after a conversation reset (`/clear`, Reset conversation), when the dashboard turn passes `conversation_reset=True`, because its snippets would be the forgotten turns |
-| 19 | `[FOLDER STEERING …]` | `context_assembly/inclusion.py` → `_render_folder_steering_section`, bounded by `_STEERING_CAP` (a fixed allowance, not a share of the base) | every provider; non-member chat, `project` group, not a minimal run; a slim resume re-sends it under the post-compaction gate (a member's envelope carries it instead) |
+| 19 | `[FOLDER STEERING …]` | `context_assembly/inclusion.py` → `_render_folder_steering_section`, bounded by `_STEERING_CAP` (a fixed allowance, not a share of the base) | every provider; non-member chat, `project` group, not a minimal run; a slim resume re-sends it under the post-compaction gate, unless the provider reports compaction (a member's envelope carries it instead) |
 | 20 | `[RESPONSE PREFERENCES]` | `_build_response_preferences_section` | reply-style level set; a Bot whose own Soul has its voice switch on (`member.member_soul`) gets the reply language only |
 | 21 | `[CONVERSATION HISTORY …]` | outer replay, `build_session_replay`; its header names what a text replay omits (tool calls, their results, unwritten reasoning) | compressed history passed |
 
@@ -652,7 +652,8 @@ re-adds, once:
    too (`turn.pinned_memory_part`), so a context rebuild under the same key keeps it. Every entry, whole, in the order the agent added them; past 6,000
    characters it carries one line asking the agent to prune. It is not part of the
    rule budget: the learned-corrections block is the one session start sent, and
-   only its protected room shrinks by this block's size. The slim resume re-sends it
+   only its protected room shrinks by this block's size. A slim resume on a provider
+   that does not report compaction re-sends it
    the same way, and a dashboard turn on a steer-capable backend gets it steered
    right after a mid-turn compaction (`session_events._on_compaction_status`).
 7. `[REINJECTED AFTER COMPACTION — work ledger]` — the session's open
@@ -668,7 +669,8 @@ re-adds, once:
    session start: nothing on a read-blocked turn, when the `memory` group or
    `memory.inject_memory` withholds it, on a provider route that replaces Crew's
    memory, or for a private member (its own preferences ride its essentials).
-   A slim resume re-sends it too, beside the lessons.
+   A slim resume on a provider that does not report compaction re-sends it too, beside
+   the lessons; one that reports compaction holds it in its history until a compaction.
    `[REINJECTED AFTER COMPACTION — learned corrections]` — the session-start
    `[Learned corrections …]` / `[Learned experience …]` blocks, via
    `context_assembly/store_admission.py` → `compaction_lessons_block`: the same
@@ -1143,7 +1145,7 @@ per-member permission control; both exist today, in the forms above.
 | Which block is which, and how big it was | `src/kiro_crew/context_blocks.py` (`_MARKERS`, `_CLOSERS`, `measure_prompt`) |
 | Budgets, caps, the protected ceiling | `src/kiro_crew/context_assembly/budget.py` (`_budget`, `_ResolvedCaps`, `admit_background`), `src/kiro_crew/context.py` (`_resolve_caps`) |
 | Marker and fence scrubs of untrusted text | `src/kiro_crew/context_assembly/markers.py`, `src/kiro_crew/context.py` (`_neutralize_structural_markers`) |
-| Replay and recall projection | `src/kiro_crew/context_assembly/replay.py`, `src/kiro_crew/context.py` (`build_session_replay`, `_recall_rows`) |
+| Replay and recall projection | `src/kiro_crew/context_assembly/replay.py`, `src/kiro_crew/context_assembly/cancelled_turn_rows.py` (the rows a cancelled-turn restore reads), `src/kiro_crew/context.py` (`build_session_replay`, `_recall_rows`) |
 | Memory block contents | `src/kiro_crew/memory.py` (`get_context`, `activity_index`, `get_activity_context`) |
 | Lessons | `src/kiro_crew/learn.py`, `src/kiro_crew/vector_memory_runtime/lesson_write.py` (`write_lesson`), `src/kiro_crew/vector_memory_runtime/lessons.py` (the lesson readers, ranking and tiered rendering) |
 | Skill index, pinned bodies, discovery | `src/kiro_crew/skill_runtime/delivery.py` (`get_context`), `src/kiro_crew/skills_body_reads.py` (`load_skill`) |

@@ -272,10 +272,10 @@ async def test_a_conversation_stream_needs_conversations_read(
     assert conversations.events.waits == {}
 
 
-@pytest.mark.parametrize("scopes", [READER, *OTHER_CLASSES])
+@pytest.mark.parametrize("scopes", [READER, "instance:read"])
 @pytest.mark.parametrize("sse", [{}, SSE])
 @pytest.mark.asyncio
-async def test_an_app_without_chats_list_is_refused_its_instance_stream(
+async def test_an_app_without_chats_list_or_bots_wake_is_refused_its_instance_stream(
     client, monkeypatch, scopes, sse
 ) -> None:
     conversations = client.app[CONVERSATIONS_KEY]
@@ -286,7 +286,7 @@ async def test_an_app_without_chats_list_is_refused_its_instance_stream(
     monkeypatch.setattr(events, "_instance_stream", _no_read)
     response, body = await _get(client, {**_as_grant(scopes=scopes), **sse}, since=0, wait=30)
     error = _contract_error(response, body, 403, "insufficient_scope")
-    assert error["message"] == "needs chats:list"
+    assert error["message"] == "needs chats:list or bots:wake"
     assert conversations.events.waits == {}
 
 
@@ -319,6 +319,265 @@ async def test_a_chat_list_app_reads_its_own_instance_stream_alone(client) -> No
     assert [e["data"]["turn"] for e in owners["events"]] == [1, 2, 3]
     # One event, one id, in every stream it is written to.
     assert mine["events"][1]["event_id"] == theirs["events"][1]["event_id"]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_app_reads_the_ends_of_its_own_wakes_alone(client) -> None:
+    log = client.app[CONVERSATIONS_KEY].instance
+    for key, ref in ((GRANT, "m1"), (OTHER_GRANT, "m2"), (events.OWNER_STREAM, "m3")):
+        log.announce(
+            "bot.turn.completed", None, keys=(key,), bot="writer", wake_ref=ref, result="completed"
+        )
+    response, mine = await _get(client, _as_grant(scopes="bots:wake"), since=0)
+    assert response.status == 200
+    assert [(e["type"], e["data"]) for e in mine["events"]] == [
+        ("bot.turn.completed", {"bot": "writer", "wake_ref": "m1", "result": "completed"})
+    ]
+    assert mine["events"][0]["conversation"] is None
+
+
+def _chat_list_events(client, *keys: str) -> list[str]:
+    log = client.app[CONVERSATIONS_KEY].instance
+    chat = "chat_" + "a" * 32
+    payloads = {
+        "chat.created": {"status": "idle"},
+        "chat.updated": {"changed": ["status"], "status": "running"},
+        "chat.closed": {},
+        "chat.turn.started": {"turn": 1},
+    }
+    for kind, data in payloads.items():
+        log.announce(kind, None, keys=keys, chat=chat, **data)
+    return list(payloads)
+
+
+@pytest.mark.parametrize("scopes", ["chats:list", "bots:wake"])
+@pytest.mark.parametrize("sse", [{}, SSE])
+@pytest.mark.asyncio
+async def test_chat_list_event_reads_require_chats_list_in_json_and_sse(
+    client, scopes, sse
+) -> None:
+    kinds = _chat_list_events(client, GRANT)
+    # A different grant's lines must not appear on this grant's stream.
+    _chat_list_events(client, OTHER_GRANT)
+    headers = {**_as_grant(scopes=scopes), **sse}
+    expected = kinds if scopes == "chats:list" else []
+    if sse:
+        response = await client.get(PATH, params={"since": "0"}, headers=headers)
+        assert response.status == 200, await response.text()
+        try:
+            stream = _Stream(response)
+            assert await stream.frame() == "id: 0"
+            if expected:
+                sent = await stream.events(len(expected))
+                assert [event["type"] for event in sent] == expected
+                assert [event["seq"] for event in sent] == [1, 2, 3, 4]
+            else:
+                # The next frame advances past every hidden line, with no event.
+                assert await stream.frame() == "id: 4"
+        finally:
+            response.close()
+    else:
+        response, page = await _get(client, headers, since=0)
+        assert response.status == 200
+        assert [event["type"] for event in page["events"]] == expected
+        assert (page["latest_seq"], page["has_more"]) == (4, False)
+
+
+def _one_of_each_type(client) -> None:
+    log = client.app[CONVERSATIONS_KEY].instance
+    _chat_list_events(client, GRANT)
+    _chat_turn(client, events.OWNER_STREAM, GRANT, turn=1)
+    log.announce(
+        "bot.turn.completed", None, keys=(GRANT,), bot="writer", wake_ref="m1", result="completed"
+    )
+
+
+@pytest.mark.parametrize("kind", sorted(events.INSTANCE_EVENT_SCOPES))
+@pytest.mark.parametrize("sse", [{}, SSE])
+@pytest.mark.asyncio
+async def test_a_token_is_sent_only_the_instance_event_types_of_the_scopes_it_holds(
+    client, kind, sse
+) -> None:
+    # A token refreshed down to one scope reads a stream its grant filled for both.
+    _one_of_each_type(client)
+    scope = events.INSTANCE_EVENT_SCOPES[kind]
+    others = [s for s in events.INSTANCE_SCOPES if s != scope]
+    for held, sent in (
+        (scope, sorted(k for k, s in events.INSTANCE_EVENT_SCOPES.items() if s == scope)),
+        (" ".join([scope, *others]), sorted(events.INSTANCE_EVENT_SCOPES)),
+    ):
+        if sse:
+            response = await client.get(
+                PATH, params={"since": "0"}, headers={**_as_grant(scopes=held), **SSE}
+            )
+            assert response.status == 200, await response.text()
+            stream = _Stream(response)
+            assert await stream.frame() == "id: 0"
+            seen = [(await stream.frame()) for _ in sent]
+            assert (
+                sorted(
+                    next(line for line in frame.splitlines() if line.startswith("event: "))[7:]
+                    for frame in seen
+                )
+                == sent
+            )
+            response.close()
+        else:
+            response, page = await _get(client, _as_grant(scopes=held), since=0)
+            assert response.status == 200
+            assert sorted(e["type"] for e in page["events"]) == sent
+    # Without either scope the stream is refused, whatever else the token holds.
+    response, body = await _get(client, _as_grant(scopes="conversations:read"), since=0)
+    _contract_error(response, body, 403, "insufficient_scope")
+
+
+@pytest.mark.asyncio
+async def test_events_of_types_a_token_lacks_move_its_cursor_and_has_more(client) -> None:
+    for turn in range(1, 4):
+        _chat_turn(client, events.OWNER_STREAM, GRANT, turn=turn)
+    log = client.app[CONVERSATIONS_KEY].instance
+    for ref in ("m1", "m2"):
+        log.announce(
+            "bot.turn.completed", None, keys=(GRANT,), bot="w", wake_ref=ref, result="completed"
+        )
+    as_waker = _as_grant(scopes="bots:wake")
+
+    response, page = await _get(client, as_waker, since=0, limit=1)
+    assert [(e["seq"], e["data"]["wake_ref"]) for e in page["events"]] == [(4, "m1")]
+    assert page["has_more"] is True and page["latest_seq"] == 5
+    response, page = await _get(client, as_waker, since=4, limit=1)
+    assert [(e["seq"], e["data"]["wake_ref"]) for e in page["events"]] == [(5, "m2")]
+    assert page["has_more"] is False
+    response, page = await _get(client, _as_grant(scopes="chats:list"), since=3, limit=5)
+    assert (page["events"], page["has_more"]) == ([], False)
+
+
+AS_WAKER = _as_grant(scopes="bots:wake")
+
+
+def _hidden_run(client, count: int = 4) -> event_records.EventLog:
+    """*count* events of a type a ``bots:wake`` token is not sent, on its grant's stream."""
+    for turn in range(1, count + 1):
+        _chat_turn(client, GRANT, turn=turn)
+    return client.app[CONVERSATIONS_KEY].instance
+
+
+def _drop_all_but_the_newest(client, monkeypatch) -> None:
+    """Write one more hidden event into a stream of four equal lines, with a cap that
+    makes the write drop the oldest three: the stream keeps ``seq`` 4 and 5."""
+    log = client.app[CONVERSATIONS_KEY].instance
+    lines = log._path(GRANT).read_bytes().splitlines(keepends=True)
+    assert len(lines) == 4 and len({len(line) for line in lines}) == 1
+    monkeypatch.setattr(event_records, "MAX_FILE_BYTES", 5 * len(lines[0]) - 1)
+    _chat_turn(client, GRANT, turn=5)
+    assert log.events_after(GRANT, None, 0)["oldest_seq"] == 4
+    # A cursor below the drop is told to resync: the drop is real.
+    with pytest.raises(event_records.Resync):
+        log.events_after(GRANT, 0, 1)
+
+
+def _count_looked_at(log, monkeypatch) -> list[int]:
+    """The number of events after the cursor of each read of *log* that names one."""
+    looked: list[int] = []
+    real = log.events_after
+
+    def counting(key: str, since: int | None, limit: int) -> dict[str, Any]:
+        page = real(key, since, limit)
+        if since is not None:
+            looked.append(len(page["events"]))
+        return page
+
+    monkeypatch.setattr(log, "events_after", counting)
+    return looked
+
+
+@pytest.mark.asyncio
+async def test_a_narrowed_tokens_sse_reconnect_passes_over_dropped_events_it_was_not_sent(
+    client, monkeypatch
+) -> None:
+    _hidden_run(client)
+    response = await client.get(PATH, params={"since": "0"}, headers={**AS_WAKER, **SSE})
+    assert response.status == 200, await response.text()
+    stream = _Stream(response)
+    assert await stream.frame() == "id: 0"
+    # No event: only the client's last event id moves past the run it is not sent.
+    assert await stream.frame() == "id: 4"
+    response.close()
+
+    _drop_all_but_the_newest(client, monkeypatch)
+    resumed = await client.get(PATH, headers={**AS_WAKER, **SSE, "Last-Event-ID": "4"})
+    assert resumed.status == 200, await resumed.text()
+    stream = _Stream(resumed)
+    assert await stream.frame() == "id: 4"
+    assert await stream.frame() == "id: 5"
+    resumed.close()
+
+
+@pytest.mark.asyncio
+async def test_a_narrowed_tokens_poll_continues_from_latest_seq_past_dropped_events(
+    client, monkeypatch
+) -> None:
+    _hidden_run(client)
+    response, page = await _get(client, AS_WAKER, since=0)
+    assert response.status == 200
+    assert (page["events"], page["has_more"], page["latest_seq"]) == ([], False, 4)
+    assert set(page) == {"events", "latest_seq", "oldest_seq", "has_more"}
+
+    _drop_all_but_the_newest(client, monkeypatch)
+    response, page = await _get(client, AS_WAKER, since=4)
+    assert response.status == 200, page
+    assert (page["events"], page["has_more"], page["latest_seq"]) == ([], False, 5)
+
+
+@pytest.mark.asyncio
+async def test_a_narrowed_tokens_reads_look_at_a_hidden_run_once(client, monkeypatch) -> None:
+    log = _hidden_run(client)
+    looked = _count_looked_at(log, monkeypatch)
+    # One look at the stream per request, however small the page.
+    response, page = await _get(client, AS_WAKER, since=0, limit=1)
+    assert (response.status, page["events"], page["latest_seq"]) == (200, [], 4)
+    assert looked == [4]
+    response, page = await _get(client, AS_WAKER, since=page["latest_seq"], limit=1)
+    assert looked == [4, 0]
+
+    looked.clear()
+    response = await client.get(PATH, params={"since": "0"}, headers={**AS_WAKER, **SSE})
+    assert response.status == 200, await response.text()
+    stream = _Stream(response)
+    assert await stream.frame() == "id: 0"
+    assert await stream.frame() == "id: 4"
+    log.announce(
+        "bot.turn.completed", None, keys=(GRANT,), bot="w", wake_ref="m1", result="completed"
+    )
+    assert (await stream.event())["seq"] == 5
+    # The second read of the open stream starts past the run: it looks at the new event.
+    assert looked == [4, 1]
+    response.close()
+
+
+@pytest.mark.asyncio
+async def test_a_token_holding_every_instance_scope_reads_the_whole_stream(client) -> None:
+    log = client.app[CONVERSATIONS_KEY].instance
+    for turn, ref in ((1, "m1"), (2, "m2"), (3, "m3")):
+        _chat_turn(client, GRANT, turn=turn)
+        log.announce(
+            "bot.turn.completed", None, keys=(GRANT,), bot="w", wake_ref=ref, result="completed"
+        )
+    every = _as_grant(scopes=" ".join(events.INSTANCE_SCOPES))
+    for since, limit in ((0, 1), (0, 2), (0, 100), (2, 1), (3, 3), (5, 100), (6, 100)):
+        response, page = await _get(client, every, since=since, limit=limit)
+        assert response.status == 200
+        assert page == log.events_after(GRANT, since, limit), (since, limit)
+
+    response = await client.get(PATH, params={"since": "0"}, headers={**every, **SSE})
+    assert response.status == 200, await response.text()
+    stream = _Stream(response)
+    assert await stream.frame() == "id: 0"
+    assert [event["seq"] for event in await stream.events(6)] == list(range(1, 7))
+    _chat_turn(client, GRANT, turn=4)
+    # The next frame is the next event: no frame of only an id between them.
+    assert (await stream.event())["seq"] == 7
+    response.close()
 
 
 @pytest.mark.asyncio

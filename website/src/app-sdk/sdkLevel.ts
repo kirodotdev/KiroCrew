@@ -294,5 +294,29 @@
  * Level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of
  * an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, the tool
  * row for a call to the app's own MCP server; a page gains nothing at that level.
+ * Level 93 adds `keep_session_services=True` on the backend SDK's `sandboxed_argv` and
+ * `sandboxed_argv_async`, for a call that starts, stops or reads pods as user units; a
+ * page gains nothing at that level.
+ * Level 94 adds `hide_kiro_home=True` beside `hide_data_home` on the backend SDK's spawn
+ * names, which hides kiro-cli's own folders from the child as well; a page gains nothing
+ * at that level.
+ * Level 95 adds `useDraftReport`: the page reports drafts it keeps for other sessions,
+ * with no idle lapse, so an app send with `hold_for_draft` waits; and `ChatEmbed`
+ * reports its own composer's draft the way the chat page does.
+ * Level 96 adds `redact_log_line` to the backend SDK, the gateway's own pass for an
+ * app's log line; a page gains nothing at that level.
+ * Level 97 adds `permissions.pullRequests` and the gateway's `ctx.source`, reads of a pull
+ * request and its checks through the gateway's own provider cache; a page gains nothing at
+ * that level.
+ * Level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
+ * `nested_repo_driver_reason_unsandboxed`, the hook overrides and the nested-repository
+ * check for a git the backend runs outside the sandbox; a page gains nothing at that level.
+ * Level 99 adds `useComposerSpots`: a startup component's own box just right of the
+ * docked composer's send button, with that composer's session, whether its draft is
+ * empty and whether it offers a send. At most two apps get a box, first come, first
+ * served; it grants nothing, and a startup component that calls it cannot send through
+ * the SDK (`useHostSessions()` `send`, `decide` and `create`, `createChat`, an `openChat`
+ * that would send), and
+ * its scoped client writes only to its own `/api/apps/<name>/` routes.
  */
-export const APP_SDK_LEVEL = 92
+export const APP_SDK_LEVEL = 99

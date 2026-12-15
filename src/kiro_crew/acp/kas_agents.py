@@ -1461,21 +1461,19 @@ def pre_tool_hook_matchers(
     auto-approval away from every other chat. With no *session_key* yet (a pooled
     runtime projected before any session claims it) every scoped hook counts:
     withholding costs a permission prompt, and the gate then decides from the
-    claiming session.
+    claiming session. So does a *session_key* whose bot or folder lookup failed
+    (:func:`kiro_crew.hook_scope.gating_scope_of`).
     """
-    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+    from kiro_crew.hook_scope import gating_scope_of, in_scope, is_scoped
 
     try:
         # A process that registers no store (``kirocrew run``) still has the
         # saved hooks on disk, and they still gate its calls; a saved file that
         # cannot be read raises, which withholds every auto-approval below.
         store = get_global_hook_store() or persisted_hook_store()
-        hooks = [
-            *spec_script_hooks(agent_id, spec),
-            *store.list_all(),
-            *user_hook_files(),
-            *project_hook_files_for_gating(checkout),
-        ]
+        hooks = [*spec_script_hooks(agent_id, spec), *store.list_all()]
+        file_hooks = [*user_hook_files(), *project_hook_files_for_gating(checkout)]
+        hooks += file_hooks
     except Exception:  # noqa: BLE001 - fail toward gating, see the docstring
         logger.warning(
             "PreToolUse hooks for %r could not be listed; no call is auto-approved",
@@ -1484,14 +1482,19 @@ def pre_tool_hook_matchers(
         )
         return ("*",)
     key = str(session_key or "")
-    scope = scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
+    scope = gating_scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
+    # A hook file's regex matcher (``matcher_mode == "regex"``) is not a glob the
+    # projection can read, so it counts as covering every call: withholding costs a
+    # permission request, and the gate then fires the hook with its regex. A
+    # Hooks-page hook's tool matcher is a glob whatever its mode, as the gate reads it.
+    regex_ids = {id(h) for h in file_hooks if h.matcher_mode == "regex"}
     return tuple(
-        h.matcher
+        "*" if id(h) in regex_ids else h.matcher
         for h in hooks
         if h.enabled
         and h.event == HOOK_EVENT_PRE_TOOL_USE
         and h.command.strip()
-        and (not key or not is_scoped(h) or in_scope(h, scope, key))
+        and (not key or not is_scoped(h) or scope is None or in_scope(h, scope, key))
     )
 
 

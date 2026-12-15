@@ -656,6 +656,13 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
       <div className="text-[12px] text-muted mb-2 leading-relaxed" data-testid="denied-indirection-limit">
         {i18nT('pages.settings.securityPanel.rules_read_the_command_line_not_the_program_body')}
       </div>
+      {/* What a live YOLO does to these rules, in the same danger color as the
+        * YOLO mode text: a rule that offers an override card is allowed once with
+        * no card; floors, the credential and self-protection families,
+        * governance pins and sub-agent calls get no card. */}
+      <div className="text-[12px] text-danger mb-2 leading-relaxed" data-testid="denied-yolo-unlocked">
+        {i18nT('pages.settings.securityPanel.yolo_skips_unlocked_deny_rules')}
+      </div>
 
       {/* Card A — Built-in denies */}
       <SettingsCard>

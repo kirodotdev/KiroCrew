@@ -127,11 +127,19 @@ GATEWAY_NOTICE_MEMBER_HARNESS_ELSEWHERE = "member_harness_elsewhere"
 # (``agent_no_tools_notice``). ``notice_args``: ``agent``.
 GATEWAY_NOTICE_AGENT_NO_TOOLS = "agent_no_tools"
 # MCP servers that wait for a client secret or the organization sign-in
-# (``chat_turn/mcp_auth_blocked_notice``), one server or several. ``notice_args``:
+# (``chat_turn/mcp_auth_blocked_notice``), one server or several: a refused OAuth
+# client that may need a secret, a ``client-credentials`` server that does, and
+# the organization sign-in. ``notice_args``:
 # ``servers`` (a JSON list of the names shown), ``more`` (how many more) and, on
 # the organization rows, ``idp`` (the identity provider's display name, or "").
 GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SINGLE = "mcp_client_secret_needed_single"
 GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SEVERAL = "mcp_client_secret_needed_several"
+GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SINGLE = (
+    "mcp_client_credentials_secret_needed_single"
+)
+GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SEVERAL = (
+    "mcp_client_credentials_secret_needed_several"
+)
 GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SINGLE = "mcp_organization_sign_in_needed_single"
 GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SEVERAL = "mcp_organization_sign_in_needed_several"
 
@@ -223,6 +231,10 @@ GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
 # A turn whose stream sent no event for the first minute after the prompt went
 # out (``chat_turn/first_event_wait``). ``notice_args`` holds ``seconds`` (int).
 GATEWAY_NOTICE_FIRST_EVENT_WAIT = "first_event_wait"
+
+# A Kiro Workflows run's chat whose turn showing Kiro Agent's end-of-run reply
+# read nothing (``chat_turn/segment_flush``, the observe turn). Fixed text; no args.
+GATEWAY_NOTICE_WORKFLOW_NO_REPLY = "workflow_no_reply"
 
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"

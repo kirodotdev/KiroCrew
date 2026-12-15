@@ -279,6 +279,14 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     except Exception:
         logger.debug("Agent spec verification failed", exc_info=True)
 
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY as _RELAY
+
+    if self._slack_enabled and self._slack_transport == _RELAY:
+        # Before the first Slack client is built: every one calls the relay's
+        # answer door on the host token, and none holds a Slack token.
+        from kiro_crew.slack.relay_inbound import install_relay_route
+
+        install_relay_route(self)
     self.slack = RealSlackClient(self._bot_token) if self._slack_enabled else None
     # Slack agent sessions (status, title, native Stop): the driver is attached
     # at boot and reads slack.agent_sessions (and the install's capability) live.
@@ -1109,6 +1117,7 @@ async def run(self: GatewayOrchestrator) -> None:
         await asyncio.to_thread(require_kas_harness, self._cfg, test_mode=self._test_mode)
 
     # ── Initialise all services ──
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
     from kiro_crew.slack.events import SeenCache, init_socket_mode
     from kiro_crew.slack.interactions import init as init_interactions
 
@@ -1666,7 +1675,13 @@ async def run(self: GatewayOrchestrator) -> None:
     # are offloaded individually within the coroutine instead, preserving
     # the security-relevant early-return ordering.  Pinned by
     # test_slack_events_coverage.py::TestInitSocketMode.
-    await init_socket_mode(self, seen)
+    if self._slack_transport == SLACK_TRANSPORT_RELAY:
+        # No socket: the relay's Slack door takes events (slack.relay_inbound).
+        from kiro_crew.slack.relay_inbound import init_relay_mode
+
+        await init_relay_mode(self, seen)
+    else:
+        await init_socket_mode(self, seen)
 
     await self._start_channel_transports()
 

@@ -1001,7 +1001,9 @@ components:
       - created_at
       - data
       description: In-instance event. Types and fields are only ever added; clients skip unknown types but still
-        advance their cursor.
+        advance their cursor. After a gateway restart, an app may receive chat.created for a chat it
+        already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed
+        is sent only from the first complete list after the restore for saved chats that never returned.
       properties:
         seq:
           type: integer
@@ -1031,6 +1033,10 @@ components:
           - bot.reply
           - bot.turn.completed
           - chat.turn.completed
+          - chat.created
+          - chat.updated
+          - chat.closed
+          - chat.turn.started
           description: Open enum.
         conversation:
           type:
@@ -1216,6 +1222,60 @@ components:
                 - cancelled
                 - failed
                 - incomplete
+        chat.created:
+          description: After a gateway restart, an app may receive chat.created for a chat it already knows.
+            Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only
+            from the first complete list after the restore for saved chats that never returned.
+          stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+              status:
+                type: string
+                description: The row's status now; an open set, read as idle when unknown.
+        chat.updated:
+          stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+              changed:
+                type: array
+                minItems: 1
+                items:
+                  type: string
+                description: The names of the row's fields that changed, in the row's order.
+              status:
+                type: string
+                description: The row's status now.
+        chat.closed:
+          stream: instance stream, only to a caller that GET /v1/crew/chats listed this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+        chat.turn.started:
+          stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+              turn:
+                type: integer
+                description: The number chat.turn.completed carries for the same turn.
         grant.revoked:
           stream: instance stream, only to the revoked grant and to the owner (proposed in the instance stream
             amendments, 2026-12-04)
@@ -2504,8 +2564,6 @@ components:
           type: string
         worker_reasoning_effort:
           type: string
-        dynamic_capabilities:
-          type: boolean
         avatar:
           type: object
         source:

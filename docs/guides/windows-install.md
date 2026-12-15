@@ -489,6 +489,43 @@ What to know before you rely on it:
   it to the default; leave out `/T` for a single file.
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
+- A program that reads the Windows certificate store, such as a credential
+  helper written in Rust with rustls and native roots, cannot open your
+  user's store at Low integrity. It finds no roots and fails TLS with
+  `invalid peer certificate: UnknownIssuer`, though the same program works
+  when you run it yourself. Give it a CA bundle instead: export the trusted
+  roots to a PEM file in a folder the harness can read but not write, and
+  point `SSL_CERT_FILE` at the file through `agent.env`. A normal folder under
+  `%LOCALAPPDATA%` works. Do not use the harness's own state folder (such as
+  `%USERPROFILE%\.codex`): the mask makes it writable, and a writable bundle
+  would let the harness add its own CA. This runs as yourself, in PowerShell:
+
+  ```powershell
+  $dir = Join-Path $env:LOCALAPPDATA 'kirocrew-ca'
+  $pem = Join-Path $dir 'ca-bundle.pem'
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  $now = Get-Date
+  $certs = foreach ($store in 'Cert:\CurrentUser\Root', 'Cert:\LocalMachine\Root',
+                    'Cert:\CurrentUser\CA', 'Cert:\LocalMachine\CA') {
+      Get-ChildItem $store | Where-Object { $_.NotAfter -gt $now }
+  }
+  $lines = foreach ($c in ($certs | Sort-Object Thumbprint -Unique)) {
+      '-----BEGIN CERTIFICATE-----'
+      [Convert]::ToBase64String($c.RawData, 'InsertLineBreaks')
+      '-----END CERTIFICATE-----'
+  }
+  Set-Content -Path $pem -Value $lines -Encoding ascii
+
+  # Windows PowerShell drops the quotes of a JSON argument, so pass it as base64.
+  $json = @{ SSL_CERT_FILE = $pem } | ConvertTo-Json -Compress
+  $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+  kirocrew config set agent.env "--value-base64=$b64"
+  ```
+
+  The last line sets `agent.env` to `{"SSL_CERT_FILE": "<that file>"}`. It
+  replaces the whole map, so add any `agent.env` entries you already have to
+  `$json` first. A session started afterwards gets the variable. Run the
+  export again when a root certificate changes.
 
 Every other enforced harness (goose, pi, MiMo Code and the rest) is still refused
 on native Windows.
@@ -524,7 +561,7 @@ on native Windows.
 | MCP gateway (opt-in, OFF by default) | works — a named-pipe transport replaces the AF_UNIX socket, and the peer check uses `GetNamedPipeClientProcessId` + a SID comparison in place of `SO_PEERCRED`. Still opt-in: set `mcp_gateway.enabled` to turn it on |
 | Papyrus (LaTeX editor, App Store app) | works, and compiling and git run unconfined under this platform's default — unlike official Kiro, these processes have no proven internal sandbox, so `wrap_argv` applies the ordinary Windows no-backend policy, which permits them. With `sandbox_allow_unsandboxed_exec=false` declared, compile and clone/commit/push/pull answer a clear 422 (`compiler_sandbox_unavailable` / `git_sandbox_unavailable`) naming the remedy rather than a bare "internal error". The managed Tectonic compiler is Windows-pinned (`x86_64-pc-windows-msvc`); Windows-on-ARM has no upstream asset and keeps the manual install path |
 | Computer use — **reading** (`computer_list_apps`, `computer_get_state`) | works, still behind the operator's one keystone opt-in (Settings → Computer Use). Reads the UI Automation tree of a window and can attach a `PrintWindow` screenshot. Two Windows-specific limits: a **non-elevated gateway cannot see an elevated window** (UIPI, and the secure desktop is unreachable to any application — a security property, not a gap), and a window drawn on a swapchain surface **cannot be captured**, so WindowsTerminal returns a tree with no screenshot rather than a blank image. Walking is also markedly slower than macOS — a large Chromium window costs hundreds of milliseconds at the node budget — so raise `max_tree_nodes` deliberately |
-| Computer use — **input** (click, drag, type, key, set value, scroll, action) | works, behind the same keystone opt-in. **Element-addressed actions touch neither your cursor nor your focus** — they go through UI Automation control patterns, so the provider performs them inside the target application; prefer them, and they are what `click_method: "auto"` resolves to. The exceptions are forced by the platform: Windows has no per-process input delivery (no `CGEventPostToPid` analogue), so `type_text` / `press_key` TAKE your keyboard focus (the result says so), and a coordinate click needs `click_method: "global"` named explicitly because it moves your real cursor — `auto` refuses to resolve onto it. Every pointer gesture is confined to the authorized window first, comparing top-level handles rather than pids (one broker process fronts many packaged apps), and a drag confines every point of its path since the release is where a drop lands |
+| Computer use: **input** (click, drag, type, key, set value, scroll, action) | works, behind the same keystone opt-in. **Element-addressed actions touch neither your cursor nor your focus**: they go through UI Automation control patterns, so the provider performs them inside the target application; prefer them, and they are what `click_method: "auto"` resolves to. The exceptions are forced by the platform: Windows has no per-process input delivery (no `CGEventPostToPid` analogue), so `type_text` / `press_key` TAKE your keyboard focus (the result says so). An `auto` left click at a point presses the control UI Automation finds there, or is refused, and never moves your cursor; only `click_method: "global"`, named explicitly, moves your real cursor, and `auto` never resolves onto it. Every pointer gesture is confined to the authorized window first, comparing top-level handles rather than pids (one broker process fronts many packaged apps), and a drag confines every point of its path since the release is where a drop lands |
 | Remote dispatch (feature preview, OFF by default) | works, except the **CPU-load** check — the headroom reading takes CPU load from the Unix load average (`os.getloadavg`), which Windows does not have, so `GET /api/chat/headroom` answers `load_per_cpu: null` here. A missing reading never refuses, so a work-item create on a Windows crew is refused `crew_busy` naming `cpu` only when the running agents already fill the execution cap, and a hub never skips a Windows crew for CPU load. The memory and disk checks are unaffected |
 
 The not-yet items are tracked as Windows feature-parity follow-ups.
@@ -1190,7 +1227,8 @@ is `desktop-update.log` in the data home.
   names which `node.exe` that is for each KAS route.
 - **Desktop gateway recovery refuses to force-stop the port** - the Electron
   launcher uses `netstat -ano` to identify the listener, PowerShell
-  (`Get-CimInstance`) with a WMIC fallback to read its command line, and
+  (a cmdlet-free `[wmisearcher]` query of `Win32_Process`) with a WMIC
+  fallback to read its command line, and
   `taskkill /F /PID` only after confirming a Kiro Crew executable or
   `python -m kiro_crew` process. Localized listener-state text is ignored.
   SSH forwards and unrelated processes are never terminated, and a failed or

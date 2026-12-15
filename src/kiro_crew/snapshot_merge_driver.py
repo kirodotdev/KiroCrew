@@ -20,6 +20,7 @@ from pathlib import Path
 
 from kiro_crew import pinned_fs
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME, merge_ledger_file
 from kiro_crew.snapshot_archive import _safe_name
 from kiro_crew.snapshot_components import (
     _CONFIG_SETTINGS_DOCUMENTS,
@@ -321,6 +322,19 @@ def _do_merge(
                     print(f"  {f}: restored (was missing)")
         print("  ✅ security")
 
+    merged: bool | None = True  # False: skill-usage.json was left as it was, so no tick
+    if _want(components, "skills") and (snap / SKILL_USAGE_FILENAME).is_file():
+        # Merged per skill, not copied where absent; a bundle without one leaves the live file.
+        d = mc / SKILL_USAGE_FILENAME
+        name = _safe_name(d.name)
+        if os.path.lexists(d) and (d.is_symlink() or not d.is_file()):
+            merged = False
+            print(f"  ↩️  {name}: not restored; the existing entry is not a regular file.")
+        elif (merged := merge_ledger_file(d, snap / SKILL_USAGE_FILENAME)) is None:
+            print(f"  ↩️  {name}: not merged; the bundle's copy holds no readable use.")
+        elif not merged:
+            print(f"  ⚠️  {name}: not merged; could not lock, read or write this home's copy.")
+
     for comp in _WHOLE_TREE_COMPONENTS:
         # A component with no trees this run (`named-workspaces` in a bundle without it)
         # has nothing to merge and reports nothing.
@@ -344,6 +358,6 @@ def _do_merge(
                 dd = mc / dirname
                 dd.mkdir(parents=True, exist_ok=True)
                 _copy_tree_no_overwrite(sd, dd, allow_unpinned=allow_unpinned)
-        print(f"  ✅ {comp}")
+        print(f"  {'⚠️ ' if comp == 'skills' and merged is False else '✅'} {comp}")
 
     print("✅ Merge complete.")

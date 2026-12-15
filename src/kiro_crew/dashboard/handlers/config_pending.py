@@ -335,23 +335,32 @@ def _fenced(lines: list[str]) -> str:
     return "\n".join([fence, *lines, fence])
 
 
+#: Where every note sends the owner. A hub's relayed crew window refuses the
+#: config-pending routes, so the note names the raising machine's own terminal and
+#: dashboard rather than "here"; the CLI refuses to run inside a sandbox.
+_REVIEW_HINT = (
+    "Review it and apply or discard it with `kirocrew config pending` in a terminal "
+    "on the machine that raised this note, or in Settings > Security on that "
+    "machine's own dashboard."
+)
+
+
 def _note_text(entry: dict) -> tuple[str, str]:
     """The note's title and body. An edit that changes ``slack.*`` lists the changed
-    keys, redacted as ``kirocrew config pending`` prints them, and sends the owner there
-    to review and apply: a member id listed by hand is expected to work at once."""
+    keys, redacted as ``kirocrew config pending`` prints them: a member id listed by
+    hand is expected to work at once. Every body ends with :data:`_REVIEW_HINT`."""
     leaf, rows = entry["leaf"], entry.get("changes") or []
     if not lp.touches_slack(leaf, rows):
         return (
             "Your config was changed outside Kiro Crew",
-            f"{leaf} was edited outside Kiro Crew. Review to apply or discard it.",
+            f"{leaf} was edited outside Kiro Crew. {_REVIEW_HINT}",
         )
     lines = lp.change_lines(rows, bool(entry.get("truncated")))
     return (
         "A Slack settings edit is held for review",
         f"{leaf} was edited outside Kiro Crew and changes Slack settings (slack.*). "
         "It is held for review and not in effect; a restart does not apply it. "
-        f"Changed keys:\n\n{_fenced(lines)}\n\n"
-        "Review it and apply or discard it with `kirocrew config pending`, or here.",
+        f"Changed keys:\n\n{_fenced(lines)}\n\n{_REVIEW_HINT}",
     )
 
 

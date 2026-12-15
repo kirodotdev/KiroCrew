@@ -475,6 +475,7 @@ class DashboardState:
         self.workflow_startup_status = "pending"
         self.workflow_startup_stopping = False
         self.workflow_startup_task: asyncio.Task[None] | None = None
+        self.kas_workflow_hooks_task: asyncio.Task[None] | None = None
         self.context_builder = context_builder
         self.conversation_log = conversation_log
         # Set except while the startup crewmate prune is pending: the gateway
@@ -766,6 +767,8 @@ class DashboardState:
         # ``len(_slots)`` alone undercounts by however many imports are in flight,
         # and each concurrent import would then be waved past a full-slot cap.
         self._slots_under_construction: set[str] = set()
+        # Each conductor's ready worker, by conductor slot key (``dashboard.ready_worker``).
+        self._ready_workers: dict[str, Any] = {}
         self._slot_list_channel_held_keys: set[str] = set()
         self._slot_list_released_keys: set[str] = set()
         self._slot_list_hold_channels = False
@@ -1137,6 +1140,9 @@ class DashboardState:
             from kiro_crew.dashboard.chat_runner import read_tab_notices
 
             self.context_builder.tab_notices_for_session = lambda key: read_tab_notices(self, key)
+            # A Bot's `[DASHBOARD]` block reads its page's session folds from the unit
+            # this state's live session serves, the one its Dashboard tab draws.
+            self.context_builder.dashboard_state = self
 
     def note_crew_log_class(self, slot: Any) -> None:
         """Record *slot*'s current class in its crew log, if it has moved.
@@ -1525,6 +1531,8 @@ class DashboardState:
     broadcast_context_usage = _slots_push.broadcast_context_usage
     deliver_ws_owners = _slots_push.deliver_ws_owners
     deliver_ws_owners_bytes = _slots_push.deliver_ws_owners_bytes
+    deliver_ws_host_owners = _slots_push.deliver_ws_host_owners
+    deliver_ws_host_owners_bytes = _slots_push.deliver_ws_host_owners_bytes
     broadcast_ws_owners = _slots_push.broadcast_ws_owners
     hold_turn_heartbeat = _slots_push.hold_turn_heartbeat
     release_turn_heartbeat = _slots_push.release_turn_heartbeat

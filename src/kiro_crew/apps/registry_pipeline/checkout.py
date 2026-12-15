@@ -925,6 +925,12 @@ async def _git_fetch_ref(
             )
             if gh_path:
                 process_env = _gh_credential_env(process_env, gh_path)
+                # Sandboxed gh cannot reach the session bus; this step already holds
+                # its token, so it gets the keyring copy. Call-time: facade census kept.
+                from kiro_crew import gh_keyring_handoff as keyring
+
+                token_env = keyring.gh_keyring_token_env
+                process_env.update(await asyncio.to_thread(token_env, "github.com", process_env))
         elif mask_local_git_config:
             # Prewarm only. The local steps (init, checkout, branch) need no
             # credential helper, so they run with system and global git config

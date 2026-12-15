@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -426,10 +427,11 @@ def test_write_labels_serializes_overlapping_writers(tmp_path, monkeypatch) -> N
     contender = threading.Event()
     release = threading.Event()
     read_labels = ev.read_labels
+    read_for_update = ev._read_labels_for_update
     file_lock = locks.file_lock
 
     def paused_read(path):
-        labels = read_labels(path)
+        labels = read_for_update(path)
         if not first_read.is_set():
             first_read.set()
             assert release.wait(30), "first writer was not released"
@@ -449,7 +451,7 @@ def test_write_labels_serializes_overlapping_writers(tmp_path, monkeypatch) -> N
         with file_lock(fd, timeout=FALLBACK_TIMEOUT_SECS):
             yield
 
-    monkeypatch.setattr(ev, "read_labels", paused_read)
+    monkeypatch.setattr(ev, "_read_labels_for_update", paused_read)
     monkeypatch.setattr(locks, "file_lock", observed_lock)
     with ThreadPoolExecutor(max_workers=2) as pool:
         one = pool.submit(ev.write_labels, path, [(first, "agree")])
@@ -486,6 +488,115 @@ def test_write_labels_lock_failure_writes_nothing(tmp_path, monkeypatch, helper,
     with pytest.raises(OSError, match="label lock unavailable"):
         ev.write_labels(path, [(proposal, "disagree")])
     assert (path.read_bytes() if path.exists() else None) == before
+
+
+def _forty_labels(path: Path) -> None:
+    for n in range(40):
+        ev.write_labels(
+            path, [(_proposal("retire_unused", [f"lesson.{n}"], [f"lesson.{n}"]), "agree")]
+        )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda text: text.replace("]}", ",]}"),
+        lambda text: text[: len(text) // 2],
+        lambda text: "[]",
+        lambda text: '{"labels": {}}',
+        lambda text: text.replace('"labels"', '"lables"'),
+    ],
+    ids=["stray-comma", "cut-short", "root-not-object", "labels-not-list", "labels-key-missing"],
+)
+def test_write_labels_refuses_a_label_file_that_does_not_parse(tmp_path, damage) -> None:
+    path = ev.labels_path(tmp_path / "usage", "default")
+    _forty_labels(path)
+    path.write_text(damage(path.read_text(encoding="utf-8")), encoding="utf-8")
+    before = path.read_bytes()
+    new = _proposal("retire_unused", ["lesson.new"], ["lesson.new"])
+    with pytest.raises(ValueError, match=re.escape(str(path))):
+        ev.write_labels(path, [(new, "disagree")])
+    assert path.read_bytes() == before
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="needs POSIX modes as a non-root user"
+)
+def test_write_labels_refuses_a_label_file_it_cannot_read(tmp_path) -> None:
+    path = ev.labels_path(tmp_path / "usage", "default")
+    _forty_labels(path)
+    before = path.read_bytes()
+    path.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            ev.write_labels(path, [(_proposal("retire_unused", ["x"], ["x"]), "disagree")])
+    finally:
+        path.chmod(0o600)
+    assert path.read_bytes() == before
+
+
+def test_write_labels_keeps_rows_this_build_does_not_understand(tmp_path) -> None:
+    path = ev.labels_path(tmp_path / "usage", "default")
+    future = {"id": "abc123abc123", "kind": "merge_rows", "label": "unsure", "at": "2026-01-01"}
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"labels": [future]}), encoding="utf-8")
+    new = _proposal("retire_unused", ["lesson.new"], ["lesson.new"])
+    assert ev.write_labels(path, [(new, "agree")]) == 1
+    rows = json.loads(path.read_text(encoding="utf-8"))["labels"]
+    assert future in rows
+    assert [r["id"] for r in rows if r["label"] == "agree"] == [ev.proposal_id(new)]
+
+
+def test_write_labels_keeps_a_row_whose_id_is_not_a_string(tmp_path) -> None:
+    path = ev.labels_path(tmp_path / "usage", "default")
+    odd = {"id": ["not", "a", "string"], "kind": "retire_unused", "label": "agree", "at": "1"}
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"labels": [odd]}), encoding="utf-8")
+    new = _proposal("retire_unused", ["lesson.new"], ["lesson.new"])
+    assert ev.write_labels(path, [(new, "agree")]) == 1
+    assert odd in json.loads(path.read_text(encoding="utf-8"))["labels"]
+
+
+def test_one_proposal_marked_twice_in_one_write_keeps_one_row(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ev, "LABELS_CAP", 3)
+    path = ev.labels_path(tmp_path / "usage", "default")
+    old = [_proposal("retire_unused", [f"lesson.{n}"], [f"lesson.{n}"]) for n in range(3)]
+    for n, proposal in enumerate(old):
+        ev.write_labels(
+            path, [(proposal, "agree")], now=datetime(2026, 1, 1 + n, tzinfo=timezone.utc)
+        )
+    ev.write_labels(path, [(old[2], "agree"), (old[2], "disagree")])
+    rows = json.loads(path.read_text(encoding="utf-8"))["labels"]
+    assert sorted((r["id"], r["label"]) for r in rows) == sorted(
+        [
+            (ev.proposal_id(old[0]), "agree"),
+            (ev.proposal_id(old[1]), "agree"),
+            (ev.proposal_id(old[2]), "disagree"),
+        ]
+    )
+
+
+def test_write_labels_over_a_missing_file_stores_only_the_new_verdicts(tmp_path) -> None:
+    path = ev.labels_path(tmp_path / "usage", "default")
+    new = _proposal("retire_unused", ["lesson.new"], ["lesson.new"])
+    assert ev.write_labels(path, [(new, "disagree")]) == 1
+    rows = json.loads(path.read_text(encoding="utf-8"))["labels"]
+    assert [(r["id"], r["label"]) for r in rows] == [(ev.proposal_id(new), "disagree")]
+
+
+def test_a_mark_over_a_damaged_label_file_exits_one_and_keeps_it(home, capsys) -> None:
+    _seed(home)
+    listed = json.loads(_label(capsys, list=True, json=True))
+    path = ev.labels_path(home / "usage", "default")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"labels": [,]}', encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        _label(capsys, mark=[[listed[0]["id"], "agree"]])
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert "Stored" not in captured.out
+    assert str(path) in captured.err
+    assert path.read_text(encoding="utf-8") == '{"labels": [,]}'
 
 
 @pytest.mark.parametrize("helper", ["open_lock_file", "file_lock"])

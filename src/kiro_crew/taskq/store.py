@@ -774,8 +774,26 @@ class TaskStore:
         An operator whose disk IS local and whose mount table is unreadable is not
         stuck with the slow mode: ``agent.task_store_journal_mode=wal`` forces WAL
         and skips detection entirely, and the warning names that key.
+
+        A diagnostic reader (``kirocrew doctor``) with a forced mode never switches a file
+        in another mode: it keeps that mode, so a value saved since the gateway booted
+        cannot flip the file under it, and warns, naming the key. A file already in the
+        forced mode, or an empty one with no mode yet, goes the usual way below, without
+        the forced ``delete``'s note: a person chose that mode, and doctor lists every
+        warning as an issue to fix.
         """
         on_network = self._network_fs_override
+        if self._diagnostic and on_network is not None:
+            row = conn.execute("SELECT * FROM pragma_journal_mode, pragma_page_count").fetchone()
+            forced = "delete" if on_network else "wal"
+            if row[1] and str(row[0]).lower() != forced:
+                self._journal_mode = kept = str(row[0]).lower()
+                self.warnings.append(
+                    f"{self._path} is in journal_mode={kept}, not the configured {forced} "
+                    "(agent.task_store_journal_mode): the next gateway start that opens the "
+                    "store applies it"
+                )
+                return
         detected: bool | None = None
         if on_network is None:
             detected = detect_network_filesystem(self._path)
@@ -793,7 +811,7 @@ class TaskStore:
                     "the store. Throughput is lower; set agent.task_store_journal_mode=wal to "
                     "force WAL on a disk you know is local."
                 )
-        elif on_network:
+        elif on_network and not self._diagnostic:
             self.warnings.append(
                 f"{self._path} treated as a network filesystem by configuration "
                 "(agent.task_store_journal_mode=delete): task store journal_mode=DELETE; "
@@ -1215,9 +1233,9 @@ class TaskStore:
                 raise TaskStoreUnavailable(f"task transition failed: {exc}") from exc
         self._note_state(task_id, new_state)
         if new_state in TERMINAL:
-            # The completion-rate series: the one funnel every terminal write
-            # crosses (finish/cancel route here). ``outcome`` is a state name
-            # -- a closed set.
+            # The completion-rate series: every terminal write but ``cancel``
+            # crosses this funnel (``cancel`` emits its own after its write).
+            # ``outcome`` is a state name -- a closed set.
             emit_counter(TASKQ_COMPLETIONS, {"outcome": new_state})
         return True
 

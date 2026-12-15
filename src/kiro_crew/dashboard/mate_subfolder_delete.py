@@ -11,7 +11,9 @@ the way the ``if_empty`` branch of ``api_chat_folder_delete`` does, so a
 session filed or a child created between the check and the removal keeps the
 folder. Archived sessions are counted first, off the loop, because that is a
 disk scan; one filed AND closed inside that scan is left unfiled, the outcome
-the person's ordinary delete and the empty-folder cleanup already accept.
+the person's ordinary delete and the empty-folder cleanup already accept. A
+scan that could not list the whole store deletes nothing, as an unreadable
+cron store deletes nothing.
 
 The caller decides who may reach this: only the person (no app, no member
 principal). A Bot's own placement is unchanged: a conductor that names a gone
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from typing import Any
 
 from aiohttp import web
@@ -31,7 +34,7 @@ from kiro_crew.dashboard.chat_folders_icons import (
     _CHAT_FOLDER_PENDING_ICON_TASKS,
     _prune_icon_tasks_from_other_loops,
 )
-from kiro_crew.dashboard.chat_folders_records import _audit_origin, _folder_history_counts
+from kiro_crew.dashboard.chat_folders_records import _audit_origin
 from kiro_crew.dashboard.mate_folders import is_mate_home
 from kiro_crew.dashboard.snapshot_commit import (
     VocabularyDeleteCancellations,
@@ -56,6 +59,21 @@ class _CronUnreadable(Exception):
     """The cron store was busy or unreadable, so the folder's jobs are unknown."""
 
 
+def archived_folder_counts(state: DashboardState) -> tuple[dict[str, int], bool]:
+    """Archived sessions per folder id, and whether the session store was listed in full.
+
+    Both come from one listing, so a zero is judged by the scan that made it: a
+    scan that could not read the store, or a transcript in it, leaves an unknown
+    archive, not an empty one, as for the cron store. Blocking (a scan of the
+    store), so callers run it off the loop.
+    """
+    log = state.conversation_log
+    if not log:
+        return {}, True
+    rows, complete = log.list_sessions_status()
+    return dict(Counter(row["folder_id"] for row in rows if row.get("folder_id"))), complete
+
+
 def _not_empty(reason: str) -> web.Response:
     return web.json_response(
         {
@@ -71,9 +89,20 @@ async def delete_empty_bot_subfolder(
 ) -> web.Response:
     """Delete *fid*, a folder inside a Bot's home, if it is empty; refuse otherwise."""
     loop = asyncio.get_running_loop()
-    archived = await loop.run_in_executor(discovery_executor(), _folder_history_counts, state)
+    archived, listed = await loop.run_in_executor(
+        discovery_executor(), archived_folder_counts, state
+    )
     if archived.get(fid, 0):
         return _not_empty("folder still holds archived sessions")
+    if not listed:
+        logger.warning("bot sub-folder delete: session store not listed in full")
+        return web.json_response(
+            {
+                "error": "archived sessions could not be read, so the folder was not deleted",
+                "code": "history_unreadable",
+            },
+            status=503,
+        )
     job_folders: set[str] = set()
 
     async def _prepare() -> None:

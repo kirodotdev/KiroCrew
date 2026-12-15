@@ -22,6 +22,7 @@ ranks: it is outside the window, whatever the matrix still holds.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import logging
 import threading
@@ -510,10 +511,10 @@ def meaning_route(
     or the query holds an excluded term or a quoted phrase, which the vector leg
     cannot honour. *window* is the keyword search's own window, *scored* its ranked
     ``(..., meta, needs_snippet)`` tuples, and *accept* the caller's own filter on a
-    window row, which :meth:`VectorLeg.rank` asks before its cap. *rowids* are the
-    search's fresh index rows: the keyword top's folded text is read from the index
-    when a row vouches for it, as scoring read it, since the search has already
-    dropped that session's fold memo.
+    window row, which :meth:`VectorLeg.rank` asks before its cap and which picks the
+    keyword rows the route ranks. *rowids* are the search's fresh index rows: the
+    keyword top's folded text is read from the index when a row vouches for it, as
+    scoring read it, since the search has already dropped that session's fold memo.
 
     Coverage is counted over the window's visible sessions, the ones the chunk pass
     indexes, so a store holding more sessions than the window can still reach
@@ -535,7 +536,7 @@ def meaning_route(
         if not is_incognito_transcript(meta.get("memory_mode"))
     }
     metas = {meta["key"]: meta for meta in window}
-    keeps = None if accept is None else (lambda key: accept(metas[key]))
+    keeps = None if accept is None else functools.cache(lambda key: accept(metas[key]))
     hits = leg.rank(query, candidates, embedder, signature, keeps)
     if not hits:
         return None
@@ -551,11 +552,21 @@ def meaning_route(
     # visible row. The private rows the keyword path would return (its first
     # *limit*) follow the routed rows in keyword order, in the slots they take there.
     keyword = [entry[-2] for entry in scored if entry[-2]["key"] in visible]
+    # With *accept*, only the keyword rows the caller keeps are routed: a row it drops
+    # (another workspace, out of its dates) takes no keyword top, literal check or rank
+    # from a kept row, and follows in keyword order. ``keeps`` asks *accept* at most
+    # once per session, here and in ``rank``, so a hit cannot be listed twice.
+    dropped: list[Routed] = []
+    if keeps is not None:
+        kept = [keeps(meta["key"]) for meta in keyword]
+        dropped = [Routed(meta, TEXT, None) for meta, ok in zip(keyword, kept) if not ok]
+        keyword = [meta for meta, ok in zip(keyword, kept) if ok]
     private = [
         Routed(entry[-2], TEXT, None) for entry in scored[:limit] if entry[-2]["key"] not in visible
     ]
     top_folded = projection._folded_for(keyword[0]["key"], rowids or {})[1] if keyword else None
     routed = route(keyword, hits, metas, literal=is_literal(query, top_folded), coverage=coverage)
+    routed += dropped
     return routed[: limit - len(private)] + private, {
         "complete": bool(counted) and indexed >= len(counted)
     }

@@ -29,7 +29,7 @@ from session_storage_helpers import (  # noqa: F401 -- fixtures are requested by
     stores_fixture,
 )
 
-from kiro_crew import session_storage
+from kiro_crew import session_image_repair, session_storage
 from kiro_crew.session_storage import SessionIndex, SessionStorageError
 
 
@@ -616,6 +616,97 @@ class TestSidecarFiles:
         assert staged.read_bytes() == b"lock"
         assert session_storage.restore(batch.batch_id) == 1
         assert sidecar.read_bytes() == b"lock"
+
+    @staticmethod
+    def _repaired(kiro_home: Path, sid: str) -> Path:
+        """A 40-day-old session the image repair rewrote; the backup it kept."""
+        log = kiro_home / "sessions" / "cli" / f"{sid}.jsonl"
+        _cli_half(kiro_home, sid, log_bytes=64, age_days=40)
+        backup = session_image_repair.apply_repair(log, [b"{}"], backup=True)
+        assert backup is not None
+        aged = _NOW - 40 * _DAY
+        for path in (log, backup):
+            os.utime(path, (aged, aged))
+        return backup
+
+    def test_cleanup_moves_counts_and_restores_a_retired_chats_repair_backup(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        """The repair's backup is a full copy of the replay log beside its session."""
+        _, kiro_home = stores
+        retired = self._repaired(kiro_home, "aaaa1111")
+        live = self._repaired(kiro_home, "bbbb2222")
+        index = _index(active={"bbbb2222"})
+        cli_bytes = sum(path.stat().st_size for path in retired.parent.glob("aaaa1111.*"))
+
+        def listed() -> list[str]:
+            return sorted(unit.uid for unit in session_storage.list_units(index, cached=False))
+
+        assert listed() == ["aaaa1111", "bbbb2222"]
+        selected = session_storage.select_reclaimable(index, 30, now=_NOW)
+        batch = session_storage.move_to_trash(
+            [unit.uid for unit in selected], reason="policy", index=index, now=_NOW
+        )
+
+        assert batch.moved == ("aaaa1111",)
+        assert not retired.exists(), "the repair's backup was left in the replay store"
+        assert live.is_file(), "the cleanup took a live chat's backup"
+        assert listed() == ["bbbb2222"]
+        assert session_storage.list_trash()[0].bytes == batch.bytes == cli_bytes
+        assert session_storage.restore(batch.batch_id) == 1
+        assert retired.read_bytes() == b"c" * 64
+        assert listed() == ["aaaa1111", "bbbb2222"]
+
+    def test_a_backup_is_filed_under_the_session_its_name_was_made_from(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        """Not under a shorter id it also starts with, and with no session while its own is gone."""
+        _, kiro_home = stores
+        root = kiro_home / "sessions" / "cli"
+        for sid in ("abcd", "abcd.v2", "gone.jsonl.pre-image-repair"):
+            _cli_half(kiro_home, sid, log_bytes=8, age_days=40)
+        for name in (
+            "abcd.v2.jsonl.pre-image-repair.bak",
+            "gone.jsonl.pre-image-repair.bak",
+            "gone.jsonl.pre-image-repair.lock",
+        ):
+            (root / name).write_bytes(b"o")
+
+        index = session_storage._cli_index()
+
+        assert sorted(path.name for path in index["abcd"]) == ["abcd.json", "abcd.jsonl"]
+        assert sorted(path.name for path in index["abcd.v2"]) == [
+            "abcd.v2.json",
+            "abcd.v2.jsonl",
+            "abcd.v2.jsonl.pre-image-repair.bak",
+        ]
+        assert sorted(path.name for path in index["gone.jsonl.pre-image-repair"]) == [
+            "gone.jsonl.pre-image-repair.json",
+            "gone.jsonl.pre-image-repair.jsonl",
+            "gone.jsonl.pre-image-repair.lock",
+        ]
+        assert [path.name for path in index["gone"]] == ["gone.jsonl.pre-image-repair.bak"]
+
+    def test_a_session_whose_id_reads_like_a_backup_cannot_take_that_backup(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        """``abcd.jsonl.pre-image-repair.bak`` is ``abcd``'s, whatever other session exists."""
+        _, kiro_home = stores
+        backup = self._repaired(kiro_home, "abcd")
+        other = "abcd.jsonl.pre-image-repair"
+        _cli_half(kiro_home, other, log_bytes=8, age_days=40)
+        own = backup.parent / f"{other}.lock"
+        own.write_bytes(b"o")
+        index = _index(active={"abcd"})
+
+        selected = session_storage.select_reclaimable(index, 30, now=_NOW)
+        batch = session_storage.move_to_trash(
+            [unit.uid for unit in selected], reason="policy", index=index, now=_NOW
+        )
+
+        assert batch.moved == (other,)
+        assert backup.is_file(), "another session took the live chat's backup"
+        assert not own.exists(), "the session's own sidecar was left in the replay store"
 
 
 class TestFreshSessionsAreProtected:

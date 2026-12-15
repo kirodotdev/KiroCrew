@@ -57,7 +57,11 @@ from kiro_crew.autonudge_service.model import (
     runtime_budget_exceeded,
     runtime_elapsed,
 )
-from kiro_crew.autonudge_service.subject_reads import hold_tick, sleep_until_cycle
+from kiro_crew.autonudge_service.subject_reads import (
+    hold_tick,
+    settle_conflict_wake,
+    sleep_until_cycle,
+)
 from kiro_crew.autonudge_service.timers import (
     _ACTING_TIMER,
     _REARM_BACKOFF_MAX_SHIFT,
@@ -137,6 +141,9 @@ async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = 
 
 async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     """Run one admitted post-sleep callback through durable bookkeeping."""
+    # Reset first: a held tick is never a pushed one (pushes are exempt from the hold),
+    # and a mark left by an earlier tick would make a cancel of this one owe a push.
+    self._pushed_running.discard(loop.id)
     # Ahead of everything else: a held tick re-arms itself and must leave the push
     # marks and the owed boot replay below for the tick that does run.
     if await holds_for_critical_memory(self, loop):
@@ -148,8 +155,6 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if loop.id in self._pushed_ticks:
         self._pushed_ticks.discard(loop.id)
         self._pushed_running.add(loop.id)
-    else:
-        self._pushed_running.discard(loop.id)
     # A tick has started: it settles any boot replay this loop owed.
     self._boot_replays.discard(loop.id)
     # Reached before either dispatch: a fire settles through the same refused writer,
@@ -586,6 +591,8 @@ async def _settle_fire_cycle(
     ``sent_streak`` is the failure streak read before the dispatch, the baseline
     of a delivered work-ledger wake's retry (:func:`gate._note_ledger_wake`).
     """
+    # A refused cycle leaves an ungated loop's conflict wake owed; a delivered one answers it.
+    settle_conflict_wake(loop, delivered)
     claimed_wake = loop.id in self._pending_monitor_wake
     # Taken, not merely tested: the claim carries the wake's own text, and the
     # re-owe below has to put the same text back rather than an empty one.

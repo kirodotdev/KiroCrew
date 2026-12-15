@@ -657,6 +657,68 @@ reach: the check only refuses, the row is one the app's server can already write
 through ``serve_mcp_tools``, a critical row follows ``record_or_raise``'s rule, every
 field it takes is redacted by the log's writer, and it takes no caller, agent, source,
 session key, resources or metadata.
+
+Level 93 adds ``keep_session_services=True`` on the backend SDK's ``sandboxed_argv`` and
+``sandboxed_argv_async``, for a call that starts, stops or reads pods as user units:
+that child's plan leaves the user service manager and the session buses reachable,
+which Kiro Crew's sandbox keeps from every other sandboxed child. It adds no reach to a
+caller already inside a sandbox (a spawned backend, an MCP server), whose child passes
+through that sandbox, and gateway-side hook code already runs unconfined.
+
+Level 94 adds the keyword ``hide_kiro_home`` on the backend SDK's ``sandboxed_argv``,
+``sandboxed_argv_async``, ``run_sandboxed``, ``run_sandboxed_async`` and
+``start_sandboxed_child`` (and ``ctx.start_sandboxed_child``), valid only beside
+``hide_data_home``: ``True`` adds kiro-cli's own folders, ``~/.kiro`` and the folder
+``KIRO_HOME`` names, to the roots that mask hides, each when it is a directory, and the
+four governance ceilings stay readable at every data home inside them, never writable. A
+working directory in one of those folders must sit strictly inside the app's own
+``data_dir``, a folder that is or holds the home directory refuses the spawn, and a value
+that is not a bool, or ``True`` without ``hide_data_home``, is refused before anything is
+prepared. It adds no reach: it only hides more.
+
+Level 95 adds the page's ``useDraftReport``: a page holds a draft it keeps for a session
+it is not showing, over the dashboard socket's content-free ``shared_crew.kept_draft``
+frame, so an app send with ``hold_for_draft`` waits until the page clears it or the
+socket closes. ``ChatEmbed`` also reports its composer's draft as the chat page does.
+It adds no backend SDK name and no permission.
+
+Level 96 adds the backend SDK's ``redact_log_line``: ``platform.context.redact_log_via_context``
+by reference, the pass the gateway runs on its own log lines, so an app's log line is
+masked in full whatever the owner's redaction setting, and is withheld rather than raised
+on when an installed context's policy cannot be composed. It adds no reach and no
+permission.
+
+Level 97 adds ``permissions.pullRequests`` (shown at install, held on an update that adds
+it) and ``ctx.source``, gateway-only (``apps/source_sdk.py``): ``pull_request(url, *,
+refresh=False)`` and ``pull_request_checks(url)``, a pull request and its checks read
+through core's own provider cache for a URL the app names, with the owner's sign-in kept
+in core. Each call is checked against the grant, answers a redacted copy and writes one
+audit row without the URL. It adds no backend SDK name.
+
+Level 98 adds two backend SDK names, neither gated, for a git call the caller runs in its
+own process rather than through ``run_sandboxed``: ``git_hook_disable_args_unsandboxed(cwd,
+*, env, git)``, the gateway's own hook listing (``git_config_hooks.config_hook_disable_args``,
+looked up at each call) with its default runner, and
+``nested_repo_driver_reason_unsandboxed(repo, *, git)``, the gateway's own nested-repository
+probe (``update_governance.nested_repo_exec_driver_reason``, looked up at each call) with no
+``run=``. Every git either one starts runs in the calling process, at that process's own
+confinement, so it reads what the caller's own git reads, and ``git`` is checked as level 70
+checks it. The answers are the owners' answers: the listing raises ``GitHookScanError``
+where it cannot list the names safely, and the probe answers ``""`` only when every probe
+finished and found no driver, or when git cannot list the top repository, which the
+caller's own git cannot list either; a probe that timed out, a nested repository git cannot
+read and a walk past its bounds refuse. Neither takes ``mode`` and neither resolves the
+platform context. They add no reach: each runs only read-only git subcommands in the
+caller's own process, which that process could run itself, the listing only returns entries
+that turn hooks off, and the probe only refuses.
+
+Level 99 adds ``useComposerSpots`` to the dashboard SDK: a startup component (``ui.startup``)
+gets its own box just right of the main chat page's docked composer's send button, with the
+session that composer shows, whether its draft is empty and whether its send slot offers a
+send. At most two apps get a box, first come, first served. The host clips each box and
+names it with the app's name. It adds no permission, route or backend SDK name: the hook cannot send, change the draft or read it, and a startup component that calls it
+cannot send through the SDK: ``useHostSessions().send``, the scoped client's send routes
+and ``useChatLauncher().openChat`` with a message to send all refuse it.
 """
 
-APP_SDK_LEVEL = 92
+APP_SDK_LEVEL = 99

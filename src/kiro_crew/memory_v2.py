@@ -9,6 +9,7 @@ are explicit policies, not claimed measurements from that experiment.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -81,6 +82,59 @@ def _rest(piece: str) -> list[str]:
     return [piece] if any(char.isalnum() for char in piece) else []
 
 
+def spellings(text: str) -> dict[str, set[str]]:
+    """Each term of *text* that ``str.lower()`` spells apart from a piece of *text* as
+    typed, with the pieces that spell it: "Straße" for ``strasse``, "ＡＰＩ" for ``api``,
+    "ｶﾀ" for ``カタ``, and "Μαΐου" for both ``μαι`` and ``ου``.
+
+    A piece is a word (a run of characters whose NFKC + casefold holds a letter or a
+    digit and no CJK) or a pair of adjacent characters in a CJK run, each character read
+    with the marks it carries ("ｶ" with "ﾞ" reads as "ガ"). :func:`terms` folds each
+    piece on its own, so a piece spells exactly the terms of its own fold: both of
+    "Μαΐου", whose casefold cuts it in two ("ΐ" is "ι" and two marks), and all four of
+    "㍿の" ("株式会社の"). A CJK pair spells only CJK terms, a word only the others."""
+    wanted = terms(text)
+    result: dict[str, set[str]] = {}
+    for cjk, piece in _typed_pieces(text):
+        for term in terms(piece) & wanted:
+            if piece.lower() != term and bool(_CJK.search(term)) == cjk:
+                result.setdefault(term, set()).add(piece)
+    return result
+
+
+def _typed_pieces(text: str) -> list[tuple[bool, str]]:
+    units: list[str] = []
+    for char in text:
+        if units and _carries(units[-1], char):
+            units[-1] += char
+        else:
+            units.append(char)
+    pieces: list[tuple[bool, str]] = []
+    for kind, group in itertools.groupby(units, key=_unit_kind):
+        run = list(group)
+        if kind == "cjk":
+            pieces.extend((True, "".join(run[i : i + 2])) for i in range(max(1, len(run) - 1)))
+        elif kind == "word":
+            pieces.append((False, "".join(run)))
+    return pieces
+
+
+def _carries(unit: str, char: str) -> bool:
+    """Whether *char* is a mark *unit* carries: a combining mark, or one NFKC composes
+    into it (a half-width voicing mark)."""
+    if unicodedata.combining(char):
+        return True
+    joined, apart = (unicodedata.normalize("NFKC", part) for part in (unit + char, unit))
+    return len(joined) < len(apart) + len(unicodedata.normalize("NFKC", char))
+
+
+def _unit_kind(unit: str) -> str | None:
+    form = unicodedata.normalize("NFKC", unit).casefold()
+    if _CJK.search(form):
+        return "cjk"
+    return "word" if _WORD.search(form) else None
+
+
 def terms(text: str) -> frozenset[str]:
     """Return normalized task terms, including CJK pairs and identifier parts."""
     normalized = unicodedata.normalize("NFKC", text).casefold()
@@ -151,11 +205,62 @@ def _row_terms(text: str) -> tuple[str, ...]:
 
 
 def visible_json(value_json: str) -> str:
-    """Decode storage escapes before lexical retrieval and bounded prompt rendering."""
+    """A stored value as JSON text for bounded prompt rendering, non-ASCII letters written as
+    themselves. Word matching reads :func:`visible_text`."""
     try:
         return json.dumps(json.loads(value_json), ensure_ascii=False)
     except (ValueError, TypeError, RecursionError):
         return str(value_json)
+
+
+#: The character after a backslash in a JSON string escape, and what the pair stands for.
+_JSON_ESCAPED = {'"': '"', "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_HEX_DIGITS = "0123456789abcdefABCDEF"
+
+
+def decode_json_escapes(text: str) -> str:
+    """*text* with each JSON string escape decoded in place; any other backslash stays.
+
+    The text is cut at every backslash and read left to right: an empty piece is an
+    escaped backslash, whose following piece is plain text; any other piece opens
+    with the character its backslash escapes.
+    """
+    parts = text.split("\\")
+    out = [parts[0]]
+    at, count = 1, len(parts)
+    while at < count:
+        part = parts[at]
+        at += 1
+        if not part:
+            out.append("\\")
+            if at < count:
+                out.append(parts[at])
+                at += 1
+            continue
+        char = _JSON_ESCAPED.get(part[0])
+        if char is not None:
+            out.append(char)
+            out.append(part[1:])
+        elif part[0] == "u" and len(part) >= 5 and not part[1:5].strip(_HEX_DIGITS):
+            out.append(chr(int(part[1:5], 16)))
+            out.append(part[5:])
+        else:
+            out.append("\\")
+            out.append(part)
+    return "".join(out)
+
+
+def visible_text(value_json: str) -> str:
+    """The text of a stored value that word matching reads: fact admission, the fact
+    gate and the memory index.
+
+    :func:`visible_json` writes the value with ``json.dumps`` again, so a line break,
+    a tab or a control character is an escape in it and ``alpha\\nbravo`` reads as the
+    words ``alpha`` and ``nbravo``. Each escape is decoded in place; case is left to
+    the reader's own term rules.
+    """
+    text = visible_json(value_json)
+    return decode_json_escapes(text) if "\\" in text else text
 
 
 def lexical_evidence(query_terms: Iterable[str], text: str) -> tuple[list[str], float, bool]:

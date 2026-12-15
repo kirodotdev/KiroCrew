@@ -235,16 +235,18 @@ def test_a_question_about_something_else_does_not_open_the_bots_model_field(
 
 
 # A bot's own chat draws none of the ordinary message box's session controls
-# (CrewComposer's SESSION_CHROME_PROPS). Its effort and the threshold at which
-# its chats are summarized are set on its Settings page, its approval mode on
-# that page's Permissions row and its workspace on its Profile tab, so a
-# question about one of them in a bot chat leads there.
+# (CrewComposer's SESSION_CHROME_PROPS). Its model, its effort and the
+# threshold at which its chats are summarized are set on its Settings page,
+# its approval mode on that page's Permissions row and its workspace on its
+# Profile tab, so a question about one of them in a bot chat leads there.
 @pytest.mark.parametrize(
     ("query", "target", "path"),
     [
         ("reasoning effort in a bot chat", "members.settings", ["Bots", "Settings"]),
         ("change the Bot's effort", "members.settings", ["Bots", "Settings"]),
         ("context window in a bot chat", "members.settings", ["Bots", "Settings"]),
+        ("model picker in a bot chat", "members.settings", ["Bots", "Settings"]),
+        ("model chip bot thread", "members.settings", ["Bots", "Settings"]),
         ("approval mode in a bot chat", "members.permissions", ["Bots", "Permissions"]),
         ("change the Bot's approval mode", "members.permissions", ["Bots", "Permissions"]),
         ("workspace in a bot chat", "members.profile-tab", ["Bots", "Profile"]),
@@ -296,6 +298,10 @@ _BOT_PROFILE_CARD = {"members.settings", "members.permissions", "members.profile
         ("which teams workspace does my bot chat in", "en"),
         ("bot crewmate chat history", "en"),
         ("model in a bot crewmate chat", "en"),
+        ("model picker in chat", "en"),
+        ("model chip in a chat thread", "en"),
+        ("telegram bot model picker", "en"),
+        ("model picker in a telegram bot chat", "en"),
     ],
 )
 def test_a_session_control_asked_for_with_no_bot_named_never_leads_to_the_bots_profile_card(

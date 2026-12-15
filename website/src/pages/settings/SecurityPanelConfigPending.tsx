@@ -171,6 +171,27 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'ssh_self_forwarded_ports',
     hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
   },
+  // The cloud commands that cannot be undone and no longer ask first.
+  {
+    file: 'denied',
+    key: 'soft_confirm_off_ids',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
+    file: 'denied',
+    key: 'soft_confirm_off_all',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
+    file: 'denied',
+    key: 'soft_confirm_on_ids',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
+    file: 'denied',
+    key: 'soft_confirm_allows',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
   {
     file: 'computerUse',
     key: 'enabled',

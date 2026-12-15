@@ -245,10 +245,10 @@ def _load_hook_execution(session_key: str) -> ExecutionContext:
 
 def _hook_credential(request: web.Request) -> str:
     """The webhook token *request* presents (bearer, else ``X-KiroCrew-Token``), or ``""``."""
-    auth = request.headers.get("Authorization", "")
-    if auth.startswith("Bearer "):
-        return auth[7:]
-    return request.headers.get("x-kirocrew-token", "")
+    from kiro_crew.dashboard.crew_api_auth import bearer_credential
+
+    alternate: str = request.headers.get("x-kirocrew-token", "")
+    return bearer_credential(request) or alternate
 
 
 def _verify_hook_token(request: web.Request) -> str | None:

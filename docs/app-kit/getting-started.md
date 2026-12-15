@@ -452,8 +452,8 @@ undeclared paths throws an error.
 
 ## Python Client
 
-Python apps, CLI tools and services use the source-only `kirocrew-client`
-package from a Kiro Crew checkout. Install steps, the constructor and the full
+Python apps, CLI tools and services use the `kirocrew-client` package,
+released to PyPI as a pre-release. Install steps, the constructor and the full
 method table are in [API Reference](api-reference.md#python-client).
 
 ## Publishing Your App

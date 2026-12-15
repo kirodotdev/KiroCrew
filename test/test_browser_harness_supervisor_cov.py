@@ -1138,6 +1138,36 @@ async def test_a_stray_daemon_is_shut_down_and_its_runtime_files_removed(
     assert not (runtime / supervisor._PORT_FILE).exists()
 
 
+@POSIX_ONLY
+@pytest.mark.asyncio
+async def test_a_daemon_on_the_0_1_13_socket_name_is_shut_down_too(short_dir: Path) -> None:
+    sup = HarnessSupervisor(short_dir)
+    _point_runtime_at(sup, short_dir)
+    received: list[dict[str, Any]] = []
+    stopped = asyncio.Event()
+
+    async def _serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        body = json.loads(await reader.readline())
+        received.append(body)
+        if body == {"meta": "shutdown"}:
+            stopped.set()
+        writer.write(b'{"pong": true}\n' if body == {"meta": "ping"} else b'{"ok": true}\n')
+        await writer.drain()
+        writer.close()
+
+    legacy = short_dir / supervisor._LEGACY_SOCK_FILE
+    server = await asyncio.start_unix_server(_serve, path=str(legacy))
+    shutdown = asyncio.create_task(sup._shutdown_stray_daemon())
+    try:
+        await await_until(stopped, what="the shutdown request")
+    finally:
+        server.close()
+        await server.wait_closed()
+    await await_until(shutdown, what="the stray-daemon stop")
+    assert received[:2] == [{"meta": "ping"}, {"meta": "shutdown"}]
+    assert not legacy.exists()
+
+
 @pytest.mark.asyncio
 async def test_a_stray_daemon_is_waited_for_until_its_process_exits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture

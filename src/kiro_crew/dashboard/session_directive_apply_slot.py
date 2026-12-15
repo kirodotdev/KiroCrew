@@ -983,6 +983,7 @@ def _nothing_to_do(
     producer_is_self_wake: bool,
     producer_is_channel: bool,
     producer_reply_optional: bool = False,
+    producer_reply_owed: bool = False,
 ) -> DirectiveOutcome:
     """Record the deliberate quiet end of this turn.
 
@@ -999,7 +1000,9 @@ def _nothing_to_do(
     before this directive existed. A channel turn is refused too, because the
     channel driver cannot yet tell a human's message from a loop's wake — the
     conservative answer until it carries that provenance; the patrol then gets
-    the pre-existing "ended without a closing reply" notice, not silence.
+    the pre-existing "ended without a closing reply" notice, not silence. A
+    Regenerate (``producer_reply_owed``) is refused whoever opened the row it
+    re-runs: someone pressed it to get a new answer.
 
     No slot or surface gate otherwise: the quiet end mutates nothing, so there
     is no effect a wrong identity could misdirect. The outcome text is what the
@@ -1009,7 +1012,9 @@ def _nothing_to_do(
     card and no continuation for a turn that ends here.
     """
     opened_by_person = producer_is_user_facing or producer_is_channel
-    if opened_by_person and not (producer_is_self_wake or producer_reply_optional):
+    if producer_reply_owed or (
+        opened_by_person and not (producer_is_self_wake or producer_reply_optional)
+    ):
         raise _DirectiveDenied(QUIET_END_REFUSED_USER_TURN)
     note = str(args.get("note") or "").strip()
     text = QUIET_END_OUTCOME_PREFIX if not note else f"{QUIET_END_OUTCOME_PREFIX} {note}"
