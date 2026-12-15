@@ -68,8 +68,9 @@ changes that. The agent is told so, and asks you which way to AWS that host's
 administrator set up. You get no AWS confirm card for it.
 
 Each chat is also told this once, before any refusal, in an `[AWS ACCESS]` note
-on its first turn and again after a compaction. A Bot's own chat is told that
-its worker does AWS work.
+on its first turn and again after a compaction. On a host where Kiro Crew does
+not hand out AWS credentials, the note and the refusal say so instead of naming
+the `aws_access` tool. A Bot's own chat is told that its worker does AWS work.
 
 AWS keys set in the environment the gateway runs in are not passed to agents:
 the key id, the secret key, the session token and the older security token

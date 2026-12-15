@@ -1552,6 +1552,7 @@ class TestResolveHintOnThePublicEdition:
                 return [{"server_id": "creds-agent", "description": "vends AWS credentials"}]
 
         monkeypatch.setattr(dg, "_HINT_TTL_SECS", 300.0)
+        monkeypatch.setattr(dg, "aws_host_served", lambda: True)
         monkeypatch.setattr(
             dg.platform_context, "safe_context_call", lambda fn, **kw: _Manager(), raising=True
         )
@@ -1571,6 +1572,68 @@ class TestResolveHintOnThePublicEdition:
         monkeypatch.setattr(ctx_mod, "safe_context_call", _boom, raising=True)
         assert await dg.resolve_credential_tool_hint() == ""
         dg.reset_credential_tool_hint_cache()
+
+    async def test_a_host_the_access_tool_refuses_on_gets_no_hint(self, monkeypatch):
+        """The hint says to call `aws_access`; where that tool refuses every call
+        (a governed host) the hint would send the agent to a sure refusal."""
+        dg.reset_credential_tool_hint_cache()
+
+        class _Manager:
+            def available(self) -> bool:
+                return True
+
+            async def list_mcp(self):
+                return [{"server_id": "creds-agent", "description": "vends AWS credentials"}]
+
+        from kiro_crew.aws_vend import resolve
+
+        monkeypatch.setattr(resolve, "host_is_served", lambda: False)
+        monkeypatch.setattr(
+            dg.platform_context, "safe_context_call", lambda fn, **kw: _Manager(), raising=True
+        )
+        assert await dg.resolve_credential_tool_hint() == ""
+        dg.reset_credential_tool_hint_cache()
+
+
+class TestRefusalOnAHostTheAccessToolRefusesOn:
+    _AWS_REASON = "Blocked: command accesses sensitive credential path (.aws/credentials)"
+
+    def test_the_refusal_does_not_send_the_agent_to_the_access_tool(self, monkeypatch):
+        from kiro_crew.aws_vend import resolve
+
+        monkeypatch.setattr(resolve, "host_is_served", lambda: True)
+        served = dg.remediation_for(self._AWS_REASON, "Running: cat ~/.aws/credentials")
+        monkeypatch.setattr(resolve, "host_is_served", lambda: False)
+        refused = dg.remediation_for(self._AWS_REASON, "Running: cat ~/.aws/credentials")
+
+        assert dg.AWS_HANDOUT_LINE in served
+        assert dg.AWS_HANDOUT_LINE not in refused
+        assert refused == served.replace(dg.AWS_HANDOUT_LINE, dg.aws_not_served_line())
+        assert "Do not call Kiro Crew's `aws_access` tool here" in refused
+
+    def test_a_hint_cached_before_the_change_is_not_appended(self, monkeypatch):
+        """The hint is cached; a host that stopped being served since must not get
+        "call aws_access" beside "do not call it" in one refusal."""
+        from kiro_crew.aws_vend import resolve
+
+        hint = dg.credential_tool_hint(
+            [{"server_id": "creds-agent", "description": "vends AWS credentials"}]
+        )
+        assert hint
+        monkeypatch.setattr(resolve, "host_is_served", lambda: False)
+        refused = dg.remediation_for(
+            self._AWS_REASON, "Running: cat ~/.aws/credentials", credential_tool_hint=hint
+        )
+
+        assert hint not in refused
+        assert dg.aws_not_served_line() in refused
+
+    def test_the_line_is_the_tools_own_refusal(self):
+        from kiro_crew.aws_vend import resolve
+
+        line = dg.aws_not_served_line()
+        assert resolve.NOT_SERVED in line
+        assert "ask which way this host uses" in line
 
 
 class TestNoticeIntegration:

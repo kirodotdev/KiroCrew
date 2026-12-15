@@ -88,6 +88,9 @@ confirms, say once which command you ran and what the tool said. A refusal
 gives no AWS access through that call; it does not mean the host has no AWS
 access.
 
+Where the `[AWS ACCESS]` note says this tool refuses on this host, do not call
+it: tell the person which command you ran and ask which way the host uses.
+
 Four things about it routinely mislead:
 
 - **A person answers the first ask for each account and role.** No approval

@@ -22,7 +22,9 @@ Rules the note is held to:
   session or from configuration is put into it.
 * **Kiro Crew's own route is named, for after a failed lookup.** A chat that can
   read the owner's files needs no hand-out (``aws_vend``), so the note says to
-  run ``aws`` first and to call the access tool when that finds nothing.
+  run ``aws`` first and to call the access tool when that finds nothing. On a
+  host ``aws_vend`` does not serve (a governed host, or a raised tier floor) that
+  tool refuses every call, so the note says so in that line's place instead.
 * **An AWS project's sign-in is handed to the owner.** ``aws login`` can ask for a
   code, so the note says to hand the command over as a run-it-yourself block and
   never to ask for the code in a chat.
@@ -62,17 +64,29 @@ _BOT_NOTE = (
 )
 
 
-def note_text(*, bound_folders: bool = False) -> str:
-    """The note an ordinary chat gets, with the bound-folder sentence when asked."""
+def note_text(*, bound_folders: bool = False, served: bool = True) -> str:
+    """The note an ordinary chat gets, with the bound-folder sentence when asked.
+
+    *served*: ``aws_vend`` can hand out credentials on this host. When it cannot,
+    ``deny_guidance.aws_not_served_line`` takes the hand-out line's place.
+    """
     from kiro_crew import deny_guidance
 
+    route = deny_guidance.AWS_HANDOUT_LINE if served else deny_guidance.aws_not_served_line()
     return (
         f"{AWS_ACCESS_HEADER} What works for AWS in this chat. Run `aws` plainly first: "
         f"it uses the owner's default setup. {deny_guidance.AWS_PROFILE_LINE} "
         f"{deny_guidance.AWS_TIER_LINE} {deny_guidance.AWS_HIDDEN_LINE} "
-        f"{deny_guidance.AWS_HANDOUT_LINE} {deny_guidance.AWS_PROJECT_LOGIN_LINE}"
+        f"{route} {deny_guidance.AWS_PROJECT_LOGIN_LINE}"
         f"{_BOUND_LINE if bound_folders else ''}\n\n"
     )
+
+
+def _host_served() -> bool:
+    """Whether ``aws_vend`` serves this host (``deny_guidance.aws_host_served``)."""
+    from kiro_crew import deny_guidance
+
+    return deny_guidance.aws_host_served()
 
 
 def bot_note() -> str:
@@ -143,7 +157,7 @@ def turn_block(
             self._aws_access_told.popitem(last=False)
     if agent == MATE_CONDUCTOR_AGENT:
         return bot_note()
-    return note_text(bound_folders=_folders_bound())
+    return note_text(bound_folders=_folders_bound(), served=_host_served())
 
 
 def settle(self: ContextBuilder, session_key: str | None, *, landed: bool) -> None:

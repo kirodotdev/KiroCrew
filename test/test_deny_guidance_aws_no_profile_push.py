@@ -117,6 +117,10 @@ def _surfaces() -> dict[str, tuple[str, tuple[str, ...]]]:
         "docs/blocked-commands.md": (doc, (*_DOCTOR_LINES, _DOC_TABLE_CELL)),
         "aws.project_profiles help": (_setting("aws.project_profiles")["help"], ()),
         "[AWS ACCESS] note": (_note().note_text(bound_folders=True), ()),
+        "[AWS ACCESS] note, host not served": (
+            _note().note_text(bound_folders=True, served=False),
+            (),
+        ),
         "[AWS ACCESS] Bot line": (_note().bot_note(), ()),
         "[AWS ACCESS] sub-agent line": (_note().subagent_line(), ()),
     }
@@ -129,6 +133,7 @@ _SURFACE_LABELS = (
     "SUGGESTED_COMMANDS",
     "[AWS ACCESS] Bot line",
     "[AWS ACCESS] note",
+    "[AWS ACCESS] note, host not served",
     "[AWS ACCESS] sub-agent line",
     "aws.project_profiles help",
     "blocked-by-policy/SKILL.md",

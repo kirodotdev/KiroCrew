@@ -31,6 +31,13 @@ def _owner():
     return aws_access
 
 
+def _resolve():
+    """Where the note reads whether the access tool serves this host."""
+    from kiro_crew.aws_vend import resolve
+
+    return resolve
+
+
 def turn_block(builder: ContextBuilder, session_key, agent, *, rebuilt: bool = False) -> str:
     return _owner().turn_block(builder, session_key, agent, rebuilt=rebuilt)
 
@@ -42,8 +49,9 @@ def _notes(prompt: str) -> int:
 
 @pytest.fixture
 def builder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ContextBuilder:
-    """A builder on a host whose owner bound no folder."""
+    """A builder on a served host whose owner bound no folder."""
     monkeypatch.setattr(_owner(), "_folders_bound", lambda: False)
+    monkeypatch.setattr(_resolve(), "host_is_served", lambda: True)
     return ContextBuilder(memory=MemoryStore(workspace=tmp_path / "ws"))
 
 
@@ -166,6 +174,40 @@ class TestWhatEachReaderGets:
         assert "aws.project_profiles" not in plain
         assert "That is a name, not a credential" in bound
         assert bound.startswith(plain.rstrip("\n"))
+
+    def test_a_served_host_names_the_access_tool(self, builder):
+        from kiro_crew import deny_guidance
+
+        note = turn_block(builder, SESSION, "kirocrew", rebuilt=True)
+
+        assert deny_guidance.AWS_HANDOUT_LINE in note
+        assert deny_guidance.aws_not_served_line() not in note
+
+    def test_a_host_the_tool_refuses_on_is_not_sent_to_it(self, builder, monkeypatch):
+        """A governed host: ``aws_access`` refuses every call, so the note must not
+        tell the agent to call it."""
+        from kiro_crew import deny_guidance
+
+        served = turn_block(builder, SESSION, "kirocrew", rebuilt=True)
+        monkeypatch.setattr(_resolve(), "host_is_served", lambda: False)
+        note = turn_block(builder, SESSION, "kirocrew", rebuilt=True)
+
+        assert deny_guidance.AWS_HANDOUT_LINE not in note
+        assert "Call it once" not in note
+        assert deny_guidance.aws_not_served_line() in note
+        assert "Do not call Kiro Crew's `aws_access` tool here" in note
+        assert "ask which way this host uses" in note
+        # Only the route sentence differs; the rest of the note is the same.
+        assert note == served.replace(
+            deny_guidance.AWS_HANDOUT_LINE, deny_guidance.aws_not_served_line()
+        )
+
+    def test_the_served_reading_is_the_access_tools_own(self, monkeypatch):
+        """The note and the tool read one answer, so they cannot disagree."""
+        monkeypatch.setattr(_resolve(), "host_is_served", lambda: False)
+        assert _owner()._host_served() is False
+        monkeypatch.setattr(_resolve(), "host_is_served", lambda: True)
+        assert _owner()._host_served() is True
 
     def test_an_unreadable_config_counts_as_no_bound_folder(self, monkeypatch):
         from kiro_crew.config import loader

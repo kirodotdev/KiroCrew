@@ -58,6 +58,7 @@ refused call, so it is as static as the prose here.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -575,6 +576,34 @@ AWS_HANDOUT_LINE = (
     "no AWS access."
 )
 
+
+def aws_host_served() -> bool:
+    """Whether the access tool can hand out credentials on this host.
+
+    The tool's own reading (``aws_vend.resolve.host_is_served``), so the advice
+    and the tool cannot disagree. A failed read is no, as there.
+    """
+    from kiro_crew.aws_vend import resolve
+
+    return resolve.host_is_served()
+
+
+def aws_not_served_line() -> str:
+    """What takes :data:`AWS_HANDOUT_LINE`'s place where :func:`aws_host_served` is no.
+
+    There the access tool refuses every call (``aws_vend.resolve.NOT_SERVED``),
+    so no advice sends the agent to it. The step is the tool's own refusal
+    step, said before a call instead of after one.
+    """
+    from kiro_crew.aws_vend import ACCESS_TOOL, resolve
+
+    return (
+        f"Do not call Kiro Crew's `{ACCESS_TOOL}` tool here: it refuses every call on "
+        f"this host. {resolve.NOT_SERVED} Tell the person which command you ran and "
+        "what it said, and ask which way this host uses."
+    )
+
+
 #: The sign-in of an AWS project (a profile ``aws login`` made) is the owner's own
 #: step. It can ask for a code, which is typed into the owner's terminal and never
 #: into a chat, so the agent hands the command over and asks for nothing. It names
@@ -1003,7 +1032,14 @@ def remediation_for(reason: str, subject: str = "", *, credential_tool_hint: str
     if not text:
         return ""
     hint = (credential_tool_hint or "").strip()
-    if hint and deny_class in (DENY_CLASS_AWS_CREDENTIAL, DENY_CLASS_SSO_CREDENTIAL):
+    if deny_class not in (DENY_CLASS_AWS_CREDENTIAL, DENY_CLASS_SSO_CREDENTIAL):
+        hint = ""
+    # One live reading for both: the hint is cached, so it can predate a change
+    # that made the access tool refuse, and it names that tool.
+    if (hint or AWS_HANDOUT_LINE in text) and not aws_host_served():
+        text = text.replace(AWS_HANDOUT_LINE, aws_not_served_line())
+        hint = ""
+    if hint:
         text = f"{text} {hint}"
     return text
 
@@ -1094,7 +1130,8 @@ async def resolve_credential_tool_hint() -> str:
             fallback_factory=lambda: bind_capability_manager(DefaultCapabilityManager()),
             log_message="capability_manager lookup failed; skipping credential-tool hint",
         )
-        if manager.available():
+        # The hint names the access tool, so a host the tool refuses on gets none.
+        if manager.available() and await asyncio.to_thread(aws_host_served):
             hint = credential_tool_hint(await manager.list_mcp())
     except Exception:
         # Includes PlatformCompositionError: a composition fault must not be
