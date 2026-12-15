@@ -9,11 +9,13 @@ that stays under the absolute budget is still refused.
 
 from __future__ import annotations
 
+import math
 import time
 
 import pytest
 
 from conftest import (
+    REDOS_BASELINE_SPAN_SECONDS,
     REDOS_LARGE_BUDGET_SECONDS,
     REDOS_LARGE_PUMPS,
     REDOS_SCALING_FLOOR_SECONDS,
@@ -106,7 +108,10 @@ def test_a_spiked_baseline_reading_cannot_hide_a_quadratic_scan(monkeypatch):
     with pytest.raises(AssertionError, match=_PAST_THE_RATIO):
         _drive(monkeypatch, cost_of, readings=readings)
     assert spiked[0]
-    assert readings.count(middle) == 3
+    # Three readings: the spiked call is over the span and read once; each cheap
+    # reading repeats its 0.018 s call until the calls span the baseline span.
+    calls_per_cheap_reading = math.ceil(REDOS_BASELINE_SPAN_SECONDS / quadratic(middle))
+    assert readings.count(middle) == 1 + 2 * calls_per_cheap_reading
 
 
 def test_a_linear_scan_passes(monkeypatch):
@@ -140,6 +145,8 @@ def test_a_quadratic_cost_on_top_of_the_walk_is_refused_on_the_ratio_alone(monke
     with pytest.raises(AssertionError, match=_PAST_THE_RATIO):
         _drive(monkeypatch, cost_of, readings=readings, budget_seconds=None)
     assert readings.count(largest) == 2
+    # The 0.38 s baseline call is over the span, so each of its three readings is one call.
+    assert readings.count(REDOS_LARGE_PUMPS[-2]) == 3
 
 
 def test_a_linear_scan_on_a_coarse_clock_passes(monkeypatch):
@@ -147,6 +154,35 @@ def test_a_linear_scan_on_a_coarse_clock_passes(monkeypatch):
     keeps a linear cost under it from reading as an infinite ratio."""
     assert REDOS_SCALING_FLOOR_SECONDS > 0.1
     _drive(monkeypatch, lambda n: 0.1 * n / REDOS_LARGE_PUMPS[-1], tick=0.0156)
+
+
+_WINDOWS_TICK = 0.015625
+
+
+def _under_one_tick_at_the_baseline(cost_at_baseline: float):
+    """A subject that costs ``cost_at_baseline`` (under one Windows tick) at the
+    2 000 pump and 0.266 s, the 17 ticks main's Windows shard read, at 20 000."""
+    costs = {REDOS_LARGE_PUMPS[-2]: cost_at_baseline, REDOS_LARGE_PUMPS[-1]: 0.266}
+    return lambda n: costs.get(n, 0.0001)
+
+
+def test_a_baseline_under_one_tick_reads_its_share_of_the_ticks(monkeypatch):
+    """0.0125 s at 2 000 reads zero on one call of a 15.625 ms clock, which would
+    leave the 0.25 s floor as the bound for 0.266 s at 20 000. Repeated calls span
+    four ticks, so the baseline reads 0.0125 s and 21x passes under 25x."""
+    cost_of = _under_one_tick_at_the_baseline(0.0125)
+    assert (cost_of(REDOS_LARGE_PUMPS[-2]) // _WINDOWS_TICK) * _WINDOWS_TICK == 0.0
+    assert cost_of(REDOS_LARGE_PUMPS[-1]) > REDOS_SCALING_FLOOR_SECONDS
+    _drive(monkeypatch, cost_of, tick=_WINDOWS_TICK, budget_seconds=None)
+
+
+def test_a_ratio_past_the_bound_under_one_tick_is_still_refused(monkeypatch):
+    """0.008 s at 2 000 against 0.266 s at 20 000 is 33x. The repeated baseline
+    reads it on a 15.625 ms clock, so the ratio refuses it."""
+    cost_of = _under_one_tick_at_the_baseline(0.008)
+    assert cost_of(REDOS_LARGE_PUMPS[-1]) > REDOS_SCALING_RATIO * cost_of(REDOS_LARGE_PUMPS[-2])
+    with pytest.raises(AssertionError, match=_PAST_THE_RATIO):
+        _drive(monkeypatch, cost_of, tick=_WINDOWS_TICK, budget_seconds=None)
 
 
 def test_one_inflated_reading_does_not_fail_a_linear_scan(monkeypatch):
