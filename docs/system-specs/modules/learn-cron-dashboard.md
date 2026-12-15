@@ -1131,7 +1131,14 @@ A failure reports **where the results report**. Both failure surfaces run the
 channel-first ladder above and keep Slack as the fallback:
 
 - `_alert_cron_failure` — the script/command arms, which signal failure by mutating
-  the job and returning normally, plus fire-time policy denials;
+  the job and returning normally, plus fire-time policy denials and a run that
+  never got a cron worker (`CronQueueTimeout`, `queued Ns, never ran`). That run
+  counts no failure, so its streak is the job's counter floored at 1 (a held bell
+  row reads `failure 1 of N` when no run before it failed): on the default
+  `alert_after_failures` it alerts, and a raised threshold holds it on the bell,
+  except where `_failure_alert_due` alerts any failure (a one-shot job, or a streak
+  at the auto-pause limit). Its warning names the other command and script runs in flight,
+  longest running first (`_cron_runs_in_flight`), the runs that held the pool;
 - the `message` arm's failure path, `_cron_single_failure` (`slack/gateway_runtime/cron_failure.py`), which
   the single-agent turn's `except` branch calls before it re-raises, and so does
   the agent sequence's, around its whole run. Both arms first ask the same rules
