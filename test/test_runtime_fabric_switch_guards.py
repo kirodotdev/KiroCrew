@@ -960,3 +960,15 @@ def test_a_copy_name_id_is_an_artifact_only_with_its_failure_text() -> None:
     other = {"test/t.py::e": "KeyError: 'owner' in a real capture"}
     out = g.judge_main_tests(other, {"test/t.py"}, known, DATA.MUST_BE_ZERO)
     assert out["artifact"] == [] and out["new"][0].startswith("test/t.py::e [COPY-NAME")
+
+
+def test_off_the_served_settings_are_mains_plus_the_switchs_key(tmp_path: Path) -> None:
+    """S1 live: a switch-off interpreter on this tree serves main's settings paths at
+    MAIN_BASE plus ``OFF_SETTINGS_EXTRA`` and nothing else (``off-settings``)."""
+    _need_main()
+    (home := tmp_path / "home").mkdir()
+    g.extract_base(DATA.MAIN_BASE, tmp_path, ["src"])
+    head = gs.off_setting_paths(g.SRC, home)
+    main = gs.off_setting_paths(tmp_path / "src", home)
+    assert head is not None and main is not None
+    assert gs.judge_off_settings(head, main, DATA.OFF_SETTINGS_EXTRA) == []
