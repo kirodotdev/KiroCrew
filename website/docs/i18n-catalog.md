@@ -144,7 +144,8 @@ language takes these edits, all in one commit:
 6. The authored-catalog cap in `src/i18n/catalogParity.test.ts`; then
    `npm run gen:ui` regenerates `src/kiro_crew/docs/ui-index.generated.json`.
 7. The per-locale test arrays that hold every shipped catalog to a sentence or
-   label check (`src/test/*WholeMessage*.i18n.test.ts`,
+   label check (`src/test/ChatWholeMessageJoins.i18n.test.ts`,
+   `src/test/SettingsWholeMessageJoins.i18n.test.ts`,
    `src/test/SubagentProgressBar*.i18n.test.tsx` and their siblings; find them
    with `git grep -nE "'hi'.*'bn'|'bn'.*'hi'" -- src`), and the shipped-language
    lists in this doc, `docs/system-specs/modules/config.md` and

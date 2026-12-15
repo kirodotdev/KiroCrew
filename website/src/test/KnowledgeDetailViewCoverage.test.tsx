@@ -280,6 +280,21 @@ describe('DetailView — content rendering', () => {
     expect(await screen.findByTestId('markdown')).toHaveTextContent('array tagged')
   })
 
+  // The store writes tags as a JSON array string (item_rows.py, json.dumps).
+  it('reads the stored JSON tag string when deciding the content is markdown', async () => {
+    itemFixture = item({ tags: '["ops","content_type:markdown"]', content: 'stored tagged' })
+    renderDetail()
+    expect(await screen.findByTestId('markdown')).toHaveTextContent('stored tagged')
+  })
+
+  it.each(['[]', '["ops","ledger"]'])('keeps the raw view for the stored tag string %s', async tags => {
+    itemFixture = item({ tags })
+    const { container } = renderDetail()
+    await screen.findByText('Content')
+    expect(container.querySelector('pre')).toBeTruthy()
+    expect(screen.queryByTestId('markdown')).not.toBeInTheDocument()
+  })
+
   it('falls back to the raw view when no tag marks the content as markdown', async () => {
     itemFixture = item({ tags: 'ops,ledger' })
     const { container } = renderDetail()

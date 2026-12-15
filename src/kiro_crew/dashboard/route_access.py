@@ -227,6 +227,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner gate, then the machine owner alone (crew_api_grant_requests). The Crew API
     # RFC marks the Owner tier experimental. Contract test: test_crew_api_grant_requests.py.
     ("GET", "/v1/crew/owner/grants"): RouteAccess("crew_api.grants.list", PREVIEW),
+    # Owner gate, then the machine owner alone (crew_api_entry_grants): make an entry
+    # grant and answer its secret once. Contract test: test_crew_api_entry_grants.py.
+    ("POST", "/v1/crew/owner/grants"): RouteAccess("crew_api.grants.create", PREVIEW),
     # Owner gate, then the machine owner alone (crew_api_grant_changes): pause a grant or
     # remove its Bots, and resume it. Contract test: test_crew_api_grant_pause_routes.py.
     ("PATCH", "/v1/crew/owner/grants/{grant_id}"): RouteAccess("crew_api.grants.update", PREVIEW),
@@ -535,6 +538,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # first-party session is answered 404. Reads only.
     # Contract test: test_crew_api_grant_self.py.
     ("GET", "/v1/crew/grant"): RouteAccess("crew_api.grant.read", PREVIEW),
+    # No bearer, entry port only: an entry grant's client id and secret buy a 5-minute
+    # token (crew_api_entry_grants); 404 anywhere else. Contract test:
+    # test_crew_api_entry_grants.py.
+    ("POST", "/v1/crew/token"): RouteAccess("crew_api.token.create", PREVIEW),
     # A verified app credential lists the Bots of its grant; otherwise the owner gate
     # and then the machine owner alone, who lists every Bot. Reads only.
     # Contract test: test_crew_api_bots.py.
@@ -606,6 +613,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
     # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.
     ("GET", "/api/usage/wrapped"): RouteAccess("usage.wrapped.read", UNSTABLE),
+    # Owner dashboard only, from this machine's own browser; never an app token or
+    # an internal caller (slack_shared_access.py). Writes one listed person's role
+    # or name to the people record.
+    ("PUT", "/api/slack/shared-access/users/{user_id}"): RouteAccess(
+        "slack.shared_access.set_person", UNSTABLE
+    ),
 }
 
 

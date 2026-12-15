@@ -75,8 +75,12 @@ def _callers_served(
 
     *owner_only* holds the Public path patterns behind the owner gate and
     *app_served* the routes an app credential reaches. An Owner route serves the
-    owner alone. ``None`` when no list names the route.
+    owner alone, and a route that trades an app's secret for a token
+    (``crew_api_auth.SECRET_EXCHANGE_ROUTES``) the app alone. ``None`` when no list
+    names the route.
     """
+    if route in crew_api_auth.SECRET_EXCHANGE_ROUTES:
+        return APP
     if route in app_served:
         # A route whose entitlement only an installed App's grant holds has no owner
         # caller: its handler answers a first-party session 404.

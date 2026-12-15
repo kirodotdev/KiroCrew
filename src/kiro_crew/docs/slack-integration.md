@@ -393,6 +393,16 @@ confirmed by Slack: remove them, or fix what their row says, first.
   deactivated account or someone in another workspace (Slack Connect included) on
   the list can act as the owner too: keep the list right yourself. The page marks
   each such row "On your list" and shows no name.
+- **Names and roles.** Each person on the list has a role, **Guest** or
+  **Member**, and a name the owner can give them; both are set on the same page.
+  A person new to the list starts as a guest with no name, and removing someone
+  drops their role and name. Making someone a member needs a confirm. The page
+  also shows the permission lines saved for each person and for everyone on the
+  list. Names and roles are saved now and do not yet change what a listed person
+  can do: everyone on the list still acts as the owner. They are kept in the
+  Kiro Crew data folder (`routing/slack-people.json` and
+  `routing/slack-permissions.json`), not in `config.json`, and the agent's file
+  tools cannot open that folder.
 - **Checking with Slack.** Set `slack.shared_access.verify_with_slack` to `true`
   to have each ID checked with Slack (`users.info`, which needs `users:read`)
   before it is used: same workspace as the bot (`auth.test`), a person rather than

@@ -18,7 +18,7 @@ from collections.abc import Iterable
 
 from aiohttp import web
 
-from kiro_crew.dashboard.origin import is_proxied_request
+from kiro_crew.dashboard.origin import is_entry_request, is_proxied_request
 from kiro_crew.sel import sel as _sel_fn
 
 logger = logging.getLogger("kiro_crew.dashboard.token_auth")
@@ -250,6 +250,14 @@ LOCAL_AUTH_AUTHORIZE_PATH = "/oauth/authorize"
 LOCAL_AUTH_TOKEN_PATH = "/oauth/token"
 LOCAL_AUTH_REVOKE_PATH = "/oauth/revoke"
 
+#: An app on another machine trades an entry grant's client id and secret for an access
+#: token here (``crew_api_entry_grants``). It holds no credential yet, so a POST on the
+#: entry port that sends no ``Authorization`` header skips the token gate
+#: (:func:`_exact_method_bypass`); on the gateway's own port it is a Crew API route that
+#: needs a credential like any other. The handler answers only a request that arrived on the entry port, and
+#: gives a token only for a secret the owner was shown when they made the grant.
+ENTRY_TOKEN_PATH = "/v1/crew/token"
+
 #: A pod's own gateway asks this host for an access token, and whether one it was
 #: lent is refused (``dashboard.handlers.pod_host_sign_in``). POST only, and only
 #: while the ``pod_host_sign_in`` preview is on in the live configuration
@@ -276,15 +284,25 @@ _BYPASS_EXACT_METHODS: dict[str, frozenset[str]] = {
 }
 
 
-def _exact_method_bypass(path: str, method: str) -> bool:
+def _exact_method_bypass(path: str, method: str, request: "web.Request | None" = None) -> bool:
     """Whether *path* + *method* skips token auth by an exact, method-scoped grant.
 
-    :data:`_BYPASS_EXACT_METHODS` grants unconditionally. The connector socket's
+    :data:`_BYPASS_EXACT_METHODS` grants unconditionally. ``POST`` to
+    :data:`ENTRY_TOKEN_PATH` is granted only to a *request* that arrived on the entry port
+    and sends no ``Authorization`` header: anywhere else, or with a credential, it meets
+    the token gate like any Crew API route. The connector socket's
     GET is granted only while its preview is on in the live configuration; off,
     or before a configuration is loaded, it meets the token gate like any path.
     """
     if method in _BYPASS_EXACT_METHODS.get(path, frozenset()):
         return True
+    if path == ENTRY_TOKEN_PATH:
+        return (
+            method == "POST"
+            and request is not None
+            and is_entry_request(request)
+            and "Authorization" not in request.headers
+        )
     if path in POD_HOST_SIGN_IN_PATHS and method == "POST":
         from kiro_crew.pod_host_sign_in import live_preview_on as pod_host_sign_in_on
 

@@ -28,7 +28,10 @@ approval routes serve the owner alone. ``/v1/crew/capabilities`` and ``/v1/crew/
 the machine owner and a verified app credential; the app's ``agents`` come from its
 grant alone.
 ``/v1/crew/grant`` is not behind ``owner_route``: it serves an app credential its own
-grant and answers a first-party session 404 (``crew_api_grant_self``).
+grant and answers a first-party session 404 (``crew_api_grant_self``). Nor is
+``/v1/crew/token``, which takes no bearer: on the entry port it trades an entry grant's
+secret for a token, and the owner makes that grant with ``POST /v1/crew/owner/grants``
+(``crew_api_entry_grants``).
 ``/v1/crew/bots`` serves a verified app credential the Bots of its grant and the
 machine owner every Bot (``crew_api_bots``). ``/v1/crew/bots/{bot_id}/goals`` and
 ``/v1/crew/bots/{bot_id}/reports`` read one of those Bots (``crew_api_bot_goals``), and
@@ -53,6 +56,7 @@ from aiohttp import web
 from kiro_crew.dashboard import (
     crew_api_approvals,
     crew_api_conversations,
+    crew_api_entry_grants,
     crew_api_grant_changes,
     crew_api_grant_requests,
     crew_api_idempotency,
@@ -116,6 +120,13 @@ def register(app: web.Application) -> None:
     app.router.add_get(
         "/v1/crew/owner/grants",
         owner_route(crew_api_grant_requests.list_grants, "crew_api.grants.list"),
+    )
+    # An entry grant, for an app on another machine (crew_api_entry_grants).
+    app.router.add_post(
+        "/v1/crew/owner/grants",
+        owner_route(
+            crew_api_entry_grants.create_entry_grant, crew_api_entry_grants.CREATE_OPERATION
+        ),
     )
     app.router.add_delete(
         "/v1/crew/owner/grants/{grant_id}",
@@ -183,6 +194,8 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/crew/capabilities", api_capabilities)
     app.router.add_get("/v1/crew/info", api_info)
     app.router.add_get("/v1/crew/grant", api_grant_self)
+    # No bearer and entry port only: an entry grant's secret buys its token here.
+    app.router.add_post("/v1/crew/token", crew_api_entry_grants.api_token)
     app.router.add_get("/v1/crew/bots", api_bots)
     app.router.add_get("/v1/crew/bots/{bot_id}/goals", api_bot_goals)
     app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
