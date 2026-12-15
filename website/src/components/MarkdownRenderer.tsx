@@ -87,6 +87,7 @@ import {
   ReadOnlyCodeCtx,
   SessionActionCtx,
   type InsideLink,
+  type LinkOverride,
   type LinkUnfurl,
   type PathActions,
   type SessionActions,
@@ -100,6 +101,7 @@ import { activatePath, isFileLinkDest, isPathCandidate, splitLineRef, usePathRes
 import { ELEMENT_OVERRIDES, sp, textOf } from './markdown/elements'
 import { wearsRefusedLinkCue } from './markdown/refusedLinkCue'
 import { linkAddress, useLinkAddressTip } from './markdown/linkAddressTip'
+import { SourceTitleTip } from './markdown/sourceTitleTip'
 import { MD_FLOW_ROOT_CLS, MD_PARAGRAPH_CLS } from './markdown/typography'
 import { InlineCode } from './markdown/InlineCode'
 import { MarkdownTable } from './markdown/MarkdownTable'
@@ -162,6 +164,29 @@ function labelIsSourceUrl(label: string, source: PullRequestLink, jiraHosts: rea
   return parseSourceLinkUrl(candidate, [], jiraHosts)?.url === source.url
 }
 
+/** The source an href chips as: a Jira link always, another source only when
+ *  its authored href passes `safeHttpUrl` (see `MdAnchorBody`). */
+function chipSource(href: string, jiraHosts: readonly string[]): PullRequestLink | null {
+  const link = parseSourceLinkUrl(href, [], jiraHosts)
+  if (!link) return null
+  if (link.provider === 'jira') return link
+  return safeHttpUrl(href) ? link : null
+}
+
+/** Whether a paragraph holds a link `MdAnchorBody` draws with a title tip
+ *  (`SourceTitleTip`): a source chip with a label, not claimed by the override. */
+function holdsSourceChip(node: HastElement | undefined, jiraHosts: readonly string[], override: LinkOverride | null): boolean {
+  if (!node?.children) return false
+  return node.children.some(c => {
+    if (c.type !== 'element') return false
+    const href = c.tagName === 'a' ? c.properties?.href : undefined
+    if (typeof href !== 'string') return holdsSourceChip(c, jiraHosts, override)
+    if (override?.({ href, children: null })) return false
+    const source = chipSource(href, jiraHosts)
+    return !!source && (source.provider === 'jira' || !!forgeChipLabel(source))
+  })
+}
+
 /** A guide link (`/go/setting/<id>`, `/go/place/<id>`) is claimed before any
  *  other reading of the href: never probed as a file, never unfurled, and its
  *  press starts the guide (`GoLink`). A `LinkOverrideCtx` claim still wins. */
@@ -202,13 +227,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   // href must never be dressed up as a trusted-looking chip.
   const jiraHosts = useContext(JiraHostsCtx)
   const sessionActions = useContext(SessionActionCtx)
-  const source = useMemo(() => {
-    if (!href || claimed) return null
-    const link = parseSourceLinkUrl(href, [], jiraHosts)
-    if (!link) return null
-    if (link.provider === 'jira') return link
-    return safeHttpUrl(href) ? link : null
-  }, [href, claimed, jiraHosts])
+  const source = useMemo(() => (href && !claimed ? chipSource(href, jiraHosts) : null), [href, claimed, jiraHosts])
   // A chipped link is never handed to the unfurl gate — mirroring `claimed`,
   // so the no-fetch guarantee holds at the network boundary, not just visually.
   const target = useUnfurlHref(claimed || source ? null : href)
@@ -449,6 +468,11 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   const addressTip = useLinkAddressTip(
     href && !sessionHrefNamesSession ? linkAddress(href) : undefined,
   )
+  // A source chip names its change or issue in the bubble once the gateway
+  // answers with a title; until then, and when it has none, it shows the address.
+  const forgeLabel = source ? forgeChipLabel(source) : null
+  const jiraLabel = source?.provider === 'jira' ? `${source.repo}-${source.number}` : null
+  const sourceLabel = jiraLabel ?? forgeLabel
   // The inert label carries the refused-link cue: a muted dotted underline and
   // a generic reason, as the hover title and as visually-hidden generated
   // content for touch, keyboard and screen-reader users. The reason lives in a
@@ -478,62 +502,75 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   }
   if (!href) return keep(<span {...sp(node)}>{children}</span>)
   if (claimed) return keep(<>{claimed}</>)
-  const forgeLabel = source ? forgeChipLabel(source) : null
-  if (source && (source.provider === 'jira' || forgeLabel) && !labelIsSourceUrl(textOf(children), source, jiraHosts)) {
+  if (source && sourceLabel && !labelIsSourceUrl(textOf(children), source, jiraHosts)) {
     // Text the author wrote in place of the URL stays visible: the chip would
     // replace it with a reference built from the URL. The provider's mark
     // beside the text still identifies the source. A Jira link points at the
     // parser's canonical url, as the Jira chip does: a Jira source skips the
     // `safeHttpUrl` check, so its raw href may carry credentials.
+    const address = source.provider === 'jira' ? source.url : href
     return keep(
-      <a
-        {...sp(node)}
-        href={source.provider === 'jira' ? source.url : href}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={href}
-        className="text-accent underline underline-offset-2 decoration-accent/40 hover:decoration-accent"
-      >
-        <span className="mr-1 inline-flex align-middle">
-          <SourceProviderMark provider={source.provider} size={12} />
-        </span>
-        <InsideLinkCtx.Provider value={linkKind}>{children}</InsideLinkCtx.Provider>
-      </a>,
+      <SourceTitleTip url={source.url} label={sourceLabel} address={address}>
+        {handlers => (
+          <a
+            {...sp(node)}
+            href={address}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent underline underline-offset-2 decoration-accent/40 hover:decoration-accent"
+            {...handlers}
+          >
+            <span className="mr-1 inline-flex align-middle">
+              <SourceProviderMark provider={source.provider} size={12} />
+            </span>
+            <InsideLinkCtx.Provider value={linkKind}>{children}</InsideLinkCtx.Provider>
+          </a>
+        )}
+      </SourceTitleTip>,
     )
   }
-  if (source?.provider === 'jira') {
-    const jira = source
+  // The tip wraps the whole chip, so a failed read's notice, where no paragraph
+  // slot takes it, follows the chip rather than sitting inside it.
+  if (source && jiraLabel) {
     return keep(
-      <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] mc-md-ref-chip transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
-        <a
-          href={jira.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={href}
-          className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
-        >
-          <JiraLogo size={12} className="shrink-0" />
-          <span className="truncate max-w-[24ch]">{`${jira.repo}-${jira.number}`}</span>
-        </a>
-      </span>,
+      <SourceTitleTip url={source.url} label={jiraLabel} address={source.url}>
+        {handlers => (
+          <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] mc-md-ref-chip transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
+            <a
+              href={source.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
+              {...handlers}
+            >
+              <JiraLogo size={12} className="shrink-0" />
+              <span className="truncate max-w-[24ch]">{jiraLabel}</span>
+            </a>
+          </span>
+        )}
+      </SourceTitleTip>,
     )
   }
   if (source && forgeLabel) {
     return keep(
-      <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] mc-md-ref-chip transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
-        <a
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={href}
-          className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
-        >
-          {/* The provider's logo, a registered provider's own mark, or the one
-              neutral glyph every source-link surface shares. */}
-          <SourceProviderMark provider={source.provider} size={12} />
-          <span className="truncate max-w-[32ch]">{forgeLabel}</span>
-        </a>
-      </span>,
+      <SourceTitleTip url={source.url} label={forgeLabel} address={href}>
+        {handlers => (
+          <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] mc-md-ref-chip transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
+              {...handlers}
+            >
+              {/* The provider's logo, a registered provider's own mark, or the one
+                  neutral glyph every source-link surface shares. */}
+              <SourceProviderMark provider={source.provider} size={12} />
+              <span className="truncate max-w-[32ch]">{forgeLabel}</span>
+            </a>
+          </span>
+        )}
+      </SourceTitleTip>,
     )
   }
   if (target && meta) {
@@ -713,22 +750,25 @@ function MdParagraph({ node, children }: React.HTMLAttributes<HTMLParagraphEleme
     )
   }
   if (unfurl && meta) return <LinkCard meta={meta} href={unfurl} />
-  // A paragraph holding a session reference draws a slot right after itself,
-  // where that reference's closed-session notice renders (`ClosedSessionNotice`
-  // portals into it). Below the paragraph, the notice leaves the sentence whole
-  // whether the reference ends it or sits mid-sentence. Only such a paragraph
-  // gets the slot, so every other paragraph keeps its exact DOM.
-  if (holdsSessionRef(node)) return <ParagraphWithNoticeSlot node={node}>{children}</ParagraphWithNoticeSlot>
-  return <p {...sp(node)} data-fills-bubble={unfurl && meta === undefined ? '' : undefined} className={MD_PARAGRAPH_CLS}>{children}</p>
+  const paragraph = <p {...sp(node)} data-fills-bubble={unfurl && meta === undefined ? '' : undefined} className={MD_PARAGRAPH_CLS}>{children}</p>
+  // A paragraph holding a session reference or a source chip draws a slot
+  // right after itself, where that reference's closed-session notice or that
+  // chip's failed-title notice renders (both portal into it). Below the
+  // paragraph, a notice leaves the sentence whole whether the reference ends
+  // it or sits mid-sentence, and a selection of the sentence cannot quote it.
+  // Only such a paragraph gets the slot, so every other paragraph keeps its
+  // exact DOM.
+  if (holdsSessionRef(node) || holdsSourceChip(node, jiraHosts, override)) return <ParagraphWithNoticeSlot>{paragraph}</ParagraphWithNoticeSlot>
+  return paragraph
 }
 
-function ParagraphWithNoticeSlot({ node, children }: { node?: HastElement; children?: React.ReactNode }) {
+function ParagraphWithNoticeSlot({ children }: { children: React.ReactNode }) {
   // State, not a ref: the slot element must exist before a notice can portal
   // into it, and the provider's value has to change once it does.
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   return (
     <ParagraphNoticeSlotCtx.Provider value={slot}>
-      <p {...sp(node)} className={MD_PARAGRAPH_CLS}>{children}</p>
+      {children}
       {/* A `div` so the notices stack as blocks; empty, it takes no height. */}
       <div ref={setSlot} data-paragraph-notices="" />
     </ParagraphNoticeSlotCtx.Provider>

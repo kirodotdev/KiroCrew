@@ -512,6 +512,8 @@ _OWNED_NAMES: dict[str, tuple[str, ...]] = {
         "_segments_match",
         "submit_pull_request_review",
     ),
+    # Holds no re-exported name; listed so the handler loads it with the rest.
+    "titles": (),
 }
 
 #: Re-exported name -> the dotted module that DEFINES it. Read by ``__getattr__``,
@@ -596,6 +598,15 @@ def _provider_error_response(
     return web.json_response({"error": str(exc), "code": code}, status=503)
 
 
+def _refusal_code(exc: ValueError) -> str:
+    """The audit code of a refused read: the Jira reader's own prefix, else ``invalid_request``."""
+    msg = str(exc)
+    for code in ("jira_no_credentials", "jira_config_error"):
+        if msg.startswith(f"{code}:"):
+            return code
+    return "invalid_request"
+
+
 def _body_refresh(body: dict) -> bool:
     """Read ``refresh``: a spelled "false"/"0"/"no"/"off" means False.
 
@@ -662,19 +673,53 @@ async def api_issue_source(request: web.Request) -> web.Response:
         _audit_source_api(request, "source.issue.read", "failed", "request_cancelled")
         raise
     except ValueError as exc:
-        msg = str(exc)
-        if msg.startswith("jira_no_credentials:"):
-            code = "jira_no_credentials"
-        elif msg.startswith("jira_config_error:"):
-            code = "jira_config_error"
-        else:
-            code = "invalid_request"
+        code = _refusal_code(exc)
         _audit_source_api(request, "source.issue.read", "failed", code)
-        return web.json_response({"error": msg, "code": code}, status=400)
+        return web.json_response({"error": str(exc), "code": code}, status=400)
     except SourceProviderError as exc:
         return _provider_error_response(request, "source.issue.read", exc)
     _audit_source_api(request, "source.issue.read", "completed")
     return web.json_response(data)
+
+
+async def api_source_title(request: web.Request) -> web.Response:
+    """Owner-only POST ``/api/source/title`` with ``{url}``: ``{"title": str}``.
+
+    Same authorization and audit as :func:`api_issue_source`: a non-owner gets
+    the usual 403, with ``code: "owner_only"`` so a guest's hover is not
+    journaled as an error. A chip hover is a hint, not a read the user asked for, so
+    every failure after the owner gate answers ``{"title": ""}`` with a 200 and
+    the client shows the URL instead.
+    """
+    operation = "source.title.read"
+    denied = _authorize_owner_request(request, operation, non_owner_code="owner_only")
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+    except asyncio.CancelledError:
+        _audit_source_api(request, operation, "failed", "request_cancelled")
+        raise
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        title = await _submodule("titles").fetch_title(str(body.get("url") or ""))
+    except asyncio.CancelledError:
+        _audit_source_api(request, operation, "failed", "request_cancelled")
+        raise
+    except ValueError as exc:
+        _audit_source_api(request, operation, "failed", _refusal_code(exc))
+        return web.json_response({"title": ""})
+    except Exception:
+        # A plugin's own exception type lands here too; its text never reaches
+        # the body.
+        logger.debug("source title read failed", exc_info=True)
+        _audit_source_api(request, operation, "failed", "provider_error")
+        return web.json_response({"title": ""})
+    _audit_source_api(request, operation, "completed")
+    return web.json_response({"title": title})
 
 
 async def api_issue_search(request: web.Request) -> web.Response:
@@ -1019,7 +1064,15 @@ def _audit_source_api(
         logger.debug("SEL source API audit failed", exc_info=True)
 
 
-def _authorize_owner_request(request: web.Request, operation: str) -> web.Response | None:
+def _non_owner_denial(code: str | None) -> web.Response:
+    if code:
+        return web.json_response({"error": "forbidden", "code": code}, status=403)
+    return web.json_response({"error": "forbidden"}, status=403)
+
+
+def _authorize_owner_request(
+    request: web.Request, operation: str, *, non_owner_code: str | None = None
+) -> web.Response | None:
     """Require an explicit dashboard-user claim matching the configured owner.
 
     When no owner is configured, a signed machine-local bootstrap identity
@@ -1050,13 +1103,13 @@ def _authorize_owner_request(request: web.Request, operation: str) -> web.Respon
         stale = stale_owner_session_response(request)
         if stale is not None:
             return stale
-        return web.json_response({"error": "forbidden"}, status=403)
+        return _non_owner_denial(non_owner_code)
     if "app" not in request or request["app"] != "":
         _audit_source_api(request, operation, "denied", "app_token_not_allowed")
         return web.json_response({"error": "forbidden"}, status=403)
     if not caller:
         _audit_source_api(request, operation, "denied", "non_owner")
-        return web.json_response({"error": "forbidden"}, status=403)
+        return _non_owner_denial(non_owner_code)
     if caller != owner_id and not is_owner_dashboard_request(request):
         _audit_source_api(request, operation, "denied", "non_owner")
         # Deny decision made above; the helper only relabels the response for a
@@ -1064,7 +1117,7 @@ def _authorize_owner_request(request: web.Request, operation: str) -> web.Respon
         stale = stale_owner_session_response(request)
         if stale is not None:
             return stale
-        return web.json_response({"error": "forbidden"}, status=403)
+        return _non_owner_denial(non_owner_code)
     return None
 
 
