@@ -2416,7 +2416,13 @@ against sweep completeness, and are torn down at `close_all`.
     `/compact`. Like that restart, it
     is first held by `_await_cotenants` while session-sharing sub-agents run on
     the parent's process; the hold's waiting notices and stop reason do not call
-    it a failed compaction, since this arm attempts none. The arm falls THROUGH
+    it a failed compaction, since this arm attempts none. A force Stop that lands
+    during the hold makes either restart stale, and the compaction settles
+    `cancelled` (cooldown, no recycle). Every failure arm that writes the
+    reinjection mark (the failed in-place `/compact`, before its restart or KAS's
+    failure verdict, and claude's timed-out `/compact`) reads the Stop again once
+    the write returns, so a Stop that lands during the write settles `cancelled`
+    as well. The arm falls THROUGH
     the gate rung rather than returning from it, so `unconfirmed`, `in_progress`
     and `cooldown` still run first — an ambiguous reading must not spend a
     recycle.
