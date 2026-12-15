@@ -504,6 +504,7 @@ from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_cron_deny_allow import _forget_cron_deny_allow_once  # noqa: E402,F401
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_app_event_declarations,
     _forget_chat_event_streams,
     _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,

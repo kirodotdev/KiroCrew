@@ -445,7 +445,9 @@ that should drive the host-versus-container decision at the end.
   shell start files and global git files that already exist are read-only (Linux
   and macOS); a new one can still be created. On Linux, the folders whose files a
   program outside the sandbox runs later (systemd user units, session-bus
-  services, autostart) are read-only at every tier.
+  services, autostart) are read-only at every tier. The one exception is a Linux
+  spawn that keeps the session services (the pod tools): it writes its own user
+  units, so none of the files or folders above are read-only for it.
 
 - **The command gate is not a shell parser.** It normalizes aggressively and
   closes the well-known evasions, but a payload assembled at runtime leaves

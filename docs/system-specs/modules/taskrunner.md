@@ -63,8 +63,9 @@ own agent (`apps.manager_lookup.owning_app_for_agent`: its chat runs the app's
 registered spec through a launch copy no step session carries), a template with
 no user-level spec (neither `agent.session_agent_spec_path` nor the linked reader
 `member_essential_context.linked_global_template_spec` finds one, as a session's own
-spec read looks, or two specs claim it with no pin: a name only a checkout's `.kiro/agents` declares may resolve to
-nothing in the run's own working directory) and no carrier give `""`, the
+spec read looks, or two differing specs claim it with no pin: a name only a
+checkout's `.kiro/agents` declares may resolve to nothing in the run's own
+working directory) and no carrier give `""`, the
 configured default agent. An explicit `agent` still wins.
 
 The inherited agent is resolved per run, each time one of those sessions opens:

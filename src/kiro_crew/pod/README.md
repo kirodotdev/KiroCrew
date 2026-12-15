@@ -313,6 +313,9 @@ directory, and `--usage` adds `usage` to each row: on Linux the unit's
 `memory_current`, `memory_max`, `cpu_usage_nsec`, `tasks_current` and `invocation_id`
 from one `systemctl --user show`, and `null` on macOS and Windows, for a pod the query
 printed nothing for, or when the query fails. Without `--usage` nothing is asked.
+An app backend asks the same two checks of any checkout it names, a worktree no pod pins
+included, through the backend SDK's `checkout_has_venv` and `checkout_has_dist`
+(App Kit seam level 100), in its own process.
 
 `pod down --json` prints one `{name, outcome, pin, checkout, was_up, had_home, refused,
 error}` object for a program that acts after the stop, and nothing else on stdout (the

@@ -298,3 +298,25 @@ def _reset_crew_workers_cache():
     if mod is not None:
         mod._reset_for_tests()
     yield
+
+
+@per_test_guard
+def _forget_app_event_declarations():
+    """Start and end each test with no app in ``ws_event_scope._declared_cache``.
+
+    It keeps each app's enablement, declared events and token cutoff for 30 s, keyed by
+    the app's name, and tests reuse names under a fresh home, so an entry one test read
+    would decide a later test's socket. Read from ``sys.modules``, so it never loads the
+    module for a test.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.ws_event_scope")
+        if module is not None:
+            module._declared_cache.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
