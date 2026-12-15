@@ -51,9 +51,11 @@
  * latched hidden (app-window-error-latch.js) until a later tick whose probe the
  * gateway answered reloads it. A probe that cannot be answered leaves every
  * window and shortcut exactly as it is, so a gateway restart does not flicker.
+ * A host that serves nothing leaves ticks out (idle-ticks.js).
  */
 
 const { createAppWindowErrorLatch } = require("./app-window-error-latch");
+const { createIdleTicks } = require("./idle-ticks");
 const { linkTokenIsStale } = require("./link-token-age");
 const { openLocalImage, revealLocalFile } = require("./app-local-files");
 const {
@@ -199,7 +201,8 @@ function pointInRegions(regions, x, y) {
  *   localFiles?: {fs: object, path: object, shell: object, openPathHardened: Function},
  *   gatewayStore?: {get: (key: string) => unknown, set: (key: string, value: unknown) => void},
  *   prefsStore?: {get: (key: string) => unknown, set: (key: string, value: unknown) => void},
- * }} deps
+ *   userActive?: () => boolean,
+ * }} deps `userActive` is true while one of the shell's windows is focused.
  */
 function createAppWindowHost(deps) {
   const { electron, preloadPath } = deps;
@@ -208,6 +211,7 @@ function createAppWindowHost(deps) {
   const log = typeof deps.log === "function" ? deps.log : () => {};
   const platform = deps.platform || process.platform;
   const now = deps.now || Date.now;
+  const idleTicks = createIdleTicks(deps.userActive || (() => false));
   const fetchImpl = deps.fetchImpl || globalThis.fetch;
   const reservations = deps.reservations || shellShortcutReservations;
   const timers = deps.timers || {};
@@ -1281,6 +1285,7 @@ function createAppWindowHost(deps) {
     return reconcileOnce();
   }
 
+  /** @returns {Promise<boolean|undefined>} true once the probe and every crew it asked answered, and were applied */
   async function reconcileTick() {
     try {
       let auth = await authFor(false);
@@ -1301,9 +1306,18 @@ function createAppWindowHost(deps) {
       const { served, holding } = servedDeclarations(listed, untold);
       apply(served, holding);
       await Promise.all([...pendingLoads]);
+      return untold.size === 0;
     } catch (err) {
       log(`app-window-host: reconcile failed: ${err && err.message}`);
     }
+  }
+
+  /** A tick, then whether it could change nothing: answered, with nothing served or due to open or reopen. */
+  async function settleTick() {
+    const answered = await reconcileOnce();
+    const opening = [...declarations.values()].some((d) => d.windows.some((w) => w.openOnEnable));
+    idleTicks.record(Boolean(answered) && !suspended && !opening && records.size === 0 && liveShortcuts.size === 0
+      && targets.size === 0 && respawnDue.size === 0);
   }
 
   // ── Page messages ──────────────────────────────────────────────────────────
@@ -1547,9 +1561,11 @@ function createAppWindowHost(deps) {
     // Synchronous: a shell owner reserving a chord an app holds gets it back
     // before its own register() runs.
     stopWatchingReservations = reservations.onChange(() => syncShortcuts());
-    timer = setInterval(() => void reconcileOnce(), TICK_MS);
+    timer = setInterval(() => {
+      if (!idleTicks.skip()) void settleTick();
+    }, TICK_MS);
     timer.unref?.();
-    return reconcileOnce();
+    return settleTick();
   }
 
   function stop() {
@@ -1576,6 +1592,7 @@ function createAppWindowHost(deps) {
     targets.clear();
     cachedAuth = { value: "", viaCookie: false };
     emptyAuthAt = 0;
+    idleTicks.record(false);
   }
 
   /** Close everything for an update install, keeping the loop and handlers for a resume. */
@@ -1589,7 +1606,7 @@ function createAppWindowHost(deps) {
   function resume() {
     if (!suspended) return Promise.resolve();
     suspended = false;
-    return reconcileOnce();
+    return settleTick();
   }
 
   return {
