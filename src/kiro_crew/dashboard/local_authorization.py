@@ -61,7 +61,7 @@ from urllib.parse import urlencode, urlsplit
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
-from kiro_crew.dashboard import crew_api_chat_names
+from kiro_crew.dashboard import crew_api_chat_names, crew_api_knowledge_terms
 from kiro_crew.dashboard.crew_api_instance_events import (
     GRANT_REVOKED,
     InstanceLog,
@@ -172,6 +172,7 @@ CHAT_TITLES_DEFAULT = True
 def _scope_notices(scopes: Any) -> dict[str, str]:
     """What each requested scope the owner must be told about means."""
     notices = {BOTS_CHAT: BOTS_CHAT_NOTICE, CHATS_LIST: CHATS_LIST_NOTICE}
+    notices[crew_api_knowledge_terms.SCOPE] = crew_api_knowledge_terms.NOTICE
     return {scope: text for scope, text in notices.items() if scope in scopes}
 
 
