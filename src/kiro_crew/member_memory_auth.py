@@ -282,7 +282,7 @@ def _host_process_basis() -> str:
     return {
         "linux": "linux-namespace-match",
         "darwin": "darwin-unsandboxed",
-        "win32": "win32-same-user-outside-agents",
+        "win32": "win32-outside-agents",
     }.get(sys.platform, "unknown")
 
 
@@ -308,44 +308,43 @@ def _verified_host_process(pid: int) -> bool:
 
 
 def _windows_host_process(pid: int) -> bool:
-    """Whether the Windows peer *pid* is the gateway's user and outside every agent.
+    """Whether the Windows peer *pid* is outside every agent this gateway runs.
 
-    Windows has no OS sandbox to ask, so the check uses what the kernel does
-    record. The peer must run as the gateway's own user (access-token SID), and
-    it must be neither a live agent runtime this gateway started nor one of its
-    descendants. Agent shells and tools run under an agent runtime. The owner's
-    terminal, CLI and desktop app do not, and neither do the gateway's own
-    helpers (an ssh ProxyCommand that mints for a managed environment runs under
-    ssh, which the gateway starts directly). Gateway-spawned app backends never
-    reach here: the backend registry admits them first.
+    Windows has no OS sandbox to ask, so the check uses what the gateway itself
+    holds. The peer must be neither a member of the agent job
+    (``windows_agent_job``) nor a live agent runtime this gateway started or
+    one of its descendants. Agent runtimes, script cron children, Task Runner
+    test commands and script hooks join the agent job before they run, and
+    every process they start joins it too. The owner's terminal, CLI and
+    desktop app do not, and neither do the gateway's own helpers (an ssh
+    ProxyCommand that mints for a managed environment runs under ssh, which the
+    gateway starts directly). Gateway-spawned app backends never reach here:
+    the backend registry admits them first.
+
+    Nothing here opens the peer. Membership comes from the job's own process
+    list, and the tree walk reads the process table and creation times, the
+    same read :func:`local_owner_bootstrap_provenance` already makes of every
+    caller on every platform. So an elevated owner terminal is answered like
+    any other. The peer's user is not checked here: the local secret file
+    under the owner's profile keeps other users out.
 
     The agent runtimes are every root this gateway recorded at spawn
     (``session_pid_tracking.live_agent_roots``: per-session clients and shared
     runtimes both record there), the pids it shields from its orphan sweep, and
     its live script cron children (:func:`_windows_agent_roots`). All are held
-    in this process's memory, so an agent cannot edit them.
+    in this process's memory, so an agent cannot edit them. Each root's process
+    tree is walked down through one process-table snapshot
+    (:func:`_windows_inside_agent_tree`). Every unreadable answer refuses: the
+    job's member list, the table, the peer's creation time, or the creation
+    time of a process in an agent's tree.
 
-    Each root's process tree is walked down through one process-table snapshot
-    (:func:`_windows_inside_agent_tree`). Every unreadable answer refuses: a SID,
-    the table, the peer's creation time, or the creation time of a process in
-    an agent's tree.
-
-    shortcut: this is ancestry, not confinement. A process that leaves its
-    agent's tree (its parent exits first, or another service starts it) reads
-    as outside every agent. Upgrade when Windows agents run under a job
-    object or restricted token.
+    shortcut: this is membership and ancestry, not confinement. A process an
+    agent asks another Windows service to start (WMI, the Task Scheduler) is
+    in neither. Upgrade when Windows agents run under a restricted token.
     """
     from kiro_crew import windows_agent_job
 
     own_pid = os.getpid()
-    own_sid = platform_compat.process_owner_sid(own_pid)
-    # An elevated owner terminal may refuse a non-elevated gateway its token;
-    # the session's process list still names its user.
-    peer_sid = platform_compat.process_owner_sid(pid) or windows_agent_job.session_process_user_sid(
-        pid
-    )
-    if not own_sid or peer_sid != own_sid:
-        return False
     if pid == own_pid:
         return True
 

@@ -13,18 +13,21 @@ kill-on-close: when the gateway exits, every agent process ends with it, so a
 restarted gateway never meets a live agent process it has no record of. Agent
 runtime roots join while still suspended, before the resource-ceiling job
 (``platform_compat.apply_job_limits``) is applied, so that ceiling job nests
-inside this one. Script cron children are also created suspended and join
-before they run (``cron_script_procs._finish_spawn``).
+inside this one. Script cron children, Task Runner test commands and script
+hooks are also created suspended and join before they run
+(``cron_script_procs._finish_spawn``, :func:`contain_async_child`).
 
-It also reads a process's user SID from the session's process list
-(:func:`session_process_user_sid`), for a peer whose token the gateway may not
-open.
+Membership is read from the job's own process list through the gateway's
+handle (:func:`contains`), so it needs no access to the process asked about:
+an elevated owner terminal is answered the same way as any other.
 
 Every function here is a no-op that answers ``False`` off Windows.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import threading
 from typing import Any
@@ -35,9 +38,12 @@ logger = logging.getLogger(__name__)
 
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOBOBJECT_BASIC_PROCESS_ID_LIST_CLASS = 3
 _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+_ERROR_MORE_DATA = 234
+#: Reads of the member list before a job that keeps growing between them refuses.
+_LIST_ATTEMPTS = 4
 
 _LOCK = threading.Lock()
 _JOB: list[int] = []  # the job handle once created; never closed while the gateway runs
@@ -56,12 +62,14 @@ def _kernel32() -> (
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
-    kernel32.IsProcessInJob.argtypes = [
+    kernel32.QueryInformationJobObject.argtypes = [
         wintypes.HANDLE,
-        wintypes.HANDLE,
-        ctypes.POINTER(wintypes.BOOL),
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
     ]
-    kernel32.IsProcessInJob.restype = wintypes.BOOL
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
     return kernel32
@@ -118,116 +126,6 @@ def _kill_on_close(
     )
 
 
-_WTS_CURRENT_SERVER_HANDLE = 0
-_WTS_TYPE_PROCESS_INFO_LEVEL_1 = 1  # WTSTypeProcessInfoLevel1
-
-
-def session_process_user_sid(pid: int) -> str | None:
-    """The user SID Windows reports for *pid* in this session, without opening its token.
-
-    ``platform_owner_compat.process_owner_sid`` opens the process token, which a
-    non-elevated gateway may be refused for the owner's elevated terminal.
-    ``WTSEnumerateProcessesExW`` lists this session's processes with their user
-    SIDs and needs no access to each one. ``None`` when *pid* is not listed or
-    on any failure.
-    """
-    if not platform_compat.IS_WINDOWS or type(pid) is not int or pid <= 0:
-        return None
-    try:  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
-        return _session_process_sids().get(pid)
-    except Exception:
-        logger.debug("WTS user SID read failed for pid %s", pid, exc_info=True)
-        return None
-
-
-def _session_process_sids() -> (
-    dict[int, str]
-):  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
-    """``{pid: user SID}`` for this session's processes; raises ``OSError`` naming the step."""
-    from ctypes import wintypes
-
-    ctypes = platform_compat.ctypes
-
-    class _ProcessInfoEx(ctypes.Structure):
-        _fields_ = [
-            ("SessionId", wintypes.DWORD),
-            ("ProcessId", wintypes.DWORD),
-            ("pProcessName", wintypes.LPWSTR),
-            ("pUserSid", ctypes.c_void_p),
-            ("NumberOfThreads", wintypes.DWORD),
-            ("HandleCount", wintypes.DWORD),
-            ("PagefileUsage", wintypes.DWORD),
-            ("PeakPagefileUsage", wintypes.DWORD),
-            ("WorkingSetSize", wintypes.DWORD),
-            ("PeakWorkingSetSize", wintypes.DWORD),
-            ("UserTime", ctypes.c_int64),
-            ("KernelTime", ctypes.c_int64),
-        ]
-
-    wtsapi32 = ctypes.WinDLL("wtsapi32", use_last_error=True)  # type: ignore[attr-defined]
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-    wtsapi32.WTSEnumerateProcessesExW.argtypes = [
-        wintypes.HANDLE,
-        ctypes.POINTER(wintypes.DWORD),
-        wintypes.DWORD,
-        ctypes.POINTER(ctypes.c_void_p),
-        ctypes.POINTER(wintypes.DWORD),
-    ]
-    wtsapi32.WTSEnumerateProcessesExW.restype = wintypes.BOOL
-    wtsapi32.WTSFreeMemoryExW.argtypes = [ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    wtsapi32.WTSFreeMemoryExW.restype = wintypes.BOOL
-    advapi32.ConvertSidToStringSidW.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_void_p),
-    ]
-    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
-
-    kernel32.GetCurrentProcessId.argtypes = []
-    kernel32.GetCurrentProcessId.restype = wintypes.DWORD
-    kernel32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
-    kernel32.ProcessIdToSessionId.restype = wintypes.BOOL
-    # The enumeration takes an explicit session id; this process's own.
-    session = wintypes.DWORD(0)
-    if not kernel32.ProcessIdToSessionId(kernel32.GetCurrentProcessId(), ctypes.byref(session)):
-        error = ctypes.get_last_error()  # type: ignore[attr-defined]
-        raise OSError(error, "ProcessIdToSessionId failed")
-    level = wintypes.DWORD(_WTS_TYPE_PROCESS_INFO_LEVEL_1)
-    buffer = ctypes.c_void_p()
-    count = wintypes.DWORD(0)
-    if not wtsapi32.WTSEnumerateProcessesExW(
-        wintypes.HANDLE(_WTS_CURRENT_SERVER_HANDLE),
-        ctypes.byref(level),
-        session,
-        ctypes.byref(buffer),
-        ctypes.byref(count),
-    ):
-        error = ctypes.get_last_error()  # type: ignore[attr-defined]
-        raise OSError(error, "WTSEnumerateProcessesExW failed")
-    sids: dict[int, str] = {}
-    try:  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
-        rows = ctypes.cast(buffer, ctypes.POINTER(_ProcessInfoEx * count.value)).contents
-        for row in rows:
-            if not row.pUserSid:
-                continue
-            text = ctypes.c_void_p()
-            if not advapi32.ConvertSidToStringSidW(row.pUserSid, ctypes.byref(text)):
-                continue
-            if not text.value:
-                continue
-            try:
-                sid = ctypes.wstring_at(text.value)
-            finally:
-                kernel32.LocalFree(text)
-            if sid.startswith("S-1-"):
-                sids[int(row.ProcessId)] = sid
-    finally:
-        wtsapi32.WTSFreeMemoryExW(_WTS_TYPE_PROCESS_INFO_LEVEL_1, buffer, count)
-    return sids
-
-
 def may_be_running(pid: object) -> bool:
     """Whether *pid* may name a live process that would run outside the job.
 
@@ -274,6 +172,9 @@ def join(pid: int) -> bool:
 def contains(pid: int) -> bool | None:
     """Whether *pid* is in the agent job: ``None`` when that cannot be read.
 
+    Read from the job's own process list through the gateway's handle, so the
+    process asked about is never opened. Processes in a job nested inside this
+    one (the resource ceiling) are members of this one too and are listed.
     ``False`` when no agent has joined yet (the job does not exist).
     """
     if not platform_compat.IS_WINDOWS:
@@ -283,18 +184,73 @@ def contains(pid: int) -> bool | None:
         job = _job(kernel32, create=False)
         if job is None:
             return False
-        process = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not process:
-            return None
-        try:
-            from ctypes import wintypes
-
-            member = wintypes.BOOL(0)
-            if not kernel32.IsProcessInJob(process, job, platform_compat.ctypes.byref(member)):
-                return None
-            return bool(member.value)
-        finally:
-            kernel32.CloseHandle(process)
+        members = _member_pids(kernel32, job)
+        return None if members is None else pid in members
     except Exception:
         logger.debug("agent job: membership read failed for pid %s", pid, exc_info=True)
         return None
+
+
+def _member_pids(
+    kernel32: Any, job: int
+) -> (
+    set[int] | None
+):  # pragma: no cover -- Windows-only ctypes plumbing; Windows shards run --no-cov
+    """Every pid in *job* (``JobObjectBasicProcessIdList``), or ``None`` when unreadable."""
+    from ctypes import wintypes
+
+    ctypes = platform_compat.ctypes
+    capacity = 256
+    for _ in range(_LIST_ATTEMPTS):
+
+        class _IdList(ctypes.Structure):
+            _fields_ = [
+                ("NumberOfAssignedProcesses", wintypes.DWORD),
+                ("NumberOfProcessIdsInList", wintypes.DWORD),
+                ("ProcessIdList", ctypes.c_size_t * capacity),
+            ]
+
+        info = _IdList()
+        ok = kernel32.QueryInformationJobObject(
+            job,
+            _JOBOBJECT_BASIC_PROCESS_ID_LIST_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        )
+        if not ok and ctypes.get_last_error() != _ERROR_MORE_DATA:  # type: ignore[attr-defined]
+            return None
+        listed = int(info.NumberOfProcessIdsInList)
+        if ok and listed >= int(info.NumberOfAssignedProcesses):
+            return {int(info.ProcessIdList[index]) for index in range(listed)}
+        capacity = max(capacity * 4, int(info.NumberOfAssignedProcesses) + 64)
+    return None
+
+
+def suspended_flag() -> int:
+    """``CREATE_SUSPENDED`` on Windows, where :func:`contain_async_child` resumes the child; else 0."""
+    return platform_compat.CREATE_SUSPENDED if platform_compat.IS_WINDOWS else 0
+
+
+def _join_and_resume(pid: int) -> bool:
+    return join(pid) and bool(platform_compat.resume_process_main_thread(pid))
+
+
+async def contain_async_child(proc: Any) -> None:
+    """Put a child spawned with :func:`suspended_flag` in the agent job, then resume it.
+
+    For gateway spawns that run agent-influenced code outside an agent runtime
+    (a Task Runner test command, a script hook). A child that cannot join or be
+    resumed is killed before it runs a single instruction, and ``OSError`` is
+    raised so the caller reports a spawn failure. No-op when the flag was 0.
+    """
+    if not suspended_flag() or not may_be_running(proc.pid):
+        return
+    if await asyncio.to_thread(_join_and_resume, proc.pid):
+        return
+    logger.warning("agent job: child pid %d could not join or resume; killing it", proc.pid)
+    with contextlib.suppress(OSError, ProcessLookupError):
+        proc.kill()
+    with contextlib.suppress(Exception):
+        await proc.wait()
+    raise OSError(f"could not add pid {proc.pid} to the Windows agent job")

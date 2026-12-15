@@ -855,8 +855,9 @@ Two details are load-bearing rather than incidental:
   the job after the exact-handle drain, so a member whose parent exited first
   goes too.
 - **The agent job ends agents with the gateway.** Before the ceiling job, each
-  agent runtime and each script or command cron child joins one more Job, the
-  agent job (`windows_agent_job`), which the owner-token check uses to tell an
+  agent runtime, each script or command cron child, each Task Runner test
+  command and each script hook joins one more Job, the agent job
+  (`windows_agent_job`), which the owner-token check uses to tell an
   agent's process from the owner's. That job is kill-on-close and the gateway
   holds its only handle, so when the gateway exits, restarts or crashes, every
   agent runtime and cron child and their descendants end with it. A restarted

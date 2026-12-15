@@ -531,8 +531,8 @@ Request flow:
    `token-issued basis=<leg>` for a host process and
    `token-issued app=<name> basis=spawned-app` for an app backend; the response
    body is unchanged. `<leg>` names the host-process leg that admitted the caller:
-   `linux-namespace-match`, `darwin-unsandboxed` or `win32-same-user-outside-agents` (Windows
-   checks that the caller runs as the gateway's user and is in neither the gateway's agent Job object, which every agent runtime and script cron child joins at spawn and which keeps a process whose parent exited (`windows_agent_job`), nor a live agent runtime's process tree, `member_memory_auth._windows_host_process`; the user comes from the token or, for an elevated caller whose token is closed, the session process list; an unreadable answer refuses). The Linux leg compares the caller's user
+   `linux-namespace-match`, `darwin-unsandboxed` or `win32-outside-agents` (Windows
+   checks that the caller is in neither the gateway's agent Job object, which every agent runtime, script cron child, Task Runner test command and script hook joins at spawn and which keeps a process whose parent exited (`windows_agent_job`), nor a live agent runtime's process tree, `member_memory_auth._windows_host_process`; membership is read from the job's own process list, so the caller is never opened and an elevated caller is answered like any other; the caller's user is not checked, since the local secret file keeps other users out; an unreadable answer refuses). The Linux leg compares the caller's user
    and mount namespaces with the gateway's; on a kernel with no user namespaces
    (no `/proc/self/ns/user`) it compares the mount namespace alone, under the
    same basis name. The basis is recorded, never minted into

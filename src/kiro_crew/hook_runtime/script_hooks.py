@@ -534,6 +534,9 @@ async def run_script_hook(
         # children share, under any launch and on either path. stdin stays the
         # pipe the event JSON is written to.
         no_console_window = platform_compat._SUBPROCESS_NO_WINDOW
+        # Read from its module: the facade rebinds this function onto its globals.
+        from kiro_crew import windows_agent_job
+
         if platform_compat.IS_WINDOWS and wrapped_argv == argv:
             # cmd.exe must receive the operator's command line VERBATIM. Spawning
             # ``["cmd", "/c", command]`` as an argv routes it through
@@ -558,7 +561,9 @@ async def run_script_hook(
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
                 cwd=cwd,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                | no_console_window
+                | windows_agent_job.suspended_flag(),
             )
         else:
             proc = await create_subprocess_limited(
@@ -569,8 +574,15 @@ async def run_script_hook(
                 env=env,
                 cwd=cwd,
                 start_new_session=platform_compat.IS_POSIX,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                | no_console_window
+                | windows_agent_job.suspended_flag(),
             )
+        # Windows: both spawns start suspended and join the agent job before the
+        # hook runs, because a hook can run an agent-writable script, and the
+        # owner-token check refuses agent job members. A hook that cannot join
+        # is killed unrun and reported as an error.
+        await windows_agent_job.contain_async_child(proc)
         timing.end(spawn_phase)
         exit_phase = timing.begin("communicate")
         try:
