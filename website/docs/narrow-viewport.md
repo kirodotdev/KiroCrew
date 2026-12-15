@@ -835,10 +835,9 @@ would end a hover before its delay ran out, so on touch `LinkPreviewLayer` ignor
 `pointerover` / `pointerout` / `pointermove` and listens for a touch `pointerup`
 instead. A tap on a plain-text span (`data-link-preview-text`) opens its card with
 no delay. The next tap closes it, on the span or anywhere else in this document
-(not in the card's own frame, which never reaches it). When the app closed or
-pinned the card itself, the span's next tap opens it again. A tap on a link keeps
-its native meaning and follows it. It is `pointerup` and not `click` because iOS
-does not send a click to a non-clickable element through a document listener.
+(not in the card's own frame, which never reaches it). A tap on a link keeps its
+native meaning and follows it. It is `pointerup` and not `click` because iOS does
+not send a click to a non-clickable element through a document listener.
 
 Only a tap counts: a `pointerup` that lands `LONG_PRESS_SLOP_PX` or more from its
 `pointerdown`, or comes `LONG_PRESS_MS` or more after it (`useLongPressReorder`),

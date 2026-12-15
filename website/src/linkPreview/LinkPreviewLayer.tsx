@@ -319,8 +319,6 @@ export default function LinkPreviewLayer() {
       // The failure card is this document's: its Retry is a tap on the card.
       if (e.target instanceof Node && cardRef.current?.contains(e.target)) return
       const hit = linkOf(e)
-      // The app closed or pinned the card itself: the span's next tap opens it again.
-      if (current && hit?.a === current.a && !pending && !noticeRef.current && !host.isShown(current.key)) endHover()
       if (hit && hit.url === undefined && hit.a !== current?.a) { begin(hit, e, 0); return }
       if (current) endHover()
     }

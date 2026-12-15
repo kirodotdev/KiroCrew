@@ -497,41 +497,20 @@ describe('textPatterns: hover', () => {
     expect(sentTo(frame).find((m) => m.type === 'show')).toMatchObject({ text: 'alice@' })
   })
 
-  const showsAndLeaves = (frame: HTMLIFrameElement) => sentTo(frame).map((m) => m.type).filter((t) => t === 'show' || t === 'leave')
-
   it('on touch a second tap on the span, or a tap anywhere else, closes the card', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const container = await spanFor('ping alice@ now')
     const span = container.querySelector('[data-link-preview-text]') as HTMLElement
     await tap(span)
     const [frame] = framesIn()
-    fromFrame(frame, 'open')
     await tap(span)
-    expect(showsAndLeaves(frame)).toEqual(['show', 'leave'])
-    // The app closes its card on `leave`.
-    fromFrame(frame, 'close')
+    expect(sentTo(frame).map((m) => m.type).filter((t) => t === 'show' || t === 'leave')).toEqual(['show', 'leave'])
     await tap(span)
-    fromFrame(frame, 'open')
     await tap(container.querySelector('[data-message-body]') as HTMLElement)
-    expect(showsAndLeaves(frame)).toEqual(['show', 'leave', 'show', 'leave'])
+    expect(sentTo(frame).map((m) => m.type).filter((t) => t === 'show' || t === 'leave')).toEqual(['show', 'leave', 'show', 'leave'])
   })
 
-  it('on touch a tap on a span whose card the app closed or pinned opens it again', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    const container = await spanFor('ping alice@ now')
-    const span = container.querySelector('[data-link-preview-text]') as HTMLElement
-    await tap(span)
-    const [frame] = framesIn()
-    fromFrame(frame, 'open')
-    fromFrame(frame, 'close') // the card's own close button
-    await tap(span)
-    expect(showsAndLeaves(frame)).toEqual(['show', 'leave', 'show'])
-    fromFrame(frame, 'open')
-    fromFrame(frame, 'pin', { pinned: true })
-    await tap(span)
-    const next = framesIn().find((f) => f !== frame)
-    expect(next && showsAndLeaves(next)).toEqual(['show'])
-  })
+  const showsAndLeaves = (frame: HTMLIFrameElement) => sentTo(frame).map((m) => m.type).filter((t) => t === 'show' || t === 'leave')
 
   it('on touch a drag or a long-press is not a tap', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })

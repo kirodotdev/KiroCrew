@@ -1411,8 +1411,7 @@ open the app's card:
   anywhere outside the card, sends `leave`, as the pointer leaving does; Escape, the
   window losing focus, and a scroll that moves the span before the card opened send
   `hide`, as for a hover, and a scroll after it opened leaves the card where it is
-  until that next tap. A card the app closed or pinned itself opens again on the
-  span's next tap. A tap on a link still follows the link. The span carries no
+  until that next tap. A tap on a link still follows the link. The span carries no
   owner: the host re-derives it from the text, so a span written in raw message
   HTML reaches nothing a pattern would not.
 - `ctx.setTextPatternsOff(ids)` reports which ids the app's own settings turn off.
