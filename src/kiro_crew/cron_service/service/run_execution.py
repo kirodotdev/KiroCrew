@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import cron_inflight, feature_days
 from kiro_crew.cron_history import CronRunRecord
-from kiro_crew.cron_service.claims import _RunClaim
+from kiro_crew.cron_service.claims import RUN_CLAIM, _RunClaim
 from kiro_crew.cron_service.execution import (
     auto_pause_failed_one_shot,
     close_run,
@@ -617,9 +617,12 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
     retries = 0
     try:
         if self._on_job:
+            # The callback asks which teardown took this run (``run_teardown``).
+            run_claim = RUN_CLAIM.set((job.id, claim) if claim is not None else None)
             try:
                 await self._on_job(job)
             finally:
+                RUN_CLAIM.reset(run_claim)
                 retries = int(getattr(job, "_transient_attempts", 0) or 0)
                 job._transient_attempts = 0  # type: ignore[attr-defined]
         # Command/script paths return normally and report failure by setting
