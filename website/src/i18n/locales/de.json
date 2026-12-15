@@ -12139,6 +12139,7 @@
       "drop_into_folder": "In {{name}} ablegen",
       "drop_to_reference_session": "Hier ablegen, um diese Sitzung zu referenzieren",
       "duplicate": "Chat verzweigen",
+      "fork_in_progress": "Fork wird erstellt…",
       "expand_folder_name": "Ordner {{name}} ausklappen",
       "expand_group_results": "Ergebnisse für {{group}} ausklappen",
       "failed_to_load_preview": "Vorschau konnte nicht geladen werden.",

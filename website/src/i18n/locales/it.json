@@ -12412,6 +12412,7 @@
       "drop_into_folder": "Rilascia in {{name}}",
       "drop_to_reference_session": "Rilascia qui per fare riferimento a questa sessione",
       "duplicate": "Dirama la chat",
+      "fork_in_progress": "Diramazione in corso…",
       "expand_folder_name": "Espandi la cartella {{name}}",
       "expand_group_results": "Espandi i risultati di {{group}}",
       "failed_to_load_preview": "Impossibile caricare l'anteprima.",

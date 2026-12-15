@@ -12412,6 +12412,7 @@
       "drop_into_folder": "Soltar em {{name}}",
       "drop_to_reference_session": "Solte aqui para referenciar esta sessão",
       "duplicate": "Bifurcar chat",
+      "fork_in_progress": "Bifurcando…",
       "expand_folder_name": "Expandir a pasta {{name}}",
       "expand_group_results": "Expandir os resultados de {{group}}",
       "failed_to_load_preview": "Falha ao carregar a pré-visualização.",

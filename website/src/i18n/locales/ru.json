@@ -12685,6 +12685,7 @@
       "drop_into_folder": "Переместить в {{name}}",
       "drop_to_reference_session": "Перетащите сюда, чтобы добавить ссылку на эту сессию",
       "duplicate": "Ответвить чат",
+      "fork_in_progress": "Ответвление…",
       "expand_folder_name": "Развернуть папку «{{name}}»",
       "expand_group_results": "Развернуть результаты «{{group}}»",
       "failed_to_load_preview": "Не удалось загрузить предпросмотр.",

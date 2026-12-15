@@ -12954,6 +12954,7 @@
       "drop_into_folder": "{{name}} klasörüne bırak",
       "drop_to_reference_session": "Bu oturuma başvurmak için bırakın",
       "duplicate": "Sohbeti çatalla",
+      "fork_in_progress": "Dallandırılıyor…",
       "empty_folders_explainer": "Açık oturumu ve ayarı olmayan klasörleri siler. İçlerindeki eski oturumlar Eski Oturumlar bölümünde kalır.",
       "expand_folder_name": "{{name}} klasörünü genişlet",
       "expand_group_results": "{{group}} sonuçlarını genişlet",
