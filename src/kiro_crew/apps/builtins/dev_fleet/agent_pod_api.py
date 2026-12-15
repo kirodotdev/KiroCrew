@@ -7,8 +7,7 @@ therefore cannot ``connect(2)`` the systemd user-bus socket, and every pod verb
 needs that bus: ``kirocrew pod up`` runs ``systemctl --user daemon-reload`` plus
 ``start``, which fails with a bare ``Permission denied``. Pod-based testing is
 the QA loop for Kiro Crew development, so losing it from agent sessions means a
-human has to boot each pod by hand and paste a ``{base_url, token}`` handle into
-the session.
+human has to boot each pod by hand and paste its ``base_url`` into the session.
 
 The gateway process has no such wall: it is the process the sandbox launcher is a
 CHILD of, so it holds the host namespace and the host bus. These routes are the
@@ -47,17 +46,21 @@ app is known to be on, so without that wrapper an app the operator never turned 
 would still be callable. Each handler additionally re-asserts that the caller is a
 local process holding the internal secret (:func:`_machine_only`).
 
-There is deliberately NO per-operator opt-in on top of that, and no per-call
-approval. A pod runs the code in a git worktree an agent can write, started by the
-user systemd manager, so it executes outside the agent's sandbox -- but that
-reachability is Kiro Crew's DOCUMENTED posture, not something this module invents:
-``docs/system-specs/modules/security.md``, under "Scoped user-bus locator forward",
-records that sandboxed agent shells legitimately run ``systemctl --user`` and the
-``kirocrew pod`` CLI, and names the residual in the same paragraph. The builtin
-``pod-e2e`` skill has always instructed agents to boot pods. An extra gate here
-would not close that residual; it would only stop the agent-driven QA loop this
-module exists to restore, while leaving every other path to the same reachability
-open. Agent pod control is an intended capability, so it is not gated.
+Reading a pod's API is a capability of its own: ``permissions.pods`` in ``app.json``,
+which the owner approves at install and which an update that adds it holds until they
+approve it once. The gateway's ``ctx.pods`` seam checks that approval and the enable
+on every call, sends only ``GET`` and ``HEAD``, and refuses a route that mints or
+returns a credential (:func:`pod_api_response`). No pod start hands the agent a
+token: the owner opens a signed-in pod from its Dev Fleet card, and a write to a pod
+is the owner's own ``kirocrew pod api --allow-write``.
+
+A pod runs the code in a git worktree an agent can write, started by the user systemd
+manager, so it executes outside the agent's sandbox. That is the capability this app
+states when it is enabled (``app.json``'s description), and the builtin ``pod-e2e``
+skill has always instructed agents to boot pods, so starting and stopping one is not
+gated further. A sandboxed shell, and the sandboxed Dev Fleet backend, may not reach
+the user service manager at all, which is why these routes, and the fleet row's own
+pod buttons (``gateway_routes``), run in the gateway.
 """
 
 from __future__ import annotations
@@ -70,13 +73,16 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import platform_compat
-from kiro_crew.apps.host_exec_grants import host_exec_granted
-from kiro_crew.sel import sel
+from kiro_crew.apps.builtins.dev_fleet import pods_seam
+from kiro_crew.apps.builtins.dev_fleet._host import (
+    IS_WINDOWS,
+    audit,
+    host_exec_granted,
+    is_local_internal_caller,
+)
+from kiro_crew.apps.builtins.dev_fleet._vendored import EnvOverrideError, parse_env_overrides
 
-APP_NAME = "dev-fleet"
-
-# Bound on a pod name accepted from a caller. `rt.validate_name` is the real
+# Bound on a pod name accepted from a caller. The pod CLI's `validate_name` is the real
 # authority (and runs inside the CLI), but a name also reaches `git worktree
 # list` matching and a filesystem path before that, so an unbounded string is
 # rejected here rather than carried further.
@@ -93,41 +99,36 @@ def _machine_only(
     cookie auth, and a ``local_only=False`` deployment reclassifies every strict path
     as "mixed" -- either way a caller holding only a dashboard cookie or an
     app-scoped token would arrive here. These routes start and stop local services
-    and delete a data directory, so both halves are re-checked at the handler, the
-    way ``/api/computer-use/frame`` does.
+    and delete a data directory, so the caller is re-checked at the handler, the way
+    ``/api/computer-use/frame`` does.
 
-    LOCAL ORIGIN IS A UNION, NOT A LOOPBACK ADDRESS. ``mcp_core`` prefers the
-    gateway's AF_UNIX socket whenever the file exists, which is the normal case on
-    POSIX -- the only platform where ``systemd --user`` pods exist at all -- and over
-    AF_UNIX ``request.remote`` is EMPTY, so ``is_loopback("")`` is False. Testing the
-    loopback half alone would 403 every pod tool on the platform the feature is for.
-    This mirrors the middleware's own condition (``_unix_sock is not None or
-    is_loopback(...)``, token_auth.py) rather than half of it.
+    The check is the context's ``is_local_internal_caller`` (``_host``): the
+    middleware's own verification of the secret or an agent-socket capability, on the
+    gateway's unix socket or a loopback peer, and never a request the SSM listener
+    admitted. Local origin is a union because ``mcp_core`` prefers the AF_UNIX socket,
+    where ``request.remote`` is empty. The seam writes the denial row; the claim the
+    middleware recorded only picks the refusal's wording.
     """
 
     @wraps(handler)
     async def _wrapped(request: web.Request) -> web.Response:
-        from kiro_crew.dashboard.origin import is_loopback, request_is_unix_socket
-
-        if not (request_is_unix_socket(request) or is_loopback(request.remote or "")):
-            _audit("machine_guard", request.path, "denied", error="non-local caller")
+        if is_local_internal_caller(request):
+            return await handler(request)
+        if request.get("internal_auth") is True:
             return web.json_response(
                 {"ok": False, "code": "loopback_only", "error": "local callers only"}, status=403
             )
-        if request.get("internal_auth") is not True:
-            _audit("machine_guard", request.path, "denied", error="internal secret required")
-            return web.json_response(
-                {
-                    "ok": False,
-                    "code": "internal_secret_required",
-                    "error": (
-                        "pod lifecycle is reachable only by a local Kiro Crew process "
-                        "holding the internal secret"
-                    ),
-                },
-                status=403,
-            )
-        return await handler(request)
+        return web.json_response(
+            {
+                "ok": False,
+                "code": "internal_secret_required",
+                "error": (
+                    "pod lifecycle is reachable only by a local Kiro Crew process "
+                    "holding the internal secret"
+                ),
+            },
+            status=403,
+        )
 
     return _wrapped
 
@@ -137,16 +138,16 @@ def _require_enabled(
 ) -> Callable[[web.Request], Awaitable[web.Response]]:
     """Deny unless Dev Fleet holds a gateway-written host-exec grant (deny-by-default).
 
-    The gate reads ``host_exec_granted`` -- a marker the gateway writes under the
-    sealed, un-rename-around-able ``host-exec-grants/`` crew-home directory on an
-    owner-authenticated enable -- NOT ``is_app_enabled``. ``is_app_enabled`` reads
-    ``apps/dev-fleet/installed.json``, which sits under the agent-writable, renamable
-    ``apps/dev-fleet`` directory: a sandboxed shell can rename that directory aside
-    and plant a forged ``enabled: true`` at the original path, and starting a pod on
-    that would run its code outside the sandbox. The grant cannot be forged (the
-    directory is sealed read-only and only the gateway's enable path writes it), so a
-    pod starts only on a real owner enable. A ``to_thread`` for the blocking stat,
-    matching the former check.
+    The gate reads ``host_exec_granted`` (the context's ``lifecycle``, for this app's
+    own name) -- a marker the gateway writes under the sealed, un-rename-around-able
+    ``host-exec-grants/`` crew-home directory on an owner-authenticated enable -- NOT
+    ``is_enabled``, the read of ``apps/dev-fleet/installed.json``. That file sits under
+    the agent-writable, renamable ``apps/dev-fleet`` directory: a sandboxed shell can
+    rename that directory aside and plant a forged ``enabled: true`` at the original
+    path, and starting a pod on that would run its code outside the sandbox. The
+    grant cannot be forged (the directory is sealed read-only and only the gateway's
+    enable path writes it), so a pod starts only on a real owner enable. A
+    ``to_thread`` for the blocking stat, matching the former check.
     """
 
     @wraps(handler)
@@ -161,7 +162,7 @@ def _require_enabled(
 
 async def enabled_refusal() -> web.Response | None:
     """The 403 :func:`_require_enabled` answers without a host-exec grant, or None."""
-    if await asyncio.to_thread(host_exec_granted, APP_NAME):
+    if await asyncio.to_thread(host_exec_granted):
         return None
     return web.json_response(
         {
@@ -183,16 +184,11 @@ def _audit(op: str, target: str, outcome: str, *, error: str = "") -> None:
     Pod boot and teardown start and stop a long-lived local service and delete an
     isolated HOME, and the caller here is an agent rather than a person clicking a
     button -- so the trail is what makes an unattended run reviewable afterwards.
-    Fire-and-forget: the HTTP response is decided by the caller either way.
+    Fire-and-forget: the HTTP response is decided by the caller either way. The row
+    is the context's (``_host.audit``): caller ``app:dev-fleet``, operation
+    ``dev-fleet.dev_fleet.agent.<op>``.
     """
-    sel().log_api_access(
-        caller="agent:dev-fleet",
-        operation=f"dev_fleet.agent.{op}",
-        outcome=outcome,
-        source="builtin-app",
-        resources=target,
-        error=error[:200] if error else "",
-    )
+    audit(f"dev_fleet.agent.{op}", outcome, resources=target, error=error[:200] if error else "")
 
 
 def _clean_name(raw: Any) -> tuple[str, web.Response | None]:
@@ -250,19 +246,18 @@ def _clean_limits(body: dict[str, Any]) -> tuple[dict[str, str], web.Response | 
 def _clean_env(body: dict[str, Any]) -> tuple[dict[str, str], web.Response | None]:
     """The optional ``env`` overrides (``KEY=VALUE`` strings) from a body, or a 400.
 
-    Checked here with the CLI's own allowlist so a refused key never reaches
-    argv; ``kirocrew pod up --env`` checks the same rules again.
+    Checked here with the CLI's own allowlist and checks
+    (``_vendored.parse_env_overrides``), so a refused key never reaches argv;
+    ``kirocrew pod up --env`` checks the same rules again.
     """
-    from kiro_crew.pod import env_overrides
-
     raw = body.get("env")
     if raw is None or raw == []:
         return {}, None
     try:
         if not isinstance(raw, list):
-            raise env_overrides.EnvOverrideError("'env' must be a list of KEY=VALUE strings")
-        return env_overrides.parse_assignments(raw), None
-    except env_overrides.EnvOverrideError as exc:
+            raise EnvOverrideError("'env' must be a list of KEY=VALUE strings")
+        return parse_env_overrides(raw), None
+    except EnvOverrideError as exc:
         return {}, web.json_response(
             {"ok": False, "code": "invalid_env", "error": str(exc)}, status=400
         )
@@ -341,20 +336,30 @@ async def _run_op(op: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]
 
     try:
         await repository.ensure_main_repo_discovered()
-        await pod_trust.adopt_existing()
+        await pod_trust.ensure_baseline()
         return await op()
     except repository.RepoUnavailable as exc:
         return {"ok": False, "repo_unavailable": True, "error": str(exc)}
+
+
+def repo_unavailable(error: str) -> web.Response:
+    """The 409 a pod route answers when this host has no usable checkout.
+
+    Every agent verb and page button answers it through :func:`_repo_refusal`, and the
+    pod relay (``gateway_routes.handle_pod_relay``) answers it too, so a caller reads
+    one shape for one setup problem.
+    """
+    return web.json_response(
+        {"ok": False, "code": "repo_unavailable", "error": error},
+        status=409,
+    )
 
 
 def _repo_refusal(payload: dict[str, Any]) -> web.Response | None:
     """A 409 naming the setup problem, or None when the checkout was usable."""
     if not payload.get("repo_unavailable"):
         return None
-    return web.json_response(
-        {"ok": False, "code": "repo_unavailable", "error": _error_text(payload)},
-        status=409,
-    )
+    return repo_unavailable(_error_text(payload))
 
 
 @_machine_only
@@ -362,12 +367,10 @@ def _repo_refusal(payload: dict[str, Any]) -> web.Response | None:
 async def handle_pod_up(request: web.Request) -> web.Response:
     """POST /api/apps/dev-fleet/pod/up -- boot a pod, answer with its handle.
 
-    The response carries the ``base_url`` and ``token`` the CLI's ``--json`` prints,
-    which is the whole point: minting happens here, in the gateway, from the pod's
-    own ``.local_secret``. The agent receives a credential scoped to that pod and
-    never touches the secret that produced it. The response also carries
-    ``link_ttl_secs`` and ``session_ttl_secs``: how long the raw token is accepted,
-    and how long the session it opens lasts.
+    The response carries the ``base_url``, ``port`` and ``checkout`` the CLI's
+    ``--json`` prints, and no token: every boot passes ``--no-token``. The agent reads
+    the pod's API with ``pod_api``, and the owner opens a signed-in pod from its Dev
+    Fleet card.
 
     Provisioning is deliberately NOT part of this call. A cold venv plus an SPA
     build is minutes of work, and holding one request -- and one MCP tool call --
@@ -423,7 +426,7 @@ async def handle_pod_restart(request: web.Request) -> web.Response:
 
     The agent's way to apply a new ``memory`` / ``cpu`` ceiling, or to revive a
     crashed pod, without the ``pod_down`` that deletes sessions, config, apps and
-    models. Answers with the same handle as ``pod/up``, token minted here.
+    models. Answers with the same handle as ``pod/up``, with no token in it.
     """
     body, err = await _body(request)
     if err is not None:
@@ -439,7 +442,7 @@ async def pod_restart_response(body: dict[str, Any]) -> web.Response:
     limits, err = _clean_limits(body)
     if err is not None:
         return err
-    if platform_compat.IS_WINDOWS:
+    if IS_WINDOWS:
         # `pod restart` cannot keep a Windows pod's home, and the only Windows
         # restart there is (the dashboard button's down-then-up) deletes it. This
         # tool promises the home is kept, so it refuses before any pod work.
@@ -548,9 +551,8 @@ async def pod_list_response() -> web.Response:
     return web.json_response(result)
 
 
-#: Longest request body ``pod_api`` forwards. A test request is small; the bound
-#: only stops an unbounded string reaching the pod.
-_MAX_POD_API_DATA = 256 * 1024
+#: Longest method name ``pod_api`` accepts; the seam sends only ``GET`` and ``HEAD``.
+_MAX_POD_API_METHOD = 16
 
 #: Longest request path ``pod_api`` accepts.
 _MAX_POD_API_PATH = 2048
@@ -563,78 +565,47 @@ def _pod_api_refusal(code: str, error: str) -> web.Response:
 async def pod_api_response(body: dict[str, Any]) -> web.Response:
     """What a ``pod_api`` call answers for *body*, past its caller and enablement gates.
 
-    The request is ``rt.pod_api``'s: the token is minted in this process and spent
-    on one request over the pod's own socket, and the reply is the status and the
-    scrubbed body. A method other than GET/HEAD needs ``allow_write``, and every
-    call is audited.
-
-    This is not a security boundary, so it refuses no route: ``pod_up`` hands the
-    agent a token for the same pod, which reaches every route. The boundary is
-    the operator turning Dev Fleet on (``app.json``'s description says what that
-    grants).
+    One read through the gateway's ``ctx.pods.api`` (``worktree_ops._pod_api``): the
+    gateway mints the pod's credential, spends it on that one request and scrubs it
+    from the answer, so the agent never holds it. The seam sends only ``GET`` and
+    ``HEAD``, refuses a route that mints or returns a credential or that only the
+    pod's owner may read, and writes one Security Event Log row per call. Its refusal
+    is answered as ``pod_api_<code>``, with the status :mod:`pods_seam` gives it, and a
+    call that did not complete as ``pod_api_failed``.
     """
-    from kiro_crew.pod import runtime as rt
-
     name, err = _clean_name(body.get("worktree"))
     if err is not None:
         return err
     method = body.get("method")
-    if not isinstance(method, str) or method.upper() not in rt.API_METHODS:
-        return _pod_api_refusal(
-            "invalid_method", f"'method' must be one of: {', '.join(rt.API_METHODS)}"
-        )
-    method = method.upper()
-    raw_path = body.get("path")
-    if not isinstance(raw_path, str) or not raw_path.strip() or len(raw_path) > _MAX_POD_API_PATH:
+    if not isinstance(method, str) or not method or len(method) > _MAX_POD_API_METHOD:
+        return _pod_api_refusal("invalid_method", "'method' must be GET or HEAD")
+    path = body.get("path")
+    if not isinstance(path, str) or not path.strip() or len(path) > _MAX_POD_API_PATH:
         return _pod_api_refusal(
             "invalid_path", f"'path' must be a non-empty string of at most {_MAX_POD_API_PATH}"
         )
-    data = body.get("data", "")
-    if data is None:
-        data = ""
-    if not isinstance(data, str) or len(data) > _MAX_POD_API_DATA:
-        return _pod_api_refusal(
-            "invalid_data", f"'data' must be a string of at most {_MAX_POD_API_DATA} characters"
-        )
-    allow_write = body.get("allow_write") is True
-    try:
-        path = rt.api_path(raw_path)
-    except rt.PodError as exc:
-        return _pod_api_refusal("invalid_path", str(exc))
-    target = f"name={name} method={method} path={path.split('?', 1)[0][:200]}"
-    if method not in rt.API_READ_METHODS and not allow_write:
-        _audit("pod_api", target, "denied", error="write without allow_write")
-        return web.json_response(
-            {
-                "ok": False,
-                "code": "pod_api_write_not_allowed",
-                "error": (
-                    f"pod_api sends only {', '.join(rt.API_READ_METHODS)} unless "
-                    "allow_write is true; retry with allow_write: true to send "
-                    f"{method}"
-                ),
-            },
-            status=403,
-        )
-    result = await _run_op(
-        functools.partial(_ops()._pod_api, name, method, path, data, allow_write=allow_write)
-    )
+    result = await _run_op(functools.partial(_ops()._pod_api, name, method, path))
     refusal = _repo_refusal(result)
     if refusal is not None:
         return refusal
-    status = result.get("status")
-    _audit(
-        "pod_api",
-        f"{target} status={status}" + ("" if method in rt.API_READ_METHODS else " write=1"),
-        "granted" if result.get("ok") else "failed",
-        error=str(result.get("error") or ""),
-    )
     if not result.get("ok"):
+        code = result.get("refused")
+        if isinstance(code, str) and code != pods_seam.POD_FAILED:
+            return web.json_response(
+                {"ok": False, "code": f"pod_api_{code}", "error": _error_text(result)},
+                status=pods_seam.status(code),
+            )
         return web.json_response(
             {"ok": False, "code": "pod_api_failed", "error": _error_text(result)}, status=409
         )
     return web.json_response(
-        {"ok": True, "status": status, "method": method, "path": path, "body": result["body"]}
+        {
+            "ok": True,
+            "status": result.get("status"),
+            "method": method,
+            "path": path,
+            "body": result.get("body", ""),
+        }
     )
 
 

@@ -1,6 +1,6 @@
 {
   "name": "dev-fleet",
-  "version": "1.1.0",
+  "version": "1.1.3",
   "displayName": "Dev Fleet",
   "description": "A control panel for working on Kiro Crew itself. Lists every feature worktree alongside its pull request state, commit count, and disk usage, and can bring any of them up as a pod: a complete preview instance on its own port with its own data directory, so you can click through an unfinished change without disturbing your live gateway. It also handles the chores around that — pulling main and rebuilding, rebasing a branch, streaming pod logs, and pruning worktrees whose work has already merged. Enabling it also lets AGENT sessions start and stop pods through the pod tools, which means code from a worktree an agent can write runs outside the agent's sandbox, as you.",
   "author": "kirocrew",
@@ -66,7 +66,7 @@
     "tools": [
       {
         "name": "pod_up",
-        "description": "Boot a Kiro Crew POD -- a complete preview gateway for one git worktree, on its own port with its own data directory -- and get back the {base_url, token} handle for driving it. On a host whose sandbox denies this session the systemd user bus, this is the only way to start a pod: a pod is a systemd --user unit, and `kirocrew pod up` in your shell then fails with `Permission denied`. Check with `systemctl --user is-system-running` if you want to know which case you are in; either way this tool works, because the gateway holds the host bus and does the systemd part for you. Use it to test an unfinished change end to end without touching the live gateway. Blocking: it returns once the pod answers its own health check, a few seconds for a worktree that is already built. A worktree with no built dist is REFUSED with the CLI's own remedy in the message -- provisioning (venv + SPA build) is minutes of work and is not reachable from here; run it from the Dev Fleet page or `kirocrew pod provision <wt>`. Create the worktree under `<repo>/.worktrees/<name>`, never under `$KIROCREW_SCRATCH`: a session's scratch is private to it, so Dev Fleet cannot see a worktree there and refuses it. Requires the Dev Fleet app to be enabled. The returned token is scoped to that pod alone; it is not the live gateway's, and no secret of the host is exposed by it. It carries two limits, and the reply names both: the token itself is accepted only within a short link window (5 minutes), and the first request that carries it opens a pod session, kept in a cookie, that lasts 2h. Use the token straight away and drive the pod with that session; past the window the pod refuses the token as expired. Calling pod_up again on a running pod leaves it running and returns a fresh token. Release the pod with `pod_down` when done -- a pod holds a port and memory until it is stopped. `memory` and `cpu` set the pod's ceilings (default 4G and 200%); on a pod that is already running they are recorded and take effect with `pod_restart` (on Windows, with `pod_down` then `pod_up`).",
+        "description": "Boot a Kiro Crew POD -- a complete preview gateway for one git worktree, on its own port with its own data directory -- and get back its base_url, port and checkout. On a host whose sandbox denies this session the systemd user bus, this is the only way to start a pod: a pod is a systemd --user unit, and `kirocrew pod up` in your shell then fails with `Permission denied`. Check with `systemctl --user is-system-running` if you want to know which case you are in; either way this tool works, because the gateway holds the host bus and does the systemd part for you. Use it to test an unfinished change end to end without touching the live gateway. Blocking: it returns once the pod answers its own health check, a few seconds for a worktree that is already built. A worktree with no built dist is REFUSED with the CLI's own remedy in the message -- provisioning (venv + SPA build) is minutes of work and is not reachable from here; run it from the Dev Fleet page or `kirocrew pod provision <wt>`. Create the worktree under `<repo>/.worktrees/<name>`, never under `$KIROCREW_SCRATCH`: a session's scratch is private to it, so Dev Fleet cannot see a worktree there and refuses it. Requires the Dev Fleet app to be enabled. The reply carries no credential: read the pod's API with `pod_api`, and the owner opens a signed-in pod from its Dev Fleet card. Calling pod_up again on a running pod leaves it running. Release the pod with `pod_down` when done -- a pod holds a port and memory until it is stopped. `memory` and `cpu` set the pod's ceilings (default 4G and 200%); on a pod that is already running they are recorded and take effect with `pod_restart` (on Windows, with `pod_down` then `pod_up`).",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -105,7 +105,7 @@
       },
       {
         "name": "pod_restart",
-        "description": "Restart a running pod in place and KEEP its data directory: its sessions, config, installed apps and downloaded models survive. Use it to apply a new `memory` / `cpu` ceiling, to pick up a rebuilt worktree, or to revive a pod that crashed. Unlike `pod_down` followed by `pod_up`, nothing is deleted. Works only for a pod that has been started before and not torn down with `pod_down`. Not available on Windows, where it is refused before anything is stopped. Blocking until the pod answers its health check; returns the same {base_url, token} handle as `pod_up`.",
+        "description": "Restart a running pod in place and KEEP its data directory: its sessions, config, installed apps and downloaded models survive. Use it to apply a new `memory` / `cpu` ceiling, to pick up a rebuilt worktree, or to revive a pod that crashed. Unlike `pod_down` followed by `pod_up`, nothing is deleted. Works only for a pod that has been started before and not torn down with `pod_down`. Not available on Windows, where it is refused before anything is stopped. Blocking until the pod answers its health check; returns the same handle as `pod_up`, with no credential in it.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -150,7 +150,7 @@
           ]
         },
         "maxResultChars": 60000,
-        "timeoutSeconds": 120,
+        "timeoutSeconds": 180,
         "result": "text"
       },
       {
@@ -186,7 +186,7 @@
       },
       {
         "name": "pod_api",
-        "description": "Send ONE authenticated HTTP request to a running pod's own API and get back its status and body -- the tool form of `kirocrew pod api`. The gateway mints the pod token, spends it on this one request over the pod's private socket, and scrubs it from the reply, so you never hold a token and there is no 5-minute window to race. Use it to drive a pod you started with pod_up: read its state (GET /api/health, GET /api/kas-login), change its config (PATCH /api/config/kirocrew), or exercise the endpoint under test. `path` is an /api path, with an optional query; a full URL's host is ignored, the request always goes to this pod. GET and HEAD go through as they are; any other method is refused unless `allow_write` is true. Every call is recorded in the Security Event Log. The pod runs the worktree's code as you, outside the agent sandbox, so a write here acts with your rights on this machine. The reply body is cut at 50,000 characters. Requires the Dev Fleet app to be enabled.",
+        "description": "Send ONE read (GET or HEAD) to a running pod's own API and get back its status and body. The gateway mints the pod token, spends it on this one request over the pod's private socket, and scrubs it from the reply, so you never hold a token. Use it to read a pod you started with pod_up: GET /api/health, GET /api/kas-login, GET /api/kas-bundle (it confirms a bundle switch), or the endpoint under test. `path` is an /api path, with an optional query; a full URL's host is ignored, the request always goes to this pod. A route that mints, returns or manages a credential, and a read only the pod's owner may make (such as GET /api/config/kirocrew), are refused with nothing sent. Nothing but GET and HEAD is sent from here: a write is the owner's own `kirocrew pod api <worktree> PATCH ... --allow-write` in their terminal. The pod must be running from this worktree's checkout. Every call is recorded in the Security Event Log. The reply body is cut at 50,000 characters. Requires the Dev Fleet app to be enabled and its pod access approved.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -197,22 +197,13 @@
             },
             "method": {
               "type": "string",
-              "description": "The HTTP method",
-              "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+              "description": "The HTTP method: GET or HEAD",
+              "enum": ["GET", "HEAD"]
             },
             "path": {
               "type": "string",
-              "description": "The /api path to call, e.g. '/api/kas-login' or '/api/config/kirocrew'. Never put a token in it",
+              "description": "The /api path to read, e.g. '/api/health' or '/api/kas-bundle'. Never put a token in it",
               "maxLength": 2048
-            },
-            "data": {
-              "type": "string",
-              "description": "Optional request body, sent as application/json, e.g. '{\"provider\": \"builder_id\"}'",
-              "maxLength": 65536
-            },
-            "allow_write": {
-              "type": "boolean",
-              "description": "Must be true to send anything but GET or HEAD"
             }
           },
           "required": [
@@ -278,7 +269,9 @@
     "port": "auto",
     "healthCheck": "/health",
     "hooks": {
-      "routes": "agent_tools:register_routes"
+      "routes": "gateway_hooks:register_routes",
+      "on_startup": "gateway_hooks:on_startup",
+      "on_shutdown": "gateway_hooks:on_shutdown"
     }
   },
   "iconUrl": "/app-assets/dev-fleet/icon.svg",

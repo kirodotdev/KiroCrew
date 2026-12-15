@@ -23,6 +23,10 @@ host credential. A malformed row raises at load rather than being skipped: a shi
 grant that silently stopped applying would fail toward a weaker or broken app with no
 signal.
 
+One field grants nothing and only withholds: ``owner_held_api_entries`` names exact
+``permissions.api`` entries of the app's own copy that its owner approves, not the
+shipping (``manager.builtin_approved_grants``), as ``unattended`` and ``pods`` are.
+
 ``host_grants`` is a data module by contract. The loader imports the app's package to
 reach it, so a built-in that ships one keeps its package ``__init__`` free of heavy
 imports: the readers of this seam run in the MCP servers and the config loader as
@@ -42,7 +46,9 @@ former built-in adopted under pin trust (``builtin_adoption_gate.adopted_under_p
 so an app installed under the same name from anywhere else gets none of them, with one
 exception that grants nothing: ``config_top_keys`` only keeps the unrecognized-key
 warning quiet, and the config loader reads it while it loads, before an adoption can be
-read, so it is taken from every frozen row.
+read, so it is taken from every frozen row. A frozen ``owner_held_api_entries`` is read
+from the row in hand by the baseline an adoption compares with
+(``builtin_adoption_baseline.deleted_copy_baseline``).
 """
 
 from __future__ import annotations
@@ -75,6 +81,10 @@ _FROZEN_KEY = "hostGrants"
 _PIN_LOADER = "kiro_crew.apps.builtin_adoption_pins"
 _PIN_TABLE = Path(__file__).resolve().parent / "adoption-pins.json"
 _HARNESS_PIN_TABLE_ENV = "KIROCREW_HARNESS_ADOPTION_PINS"
+#: ``token_auth_app_scope.EXACT_API_ENTRY_MARK``, restated so this module loads no
+#: dashboard module; a test pins the two equal.
+_EXACT_API_ENTRY_MARK = "="
+_OWNER_HELD_API_FIELD = "owner_held_api_entries"
 
 
 @dataclass(frozen=True)
@@ -103,6 +113,12 @@ class HostGrants:
     #: EXACT paths that mint or return a local credential, refused to every relayed
     #: caller by ``kiro_relay.limits``.
     relay_credential_paths: tuple[str, ...] = ()
+    #: EXACT ``permissions.api`` entries of the app's copy (``=`` and a path in its own
+    #: namespace) that only the owner approves, even on a built-in: shipping the copy
+    #: approves none of them (``manager.builtin_approved_grants``), and an adoption
+    #: carries each held until the owner approves it on the app's page
+    #: (``builtin_adoption_checks.held_outside_carried``).
+    owner_held_api_entries: tuple[str, ...] = ()
 
 
 _TUPLE_FIELDS = frozenset(
@@ -172,6 +188,10 @@ def _parse_row(raw: object, owner: str, where: str, *, sequences: tuple[type, ..
     for path in grants.strict_internal_paths + grants.relay_credential_paths:
         if _namespace_app(path) != grants.app or path.endswith("/"):
             raise ValueError(f"{where} claims {path!r}, outside the app's own namespace")
+    for entry in grants.owner_held_api_entries:
+        path = entry.removeprefix(_EXACT_API_ENTRY_MARK)
+        if path == entry or _namespace_app(path) != grants.app or path.endswith("/"):
+            raise ValueError(f"{where} holds {entry!r}, not an exact entry in its own namespace")
     return grants
 
 
@@ -381,6 +401,30 @@ def strict_internal_paths() -> frozenset[str]:
     """Exact strict-internal paths the built-ins contribute."""
     rows = builtin_host_grants() + _adopted_frozen_grants()
     return frozenset(p for g in rows for p in g.strict_internal_paths)
+
+
+def owner_held_api_entries(name: str) -> frozenset[str]:
+    """The ``permissions.api`` entries of built-in *name*'s shipped copy only its owner approves.
+
+    The shipped row's alone: they are read while that copy ships, when the record it
+    rewrites is the baseline. With no wheel copy, the pin row's frozen copy carries them
+    (:func:`frozen_owner_held_api_entries`).
+    """
+    rows = [g for g in builtin_host_grants() if g.app == name]
+    return frozenset(e for g in rows for e in g.owner_held_api_entries)
+
+
+def frozen_owner_held_api_entries(raw: object) -> frozenset[str]:
+    """The ``owner_held_api_entries`` a ``deletedCopy.hostGrants`` object *raw* froze.
+
+    The pin loader drops a row whose object breaks the shipped row's rules
+    (:func:`frozen_host_grants_error`), so *raw* is such an object or absent, and an
+    absent one holds no entry.
+    """
+    entries = raw.get(_OWNER_HELD_API_FIELD) if isinstance(raw, Mapping) else None
+    if not isinstance(entries, list):
+        return frozenset()
+    return frozenset(e for e in entries if isinstance(e, str))
 
 
 def relay_credential_paths() -> frozenset[str]:

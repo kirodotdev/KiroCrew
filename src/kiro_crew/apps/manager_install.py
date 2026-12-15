@@ -834,11 +834,13 @@ def update_app(
             )
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
         from kiro_crew.apps.builtin_adoption_checks import held_outside_carried
+        from kiro_crew.apps.builtin_host_grants import owner_held_api_entries
 
         # The held entries an adoption may not carry, from the one answer the adoption
         # check reads too, so the check and the swap agree on one tree.
         adoption_held = held_outside_carried(
-            _held_back_entries(approved_grants, grant_source(manifest))
+            _held_back_entries(approved_grants, grant_source(manifest)),
+            baseline.owner_held_api if baseline is not None else owner_held_api_entries(name),
         )
         if widened_session_approval or any(adoption_held.values()):
             return AppResult(
