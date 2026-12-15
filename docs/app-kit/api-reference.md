@@ -1882,6 +1882,10 @@ a frontend consumer to extract:
 | `[STEERING steer-<id>: …]` | the agent acknowledging a mid-turn steer |
 | `[GRILL: {json}]` | a conductor's proposed worker discussion, drawn by the dashboard as an editable card (one line of its own; invalid JSON, a field over its cap or a second marker leaves the line as prose) |
 
+A marker line inside a closed code fence is a sample shown as code: `parseOptions` leaves it in
+`text` and offers no choices from it, as the gateway reads a finished reply. One in an unclosed
+fence, or after a line that leaves the pairing in doubt (such as a fence on a list line), counts.
+
 Two failure modes matter, and both are the consumer's responsibility. Render the text unparsed and
 the user reads machine syntax. Strip the marker without offering the choices and the user's options
 are **deleted** — worse than leaving them visible, because the text is gone too.
