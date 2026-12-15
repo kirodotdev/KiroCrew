@@ -1,7 +1,8 @@
 """Who may call an app's gateway-made calls: the Kiro and the Connection call routes.
 
-Both routes spend a sign-in the host owner holds, so both admit the same two
-callers, each named positively:
+Both routes spend a sign-in the host owner holds. ``app_call_caller`` names the
+two callers it knows, each positively. The Kiro call route admits both; the
+Connection call route admits only ``"backend"`` (``connection_call_routes``):
 
 * **the app's backend**: an app token whose verified claim is exactly the app the
   path names, authenticated as a token (``request["auth_token"]``) and not through

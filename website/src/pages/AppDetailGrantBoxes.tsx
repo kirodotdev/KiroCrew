@@ -2,6 +2,7 @@ import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, Pl
 import { connectionCallLabel, connectionCallSelectable, connectionName, connectionSlugOf, type ConnectionCallsGrant } from '../components/appstore/connectionCallLabel'
 import { connectionCardHref } from './connections/connectionsLinks'
 import { Link } from 'react-router-dom'
+import { Trans } from 'react-i18next'
 import { useState } from 'react'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
@@ -375,8 +376,11 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
           </div>
           {notConnected.map(slug => (
             <span key={slug} data-testid={`connection-calls-not-connected-${slug}`} className="text-[11px] text-muted">
-              {i18nT('pages.appDetailPage.connection_calls_not_connected', { name: connectionName(slug) })}{' '}
-              <Link to={connectionCardHref(slug)} className="text-accent underline">{i18nT('pages.appDetailPage.connection_calls_connect', { name: connectionName(slug) })}</Link>
+              <Trans
+                i18nKey="pages.appDetailPage.connection_calls_not_connected"
+                values={{ name: connectionName(slug) }}
+                components={{ connect: <Link to={connectionCardHref(slug)} className="text-accent underline" /> }}
+              />
             </span>
           ))}
           {unreadable.map(slug => (

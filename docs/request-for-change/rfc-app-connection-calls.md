@@ -6,7 +6,7 @@ created: 2026-11-25
 last-audited: 2026-12-07
 audited-at: 061182cc6c
 doc-pr: 47197
-implementation-prs: [49006]
+implementation-prs: [53226]
 tracking-issues: [26266]
 supersedes: []
 superseded-by: []
@@ -93,7 +93,8 @@ app's tool, and the app's handler makes the Connection call.
   token, the refresh token or the client secret.
 - **Nothing is approved by default.** Installing an app approves no Connection
   tool. The owner ticks each one. An update that adds a tool waits for a new
-  approval. Unticking a tool stops the next call.
+  approval. Turning the app off, uninstalling it or a Disconnect stops the next
+  call (a control that unticks one tool is not built yet).
 - **Approval is by exact tool name.** No wildcards and no prefixes. Names compare
   case-sensitively.
 - **Crew picks where the call goes.** The call always goes to the Connection's
@@ -128,7 +129,8 @@ app's tool, and the app's handler makes the Connection call.
 
 - **Write tools act without asking.** An approved `createJiraIssue` changes the
   person's data at the vendor with no prompt. The owner approves it by name, and
-  that is enough (open question 1, decided); unticking it stops the next call.
+  that is enough (open question 1, decided). Turning the app off, uninstalling it
+  or a Disconnect stops the next call; unticking one tool is not built yet.
 - **The app's own credential.** Whoever holds the app's token can call that app's
   approved tools, the same exposure Kiro calls have.
 - **Vendor content is untrusted.** A result is data from outside. An app that feeds
@@ -170,8 +172,9 @@ ships.
 
 1. **Write tools.** Decided 2026-12-07 by maintainer buluoray on #47197: standing approval
    is enough. The owner approves a tool once when granting it to the app, and the app can
-   call it from then on. There is no "ask each time" mode; unticking the tool stops the
-   next call.
+   call it from then on. There is no "ask each time" mode. Turning the app off,
+   uninstalling it or a Disconnect stops the next call; unticking one tool is not
+   built yet.
 2. **Shared Crews, after per-person sign-ins.** A backend or hook call names no
    person. Refuse it, or extend the per-person consent rules to app backends?
 3. **Connection reuse.** Open a fresh MCP session per call (phase 1), or keep one

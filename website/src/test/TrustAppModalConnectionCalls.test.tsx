@@ -105,8 +105,11 @@ describe('Connection tools in the permissions card', () => {
     )
     const box = within(screen.getByTestId('connection-calls'))
     const line = box.getByTestId('connection-calls-not-connected-atlassian')
-    expect(line.textContent).toContain('pages.appDetailPage.connection_calls_not_connected Atlassian')
-    expect(within(line).getByRole('link').getAttribute('href')).toBe('/settings/connections?provider=atlassian')
+    // One sentence that says what to do, with the link on "Connect Atlassian".
+    expect(line.textContent).toBe('Connect Atlassian to approve these tools.')
+    const link = within(line).getByRole('link')
+    expect(link.textContent).toBe('Connect Atlassian')
+    expect(link.getAttribute('href')).toBe('/settings/connections?provider=atlassian')
     expect(box.getByTestId('connection-calls-unreadable-notion').textContent).toContain('pages.appDetailPage.connection_calls_unreadable')
     // A failed read is an error: ErrorNotice, with the hand-off to the agent.
     expect(within(box.getByTestId('connection-calls-unreadable-notion')).getAllByRole('button').length).toBeGreaterThan(0)
