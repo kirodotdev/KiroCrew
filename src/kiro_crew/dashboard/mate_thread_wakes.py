@@ -41,7 +41,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
 from typing import Any
 
 from kiro_crew import crewmate_prompts
@@ -637,9 +636,20 @@ def _state_dict(state: Any, name: str) -> dict[str, Any]:
     return table
 
 
-def note_ledger_report(state: Any, worker_key: str, item_id: str, at: float) -> None:
-    """Worker *worker_key* filed a ``work_report`` on *item_id*; *at* is ``time.monotonic()``
-    read right after the store commit, so a turn started after it reads that report.
+def ledger_seq(state: Any) -> int:
+    """The next number in this gateway's one order of report commits and wake turn starts.
+
+    A counter rather than a clock: two events on a coarse clock (about 16 ms on
+    Windows) read the same time, and then neither can be said to come first.
+    """
+    seq = int(getattr(state, "_mate_ledger_seq", 0) or 0) + 1
+    state._mate_ledger_seq = seq
+    return seq
+
+
+def note_ledger_report(state: Any, worker_key: str, item_id: str, at: int) -> None:
+    """Worker *worker_key* filed a ``work_report`` on *item_id*; *at* is :func:`ledger_seq`
+    read right after the store commit, so a wake turn started after it reads that report.
 
     Its turn end tags its report with it (:func:`note_turn_end`).
     """
@@ -658,7 +668,7 @@ def note_ledger_wake(state: Any, thread_key: str, text: str) -> None:
     items = report_wake_items(text)
     if not items or not is_crewmate_thread(state.get_slot(thread_key)):
         return
-    now = time.monotonic()
+    now = ledger_seq(state)
     sent = _state_dict(state, "_mate_ledger_wakes_sent").setdefault(thread_key, {})
     for item_id in items:
         _bounded(sent, item_id, now)
@@ -688,7 +698,7 @@ def _seen_by_ledger_wake(state: Any, thread_key: str, report: dict[str, Any]) ->
         return False
     item_id, at = ledger
     seen_at = _state_dict(state, "_mate_ledger_seen").get(thread_key, {}).get(item_id)
-    return seen_at is not None and seen_at >= at
+    return seen_at is not None and seen_at > at
 
 
 def _drop_seen_reports(state: Any, key: str) -> None:
@@ -700,9 +710,11 @@ def _drop_seen_reports(state: Any, key: str) -> None:
         if _seen_by_ledger_wake(state, key, report):
             reports.pop(worker)
             logger.info(
-                "worker report from %s on %s dropped: a work-ledger wake already delivered it",
+                "worker report from %s on %s dropped (%d reply chars): a work-ledger wake "
+                "already delivered it",
                 report.get("key", worker),
                 key,
+                len(report.get("reply") or ""),
             )
     if not reports:
         _pending(state).pop(key, None)
@@ -971,7 +983,7 @@ def _record_report(
     mcp_report: dict[str, Any] | None = None,
     *,
     worker: str = "",
-    ledger: tuple[str, float] | None = None,
+    ledger: tuple[str, int] | None = None,
 ) -> None:
     """Hold worker *key*'s latest reply for crewmate thread *thread_key* and schedule the wake.
 

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -1204,10 +1203,10 @@ async def _wake_turn_then_report(
     turn = asyncio.get_running_loop().create_future()
     mate.task = turn
     if not reported_after_wake:
-        wakes.note_ledger_report(state, worker.key, "it_1", time.monotonic())
+        wakes.note_ledger_report(state, worker.key, "it_1", wakes.ledger_seq(state))
     wakes.note_ledger_wake(state, mate.key, wake)
     if reported_after_wake:
-        wakes.note_ledger_report(state, worker.key, "it_1", time.monotonic())
+        wakes.note_ledger_report(state, worker.key, "it_1", wakes.ledger_seq(state))
     wakes.note_turn_end(state, worker, reply)
     await asyncio.sleep(0)  # flake-ok: a single loop step, not a timing barrier
     # The wake turn's own tail runs before its task completes.
@@ -1311,7 +1310,7 @@ async def test_only_the_covered_worker_is_dropped_from_a_shared_wake(dispatched)
     state = _State(mate, worker, other)
     turn = asyncio.get_running_loop().create_future()
     mate.task = turn
-    wakes.note_ledger_report(state, worker.key, "it_1", time.monotonic())
+    wakes.note_ledger_report(state, worker.key, "it_1", wakes.ledger_seq(state))
     wakes.note_ledger_wake(state, mate.key, _WAKE)
     wakes.note_turn_end(state, worker, "Done: PR #12.")
     wakes.note_turn_end(state, other, "Found two more failing tests.")

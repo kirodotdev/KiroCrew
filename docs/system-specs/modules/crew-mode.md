@@ -6461,12 +6461,12 @@ wrote no reply text (a quiet loop cycle; the turn's `_terminal_directive_applied
 with an empty `_turn_full_reply_text`, carried as `_TurnOutcome.quiet_end`)
 records no report and wakes nobody, and a report already pending for that worker
 stays as it was. One worker event wakes the Bot once: a worker turn that filed a
-`work_report` carries that report's item and time (`note_ledger_report`, read
+`work_report` carries that report's item and order number (`note_ledger_report`; `ledger_seq` is one counter for report commits and wake turn starts, since a coarse clock can give both the same reading; read
 right after the store commit, which every ledger read sees, and before the
 crew-log entry whose fold wakes the conductor), and the flush drops it when a
 `[work-ledger wake]` report brief naming that item (`ledger_wake.report_wake_items`;
 a stall, recheck or undelivered brief names none) started a turn of the Bot's
-thread after that time and the model answered that turn, so its ledger reads saw
+thread after that number and the model answered that turn, so its ledger reads saw
 the report. The fire path notes the wake only on a started turn
 (`note_ledger_wake`): a steered wake can be dropped by a force-stop or requeued
 before the model reads it, so it covers nothing. The thread's next turn end marks

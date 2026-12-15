@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import inspect
 import json
-import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -492,7 +491,7 @@ async def test_a_session_send_to_a_non_waiting_item_does_not_stamp(tmp_path, mon
 
 @pytest.mark.asyncio
 async def test_a_landed_report_is_noted_for_the_bots_worker_report(tmp_path, monkeypatch):
-    """The time is read after the store commit, so a turn started later reads the report."""
+    """The order number is read after the store commit, so a later wake turn reads the report."""
     from kiro_crew.dashboard import mate_thread_wakes
 
     item_id, slots = await _board_with_blocked_item(tmp_path, monkeypatch, [])
@@ -502,12 +501,11 @@ async def test_a_landed_report_is_noted_for_the_bots_worker_report(tmp_path, mon
         "note_ledger_report",
         lambda state, worker, item, at: noted.append((worker, item, at)),
     )
-    before = time.monotonic()
 
     await _report(slots, {"status": "progress", "summary": "unblocked, working"})
 
     assert [(worker, item) for worker, item, _ in noted] == [(WORKER, item_id)]
-    assert before <= noted[0][2] <= time.monotonic()
+    assert isinstance(noted[0][2], int) and noted[0][2] > 0
 
 
 async def _report(slots: dict[str, _Slot], body: dict[str, Any]) -> None:

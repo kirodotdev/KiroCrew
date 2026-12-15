@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-import time
 from collections.abc import Callable
 from typing import Any
 
@@ -336,7 +335,9 @@ async def _work_report(request: web.Request) -> web.Response:
             item = result["item"]
             # After the store commit, which every ledger read sees, and before the
             # crew-log entry whose fold is what wakes the conductor.
-            committed_at = time.monotonic()
+            from kiro_crew.dashboard import mate_thread_wakes
+
+            committed_at = mate_thread_wakes.ledger_seq(state)
             board = await asyncio.to_thread(work_ledger.read_conductor, conductor_key)
             established, board = await _board_header(conductor_key, board)
             if not established:
@@ -468,8 +469,6 @@ async def _work_report(request: web.Request) -> web.Response:
                 )
             _audit(caller, "work_report", "ok", resources=f"{item_id} status={item.status}")
             # A Bot's worker: the wake that delivers this report covers its turn's report.
-            from kiro_crew.dashboard import mate_thread_wakes
-
             mate_thread_wakes.note_ledger_report(state, caller, item.item_id, committed_at)
             await asyncio.to_thread(work_ledger.clear_undelivered, caller)
             return web.json_response(
