@@ -418,7 +418,11 @@ same move as `PYTHONIOENCODING` for a Python child: prefix the command with
 known. Pinning only this end raises `UnicodeDecodeError` on a legacy code page,
 and leaving both ends on the code page silently best-fits an unrepresentable
 character away. Use the BOM-less `UTF8Encoding` spelling so no host prepends a
-byte-order mark to the first field.
+byte-order mark to the first field. Constrained Language Mode (an AppLocker or
+WDAC policy) refuses that assignment and keeps the code page, so a read that must
+work there writes ASCII instead: `process_command_line` has PowerShell print the
+UTF-16 code units in decimal (`[int[]][char[]]$text -join ' '`) and joins them
+back in Python.
 
 ## Frontend
 
