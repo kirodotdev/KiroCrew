@@ -1435,6 +1435,7 @@ class TestNewConversation:
     @pytest.mark.asyncio
     async def test_off_the_fresh_conversation_opens_in_the_runtimes_folder(self, monkeypatch):
         """Off, as on main: the runtime's folder, never the provider's own."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         old = _make_handle(session_id="old-session-1")
         old._bound_cwd = "/workspaces/b"
         runtime, _new_handle = self._runtime_with_new_session()
