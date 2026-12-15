@@ -920,6 +920,9 @@ class SubagentInfo:
     # The line saying this run's backend runs without its agent's guards, when no
     # dashboard tab of its origin could show it; its completion carries it.
     guard_note: str = ""
+    # The (agent, backend, guards) set of that line until the run's outcome reaches
+    # its parent, which records it as said (``subagent_backend_guards.note_reached``).
+    _guard_said: tuple | None = None
     # Continue-nudges already spent recovering a ``stalled`` / ``recovering``
     # completion in place (``STOP_RECOVERY_MAX_RETRIES`` budget, shared with
     # the main chat's ``slot._tool_stall_retries``).

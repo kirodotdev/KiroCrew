@@ -134,6 +134,33 @@ class TestSubagentApprovalHonoursScope:
         assert "subagent.scoped_trust_blocked_low_fidelity_child" not in ops
 
     @pytest.mark.asyncio
+    async def test_a_backend_guard_hold_on_a_trusted_slot_is_audited_as_its_own(self) -> None:
+        """A start held only for a backend guard is not logged as a held Bot limit."""
+        from kiro_crew import mate_held_rules
+        from kiro_crew.subagent_backend_guards import GUARD_HOOK, BackendGuardHold
+
+        with mate_held_rules.held_call([BackendGuardHold("reviewer", "opencode", (GUARD_HOOK,))]):
+            approved, ops, _log, prompt, _renew = await _decide(_slot(trust=True), scope_live=False)
+        assert approved is False
+        prompt.assert_awaited_once()
+        assert "subagent.backend_guards_held" in ops
+        assert "subagent.bot_limit_held" not in ops
+
+    @pytest.mark.asyncio
+    async def test_a_bot_limit_beside_a_guard_hold_keeps_the_bot_limit_audit(
+        self, monkeypatch
+    ) -> None:
+        from kiro_crew import mate_held_rules
+        from kiro_crew.subagent_backend_guards import GUARD_HOOK, BackendGuardHold
+
+        monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: ["deny shell"])
+        with mate_held_rules.held_call([BackendGuardHold("reviewer", "opencode", (GUARD_HOOK,))]):
+            approved, ops, _log, prompt, _renew = await _decide(_slot(trust=True), scope_live=False)
+        assert approved is False
+        assert "subagent.bot_limit_held" in ops
+        assert "subagent.backend_guards_held" not in ops
+
+    @pytest.mark.asyncio
     async def test_session_flag_keeps_its_audit_name(self) -> None:
         approved, ops, _log, prompt, _renew = await _decide(_slot(trust=True), scope_live=False)
         assert approved is True

@@ -435,6 +435,9 @@ class TerminalCoordinator(ManagerComponent):
             # strand the wave-close fallback forever; releasing here keeps the
             # wave's degraded a-sibling-can-close liveness instead.
             self._manager.consume_report_hold(info.batch_id, info.id)
+            from kiro_crew import subagent_backend_guards
+
+            subagent_backend_guards.note_unreached(info)
 
     async def _report_terminal_guarded_impl(
         self,
@@ -537,6 +540,12 @@ class TerminalCoordinator(ManagerComponent):
             # the tombstone write below is not mistaken for a lost delivery by
             # `cancel_all()` (which would re-deliver it on the next start).
             info._reported_to_parent = True
+            if not (info._digest_held or info._delivery_queued or info._report_undelivered):
+                # Its guard note is in the parent's context now (any other ending:
+                # ``note_unreached`` below).
+                from kiro_crew import subagent_backend_guards
+
+                subagent_backend_guards.note_reached(info)
             if settle_digest:
                 # _on_done returned without raising, so the wave digest (if this
                 # was the final member) has been handed off. Only NOW settle the

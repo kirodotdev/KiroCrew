@@ -106,3 +106,96 @@ def test_wave_notification_keeps_held_members_note(monkeypatch):
         if index == 0:
             assert chunk is None
     assert chunk.body.splitlines()[0] == NOTE
+
+
+@pytest.fixture
+def note_on_result(tmp_path, monkeypatch):
+    """A run whose origin has no tab: the line goes on its result. Returns a restart."""
+    from kiro_crew import sel as sel_module
+    from kiro_crew import subagent_backend_guards as guards
+    from kiro_crew.slack import handler
+
+    monkeypatch.setattr(guards, "_said_path", lambda: tmp_path / "subagents" / "guard-lines.json")
+    monkeypatch.setattr(guards, "_way_forward", lambda *a: (None, guards.PLACE_SETTINGS))
+    monkeypatch.setattr(handler, "get_dashboard_state", lambda: None)
+    monkeypatch.setattr(sel_module, "sel", lambda: MagicMock())
+    # A restart starts with nothing in memory. ``raising=False`` keeps a reverted
+    # fix an assertion failure (prove.py), not an AttributeError.
+    return lambda: monkeypatch.setattr(guards, "_unreached", set(), raising=False)
+
+
+async def _say_on(run_id: str):  # type: ignore[no-untyped-def]
+    from kiro_crew import subagent_backend_guards as guards
+    from kiro_crew.subagent import SubagentInfo
+
+    info = SubagentInfo(id=run_id, task="review", parent_session_key="cron:job-1")
+    await guards.say_once("reviewer", "opencode", (guards.GUARD_HOOK,), "cron:job-1", info)
+    return info
+
+
+@pytest.mark.asyncio
+async def test_a_note_a_restart_cut_off_is_written_on_the_next_run(note_on_result):
+    assert (await _say_on("a1")).guard_note
+    assert not (await _say_on("a2")).guard_note
+    note_on_result()
+    assert (await _say_on("a3")).guard_note
+
+
+@pytest.mark.asyncio
+async def test_a_note_that_reached_the_parent_is_not_written_again(note_on_result):
+    from kiro_crew import subagent_backend_guards as guards
+
+    first = await _say_on("a1")
+    await guards.note_reached(first)
+    note_on_result()
+    assert not (await _say_on("a2")).guard_note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ending, reached, said_again",
+    [
+        ("", True, False),
+        ("_delivery_queued", False, True),
+        ("_report_undelivered", False, True),
+        # The digest carries a held member's note, so no other run repeats it.
+        ("_digest_held", False, False),
+    ],
+)
+async def test_the_note_is_recorded_only_when_the_report_reached_the_parent(
+    note_on_result, monkeypatch, ending, reached, said_again
+):
+    from unittest.mock import AsyncMock
+
+    from kiro_crew import subagent_backend_guards as guards
+    from kiro_crew.subagent import SubagentManager
+
+    recorded: list = []
+    writes: list = []
+    real = getattr(guards, "note_reached", None)
+    monkeypatch.setattr(
+        guards,
+        "note_reached",
+        lambda info: (recorded.append(info.id), writes.append(real(info) if real else None)),
+        raising=False,
+    )
+    mgr = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock(), max_concurrent=4)
+    mgr._fire_event = AsyncMock()
+    mgr._write_tombstone = MagicMock()
+    mgr._record_cost = MagicMock()
+    info = await _say_on("a1b2c3d4")
+    mgr._on_done = AsyncMock(side_effect=lambda run: setattr(run, ending, True) if ending else None)
+    assert mgr._claim_finalize(info) is True
+    await mgr._spawn_terminal_report(
+        info,
+        source="test",
+        injection_timeout_reason="r",  # flake-ok: a reason string, not a duration
+        mark_delivered_on_success=True,
+    )
+    # The record write must not outlive the test's data home.
+    for write in writes:
+        if write is not None:
+            await write
+    assert recorded == (["a1b2c3d4"] if reached else [])
+    if not reached:
+        assert bool((await _say_on("a2")).guard_note) is said_again
