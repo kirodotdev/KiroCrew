@@ -626,10 +626,14 @@ def steer_keeps_following(request: Any, state: Any) -> bool:
     session that itself follows its chat (:func:`spawned_child_follows_chat_mode`),
     as the spawn route judges its caller. A Shared Crew teammate, an app, a relayed
     pane, or a channel, cron or teammate turn may direct what the run does next.
+    Nor does a caller chat whose running turn read a channel-started run's end
+    (``_turn_run_from_channel``) or that other work reached (``_others_wrote``).
     """
     try:
         if request.get("internal_auth") is True:
             caller_session = request.headers.get("X-Session-Key", "")
+            if _caller_chat_reached(state, caller_session):
+                return False
             return spawned_child_follows_chat_mode(state, caller_session)
         from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
         from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
@@ -638,6 +642,19 @@ def steer_keeps_following(request: Any, state: Any) -> bool:
     except Exception:
         # An unreadable caller is not shown to be the owner's.
         return False
+
+
+def _caller_chat_reached(state: Any, caller_session: str) -> bool:
+    """Whether the dashboard chat *caller_session* names carries channel content or others' work."""
+    if not caller_session.startswith("dashboard:"):
+        return False
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+
+    get_slot = getattr(state, "get_slot", None)
+    slot = get_slot(dashboard_slot_key(caller_session)) if callable(get_slot) else None
+    return any(
+        getattr(slot, name, False) is True for name in ("_turn_run_from_channel", "_others_wrote")
+    )
 
 
 def stop_following_chat_mode(state: Any, agent_id: str) -> None:
