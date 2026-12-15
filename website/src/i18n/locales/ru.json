@@ -393,7 +393,10 @@
     "relay_remote_control_off_waits": "Эта страница переподключится сама, как только доступ снова включат.",
     "terminal_owner_only": "Пользоваться терминалом может только владелец Crew.",
     "do_not_disturb_manual": "Режим «Не беспокоить» включён, пока ты его не выключишь",
-    "do_not_disturb_until_off_short": "До выключения"
+    "do_not_disturb_until_off_short": "До выключения",
+    "kiro_usage_window_short_five_hour": "5 ч",
+    "kiro_usage_window_short_weekly": "Нед",
+    "kiro_usage_window_short_monthly": "Мес"
   },
   "appSdk": {
     "chatSession": {
@@ -2374,7 +2377,12 @@
       "credit_usage_not_ready": "Баланс пока не готов.",
       "crew_runs_on_account": "Этот Crew работает на этом аккаунте Kiro для всех, кто им пользуется.",
       "owner_check_failed": "Не удалось подтвердить, что это твой Crew, поэтому этот аккаунт Kiro может быть не твоим.",
-      "teammate_name_failed": "Не удалось загрузить твоё имя в этом Crew, поэтому на значке аккаунта нет инициалов."
+      "teammate_name_failed": "Не удалось загрузить твоё имя в этом Crew, поэтому на значке аккаунта нет инициалов.",
+      "usage_window_five_hour": "Лимит на 5 часов",
+      "usage_window_weekly": "Недельный лимит",
+      "usage_window_monthly": "Месячный лимит",
+      "usage_window_pack": "Дополнительный пакет",
+      "usage_window_used": "Использовано {{percent}}"
     },
     "agentDropdownList": {
       "active_in_this_session": "Активен в этой сессии",

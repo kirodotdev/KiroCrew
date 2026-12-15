@@ -342,7 +342,10 @@
     "relay_remote_control_off_waits": "オンに戻ると、このページは自動的に再接続します。",
     "terminal_owner_only": "ターミナルを使えるのは Crew のオーナーだけです。",
     "do_not_disturb_manual": "おやすみモードはオフにするまでオンです",
-    "do_not_disturb_until_off_short": "オフにするまで"
+    "do_not_disturb_until_off_short": "オフにするまで",
+    "kiro_usage_window_short_five_hour": "5時間",
+    "kiro_usage_window_short_weekly": "週",
+    "kiro_usage_window_short_monthly": "月"
   },
   "appSdk": {
     "chatSession": {
@@ -2764,7 +2767,12 @@
       "credit_usage_not_ready": "残高はまだ準備できていません。",
       "crew_runs_on_account": "この Crew は、使っている全員に共通で、この Kiro アカウントで動いています。",
       "owner_check_failed": "これがあなたの Crew か確認できなかったため、この Kiro アカウントはあなた自身のものではない可能性があります。",
-      "teammate_name_failed": "この Crew でのあなたの名前を読み込めなかったため、アカウントアイコンにイニシャルが表示されません。"
+      "teammate_name_failed": "この Crew でのあなたの名前を読み込めなかったため、アカウントアイコンにイニシャルが表示されません。",
+      "usage_window_five_hour": "5 時間の上限",
+      "usage_window_weekly": "週の上限",
+      "usage_window_monthly": "月の上限",
+      "usage_window_pack": "追加パック",
+      "usage_window_used": "{{percent}} 使用"
     },
     "artifactChatPanel": {
       "agent_chat": "エージェントチャット",

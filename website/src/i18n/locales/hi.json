@@ -359,7 +359,10 @@
     "relay_remote_control_off_waits": "इसके फिर से चालू होते ही यह पेज अपने आप फिर से कनेक्ट हो जाएगा।",
     "terminal_owner_only": "टर्मिनल सिर्फ़ Crew के मालिक इस्तेमाल कर सकते हैं।",
     "do_not_disturb_manual": "परेशान न करो तब तक चालू है जब तक तुम इसे बंद न करो",
-    "do_not_disturb_until_off_short": "बंद करने तक"
+    "do_not_disturb_until_off_short": "बंद करने तक",
+    "kiro_usage_window_short_five_hour": "5घं",
+    "kiro_usage_window_short_weekly": "सप्ताह",
+    "kiro_usage_window_short_monthly": "माह"
   },
   "appSdk": {
     "chatSession": {
@@ -2282,7 +2285,12 @@
       "credit_usage_not_ready": "तुम्हारा बैलेंस अभी तैयार नहीं है।",
       "crew_runs_on_account": "यह Crew इसे इस्तेमाल करने वाले सभी लोगों के लिए इसी Kiro खाते पर चलता है।",
       "owner_check_failed": "यह पक्का नहीं हो सका कि यह तुम्हारा Crew है, इसलिए हो सकता है कि यह Kiro खाता तुम्हारा अपना न हो।",
-      "teammate_name_failed": "इस Crew पर तुम्हारा नाम लोड नहीं हो सका, इसलिए खाते के आइकन पर तुम्हारे नाम के पहले अक्षर नहीं दिखते।"
+      "teammate_name_failed": "इस Crew पर तुम्हारा नाम लोड नहीं हो सका, इसलिए खाते के आइकन पर तुम्हारे नाम के पहले अक्षर नहीं दिखते।",
+      "usage_window_five_hour": "5 घंटे की सीमा",
+      "usage_window_weekly": "साप्ताहिक सीमा",
+      "usage_window_monthly": "मासिक सीमा",
+      "usage_window_pack": "अतिरिक्त पैक",
+      "usage_window_used": "{{percent}} उपयोग हुआ"
     },
     "agentDropdownList": {
       "active_in_this_session": "इस सत्र में सक्रिय",
