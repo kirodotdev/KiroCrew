@@ -607,7 +607,12 @@ async def _fetch_chip_status(ref: SourceRef) -> dict[str, str]:
             rows, _complete = await client.build_statuses(_head_sha(pr))
         except SourceProviderNotConfigured:
             raise
-        except SourceProviderError:
+        except SourceProviderError as exc:
+            # The lifecycle is read and only the builds are not. A refused token
+            # names its vault entry and stays refused until it is replaced, so it
+            # clears the glyph; any other failure keeps the one the chip knew.
+            if not exc.secret_name:
+                status[projection.CI_UNAVAILABLE_KEY] = "1"
             return status
         projection._record_ci(status, rows)
         return status
