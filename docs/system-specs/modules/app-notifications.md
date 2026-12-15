@@ -438,13 +438,15 @@ built-in tone does: while it is off (`enabled === false`), neither listener in
 `ThemeExperienceLayer` plays anything, so the dashboard plays no sound of its
 own for a notification. They also follow the Sound card's volume as the
 built-in tone and the crew avatar cue do: at volume 0 neither listener plays,
-and above 0 the pack's sound plays at its own manifest volume. Volume 0 also
-keeps the pack's `activate` and `deactivate` cues and its ambient bed silent;
-the volume is read when the theme activates, so a later change takes effect at
-the next activation. A sound a pack's overlay frame requests (`theme:sound`)
-stays silent at volume 0 as well, with the volume read on each request.
-`ThemeExperienceLayer.test.tsx` pins both listeners, the activation sounds and
-the frame request.
+and above 0 the pack's sound plays at its own manifest volume. Every other
+sound the pack plays follows the same Sound card check
+(`ThemeExperienceLayer.tsx:isSoundCardSilent`: the switch off, volume 0, a
+timed mute or outside the sound hours): its `activate` and `deactivate` cues
+and its ambient bed stay silent, with the Sound card read when the theme
+activates, so a later change takes effect at the next activation; a sound a
+pack's overlay frame requests (`theme:sound`) stays silent too, with the Sound
+card read on each request. `ThemeExperienceLayer.test.tsx` pins both
+listeners, the activation sounds and the frame request.
 
 ### Sound events
 
@@ -542,11 +544,11 @@ runs out so the select reads Off again. The select reads `isTimedMuteRunning`,
 the timed half alone, so being outside the sound hours below never shows as a
 mute. While `isSoundMuted` holds, three places play
 nothing: the `MC_NOTIFICATION_EVENT` listener in `useNotificationSound`
-(approvals and the dictation cue included, as with `enabled === false`), the
-theme pack's two app-event listeners in `ThemeExperienceLayer` (its notification
-and `message-received` sounds), and a crew avatar's state cue in
-`useCrewAvatarState`. A theme's ambient loop and the sounds its own frame asks
-for follow the theme's Sounds switch, not this mute. The feed, badges, banners
+(approvals and the dictation cue included, as with `enabled === false`), every
+theme pack sound in `ThemeExperienceLayer` (its notification and
+`message-received` sounds, its `activate` and `deactivate` cues, its ambient
+loop and the sounds its own frame asks for, as under "Theme pack sounds"), and
+a crew avatar's state cue in `useCrewAvatarState`. The feed, badges, banners
 and dashboard OS toasts (already `silent`) are untouched, and a Test button
 still plays: it is the user asking for a sound. A web push banner shown while
 the dashboard is closed comes from the service worker, which cannot read this
