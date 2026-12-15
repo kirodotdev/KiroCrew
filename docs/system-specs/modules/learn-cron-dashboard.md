@@ -178,7 +178,20 @@ this gateway process already read a block from the same `sessions/` directory: a
 disposable Codex session deletes its rollout at teardown, so the last reading is
 kept in memory and returned with `stale` judged again. The kept reading also wins
 over a block that a surviving log recorded before it, compared by `captured_at`, or
-by `source_mtime` when either reading has no `captured_at`. The newest block wins
+by `source_mtime` when either reading has no `captured_at`. Otherwise the most
+recently written log's block is picked. A log's modification time also moves for
+lines that carry no block, so when the pick has a `captured_at`, a block known to
+have been recorded strictly later, by a time not past the current time, is returned
+in its place: another log's newest block, by its own `captured_at`, or the one
+returned last. A date past the current time never puts a block in the pick's place,
+since a clock set forward, or set back after the block was recorded, dates it ahead
+of blocks recorded later. A block returned in the pick's place keeps that time, also
+once its log is deleted, and so do the blocks its log writes after it, since a log's
+lines are in the order they were recorded, unless their own `captured_at` is later
+and not past the current time. A tie keeps the pick; otherwise it goes to the more
+recently written log, and a block found now beats the one returned last. A picked
+block with no `captured_at` is returned as it is, even when another log holds a dated
+block that may be newer, since when it was recorded is unknown. The newest block wins
 even when it holds neither window and names no `plan_type`: that is what a sign-in
 with no plan limits writes (an API key, another model provider), so both windows
 come back `null` instead of an older block from a different sign-in. A window-less
