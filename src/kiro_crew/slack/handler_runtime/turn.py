@@ -1005,6 +1005,19 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             user_id,
             typed=turn.interpret_commands and turn.action_context is None,
         )
+        # The same opening, for the ``permissions`` tool: it answers a card request
+        # only while this task runs a turn the owner's own typed message opened.
+        from kiro_crew.slack.permission_cards import note_slack_opener
+
+        note_slack_opener(
+            session_key,
+            user_id,
+            typed=turn.interpret_commands and turn.action_context is None,
+            channel=channel,
+            reply_ts=reply_ts,
+            post_thread_ts=reply_ts,
+            sessions=sessions,
+        )
         turn._agent = _agent
         turn.spec_agent = _context_agent
         turn.answer = answer

@@ -245,11 +245,14 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
       onLog: (line: string) => void,
       signal?: AbortSignal,
       agentToolsConsent?: string[],
+      // The `pods` and `api` entries the same card listed (`listedGrantsConsent`).
+      grantsConsent?: Record<string, string[]>,
     ): Promise<InstallStreamResult> => {
+      const listed = grantsConsent && Object.values(grantsConsent).some(entries => entries.length)
       const res = await fetch('/api/apps/registry/install-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ..._sk },
-        body: JSON.stringify({ name, ...(agentToolsConsent?.length ? { agentToolsConsent } : {}) }),
+        body: JSON.stringify({ name, ...(agentToolsConsent?.length ? { agentToolsConsent } : {}), ...(listed ? { grantsConsent } : {}) }),
         signal,
       })
       if (!res.ok) {

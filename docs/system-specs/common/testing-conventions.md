@@ -886,6 +886,15 @@ where these path semantics differ most. Two helpers in `test/conftest.py`:
 `make_dir_link` lives in `kiro_crew.testing.links`; the conftest re-exports it, and
 app-embedded tests under `src/kiro_crew/apps/builtins` import it from there.
 
+A test module that holds a `spawn` child's target imports nothing from `conftest`,
+this helper included: the child re-imports the module and looks a bare `conftest` up
+on the `sys.path` it inherits. Code that put the repo root ahead of `test/` there
+hands it the rootdir `conftest.py`, which has none of `test/conftest.py`'s names, so
+the child dies before it sends anything and the parent's `recv` raises a bare
+`EOFError`. `test_ci_scripts_import_path_order.py` keeps the CI scripts that tests
+load in-process from moving the root; the target module does not count on that and
+imports from the owning module, as `test_workspace_file_transactions.py` does.
+
 Prefer either over a bare `Path.symlink_to` plus a `skipif(sys.platform == "win32")`:
 an unconditional skip drops the whole assertion on Windows. Reach for a skip only
 where the *link kind itself* is the subject (a file symlink's `lstat` mode bits,
@@ -4407,6 +4416,21 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   `time.monotonic()`, so the gap between two timers quantizes too. Two wall-clock stamps
   taken back to back are a tie, not an order: see
   [class 7](#7-data-order-and-timestamp-ties).
+- **A ratio of two measured spans needs a denominator the clock can see.** On Windows,
+  `time.thread_time()` and `time.process_time()` step 15.625 ms on every CPython
+  version (GetThreadTimes / GetProcessTimes), and `monotonic()` and `time()` do too
+  through 3.12. `time.get_clock_info(...).resolution` reports 1e-07 s for the two CPU
+  clocks, so the reported resolution cannot size a floor. `perf_counter()` is
+  fine-grained (QueryPerformanceCounter). A call shorter than one tick reads 0 or one
+  tick, and the cheapest of several readings leans toward 0. Then `large / small`, or
+  `large < small * k` with a floor under a tick, judges a linear scan by its tick count
+  alone: the shared ReDoS helper in `test/conftest_redos.py` failed main on a correct
+  push gate with `handling a 20000-unit pump cost 0.266s of CPU against 0.0000s at
+  2000 units`. Before you divide by a CPU-clock reading, make it span at least four
+  ticks: grow the work until it does, as `test_brand_name_gate.py` does, or repeat the
+  call and read the mean per call. A floor in place of a CPU-clock reading is at least
+  one tick, never a few milliseconds. A wall-clock span you divide reads
+  `perf_counter()`. Counting the work avoids the clock entirely (D7).
 - **Mint an app token the way production mints it.** Creating an install record sets
   the app's token cutoff to no earlier than `time.time()`, and the auth check admits
   only `iat > cutoff`. A test that writes the record and then mints with a bare
@@ -4454,6 +4478,16 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   job resolves the data home when it runs, so a batch still in flight lands in the
   next test's home (read there as a duplicate append). A test whose subject is the
   records rather than their durability takes the fsync out with `unsync_appends`.
+- **With Defender on, repeated opens of a growing file can dominate test setup, so set
+  up big files in one write.** `test_crew_api_chat_list_events.py::test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once`
+  filled an event stream to near 8 MiB with some 35,000 announces; each one opens the
+  growing file to append a line, and Defender's real-time scan reads it on open. On a
+  c6i.2xlarge Windows box the test spent 166 s in `_io.open` (40,695 calls, 4 ms each),
+  almost all of it in the filling, against 5.7 s in `fsync`, so taking the fsync out did
+  not help: the test timed out 24 of 24 times with eight copies in parallel, and passed
+  in 34 s with real-time scanning off. Building the filler lines in memory and writing them in one `_store`
+  call brought the test to 23-24 s, 24 of 24 green, scanning on. Grow only what the
+  test is about one event at a time; write the background state whole.
 
 - **A PRODUCTION write budget sitting on the assertion's path.** `tool_risk._record_outcome`
   bounds its off-loop append with `asyncio.wait_for(to_thread(_log.append, row), 0.05)` and

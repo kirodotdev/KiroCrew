@@ -370,6 +370,11 @@ async def _gateway(
             "Activated mise at gateway start (updated %s)", ", ".join(_mise_changed)
         )
 
+    # Developer switch, off unless its variable is set on an isolated home.
+    from kiro_crew.usage_limit_dev_fakes import install_usage_fake
+
+    install_usage_fake()
+
     # Ensure Node >= 16 so frontend builds work (avoids legacy fallback).
     from kiro_crew.cli import _ensure_node, _node_ok  # circular import: cli -> cli_server -> cli
 

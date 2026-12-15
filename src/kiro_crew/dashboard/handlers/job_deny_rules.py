@@ -165,6 +165,12 @@ async def _decide(
             if granted:
                 cron_deny_allow.end_run(job_id, token=granted[0])
 
+        if state.crons.claims_held() is True:
+            # A restart's committed hold stands: trigger_run refuses for that, not
+            # because a run is in flight (the Run button answers the same).
+            return _refused(
+                "the gateway is restarting; connect again once it is back", "restarting", 409
+            )
         if not state.crons.trigger_run(job_id, on_done=_drop):
             return _refused("job is already running", "already_running", 409)
         granted.append(cron_deny_allow.allow_once(job, key))

@@ -88,6 +88,9 @@ class CronEntry:
     # A job that keeps failing past the default still backs off (5 minutes,
     # doubling to an hour) until a run succeeds.
     auto_pause_after_failures: int | None = None
+    # Consecutive failed runs before the failure alert is sent (1..10000).
+    # None = the scheduler default of 1. 0 is refused: "never alert" is silent.
+    alert_after_failures: int | None = None
     # Schedule-page folder NAME to file the job in (names, not ids: a manifest
     # is portable across installs, and folder ids are minted per-machine by the
     # dashboard). Resolved against existing folders at registration; a name
@@ -151,6 +154,8 @@ class CronEntry:
             d["strict_schedule"] = True
         if self.auto_pause_after_failures is not None:
             d["auto_pause_after_failures"] = self.auto_pause_after_failures
+        if self.alert_after_failures is not None:
+            d["alert_after_failures"] = self.alert_after_failures
         if not self.persistent_session:
             d["persistent_session"] = False
         if self.silent:
@@ -267,6 +272,9 @@ class CronEntry:
             strict_schedule=_bool_or_false("strict_schedule", data.get("strict_schedule")),
             auto_pause_after_failures=_int_or_none(
                 "auto_pause_after_failures", data.get("auto_pause_after_failures")
+            ),
+            alert_after_failures=_int_or_none(
+                "alert_after_failures", data.get("alert_after_failures")
             ),
             # STRICT boolean: "enabled" gates whether a cron fires at all, so a
             # type slip (the string "false" is truthy) must not silently

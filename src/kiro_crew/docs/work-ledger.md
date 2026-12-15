@@ -64,7 +64,10 @@ The conductor writes its half with `work_ledger_record` (one action per call:
 ledger back with `work_ledger_read`. When it relays an item's question to the
 person, it records what the item needs, why, each option with what it leads to,
 and its pick with `work_ask_record`, a deferred tool it loads first; the
-person's welcome shows that record, and `decide` or `close` clears it. A patrol
+person's welcome shows that record, and `decide` or `close` clears it. A
+person's hold ("wait for my next instruction") is not an answer: the conductor
+leaves the ask standing and the item open, records no `decide` and sends the
+worker nothing until the person gives that instruction. A patrol
 cycle reads it with `compact=true`
 (status columns and derived flags only); `item_id`, `state`, `since` and
 `events` narrow a full read. A compact or `item_id` read carries only the goal's
@@ -453,7 +456,9 @@ is the failure that avoids.
 
 ## The `kirocrew-worker` agent
 
-A conductor names `kirocrew-worker` for a leaf item. That spec is a **superset**
+A conductor names `kirocrew-worker` for a leaf item, and for a line whose
+independent parts are read-only or land in one pull request (the worker runs
+those parts side by side with `spawn_run`). That spec is a **superset**
 of your default agent, not a narrowed one: everything your default agent grants,
 plus the two reporting tools. A worker writes files, runs builds and drives git,
 so anything a narrowed spec withheld would be something some item needs.

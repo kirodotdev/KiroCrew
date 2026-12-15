@@ -1274,6 +1274,21 @@ def _imds_access_via_expansion(command: str) -> str | None:
     return None
 
 
+def _ip_candidates(command: str) -> "list[str]":
+    """Every ``_IP_CANDIDATE_RE`` match, plus each IPv6 match a dot ends read on through
+    its dotted decimal tail (the RFC 4291 mixed notation the resolver reads as one
+    address). The shorter matches are kept, so the longer reading only adds a denial."""
+    candidates: list[str] = []
+    for match in _IP_CANDIDATE_RE.finditer(command):
+        candidates.append(match.group())
+        end = match.end()
+        if ":" in match.group() and command[end : end + 1] == ".":
+            while end < len(command) and command[end] in "0123456789.":
+                end += 1
+            candidates.append(command[match.start() : end].rstrip("."))
+    return candidates
+
+
 def _check_imds_access(command: str, *, enabled_ids: "frozenset[str] | None" = None) -> str | None:
     """Detect attempts to access the IMDS endpoint via any encoding.
 
@@ -1290,7 +1305,7 @@ def _check_imds_access(command: str, *, enabled_ids: "frozenset[str] | None" = N
     # Quick reject: no literal IP candidate. A token whose octets are ALL shell
     # expansions (``$A.$B.$C.254``) still has no literal candidate, so the
     # expansion check runs even on this path rather than short-circuiting None.
-    candidates = _IP_CANDIDATE_RE.findall(command)
+    candidates = _ip_candidates(command)
     if not candidates:
         return _imds_access_via_expansion(command)
 

@@ -972,7 +972,8 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
     run id, a worktree the repository registers at that exact place is reused.
     Raises :class:`WorktreeRefused` with a plain reason: no repository (or a bare
     one), a repository the edition works in place or lays out per worker, a checkout filter,
-    no parent folder, no allowed root, the place taken by something else, no HEAD, a folder
+    no parent folder, no allowed root, the place taken by something else, a registered
+    worktree there that git still locks as an add that did not finish, no HEAD, a folder
     on the way that cannot be opened, or a failed ``worktree add`` (which leaves no folder,
     registration or ref behind). Blocks; callers run it off the loop.
     """
@@ -1008,6 +1009,9 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
             raise WorktreeRefused("isolate: git could not list this repository's worktrees")
         registered = wt._norm_path(dest) in trees
         if registered and os.path.isdir(dest) and not os.path.islink(dest):
+            if wt._lock_reason(repo, dest) == wt._GIT_ADD_LOCK_REASON:
+                # A killed add: git's own lock says the tree is partial, as in ensure.
+                raise WorktreeRefused(f"isolate: {dest} is from a worktree add that did not finish")
             base = wt._resolve_commit(dest, "HEAD")
             if not base:
                 raise WorktreeRefused(f"isolate: cannot read the HEAD of {dest}")

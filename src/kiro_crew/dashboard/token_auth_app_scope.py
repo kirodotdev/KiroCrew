@@ -3,7 +3,9 @@
 Deny by default. The short-lived cache of each app's declared ``permissions.api``
 allowlist, which paths an app owns, the implicit allowances every app token gets, and
 the scope check the middleware applies to an app token's request, whose refusal tells
-the app what clears it (:mod:`kiro_crew.dashboard.app_scope_refusal`).
+the app what clears it (:mod:`kiro_crew.dashboard.app_scope_refusal`). An entry of its
+own namespace that the app's host-grants row holds for its owner
+(``apps.builtin_host_grants.held_api_entries``) is refused until the owner approves it.
 
 Served through :mod:`kiro_crew.dashboard.token_auth`, which callers and tests import and
 patch; this module never imports it.
@@ -31,8 +33,9 @@ logger = logging.getLogger("kiro_crew.dashboard.token_auth")
 # An app token (payload carries a non-empty ``app`` claim, minted by the
 # X-App-Secret exchange at /api/apps/<name>/token) must NOT have the same
 # reach as a dashboard-user token. Deny-by-default: an app token may only
-# access (1) its own app namespace and (2) the API path prefixes the app
-# declared in its manifest ``permissions.api`` allowlist. Everything else is
+# access (1) its own app namespace, less the entries its host-grants row holds
+# for the owner until the owner approves them, and (2) the API path prefixes the
+# app declared in its manifest ``permissions.api`` allowlist. Everything else is
 # rejected. Dashboard-user tokens (empty ``app`` claim) are never subject to
 # this — the gate is a no-op for them.
 
@@ -359,6 +362,23 @@ def app_token_path_allowed(app_name: str, path: str, raw_path: str | None = None
                 exc,
             )
         return True
+    # An entry the app's host-grants row holds for its owner is an exact path in the
+    # app's own namespace, which the admit below lets through, so it is refused here
+    # until the allowlist read has approved it. A read that fails approves none. While
+    # the pin rows cannot be read, any path of that namespace could be held, so only
+    # one the allowlist names passes.
+    from kiro_crew.apps.builtin_host_grants import held_api_entries, in_own_namespace
+
+    held = held_api_entries(app_name)
+    if held is None:
+        waiting = in_own_namespace(app_name, path) and not any(
+            _api_pattern_matches(e, path, raw_path) for e in _app_api_allowlist(app_name)
+        )
+    else:
+        matched = {e for e in held if _api_pattern_matches(e, path, raw_path)}
+        waiting = bool(matched) and not matched <= set(_app_api_allowlist(app_name))
+    if waiting:
+        return False
     if _app_owns_path(app_name, path):
         return True
     # Notification push (RFC local notification bus, Phase 2): every app may

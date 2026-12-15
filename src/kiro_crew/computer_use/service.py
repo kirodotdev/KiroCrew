@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 import tempfile
 import threading
 import time
@@ -992,14 +993,57 @@ def _posted_points(req: "ClickRequest | DragRequest") -> "tuple[tuple[float, flo
 
 
 def _shot_dir() -> str:
-    """The screenshot spool directory, created ``0o700`` on first use."""
+    """The screenshot spool directory: a folder this user owns, created ``0o700``.
+
+    The name is fixed and the temp folder is shared on Linux, so another account
+    can hold it first. A folder this account does not own is never used, since its
+    owner controls the entries: the spool moves to the session's own runtime folder
+    when there is one, and otherwise the raise degrades the capture to a tree-only
+    result.
+    """
     shot_dir = os.path.join(tempfile.gettempdir(), SCREENSHOT_DIR_NAME)
-    os.makedirs(shot_dir, mode=_SHOT_DIR_MODE, exist_ok=True)
+    if _own_spool(shot_dir):
+        return shot_dir
+    logger.warning(
+        "computer-use screenshot folder %s is not a folder this account owns; not using it",
+        shot_dir,
+    )
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if runtime and _private_dir(runtime):
+        fallback = os.path.join(runtime, SCREENSHOT_DIR_NAME)
+        if _own_spool(fallback):
+            return fallback
+    raise OSError(f"computer-use screenshot folder {shot_dir} is not a folder this account owns")
+
+
+def _own_spool(shot_dir: str) -> bool:
+    """Create *shot_dir* ``0o700`` and say whether it is a real folder this user owns."""
+    try:
+        os.makedirs(shot_dir, mode=_SHOT_DIR_MODE, exist_ok=True)
+    except FileExistsError:
+        # A file or a dangling link holds the name.
+        return False
+    st = os.lstat(shot_dir)
+    if not stat.S_ISDIR(st.st_mode) or not platform_compat.stat_owned_by_current_user(st):
+        return False
     # ``makedirs`` honors the umask, and ``exist_ok=True`` skips the mode
     # entirely for a directory that already exists (including one a previous
     # laxer build created), so re-assert the mode every time.
     platform_compat.chmod_safe(shot_dir, _SHOT_DIR_MODE)
-    return shot_dir
+    return True
+
+
+def _private_dir(path: str) -> bool:
+    """Whether *path* is a directory this user owns that no other account can write into."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(st.st_mode)
+        and platform_compat.stat_owned_by_current_user(st)
+        and not st.st_mode & 0o022
+    )
 
 
 def _trim_ring(shot_dir: str) -> None:

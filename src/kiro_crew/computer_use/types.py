@@ -1237,15 +1237,15 @@ class BackendStatus:
 class PermissionProbe:
     """ADVISORY macOS permission hints for the Settings UI.
 
-    Never a gate. ``responsible_hint`` names the process a user should actually
-    grant, because macOS attributes a TCC grant to the responsible parent of
-    the process tree (the packaged app, or the terminal that launched a dev
-    gateway) rather than to the sidecar that asks.
+    Never a gate. The app a user should actually grant is not part of a driver's
+    answer: macOS attributes a TCC grant to the process it holds responsible for the
+    tree (the packaged app, or the terminal that launched a dev gateway) rather than
+    to the sidecar that asks, and
+    :func:`~kiro_crew.computer_use.permissions.responsible_app` reads that.
     """
 
     accessibility: str = PERMISSION_UNKNOWN
     screen_recording: str = PERMISSION_UNKNOWN
-    responsible_hint: str = ""
 
 
 @dataclass(frozen=True)

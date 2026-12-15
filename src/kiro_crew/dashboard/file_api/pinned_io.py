@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         _PathProbeBusy,
         _probe_busy_response,
         _probe_request_path,
+        _refuse_if_unverified,
         _run_path_probe,
         _sel,
         _unc_path_refused,
@@ -294,8 +295,12 @@ def _open_checked_file(
         # invalid path, not a crash.
         path = None
     if not path:
+        _refuse_if_unverified(raw_path)
         return _OpenDenied("invalid_path", raw_path)
-    if is_sensitive_path(path) or _is_live_memory_store_file(path):
+    if _is_live_memory_store_file(path):
+        return _OpenDenied("sensitive_path", path)
+    if is_sensitive_path(path):
+        _refuse_if_unverified(path)
         return _OpenDenied("sensitive_path", path)
     if not os.path.isfile(path):
         return _OpenDenied("not_found", path)
@@ -564,6 +569,10 @@ def _classify_request_paths(raws: list[str]) -> list[tuple[str, str, str]]:
                 continue
             verdict = _read_request_path(resolved, 0)
         except (OSError, ValueError):
+            out.append(("missing", "denied", raw))
+            continue
+        except _PathProbeBusy:
+            # One unverifiable path must not turn the whole batch into a retry.
             out.append(("missing", "denied", raw))
             continue
         if verdict.kind == "invalid":

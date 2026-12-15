@@ -244,13 +244,13 @@ class TestValidateConfigData:
         from kiro_crew.config.memory_sections import SHADOW_RETIRED_STAGES
 
         data = {"memory": {name: "shadow" for name in SHADOW_RETIRED_STAGES}}
-        data["memory"]["fact_origin_gate"] = "shadow"
+        data["memory"]["pref_kind_routing"] = "shadow"
         with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
             validation.validate_config_data(data)
         assert not [r for r in caplog.records if "enum violation" in r.message]
         assert data["memory"] == {
             **{name: "enforce" for name in SHADOW_RETIRED_STAGES},
-            "fact_origin_gate": "shadow",
+            "pref_kind_routing": "shadow",
         }, "a stage that still has shadow keeps it"
 
     def test_type_mismatch_warns_and_strips_value(self, caplog: pytest.LogCaptureFixture) -> None:

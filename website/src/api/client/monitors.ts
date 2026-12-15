@@ -54,7 +54,11 @@ export function createMonitorsEndpoints({ post, patch, j, jfetch: fetch }: Clien
       max_runtime_ceiling_secs?: number
     }> =>
       fetch('/api/monitors/slot/' + encodeURIComponent(slot)).then(j),
-    monitorCreate: (body: Required<MonitorWrite>): Promise<MonitorResponse> =>
+    /** Without `kind` the backend infers it from `target`: a kind an edition
+     *  contributed has no client-side parser to name it. */
+    monitorCreate: (
+      body: Required<Omit<MonitorWrite, 'kind'>> & Pick<MonitorWrite, 'kind'>,
+    ): Promise<MonitorResponse> =>
       post('/api/monitors', body).then(j) as Promise<MonitorResponse>,
     monitorUpdate: (id: string, body: MonitorWrite): Promise<MonitorResponse> =>
       patch('/api/monitors/' + encodeURIComponent(id), body).then(j) as Promise<MonitorResponse>,

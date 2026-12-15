@@ -383,7 +383,10 @@ when it asked for one and the slot is running. `send_to_target` keeps its audien
 fence, cancellation shield and post-RPC re-gate around those calls. The autonudge
 fire calls it too, with its own turn start as `start_turn`
 (`_start_dashboard_wake_turn`, which keeps the fire's admission gate, completion
-hook, background-turn budget and run kwargs): an idle slot runs that starter,
+hook, background-turn budget and run kwargs): an idle slot whose queue already
+holds entries drains first, so the wake never runs ahead of an older entry, and a
+drain that starts a turn leaves the wake to the running-slot answer; an idle slot
+with nothing to drain runs that starter,
 which, once it admits the turn, writes the nudge row through
 `session_deliver.write_origin_row` (the `automation` origin, plus its `monitor`
 record), the same mapping a steered wake uses; a running slot declines it, and the

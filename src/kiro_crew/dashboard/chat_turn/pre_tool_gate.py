@@ -87,7 +87,12 @@ async def _lesson_triggers_advise(turn: _ChatTurn, event: Any) -> None:
             mcp_server=str(getattr(event, "mcp_server_name", "") or ""),
             harness_tool_id=str(getattr(event, "harness_tool_id", "") or ""),
         )
-        tool_input = hook_tool_input(event.raw_tool_params, event.tool_input)
+        tool_input = hook_tool_input(
+            event.raw_tool_params,
+            event.tool_input,
+            mcp_server=str(getattr(event, "mcp_server_name", "") or ""),
+            tool_identity=str(getattr(event, "tool_name", "") or ""),
+        )
     except Exception:  # noqa: BLE001 - a trigger check must never stop a tool call
         logger.debug("lesson trigger check skipped", exc_info=True)
         return
@@ -134,7 +139,12 @@ async def _pre_tool_hooks_refused(
             turn,
             HOOK_EVENT_PRE_TOOL_USE,
             tool_name=validated_tool,
-            tool_input=hook_tool_input(event.raw_tool_params, event.tool_input),
+            tool_input=hook_tool_input(
+                event.raw_tool_params,
+                event.tool_input,
+                mcp_server=event.mcp_server_name,
+                tool_identity=event.tool_name,
+            ),
             tool_id=event.harness_tool_id,
             tool_identity=event.tool_name,
             mcp_server=event.mcp_server_name,

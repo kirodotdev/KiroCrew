@@ -548,7 +548,13 @@ Crew supplies discovery. Only literal JSON `true` in the original native setting
 disables inherited steering/AGENTS files; malformed values such as `"false"` or
 `1` preserve those instructions. Rollback still restores the original local value
 and key presence unchanged. For an inherited global preference, global changes are
-re-read at each launch. A pre-existing local preference is preserved in
+re-read at each launch. A session whose workspace is the home folder overlays the
+global `cli.json` itself, since that folder's `.kiro/settings/cli.json` is the
+global one; that file's native `true` is then Crew's, so its recorded
+`previousInheritance` gives the user's global preference (absent, or any value but
+literal `true`, inherits). Known limit: that overlay also reaches standalone kiro-cli
+outside Crew. It is not refused, because a refusal would leave home-folder sessions
+on their authored agents. A pre-existing local preference is preserved in
 `kirocrew.skillDiscovery.inheritFiles`; edit that boolean to change explicit
 steering/AGENTS inheritance while retaining the native skill metadata bound.
 This overlay also affects standalone native custom agents in that workspace.
@@ -632,8 +638,11 @@ The post-load check alone has a second way to match: it also reads the
 `creds-agent` entry's `command` as the file it names
 (`agent_spec_creds_agent.py`). Two writers spell that launcher as a bare name and
 as a full path, and a flip between two spellings of one real file during a load
-does not end the session. A bare name is looked up on the gateway's `PATH` and
-links are followed; a spelling that names no executable file, and an entry whose
+does not end the session. A bare name is looked up on the search path the
+kiro-cli child gets (the gateway's `PATH` with the well-known launcher dirs and the
+contributed MCP dirs, as `acp/launch.py` builds it), so a gateway started without
+the launcher's dir still matches; links are followed. A spelling that names no
+executable file, and an entry whose
 `env` sets its own `PATH`, have no second reading and match only as written.
 Every other server, and every other field
 of that entry, is compared as written. The mirror check does not take this

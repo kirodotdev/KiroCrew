@@ -198,6 +198,14 @@ declare global {
     signInAgain: () => Promise<{ tokenAccepted: boolean; ownerOk: boolean }>
   }
 
+  /** Has macOS ask for Computer Use's Accessibility grant, from a setup click,
+   *  for the gateway the desktop app runs (`electron/computer-use-grant.js`).
+   *  Resolves one word; see `GrantAnswer` in pages/settings/computerUseSetup.ts.
+   *  macOS desktop app only. */
+  interface ComputerUseGrantAPI {
+    ask: (grant: 'accessibility') => Promise<string>
+  }
+
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in
    *  client-only mode. `forwardPorts` names the ports this window's panes load
    *  and resolves once each has been tried: `up` or `down` per port, or null
@@ -244,14 +252,17 @@ declare global {
   }
 
   /**
-   * The OS-native folder chooser (desktop shell only). Neither call takes an
-   * argument: the dialog's options are fixed in the main process.
+   * The OS-native folder chooser (desktop shell only). The dialog's options are
+   * fixed in the main process; the page can only suggest where it starts.
    */
   interface FolderPickAPI {
     /** Whether this window's gateway runs on this machine, so a pick can work. */
     available: () => Promise<boolean>
-    /** The chosen absolute folder, or null when the user cancels; rejects when no dialog could be shown. */
-    pick: () => Promise<string | null>
+    /**
+     * The chosen absolute folder, or null when the user cancels; rejects when no dialog could be shown.
+     * `startFolder` is where the dialog opens; the shell uses the home folder unless it is an existing local directory.
+     */
+    pick: (startFolder?: string) => Promise<string | null>
   }
 
   interface WakaTimeConnectAPI {
@@ -456,6 +467,7 @@ declare global {
     remoteCrewSetupAPI?: RemoteCrewSetupAPI
     gatewayRestartAPI?: GatewayRestartAPI
     desktopSignInAPI?: DesktopSignInAPI
+    computerUseGrantAPI?: ComputerUseGrantAPI
     remoteCrewPaneAPI?: RemoteCrewPaneAPI
     crashReportsAPI?: CrashReportsAPI
     wslAPI?: WslAPI

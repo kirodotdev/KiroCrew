@@ -393,6 +393,34 @@ confirmed by Slack: remove them, or fix what their row says, first.
   deactivated account or someone in another workspace (Slack Connect included) on
   the list can act as the owner too: keep the list right yourself. The page marks
   each such row "On your list" and shows no name.
+- **Names and roles.** Each person on the list has a role, **Guest** or
+  **Member**, and a name the owner can give them; both are set on the same page.
+  A person new to the list starts as a guest with no name, and removing someone
+  drops their role and name. Making someone a member needs a confirm. The page
+  also shows the permission lines saved for each person and for everyone on the
+  list. Names and roles are saved now and do not yet change what a listed person
+  can do: everyone on the list still acts as the owner. They are kept in the
+  Kiro Crew data folder (`routing/slack-people.json` and
+  `routing/slack-permissions.json`), not in `config.json`, and the agent's file
+  tools cannot open that folder.
+- **Changing a role or a permission line from Slack.** With people on the list,
+  the owner can ask in their own Slack message: "make Ana a member", "from now on
+  Sam may ask for PRs in the docs repo", "Sam may no longer ask for PRs",
+  "everyone may ask questions about the code", "show the permission list". The
+  bot posts a card that names the person (mention, Slack ID and stored name) and
+  shows the whole change. Nothing is saved until the owner presses **Save**; a
+  card lapses after one hour, and a restart ends every waiting card. Only the
+  owner's own Slack message can ask for a card and only the owner can press it:
+  a listed person, a dashboard chat, a scheduled run and a helper agent get one
+  sentence saying so. A plain name is matched against the names stored on the
+  setup page (the whole name or its first word), so name a person who has no
+  stored name by @-mention. Ask in a thread or in your DM with the bot: no card
+  is posted at a channel's top level, and the list is shown only in your DM. A
+  person holds at most 5 lines of 120 characters, 500 in total (`everyone`: 5
+  lines, 400 in total). A new line is compared with the saved ones first, so a
+  line that is already covered is not saved twice and a wider line can replace
+  several. Lines are saved now and, like roles, do not yet limit what a listed
+  person can do.
 - **Checking with Slack.** Set `slack.shared_access.verify_with_slack` to `true`
   to have each ID checked with Slack (`users.info`, which needs `users:read`)
   before it is used: same workspace as the bot (`auth.test`), a person rather than

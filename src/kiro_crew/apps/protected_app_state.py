@@ -11,7 +11,12 @@ file tools refuse (:mod:`kiro_crew.member_records`):
   approved. ``manager_records`` reads and writes it through
   ``_read_approved_grants`` / ``_write_approved_grants``. Beside it,
   ``app-grants/<app>.agent-tools-revoked.json`` names the ``agentTools`` the owner
-  turned off on the app's page; only the owner's revoke and turn-on write it.
+  turned off on the app's page; only the owner's revoke and turn-on write it. And
+  ``app-grants/<app>.owner-held.json`` names the entries of a built-in's set only its
+  owner approves that they approved on the install's trust card or the app's page
+  (``apps.builtin_owner_held``); only the owner's install consent or approval on the
+  app's page writes it, and a failed uninstall, install or approval puts back the text
+  it read before (:func:`owner_held_snapshot`).
   ``app-grants/<app>.connection-grants.json`` names, for each approved Connection
   tool, the id of the sign-in it was approved under; only the owner's approval
   writes it (``apps.connection_call_grants``).
@@ -502,7 +507,7 @@ def update_connection_grants(app_name: str, bindings: dict[str, str]) -> None:
         atomic_write(path, json.dumps(merged, sort_keys=True) + "\n")
 
 
-AppSnapshot = tuple[str | None, bool, str | None, str | None, str | None]
+AppSnapshot = tuple[str | None, bool, str | None, str | None, str | None, str | None]
 
 
 def snapshot_app(app_name: str) -> AppSnapshot:
@@ -512,18 +517,91 @@ def snapshot_app(app_name: str) -> AppSnapshot:
         owner_disabled(app_name),
         read_startup_text(app_name),
         _read_revoked_text(app_name),
+        owner_held_snapshot(app_name),
         read_connection_grants_text(app_name),
     )
 
 
 def restore_app(app_name: str, snapshot: AppSnapshot) -> None:
     """Put back what :func:`snapshot_app` read; the disable first, so a fault keeps it."""
-    grants_text, disabled, startup_text, revoked_text, bindings_text = snapshot
+    grants_text, disabled, startup_text, revoked_text, held_text, bindings_text = snapshot
     set_owner_disabled(app_name, disabled)
+    # Before the set, as every write of it: a held entry the set stores counts only
+    # once this names it again.
+    restore_owner_held(app_name, held_text)
     write_grants_text(app_name, grants_text)
     write_startup_text(app_name, startup_text)
     _write_revoked_text(app_name, revoked_text)
     write_connection_grants_text(app_name, bindings_text)
+
+
+def _owner_held_path(app_name: str) -> Path:
+    return _record_path(APP_GRANTS_KIND, app_name, ".owner-held.json")
+
+
+def read_owner_held_consent(app_name: str) -> dict[str, frozenset[str]]:
+    """The entries, by family, of *app_name*'s set only its owner approves that they approved.
+
+    Raises ``OSError``/``ValueError`` when the record cannot be read, so a caller that
+    approves from it fails closed (``apps.builtin_owner_held``).
+    """
+    try:
+        data = json.loads(_owner_held_path(app_name).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("an app's owner-held approvals record is not a mapping")
+    return {
+        family: frozenset(e for e in entries if isinstance(e, str))
+        for family, entries in data.items()
+        if isinstance(entries, list)
+    }
+
+
+def add_owner_held_consent(
+    app_name: str, entries: dict[str, frozenset[str]], *, replace: bool = False
+) -> None:
+    """Add *entries* to *app_name*'s owner-held approvals, under one lock.
+
+    ``replace`` makes them the whole record instead, and with none removes it: a fresh
+    install, which no earlier approval under the name covers. Only the owner's install
+    consent and approval on the app's page call this. Raises ``OSError``/``ValueError``
+    when the record cannot be read or written.
+    """
+    path = _owner_held_path(app_name)
+    if replace and not any(entries.values()):
+        path.unlink(missing_ok=True)
+        return
+    with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".owner-held.lock")):
+        held = {} if replace else read_owner_held_consent(app_name)
+        merged = {
+            f: sorted(held.get(f, frozenset()) | entries.get(f, frozenset()))
+            for f in {*held, *entries}
+        }
+        mkdirs_owner_only(path.parent)
+        atomic_write(path, json.dumps({f: e for f, e in sorted(merged.items()) if e}) + "\n")
+
+
+def owner_held_snapshot(app_name: str) -> str | None:
+    """The owner-held record's text, including absence, before a write a failure undoes."""
+    try:
+        return _owner_held_path(app_name).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def restore_owner_held(app_name: str, text: str | None) -> None:
+    """Put back what :func:`owner_held_snapshot` read; ``None`` removes a record written since.
+
+    Raises ``OSError``/``ValueError`` when the record cannot be written.
+    """
+    path = _owner_held_path(app_name)
+    if text is None:
+        path.unlink(missing_ok=True)
+        return
+    with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".owner-held.lock")):
+        mkdirs_owner_only(path.parent)
+        atomic_write(path, text)
 
 
 def forget_grants(app_name: str) -> None:
@@ -537,6 +615,7 @@ def forget_grants(app_name: str) -> None:
         write_grants_text(app_name, None)
         _record_path(APP_STARTUP_KIND, app_name, ".json").unlink(missing_ok=True)
         _write_revoked_text(app_name, None)
+        _owner_held_path(app_name).unlink(missing_ok=True)
         write_connection_grants_text(app_name, None)
 
 

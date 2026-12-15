@@ -25,7 +25,7 @@ import { uiLocation } from '../uiLocations/uiLocation'
 import AppIcon from '../components/AppIcon'
 import TrustAppModal, {
   APP_EXECUTION_DENIED, DESKTOP_BUILD_STEP_UNSUPPORTED, isSessionApprovalConsentRequiredError,
-  hasOneSegmentWildcard, isTrustDeniedError, localOnlyTrustRepository, SESSION_APPROVAL_CONSENT_REQUIRED, useTrustGate,
+  hasOneSegmentWildcard, isTrustDeniedError, listedGrantsConsent, localOnlyTrustRepository, SESSION_APPROVAL_CONSENT_REQUIRED, useTrustGate,
 } from '../components/appstore/TrustAppModal'
 import { isMarketSourced, isRegistrySourced } from '../components/appstore/types'
 import { desktopRequestOf } from '../components/appstore/desktopRequest'
@@ -539,7 +539,7 @@ export default function AppDetailPage() {
    * `'done'` therefore left a grant standing over a name no app occupies — a
    * consent bypass for whatever gets installed under that name next.
    */
-  const runInstall = async (agentToolsConsent?: string[]): Promise<'done' | 'trust-required' | 'failed' | 'aborted'> => {
+  const runInstall = async (agentToolsConsent?: string[], grantsConsent?: Record<string, string[]>): Promise<'done' | 'trust-required' | 'failed' | 'aborted'> => {
     if (!app) return 'done'
     startAction('install')
     setRailBusyMsg('')
@@ -568,7 +568,7 @@ export default function AppDetailPage() {
             }
           })
         },
-        controller.signal, agentToolsConsent,
+        controller.signal, agentToolsConsent, grantsConsent,
       )
       // Server says this app needs client-side installation
       //
@@ -713,7 +713,8 @@ export default function AppDetailPage() {
         // occupies. A second trust refusal additionally means the grant did not
         // take effect, which the modal reports inline rather than closing on a
         // silent no-op.
-        const outcome = await runInstall(app.installed ? undefined : agentToolEntries(app.manifest?.agentTools))
+        const outcome = app.installed ? await runInstall()
+          : await runInstall(agentToolEntries(app.manifest?.agentTools), listedGrantsConsent(app.name, app.manifest?.permissions))
         // Carries the code as a property so `isTrustDeniedError` reads it as the
         // trust refusal it is, the same as a refused enable's response body.
         if (outcome === 'trust-required') {

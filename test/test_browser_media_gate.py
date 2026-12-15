@@ -1,11 +1,12 @@
-"""``/api/browser/media`` queues for the browser lock through one gateway-wide gate.
+"""``/api/browser/media`` queues for its chat window's lock through that window's gate.
 
-Every agent op waits on ``browser_ops._OP_LOCK``, as the media route does. Without
-the gate a page could fire many GETs or POSTs, over one session or many, and the
-agent op that came next would wait behind all of them. These tests pin the bound
-(at most one media request waits in the lock's queue) and that normal use (polls,
-clicks, an agent op running) answers as it did before: the same codes, in arrival
-order, and never an answer from before a click.
+Every agent op of a chat waits on its window's lock (``windows.window_lock``), as the
+media route does. Without the gate a page could fire many GETs or POSTs over its
+session, and the chat's next agent op would wait behind all of them. These tests pin
+the bound (at most one media request waits in the window lock's queue), that another
+chat's window is never waited on, and that normal use (polls, clicks, an agent op
+running) answers as it did before: the same codes, in arrival order, and never an
+answer from before a click.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.browser_harness import windows
 from kiro_crew.dashboard.handlers import browser_media
 from kiro_crew.dashboard.handlers import browser_ops as ops_route
 from kiro_crew.dashboard.routes import browser_live as route_slice
@@ -60,16 +62,27 @@ class _Tab:
         return {"ok": True, "paused": self.paused, "seq": self.seq}
 
 
+def _reset() -> None:
+    hub_mod.reset_live_hub()
+    windows._reset_for_tests()
+    browser_media._MEDIA_GATES.clear()
+
+
+@pytest.fixture(autouse=True)
+def _clean_windows() -> Iterator[None]:
+    _reset()
+    yield
+    _reset()
+
+
 @pytest.fixture
 def tab(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tab]:
-    hub_mod.reset_live_hub()
     t = _Tab()
     monkeypatch.setattr(ops_route, "app_browser_sites", lambda app: SITES)
     monkeypatch.setattr(browser_media, "_running_supervisor", lambda: SimpleNamespace())
     monkeypatch.setattr(browser_media, "_run", t.run)
     monkeypatch.setattr(browser_media.browser_live, "_audit", lambda *_a, **_k: None)
     yield t
-    hub_mod.reset_live_hub()
 
 
 def _app(keys: list[str], rows: list[str] | None = None) -> web.Application:
@@ -105,14 +118,14 @@ async def _post(client: TestClient, action: str, key: str = KEY) -> tuple[int, d
 async def _agent_after_flood(
     client: TestClient, tab: _Tab, send: list[Callable[[], Any]]
 ) -> tuple[list[Any], int]:
-    """Hold the lock, flood, queue one agent-style acquire, release.
+    """Hold the window lock, flood, queue one agent-style acquire, release.
 
     Returns the answers and how many media runs went before the agent op.
     """
-    lock = ops_route._OP_LOCK
+    lock = windows.window_lock(KEY)
     await lock.acquire()
     tasks = [asyncio.create_task(s()) for s in send]
-    gate = browser_media._MEDIA_GATE
+    gate = browser_media.media_gate(KEY)
     # One media request waits on the lock; every other one waits on the gate.
     await _until(lambda: _waiting(lock) == 1 and _waiting(gate) == len(send) - 1, "the flood")
     assert _waiting(lock) == 1
@@ -145,23 +158,27 @@ async def test_a_post_and_get_flood_on_one_session_passes_an_agent_op_once(tab: 
 
 
 @pytest.mark.asyncio
-async def test_a_flood_over_many_sessions_passes_an_agent_op_once(tab: _Tab) -> None:
-    keys = [f"app-tunes-{i}" for i in range(50)]
-    async with TestClient(TestServer(_app(keys))) as client:
-        send = [lambda k=k: _get(client, k) for k in keys]
-        answers, before = await _agent_after_flood(client, tab, send)
-    assert before == 1
+async def test_a_flood_on_other_windows_never_waits_on_this_one(tab: _Tab) -> None:
+    keys = [f"app-tunes-{i}" for i in range(2, 52)]
+    async with TestClient(TestServer(_app([KEY, *keys]))) as client:
+        mine = windows.window_lock(KEY)
+        await mine.acquire()  # this chat's own op is running
+        try:
+            # Every other chat's media request runs in its own window, at once.
+            answers = await asyncio.gather(*[_get(client, k) for k in keys])
+        finally:
+            mine.release()
     assert all(status == 200 and body["ok"] for status, body in answers)
     assert sorted(k for k, _ in tab.runs) == sorted(keys)
 
 
 @pytest.mark.asyncio
-async def test_a_wait_past_the_deadline_answers_browser_busy_as_before(
+async def test_a_wait_past_the_deadline_answers_browser_busy(
     tab: _Tab, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The lock is held for the whole wait, so every request times out at any runner speed.
     monkeypatch.setattr(browser_media, "LOCK_WAIT_S", 0.2)  # flake-ok: lock held throughout
-    lock = ops_route._OP_LOCK
+    lock = windows.window_lock(KEY)
     async with TestClient(TestServer(_app([KEY]))) as client:
         await lock.acquire()
         try:
@@ -170,12 +187,9 @@ async def test_a_wait_past_the_deadline_answers_browser_busy_as_before(
             )
         finally:
             lock.release()
-        assert (
-            answers
-            == [(409, {"error": "another chat is using the browser", "code": "browser_busy"})] * 10
-        )
+        assert answers == [(409, {"error": windows.BUSY_TEXT, "code": "browser_busy"})] * 10
         assert tab.runs == []
-        assert not browser_media._MEDIA_GATE.locked()
+        assert not browser_media.media_gate(KEY).locked()
         # The lock is free again, so the next request runs.
         assert (await _get(client))[0] == 200
 
@@ -206,9 +220,9 @@ async def test_the_gate_wait_counts_against_the_lock_wait(
     rec = _RecordingAsyncio()
     monkeypatch.setattr(browser_media, "asyncio", rec)
     wait_s = browser_media.LOCK_WAIT_S
-    gate, lock = browser_media._MEDIA_GATE, ops_route._OP_LOCK
+    gate, lock = browser_media.media_gate(KEY), windows.window_lock(KEY)
     await gate.acquire()  # another media request is still queueing
-    waiter = asyncio.create_task(browser_media._acquire_op_lock())
+    waiter = asyncio.create_task(browser_media._acquire_op_lock(KEY))
     await _until(lambda: _waiting(gate) == 1, "the gate wait")
     rec.now = 30.0  # the request spent 30 s at the gate
     gate.release()
@@ -235,10 +249,10 @@ async def test_two_pause_clicks_run_twice_and_write_two_rows(
 
 @pytest.mark.asyncio
 async def test_a_read_sent_after_a_click_answers_after_the_click(tab: _Tab) -> None:
-    lock = ops_route._OP_LOCK
-    gate = browser_media._MEDIA_GATE
+    lock = windows.window_lock(KEY)
+    gate = browser_media.media_gate(KEY)
     async with TestClient(TestServer(_app([KEY]))) as client:
-        await lock.acquire()  # an agent op holds the browser
+        await lock.acquire()  # an agent op holds the chat's window
         poll = asyncio.create_task(_get(client))
         await _until(lambda: _waiting(lock) == 1, "the poll to queue")
         click = asyncio.create_task(_post(client, "pause"))
@@ -256,8 +270,8 @@ async def test_a_read_sent_after_a_click_answers_after_the_click(tab: _Tab) -> N
 
 @pytest.mark.asyncio
 async def test_normal_use_while_an_agent_op_runs_gets_every_answer_in_order(tab: _Tab) -> None:
-    lock, gate = ops_route._OP_LOCK, browser_media._MEDIA_GATE
-    async with TestClient(TestServer(_app([KEY, "app-radio-1"]))) as client:
+    lock, gate = windows.window_lock(KEY), browser_media.media_gate(KEY)
+    async with TestClient(TestServer(_app([KEY]))) as client:
         done = asyncio.Event()
 
         async def agent_op() -> None:
@@ -266,12 +280,12 @@ async def test_normal_use_while_an_agent_op_runs_gets_every_answer_in_order(tab:
 
         agent = asyncio.create_task(agent_op())
         await _until(lock.locked, "the agent op")
-        # Two windows polling the same session, a second app's player, and a click,
-        # each sent once the one before it is queued, so the arrival order is known.
+        # Three polls from dashboard tabs on the same session and a click, each sent
+        # once the one before it is queued, so the arrival order is known.
         sends = [
             lambda: _get(client),
             lambda: _get(client),
-            lambda: _get(client, "app-radio-1"),
+            lambda: _get(client),
             lambda: _post(client, "play"),
         ]
         tasks = []
@@ -284,8 +298,8 @@ async def test_normal_use_while_an_agent_op_runs_gets_every_answer_in_order(tab:
         answers = await asyncio.gather(*tasks)
         await agent
     assert all(status == 200 and body["ok"] for status, body in answers)
-    # Arrival order, one run each: the gate keeps the order the lock gave before.
-    assert tab.runs == [(KEY, "state"), (KEY, "state"), ("app-radio-1", "state"), (KEY, "play")]
+    # Arrival order, one run each: the gate keeps the order the lock gives.
+    assert tab.runs == [(KEY, "state"), (KEY, "state"), (KEY, "state"), (KEY, "play")]
 
 
 @pytest.mark.asyncio
@@ -297,24 +311,25 @@ async def test_back_to_back_polls_with_a_free_browser_run_at_once(tab: _Tab) -> 
         assert (await _post(client, "pause"))[1]["media"]["paused"] is True
         assert (await _get(client))[1]["media"]["paused"] is True
     assert len(tab.runs) == 22
-    assert not browser_media._MEDIA_GATE.locked()
+    assert not browser_media.media_gate(KEY).locked()
 
 
 @pytest.mark.asyncio
 async def test_a_cancelled_wait_lets_the_gate_go() -> None:
-    lock = ops_route._OP_LOCK
+    lock = windows.window_lock(KEY)
     await lock.acquire()
     try:
-        waiter = asyncio.create_task(browser_media._acquire_op_lock())
+        waiter = asyncio.create_task(browser_media._acquire_op_lock(KEY))
         await _until(lambda: _waiting(lock) == 1, "the wait")
-        assert browser_media._MEDIA_GATE.locked()
+        assert browser_media.media_gate(KEY).locked()
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiter
-        assert not browser_media._MEDIA_GATE.locked()
+        assert not browser_media.media_gate(KEY).locked()
         assert _waiting(lock) == 0
     finally:
         lock.release()
-    # The next media request takes both at once.
-    assert await browser_media._acquire_op_lock() is True
-    lock.release()
+    # The next media request takes both at once, on a fresh lock: the first one retired.
+    assert await browser_media._acquire_op_lock(KEY) is True
+    windows.window_lock(KEY).release()
+    assert KEY not in windows._LOCKS and KEY not in browser_media._MEDIA_GATES

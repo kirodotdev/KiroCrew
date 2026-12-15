@@ -926,6 +926,17 @@ _RUNNING_INSTANCE_ENV = (
 )
 
 
+def harness_workspace_root(home: Path) -> Path:
+    """The workspace root a harness gateway on *home* writes its chat and task folders to.
+
+    A sibling of *home*, not a folder inside it: the essential-context guard
+    refuses every path under ``KIROCREW_HOME`` outside a memory workspace as
+    managed state, so a chat folder inside the home fails each turn's project
+    resources. ``spawn_feature_gateway`` removes it with *home*.
+    """
+    return home.with_name(f"{home.name}-workspace")
+
+
 def harness_environment(
     home: Path, src: Path, *, skip_model_download: bool = True
 ) -> dict[str, str]:
@@ -950,6 +961,13 @@ def harness_environment(
         # ``<home>/kiro/agents`` is exactly ``isolated_agents_dir(<home>)``, which
         # the guard lets this instance own, and is removed with ``home``.
         "KIRO_HOME": str(home / "kiro"),
+        # And the workspace root. ``workspace_root()`` does not derive it from
+        # ``KIROCREW_HOME``: a fresh home has no saved ``workspace_dir``, so it
+        # falls back to the platform default under the real ``HOME``
+        # (``~/workplace/kirocrew-workspace``), and every chat and task run of this
+        # gateway would write its folders there. Pinned over an inherited value,
+        # which names another instance's workspace (a pod session exports its own).
+        "KIROCREW_WORKSPACE": str(harness_workspace_root(home)),
         # Marks a test rig; grants no launch privilege (the fake backend is
         # exec'd by the ordinary in-place path).
         FAKE_ACP_TEST_MODE_ENV: "1",
@@ -1264,6 +1282,7 @@ def spawn_feature_gateway(
         # handles on macOS and the harness shouldn't fail teardown on stale FDs.
         if exited:
             shutil.rmtree(home, ignore_errors=True)
+            shutil.rmtree(harness_workspace_root(home), ignore_errors=True)
         else:
             _LOGGER.error(
                 "gateway pid %d did not exit within %ss of teardown; leaving its "

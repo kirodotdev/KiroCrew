@@ -3300,14 +3300,14 @@
         "pref_kind_routing": "off",
         "extraction_instructions": "",
         "lesson_origin_gate": "enforce",
-        "fact_origin_gate": "off",
+        "fact_origin_gate": "enforce",
         "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
         "pinned_memory": "off",
         "lesson_topic_index": "off",
         "rule_authority_order": "enforce",
-        "member_lesson_dedup": "off",
+        "member_lesson_dedup": "enforce",
         "relevance_rule": "enforce",
         "dream": "off",
         "inject_memory": true,
@@ -4039,14 +4039,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Fact Origin Gate",
-      "help": "Whether facts about you (pref.* and user.* keys, and the preferences file) may be learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run). 'off' (default) keeps today's prompt and writes. 'shadow' writes every fact as before and only counts, within fixed size caps, what the gate would hold back. 'enforce' does not write or delete those facts, or change the preferences file, from such turns. Project facts, episodes and stored facts are never changed.",
+      "help": "Whether facts about you (pref.* and user.* keys, and the preferences file) may be learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run). 'enforce' (default) does not write or delete those facts, or change the preferences file, from such turns. 'off' writes them as before. A stored 'shadow' reads as 'enforce'. Project facts, episodes and stored facts are never changed.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.defer_unattended_consolidation",
@@ -4057,7 +4056,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Wait for Your Message to Consolidate",
-      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (memory.lesson_origin_gate's default, so set it to off to use this).",
+      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (the default of both, so set both to off to use this).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -4158,14 +4157,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Private Lesson Dedup",
-      "help": "Whether a private memory store folds a consolidation lesson into a stored copy of the same rule (same scope and tier, the same text, or stored vectors at cosine 0.95 or more). 'off' (default) keeps today's writes. 'shadow' writes every lesson as before and only counts, within fixed size caps, what the fold would do. 'enforce' skips a textual copy and retires a new near-copy with a saved revision before a dashboard turn has been given it; turning the flag off restores those rows. Lessons you taught are never folded.",
+      "help": "Whether a private memory store folds a consolidation lesson into a stored copy of the same rule (same scope and tier, the same text, or stored vectors at cosine 0.95 or more). 'enforce' (default) skips a textual copy and retires a new near-copy with a saved revision before a dashboard turn has been given it. 'off' writes every lesson as before, and turning the flag off restores the rows it retired. A stored 'shadow' reads as 'enforce'. Lessons you taught are never folded.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.relevance_rule",
@@ -7553,6 +7551,10 @@
           "max_ops": 0,
           "max_repeats": 0,
           "max_minutes": 0
+        },
+        "windows": {
+          "max_open": 4,
+          "idle_minutes": 15
         }
       }
     },
@@ -7897,6 +7899,51 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
+    },
+    {
+      "path": "browser.windows",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Chat windows",
+      "help": "Each chat browses in a window of its own, at the same time as other chats: how many such windows may be open, and when an idle one closes.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "max_open": 4,
+        "idle_minutes": 15
+      }
+    },
+    {
+      "path": "browser.windows.max_open",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Most chat windows at once",
+      "help": "Each chat browses in a browser window of its own, and chats in different windows browse at the same time. This is how many such windows may be open at once. A chat that needs one more waits up to about two minutes for another chat's window to close, then is told the browser is busy. Each window costs memory, about as much as one open tab.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4
+    },
+    {
+      "path": "browser.windows.idle_minutes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Close an idle chat window after (minutes)",
+      "help": "A chat's browser window closes on its own after this many minutes without a browser step, and when the chat ends. The chat's next step opens a new one; shared sign-ins stay, a separate chat's own cookies do not.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 15
     },
     {
       "path": "decisions",
@@ -9801,7 +9848,7 @@
         "telegram"
       ],
       "label": "Allowed User IDs",
-      "help": "Numeric Telegram user IDs permitted to DM the bot. Empty = deny all (fail closed): a Telegram bot is globally reachable by @username.",
+      "help": "Numeric Telegram user IDs allowed to use this Crew (they run your tools). Empty = deny all (fail closed): a Telegram bot is globally reachable by @username.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -10003,7 +10050,7 @@
         "telegram"
       ],
       "label": "Allowed User IDs",
-      "help": "Numeric Telegram user IDs permitted to DM this bot account.",
+      "help": "Numeric Telegram user IDs allowed to use this Crew through this bot account (they run your tools).",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -12478,6 +12525,20 @@
       "tags": [],
       "label": "Feature preview: session_harness",
       "help": "Turn on the 'session_harness' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.usage_limit_windows",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: usage_limit_windows",
+      "help": "Turn on the 'usage_limit_windows' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

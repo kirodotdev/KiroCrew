@@ -584,8 +584,8 @@ class TestRegisterBookkeeping:
     async def test_pid_start_id_snapshot_failure_registers_with_unknown_tokens(
         self, peer_ok, monkeypatch
     ):
-        """A failed start-token snapshot must degrade to 'unknown', not deny:
-        an empty map makes every later claim count as a match."""
+        """A failed start-token snapshot must degrade to 'unknown', not fail
+        the register: the stub still registers with an empty map."""
 
         def _boom(pid: int) -> str | None:
             raise OSError("procfs unreadable")
