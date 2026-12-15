@@ -211,7 +211,7 @@ kiro_crew.dashboard.slot_registry	SlotRegistry.live_slot_count	2ff43d637afa50e5	
 kiro_crew.dashboard.slot_retention	note_foreground	d12f01dd191ea0dc	main	L8b		kiro_crew.dashboard.slot_retention:note_foreground
 kiro_crew.dashboard.slot_retention	sweep_idle_slots	ffcc00e29b81e530	main	L8b		kiro_crew.dashboard.slot_retention:sweep_idle_slots
 kiro_crew.dashboard.state_parts.dashboard_services	run_background_turn	26fbf31f23719b40	main	L9		kiro_crew.dashboard.state_parts.dashboard_services:run_background_turn
-kiro_crew.dashboard.state_parts.dashboard_state	DashboardState.__init__	340a05013b3733f6	main	L9		kiro_crew.dashboard.state_parts.dashboard_state:DashboardState.__init__
+kiro_crew.dashboard.state_parts.dashboard_state	DashboardState.__init__	5a370ae632e4c4e4	main	L9		kiro_crew.dashboard.state_parts.dashboard_state:DashboardState.__init__
 kiro_crew.dashboard.state_parts.session_events	wire_session_recycle_callback	5a2be28d1bb08662	main	L7b		kiro_crew.dashboard.state_parts.session_events:wire_session_recycle_callback
 kiro_crew.dashboard.state_parts.slot_directory	creator_slot_cap_refusal	00e3faa7104b8b3f	main	L9		kiro_crew.dashboard.state_parts.slot_directory:creator_slot_cap_refusal
 kiro_crew.dashboard.state_parts.slot_directory	get_or_create_slot	0c13956770f2ed58	main	L9		kiro_crew.dashboard.state_parts.slot_directory:get_or_create_slot
