@@ -26,9 +26,9 @@ import { MemoryRecordActions, MemoryRecordDetail, memoryRecordTitle } from './Me
 import { MORE_BELOW_MASK } from '../../../components/ModelEffortDropdown'
 import { useScrollEdgesY } from '../../../hooks/useScrollEdges'
 import { useEscapeLayer } from '../../../hooks/useEscapeLayer'
+import { PANEL_PX } from '../memoryGraph/graphTabConfig'
 
-/** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
-export const PANEL_PX = 360
+export { PANEL_PX }
 
 export function MemoryGraphDetail({ store, record, nodeRef, label, topic, related, focusOnOpen, phone, peekHost, onPeek, top, onClose, onEdited, onForgotten, onEditing }: {
   store: string
