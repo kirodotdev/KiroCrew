@@ -944,7 +944,13 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         cc_files=tuple(_CC_FILES),
         cc_expose_files=tuple(_CC_EXPOSE_FILES),
         crew_readonly_targets=(*_CREW_READONLY_TARGETS, *app_readonly),
-        crew_hidden_dirs=(*_CREW_HIDDEN_DIRS, *app_hidden),
+        # The vault's $HOME spellings come from the tier lists, not the hidden leaves, so
+        # they join here: Seatbelt write-seals them as it does a relocated vault.
+        crew_hidden_dirs=(
+            *_CREW_HIDDEN_DIRS,
+            *_crew_home_entries(_RELOCATED_CREW_HIDDEN_LEAVES),
+            *app_hidden,
+        ),
         sealed_mask_dirs=sealed_mask_dirs,
         unreadable_mask_leaves=tuple(_CREW_UNREADABLE_MASK_LEAVES),
         sensitive_env_prefixes=tuple(_SENSITIVE_ENV_PREFIXES),

@@ -116,7 +116,7 @@ and your own patterns.
 
 **You can waive most of these rules yourself, one call or one chat at a time.**
 When a denied-command rule refuses a shell command in a dashboard chat you are
-driving on the Kiro CLI, KAS or Claude harness, and `agent.deny_override` is on
+driving, and `agent.deny_override` is on
 (the default), the chat shows a card with **Allow once**, **Allow for this
 session** and **Deny**. An allow runs the gate again with only that one rule
 waived, so any other rule the command breaks still refuses it, and each waiver
@@ -141,7 +141,11 @@ ordinary calls but leaves these cards for you until you pick Trust again. A per-
 `mkfs`, `dd` onto a device, any push the protected-branch rules refuse, and a
 reverse shell. A live YOLO answers those too, the same way as every other rule
 with a card. A refusal that never offers a card stays refused under YOLO as well. A chat started by an app, a cron job or a messaging channel gets
-no card; neither does a chat on any other harness.
+no card, and neither does a call whose exact command text the harness does not
+hand to Kiro Crew. A cron run's refusal still tells you: you get a notice naming the job,
+the rule and the command, and for a rule with a card you can allow it for that
+job on the Schedule page
+([Cron jobs](cron-and-scheduling.md#a-denied-command-rule-refuses-a-run)).
 Neither grant answers the card, or the question below, on a turn that reads the
 end of a workflow run a messaging channel started, or one whose start was not
 recorded: there the card waits for your click.

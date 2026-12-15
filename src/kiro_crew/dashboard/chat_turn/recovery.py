@@ -48,6 +48,7 @@ if TYPE_CHECKING:
         logger,
         model_is_unusable,
     )
+    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_stats import _emit_recovery_outcome
     from kiro_crew.dashboard.recovery_replays import ConsumePhase, LiveSlot, ReplayFamily
 
@@ -543,20 +544,29 @@ def _shared_dependency_delay(exc: BaseException, local_delay: float, *, slot_key
     return max(0.0, delay)
 
 
-async def _discard_unanswered_attempt(client: Any, slot_key: str) -> None:
+async def _discard_unanswered_attempt(turn: _ChatTurn) -> None:
     """Drop a failed attempt's prompt from the backend's history before re-sending it.
 
     Without it KAS keeps the failed copy and the model reads every attempt as
     another queued request. Fail-soft: when the backend cannot or will not, the
-    retry still goes out and the failed copy stays.
+    retry still goes out and the failed copy stays. A dropped prompt that sent the
+    session's agentSpawn output took the model's copy with it, so the session owes
+    the kept copy to its next prompt, the re-send, while it still runs this turn's
+    provider (a successor under the key owes nothing for it). Any other answer
+    leaves the session's marks as they are: a rewind the backend declines may be of
+    an attempt it never stored.
     """
+    slot_key = turn.slot.key
     try:
-        discarded = await client.discard_unanswered_prompt() is True
+        discarded = await turn.client.discard_unanswered_prompt() is True
     except Exception:
         logger.info("Could not drop the failed prompt in slot %s", slot_key, exc_info=True)
         return
     if discarded:
         logger.info("Dropped the failed prompt from slot %s before re-sending it", slot_key)
+        key = turn.session_key
+        if turn._agent_spawn_context_sent and turn.state.sessions.get_provider(key) is turn.client:
+            turn.state.sessions.mark_agent_spawn_context_owed(key)
 
 
 def _count_turn_retry(slot: _ChatSlot, exc: BaseException) -> None:

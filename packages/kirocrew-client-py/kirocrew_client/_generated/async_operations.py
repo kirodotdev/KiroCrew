@@ -763,6 +763,44 @@ async def list_chats(
     return result
 
 
+async def list_chat_items(
+    t: AsyncTransport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    after: str | None = None,
+    limit: int | None = None,
+    order: Literal["asc", "desc"] | None = None,
+) -> m.ChatItemList:
+    """Read one chat's messages, paged
+
+    Amendment, 2026-12-15, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. The chat's tool calls and approvals (function_call, mcp_call and mcp_approval_request) are not listed yet; a later amendment adds them (#53322). (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While work holds the chat (a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue) the answer is 409 chat_busy with Retry-After: 5, and the reader reads again after chat.turn.completed: the transcript does not record which rows a finished turn wrote, so none is listed while a turn may still be writing. Once the chat is idle every message is listed. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow.
+    """
+    result: m.ChatItemList = await t.call(
+        "GET",
+        "/v1/crew/chats/{chat_id}/items",
+        path_params={"chat_id": chat_id},
+        query={"after": after, "limit": limit, "order": order},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.ChatItemList},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def list_events(
     t: AsyncTransport,
     *,
@@ -908,6 +946,45 @@ async def search_knowledge(
         body_kind="json",
         auth=["bearer"],
         ok={200: m.KnowledgeResult},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            413: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def create_notification(
+    t: AsyncTransport,
+    body: m.CreateNotificationRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.Notification:
+    """Send the user a notification
+
+    Needs the entitlement notifications.send; in phase 1 a local-development entitlement is enough. Each grant sends at most 10 per hour by default, and the user can change it through notify_per_hour of PATCH /v1/crew/owner/grants/{id}. Past the limit, 429 notification_limited with Retry-After. Proposed, 2026-12-15. (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement notifications.send and the scope notifications:send; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) The note goes to the dashboard bell only, on one channel for every app (system.crew_api) that the owner can mute; it is labelled with the app name the owner saw when giving consent, which the app cannot change. Every note stacks with its own sender's notes, and a group_key subdivides only those. (3) notify_per_hour is not served yet, so every grant keeps the default of 10 an hour, and the owner's own calls are not counted. A note that was refused does not count. (4) A body field the request does not name, an empty title, a title over 500 or a body over 20000 characters, a priority other than default or passive, and a conversation that is not a conv_ id of the caller's own conversation are 400 invalid_request with param naming the field; an unknown conversation and another caller's answer alike. A body over its size bound, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (5) Idempotency-Key is honoured, so a retry with the same key answers the first note and sends none. (6) No route reads a note back to an app. (7) A note is answered 201 only once it is written to the notification log; when that write fails the answer is 503 instance_unavailable and is not kept for its Idempotency-Key.
+    """
+    result: m.Notification = await t.call(
+        "POST",
+        "/v1/crew/notifications",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.Notification},
         errors={
             400: m.Error,
             401: m.Error,
@@ -1152,6 +1229,32 @@ async def list_owner_grants(
     return result
 
 
+async def create_owner_entry_grant(
+    t: AsyncTransport,
+    body: m.CreateEntryGrantRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.EntryGrantCreated:
+    """Make an entry grant for an app on another machine
+
+    Proposed amendment, 2026-12-14. The host owner gives an app that reaches this gateway through its entry port a grant of kind `entry`: its scopes, its Bots and its expiry (`expires_in_days`, 90 when left out, at most 365; both numbers are proposals). The answer carries the grant, its `client_id` and its `client_secret`; the gateway keeps only a digest of the secret, so it is shown once. The app trades them at POST /v1/crew/token for an access token. The grant is listed, paused, resumed and revoked like any other. No entitlement is given to an entry grant. Through the entry port this route is 403 like every Owner route.
+    """
+    result: m.EntryGrantCreated = await t.call(
+        "POST",
+        "/v1/crew/owner/grants",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.EntryGrantCreated},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
 async def update_owner_grant(
     t: AsyncTransport,
     grant_id: str,
@@ -1244,6 +1347,40 @@ async def resume_owner_grant(
             403: m.Error,
             404: m.Error,
             409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def create_entry_token(
+    t: AsyncTransport,
+    body: m.EntryTokenRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.EntryToken:
+    """Trade an entry grant's client id and secret for an access token
+
+    Proposed amendment, 2026-12-14. Takes no bearer on the entry port, and is served there only. On the gateway's own port it needs a credential like any Crew API route, so a request without one is 401 `invalid_token`, and a request that passes that check is 404, as is one the relay delivered. The body is a form of at most 1 KiB with `grant_type=client_credentials`, `client_id` and `client_secret` of an entry grant the owner made (POST /v1/crew/owner/grants). An unknown client id, a wrong secret and a paused, revoked or expired grant all get the same 401 `invalid_client`. After 10 failures in 5 minutes for one client id, or 100 from the connection that delivers the request, a failure is answered 429 `rate_limited` with `Retry-After` (the numbers are proposals); a correct secret is still served. The answer has no `crew_endpoint`. The token is honoured on the entry port only.
+    """
+    result: m.EntryToken = await t.call(
+        "POST",
+        "/v1/crew/token",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="form",
+        auth=[],
+        ok={200: m.EntryToken},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,

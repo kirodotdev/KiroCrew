@@ -327,7 +327,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
     if action == "get":
 
         cfg = KiroCrewConfig.load()
-        d = cfg.to_dict()
+        d = cfg.to_dict(live=True)
         key = getattr(args, "key", None)
         _show_policy_registry_mode(d, key)
         sel().log_api_access(
@@ -599,7 +599,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # overlay outranks config.json, so a key nothing reads written there
             # looks like a pinned setting and silently does nothing
             # (e.g. `config set --local memory.enabled false`).
-            _refuse_unknown_key(key, parsed, overlay=use_local)
+            _refuse_unknown_key(key, parsed)
             model_error = _model_pin_error(key, parsed) or settings_value_error(key, parsed)
             if model_error:
                 print(f"❌ {key}: {model_error}", file=sys.stderr)
@@ -1311,7 +1311,7 @@ def _dict_set(d: dict, key: str, value: object) -> bool:
     return True
 
 
-def _refuse_unknown_key(key: str, parsed: object, *, overlay: bool = False) -> None:
+def _refuse_unknown_key(key: str, parsed: object) -> None:
     """Exit with ``Unknown key`` unless *key* is one the loaded config can hold.
 
     Validated before any lock is taken. A declared leaf counts as existing even
@@ -1319,20 +1319,33 @@ def _refuse_unknown_key(key: str, parsed: object, *, overlay: bool = False) -> N
     or not: the generic parser turns ``007`` into ``7`` and ``true`` into a bool,
     so a stored string leaf would otherwise save a non-string
     (kirodotdev/KiroCrew#24957). A ``null`` on a stored leaf keeps passing, as
-    it always has; the type check refuses it only on a first write.
+    it always has, except on the section keys below; the type check refuses it
+    only on a first write.
 
-    With *overlay* (``--local``) a ``<section>.<name>`` listed in
-    ``_SECTION_KEYS_EMITTED_ELSEWHERE`` is also accepted: the loader reads it
-    in that section, but ``to_dict()`` writes it from outside the section, so
-    the loaded document may not show it. Its value is still checked.
+    A ``<section>.<name>`` listed in ``_SECTION_KEYS_EMITTED_ELSEWHERE`` is
+    accepted on both destinations: the loader reads it in that section, but
+    ``to_dict()`` writes it from outside the section, so the loaded document may
+    not show it. Its value is checked as on a first write, ``null`` included.
+    The top-level registry row of such a field exits 1 and names the key the
+    loader reads. A key under that row when it is an object
+    (``slack_channels.<id>.activation``) exits 1 too, saying nothing reads it
+    (:func:`_section_key_read_for`).
     """
-    if overlay:
-        parts = key.split(".")
-        if len(parts) == 2 and parts[1] in _SECTION_KEYS_EMITTED_ELSEWHERE.get(
-            parts[0], frozenset()
-        ):
-            _refuse_emitted_elsewhere_value(key, parts[0], parts[1], parsed)
-            return
+    parts = key.split(".")
+    if len(parts) == 2 and parts[1] in _SECTION_KEYS_EMITTED_ELSEWHERE.get(parts[0], frozenset()):
+        _refuse_emitted_elsewhere_value(key, parts[0], parts[1], parsed)
+        return
+    unread = _section_key_read_for(key)
+    if unread is not None:
+        row, read_from = unread
+        if key == row:
+            print(f"❌ {key} is read from {read_from}. Set that key instead.", file=sys.stderr)
+        else:
+            print(
+                f"❌ {key}: {row} is read from {read_from}, so nothing reads a key under it.",
+                file=sys.stderr,
+            )
+        sys.exit(1)
     cfg = KiroCrewConfig.load()
     d = cfg.to_dict()
     # ``to_dict()`` re-emits keys a modelled section does not declare, so a
@@ -1393,6 +1406,31 @@ def _refuse_emitted_elsewhere_value(key: str, section: str, name: str, parsed: o
             f"❌ {key}: {parsed!r} is not one of the selectable values: {allowed}", file=sys.stderr
         )
         sys.exit(1)
+
+
+def _section_key_read_for(key: str) -> tuple[str, str] | None:
+    """The top-level registry row *key* is or sits under, and the key the loader reads.
+
+    These rows are the dataclass spellings :func:`_refuse_emitted_elsewhere_value`
+    takes its types from (``slack_dm_activation``, ``slack_channels``,
+    ``observe_max_messages``, ``observe_ttl_hours``). The dataclass prefixes some
+    of these fields with the section and not others, so both spellings are
+    tried, and only a declared row counts: ``channels`` and
+    ``slack_trusted_bot_ids`` have none and stay unknown keys. The loader reads
+    each field only from its section, so nothing reads a value stored under the
+    row, or under it when the row is an object (``slack_channels.C1.activation``
+    gives ``("slack_channels", "slack.channels")``). A key under a scalar row
+    stays an unknown key. None for every other key.
+    """
+    head, dot, rest = key.partition(".")
+    for section, names in _SECTION_KEYS_EMITTED_ELSEWHERE.items():
+        for name in names:
+            if head not in (f"{section}_{name}", name):
+                continue
+            entry = _declared_entry(head)
+            if entry is not None and (not dot or (rest and entry.type == "object")):
+                return head, f"{section}.{name}"
+    return None
 
 
 def _overlay_keys_dropped(old: object, new: object, prefix: str) -> list[str]:

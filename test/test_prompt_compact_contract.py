@@ -420,7 +420,7 @@ def test_browser_keeps_the_gate_takeover_and_ref_rules() -> None:
         r"next op simply waits until they hand back",
         r"`screenshot` writes a PNG and returns its absolute path",
         r"policy denial.*is final",
-        r"Subagents.*share the parent's session browser",
+        r"Each chat browses in a window of its own.*subagent.*own window.*`reporting`, read-only",
     )
     for token in ("navigate", "snapshot", "click", "drag", "scroll", "type", "tabs", "web-browse"):
         assert token in browser

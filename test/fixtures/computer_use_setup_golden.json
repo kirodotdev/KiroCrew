@@ -24,6 +24,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "X11 display :97 (Fake X Server)",
       "kind": "x11"
     },
@@ -65,6 +66,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "X11 display :97 (Fake X Server)",
       "kind": "x11"
     },
@@ -108,6 +110,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "no X11 display",
       "kind": "none"
     },
@@ -149,6 +152,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "Wayland session (DISPLAY :0)",
       "kind": "wayland"
     },
@@ -190,6 +194,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "X11 display :97 (Fake X Server)",
       "kind": "x11"
     },
@@ -231,6 +236,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "X11 display :97 (Fake X Server)",
       "kind": "x11"
     },
@@ -274,6 +280,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "no X11 display",
       "kind": "none"
     },
@@ -315,6 +322,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "Wayland session (DISPLAY :0)",
       "kind": "wayland"
     },
@@ -357,6 +365,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "X11 display :97",
       "kind": "x11"
     },
@@ -407,6 +416,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "X11 display :97",
       "kind": "x11"
     },
@@ -460,6 +470,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "no graphical session (neither DISPLAY nor WAYLAND_DISPLAY is set)",
       "kind": "none"
     },
@@ -513,6 +524,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "Wayland (gnome) through XWayland :0",
       "kind": "wayland"
     },
@@ -560,21 +572,22 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "macos/auto/desktop/installed": {
     "blocked": "",
@@ -599,21 +612,22 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "macos/auto/none/installed": {
     "blocked": "",
@@ -642,6 +656,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "nobody_signed_in",
       "detail": "no logged-in macOS desktop session for this user",
       "kind": "none"
     },
@@ -649,7 +664,7 @@
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "pending"
       },
       {
         "id": "ready",
@@ -681,21 +696,22 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "macos/native/desktop/installed": {
     "blocked": "",
@@ -720,21 +736,22 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "macos/native/none/installed": {
     "blocked": "",
@@ -763,6 +780,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "nobody_signed_in",
       "detail": "no logged-in macOS desktop session for this user",
       "kind": "none"
     },
@@ -770,7 +788,7 @@
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "pending"
       },
       {
         "id": "ready",
@@ -806,6 +824,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
@@ -849,6 +868,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
@@ -894,6 +914,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "nobody_signed_in",
       "detail": "no logged-in macOS desktop session for this user",
       "kind": "none"
     },
@@ -937,6 +958,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -980,6 +1002,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -1023,6 +1046,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -1066,6 +1090,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -1109,6 +1134,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -1160,6 +1186,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -1207,6 +1234,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1246,6 +1274,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1289,6 +1318,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "Windows Session 0 (a service or a remote shell)",
       "kind": "session0"
     },
@@ -1328,6 +1358,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1367,6 +1398,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1410,6 +1442,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "Windows Session 0 (a service or a remote shell)",
       "kind": "session0"
     },
@@ -1452,6 +1485,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1502,6 +1536,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1555,6 +1590,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "Windows Session 0 (a service or a remote shell)",
       "kind": "session0"
     },

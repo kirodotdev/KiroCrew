@@ -1254,9 +1254,7 @@ def register_memory_parser(sub: _Commands) -> None:
         default=None,
         choices=[
             "lesson_tier_policy",
-            "fact_origin_gate",
             "pref_kind_routing",
-            "member_lesson_dedup",
             "dream",
             "inject_lessons_per_turn",
             "lesson_triggers",

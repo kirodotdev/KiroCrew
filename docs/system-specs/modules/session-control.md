@@ -201,14 +201,16 @@ cancelled on expiry, yielding a `delivery_timeout` row and continuing.
 
 The bound wraps the whole `send_to_target` call. Cancellation can therefore land
 at `await asyncio.to_thread(sel)` or `await prewarm_enabled_check()` before
-`authorize_target`, as well as at the steer RPC after the text was registered.
+`authorize_target`, as well as at the hand-over await: the steer RPC after the
+text was registered, or the plain send that may drain the target's queue and
+start the text itself.
 The delivery records its own progress across the cancellation boundary with ONE
-marker: that it entered the steer await, set before any later await can run. The
+marker: that it entered the hand-over await, set before any later await can run. The
 timeout handler combines that fact with the original slot:
 
 - Cancellation before authorization never reaches the marker, so the delivery
   provably did not reach hand-over and re-sending the same text is safe.
-- Cancellation once the marker is set is ambiguous: inside the steer await and
+- Cancellation once the marker is set is ambiguous: inside the hand-over await and
   after it returned are indistinguishable, and a second marker for the return
   could only be set once this one already was, so it would separate nothing. Both
   rows say the outcome is unknown and warn that re-sending
@@ -345,7 +347,10 @@ created it. The person's own tab is not fenced and lists the claim as
 before.
 
 **Delivery has two authorization moments, and both are enforced.** An idle target
-runs the prompt immediately, under the authorization that admitted it. A busy
+with an empty queue runs the prompt immediately, under the authorization that
+admitted it. An idle target whose queue already holds entries queues the prompt
+behind them and starts the queue's drain, so it never runs ahead of an older entry;
+the reply reads `started: true` only when the drain started this prompt. A busy
 target QUEUES it, and the queue entry carries the containment that held at
 admission (`containment_meta`); the drain recomputes those constraints and drops
 any entry for which one is newly held (`newly_held_constraints`), so a target that
@@ -471,7 +476,9 @@ therefore injected at most once and never queued back; on the Goose, request and
 concurrent-prompt (Pi, OpenCode) paths a steer the adapter took just as its turn
 ended is reported False and can run once more from the queue. A turn that ends
 first hands the unmarked held steers to the queue, and the next turn starts in the
-same hand-off. They join the HEAD of the queue, ahead of messages queued meanwhile and
+same hand-off, unless that hand-off holds the queue (a failed setup, the sign-in
+hold, the sub-agent hold); the steers then wait there, and a later plain send to the
+idle target queues behind them. They join the HEAD of the queue, ahead of messages queued meanwhile and
 in send order, as an unconsumed steer does; a held steer that a boundary of a later
 turn finds is queued at the head too. A held steer that a later re-check
 refuses, at a boundary (the gate refuses the sender, or the key resolves to another

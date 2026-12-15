@@ -35,6 +35,7 @@ __all__ = [
     "APP_REFUSED",
     "CREDENTIAL_KEY",
     "EMBED",
+    "NONE",
     "OWNER",
     "PUBLIC",
     "ROUTES",
@@ -52,6 +53,8 @@ OWNER: Final = "owner"
 ANY: Final = frozenset({"any"})
 #: ``x-crew-scope: embed``: only an embed credential may call the route.
 EMBED: Final = frozenset({"embed"})
+#: ``x-crew-scope: none``: the route takes no credential, so no credential's scope admits it.
+NONE: Final = frozenset({"none"})
 
 #: Where token auth puts the verified app credential on the request.
 CREDENTIAL_KEY: Final = "crew_api_credential"
@@ -124,6 +127,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/capabilities"): _PUBLIC_ANY,
     ("GET", "/v1/crew/info"): _PUBLIC_ANY,
     ("GET", "/v1/crew/grant"): _PUBLIC_ANY,
+    ("POST", "/v1/crew/token"): RouteScope(PUBLIC, NONE),
     ("GET", "/v1/crew/events"): _pub(
         "conversations:read", "instance:read", "bots:wake", crew_api_chat_names.SCOPE
     ),
@@ -136,6 +140,8 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/bots/{bot_id}/reports"): _pub("bots:read"),
     ("POST", "/v1/crew/bots/{bot_id}/wake"): _pub("bots:wake"),
     ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE),
+    # No scope yet: the machine owner alone reads a chat's items.
+    ("GET", crew_api_chat_names.ITEMS_PATH): _pub(),
     ("GET", "/v1/crew/artifacts"): _pub("artifacts:read"),
     ("POST", "/v1/crew/artifacts"): _pub("artifacts:write"),
     ("GET", "/v1/crew/artifacts/{artifact_id}"): _pub("artifacts:read"),
@@ -162,6 +168,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("DELETE", "/v1/crew/webhooks/{webhook_id}"): _pub("webhooks:manage"),
     ("GET", "/v1/crew/owner/bots"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/grants"): _own("grants:manage"),
+    ("POST", "/v1/crew/owner/grants"): _own("grants:manage"),
     ("PATCH", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("DELETE", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("POST", "/v1/crew/owner/grants/{grant_id}/resume"): _own("grants:manage"),
@@ -213,6 +220,9 @@ def refusal_for(
         return Refusal("owner_only", APP_REFUSED, "no-row")
     if row.api_tier != PUBLIC:
         return Refusal("owner_only", APP_REFUSED, "owner_only")
+    if row.scopes == NONE:
+        # A route that takes no credential is never one an app credential calls.
+        return Refusal("owner_only", APP_REFUSED, "takes-no-credential")
     missing = next((e for e in row.entitlements if e not in entitlements), "")
     if missing:
         return Refusal("entitlement_required", f"needs {missing}", "entitlement_required", missing)

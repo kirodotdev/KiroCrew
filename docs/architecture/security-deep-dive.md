@@ -696,7 +696,10 @@ The duration is the one limit on a live grant's reach. On an owner-sent dashboar
 turn, YOLO and an owner-set "Trust all tools" answer deny-rule override cards and
 confirm-only MCP asks with no card and no count limit, except that Trust leaves
 the maintainer's held set to a person (a live YOLO answers it too,
-[2026-12-12](../decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md));
+[2026-12-12](../decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md)).
+A live YOLO also answers the override card for the chat's sub-agents and its
+background turns, while Trust leaves those cards to a person
+([2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md));
 a new limit beyond what the decisions name (a held rule id, held under Trust
 only, in a category they already hold, or a scope check that closes a leak to a
 caller they do not name, is within them) needs a decision entry that supersedes
@@ -796,6 +799,22 @@ in a directory masked whole, which that does not undo), and a session bus on an
 abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
 signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
 covered by this control.
+
+**Windows interop stays on inside the sandbox under WSL 2.** WSL 2 lets a Linux
+program start a Windows program (`explorer.exe`, `clip.exe`, `code`, any `.exe`
+under `/mnt/c`), and a Linux install of Kiro Crew inside WSL 2 does not turn
+that off in any `agent.sandbox` tier: the launcher's env scrub keeps
+`WSL_INTEROP` and `WSL_DISTRO_NAME`, and it neither masks `/run/WSL` nor touches
+the binfmt handler WSL registers for Windows binaries. A Windows program started
+from an agent shell runs as the Windows user, outside the Linux sandbox, so the
+sandbox's hidden and read-only paths do not bind it. This is untested on a WSL 2
+host: what has been checked is that the launcher leaves those variables and
+`/run/WSL` in place. Removing interop in the sandbox would also take Windows
+programs, a Windows Git credential manager included, away from every agent in a
+WSL install, so it is an open decision, not an oversight. Until then an operator
+turns interop off for the whole distro, as
+[Windows interop in the WSL install](../guides/windows-install.md#windows-interop-in-the-wsl-install)
+describes.
 
 **No audit dashboard.** SEL events are queryable over the API
 (`/api/sel/events`, `/api/sel/verify`) but there is no UI to browse, filter or

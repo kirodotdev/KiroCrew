@@ -281,6 +281,101 @@
       }
     },
     {
+      "name": "git ls-files: an exclude pattern is not the folder listed",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "git ls-files -x '*.pyc' src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
+      "name": "eza: a tree depth is not the folder listed",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "eza -T -L 2 src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
+      "name": "ls: a sort key is not the folder listed",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ls --sort size src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
+      "name": "du: a size threshold at the end of a bundle is not the folder listed",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "du -sht 1M src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
+      "name": "tree: a time format is not the folder listed",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "tree --timefmt %F src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
       "name": "python -c is arbitrary code, raw",
       "input": {
         "kind": "execute",

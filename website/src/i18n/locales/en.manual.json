@@ -1851,7 +1851,13 @@
       "scroll_for_more_count": "Scroll for more… ({{count}} remaining)",
       "sheet_cols_truncated": "Additional columns not shown",
       "sheet_empty": "Empty sheet",
-      "sheet_formulas_note": "Computed values are not stored in this file — formula cells show their formula",
+      "sheet_formulas_missing_values_note": "Some formula cells have no stored value and show their formula",
+      "office_doc_draw_failed": "Press Retry to draw this file again, or open it in its own app.",
+      "office_doc_content_redacted": "This file is not drawn because its text contains what looks like a credential. Text shown below is redacted.",
+      "office_doc_unreadable": "This file is too large or complex to draw here. A simpler preview is shown below.",
+      "office_doc_retry": "Retry",
+      "office_doc_zoom": "Zoom",
+      "office_doc_fit_width": "Fit width",
       "sheet_loading": "Loading spreadsheet…",
       "sheet_preview_failed": "Preview failed.",
       "sheet_showing_rows": "Showing first {{shown}} rows",
@@ -2714,6 +2720,9 @@
         "allow": "Allow",
         "not_now": "Not now",
         "save_failed": "Couldn't save this. Try again."
+      },
+      "notificationCard": {
+        "from_app": "From {{name}}"
       }
     },
     "onboardingFlow": {
@@ -9202,7 +9211,6 @@
         "how_many_controls_one_window_reading_returns_a_w": "The most controls the agent reads from one window. Raise it for crowded apps. Lower it to use fewer tokens.",
         "longest_edge_of_the_screenshot_in_pixels_smaller": "Longest screenshot edge, in pixels. Smaller is cheaper; larger keeps small text readable.",
         "macos_only": "macOS only",
-        "not_detected_does_not_always_mean_unavailable_ma": "On macOS, Not detected can still mean granted. macOS can give the grant to the app that started {{productName}}.",
         "takes_focus_and_cursor": "Focus + cursor",
         "on_windows_keystrokes_take_your_keyboard_focus": "On Windows, the built-in driver's keystrokes take your keyboard focus. A coordinate click presses the control under the point or is refused. Your real cursor moves only when the agent asks for a real-cursor click or drag by name.",
         "on_linux_keystrokes_take_your_keyboard_focus": "On Linux, the agent's keystrokes take your keyboard focus.",
@@ -10059,7 +10067,9 @@
         "channel_tip_turn": "When a chat stops with an error you need to act on, such as a provider outage or rate limit, a refused reply, or a lost connection. Chats an app runs are not included.",
         "channel_memory": "Repeated failures",
         "channel_tip_memory": "Once a week, when an agent tool failure kept coming back. Only if you turned on the weekly note in Memory.",
-        "channel_tip_relay": "Once per Crew, when a Shared Crew you can open through the relay first shows up in your list."
+        "channel_tip_relay": "Once per Crew, when a Shared Crew you can open through the relay first shows up in your list.",
+        "channel_crew_api": "Apps through the Crew API",
+        "channel_tip_crew_api": "When an app you connected to this {{productName}} sends you a notification. Each one shows the app's name."
       },
       "securityPanel": {
         "configPending": {
@@ -10173,7 +10183,7 @@
         "sandbox_raised_note": "Raised above your setting by your organization's security policy.",
         "sandbox_guide_link": "Sandbox guide",
         "rules_read_the_command_line_not_the_program_body": "These rules read only the command line, not the programs it runs. The OS-level sandbox is what fences the action off.",
-        "yolo_skips_unlocked_deny_rules": "Under YOLO, your unlocked rules (built-in rules you turned on, and your own) are allowed with no card in chats you drive. Locked, credential and self-protection rules and sub-agent calls are still refused.",
+        "yolo_skips_unlocked_deny_rules": "Under YOLO, your unlocked rules (built-in rules you turned on, and your own) are allowed with no card in chats you drive, including their sub-agents and background turns. Locked, credential and self-protection rules are still refused.",
         "turn_off_every_rule": "Turns off every built-in denied-command rule at once. Sensitive-path, IMDS and git-publish controls stay on.",
         "turn_off_every_rule_governance_locked": "Turns off every built-in denied-command rule at once, except rules your organization's policy pins. Sensitive-path, IMDS and git-publish controls stay on.",
         "yolo_auto_approve": "YOLO (auto-approve)",
@@ -11526,12 +11536,14 @@
       "profile_starters_save": "Save",
       "profile_starters_failed": "Could not save the starters. Try again.",
       "profile_starters_changed_elsewhere": "The saved starters changed elsewhere. The edits here are kept, and Save replaces the saved list.",
-      "profile_starters_left_out_one": "Saved {{count}} starter. Each line left out is listed with its reason.",
-      "profile_starters_left_out_other": "Saved {{count}} starters. Each line left out is listed with its reason.",
+      "profile_starters_left_out_one": "Saved {{count}} starter. Each line left out, or with a control character, joiner or bidi control removed, is listed with its reason.",
+      "profile_starters_left_out_other": "Saved {{count}} starters. Each line left out, or with a control character, joiner or bidi control removed, is listed with its reason.",
       "profile_starters_reason_too_long": "Too long, over {{chars}} characters: {{line}}",
       "profile_starters_reason_repeated": "Repeated: {{line}}",
       "profile_starters_reason_over_limit": "Over the limit of {{max}}: {{line}}",
       "profile_starters_reason_credential": "Looks like a password or key: {{line}}",
+      "profile_starters_reason_dropped_characters": "Removed {{dropped}}: {{line}}",
+      "profile_starters_dropped_invisible": "an invisible character ({{code}})",
       "toggle_roster": "Toggle bots",
       "fresh_start": "Fresh start",
       "fresh_start_failed": "Fresh start didn't finish. The conversation was kept.",

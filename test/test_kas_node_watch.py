@@ -277,6 +277,42 @@ def test_each_kind_of_release_list_is_read() -> None:
     assert "modified" not in _WATCH.listed_releases(pin["claude"], _CLAUDE)
 
 
+def test_a_pypi_release_dates_from_its_first_file_that_is_not_yanked() -> None:
+    harness = next(pin for pin in _WATCH.ROWS["strands"] if pin.package == "strands-harness")
+    first, later = "2026-12-04T10:00:00.000001Z", "2026-12-05T08:00:00.000001Z"
+    doc = {
+        "info": {"version": "0.8.0"},
+        "releases": {
+            "0.7.0": [{"upload_time_iso_8601": later}, {"upload_time_iso_8601": first}],
+            # Every file yanked, or none uploaded: not a release anyone installs.
+            "0.7.1": [{"upload_time_iso_8601": later, "yanked": True}],
+            "0.8.0": [],
+        },
+    }
+
+    assert harness.url == "https://pypi.org/pypi/strands-harness/json"
+    assert _WATCH.listed_releases(harness, doc) == {"0.7.0": first}
+
+
+def test_the_strands_row_watches_its_python_packages_from_their_pip_pins() -> None:
+    pins = _WATCH.ROWS["strands"]
+    pypi = [pin for pin in pins if pin.url.startswith("https://pypi.org/")]
+    assert {pin.package for pin in pypi} >= {"strands-harness", "strands-agents"}
+    newer = {"releases": {"99.0.0": [{"upload_time_iso_8601": "2026-01-01"}]}}
+    lists = [
+        newer if pin is pypi[-1] else {"time": {}} if not pin.url else {"releases": {}}
+        for pin in pins
+    ]
+    title, body = _WATCH.harness_due(
+        "strands", _REPO_ROOT, lists, datetime.fromisoformat(_NOW), "o/r"
+    )
+
+    expected = " and ".join(_product_pin(pin.file, pin.key) for pin in pins)
+    assert title == f"strands: pinned {expected}, a newer release is out" and "==" not in title
+    assert f"- `{pypi[-1].package}` is pinned to " in body and "99.0.0" in body
+    assert "`test/real_adapters/strands-requirements.txt`" in body
+
+
 def test_a_row_of_two_pins_is_behind_when_either_is_and_names_both() -> None:
     lists = [{"time": {"99.0.0": "2026-01-01"}}, {"time": {}}]
     title, body = _WATCH.harness_due("pi", _REPO_ROOT, lists, datetime.fromisoformat(_NOW), "o/r")
@@ -294,6 +330,8 @@ def _product_pin(pin_file: str, pin_key: str) -> str:
         return "".join((_REPO_ROOT / pin_file).read_text(encoding="utf-8").split())
     module = pin_file.removeprefix("src/").removesuffix(".py").replace("/", ".")
     value = getattr(importlib.import_module(module), pin_key)
+    if isinstance(value, str) and "==" in value:  # a pip requirement pins after `==`
+        return value.rpartition("==")[2]
     return ".".join(str(number) for number in value) if isinstance(value, tuple) else value
 
 

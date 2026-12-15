@@ -463,6 +463,13 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
     )
 
 
+def coerce_extraction_pool_size(raw: object, default: int) -> int:
+    """``knowledge.extraction_pool_size`` clamped to 1..10; the extraction pool reads it here."""
+    return max(
+        EXTRACTION_POOL_SIZE_MIN, _safe_nonnegative_int(raw, default, EXTRACTION_POOL_SIZE_MAX)
+    )
+
+
 def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
     section = SectionReader(KnowledgeConfig, knowledge_data)
     return KnowledgeConfig(
@@ -505,12 +512,7 @@ def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
         extraction_backend=str(section.get("extraction_backend")).strip(),
         extraction_model=str(section.get("extraction_model")).strip(),
         extraction_pool_size=section.read(
-            "extraction_pool_size",
-            lambda raw, default: max(
-                EXTRACTION_POOL_SIZE_MIN,
-                _safe_nonnegative_int(raw, default, EXTRACTION_POOL_SIZE_MAX),
-            ),
-            unclamped=_safe_nonnegative_int,
+            "extraction_pool_size", coerce_extraction_pool_size, unclamped=_safe_nonnegative_int
         ),
         extraction_effort=coerce_effort(section.get("extraction_effort")),
     )

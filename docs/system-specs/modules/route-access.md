@@ -105,7 +105,7 @@ not the callers the lists name. A change that opens a served route to apps chang
 `x-crew-available-to` in the same change.
 
 An available operation whose spec describes more than the gateway serves also carries
-`x-crew-not-served-yet`. Today twenty-seven operations carry it: `POST /v1/responses`, which the
+`x-crew-not-served-yet`. Today twenty-eight operations carry it: `POST /v1/responses`, which the
 test below checks in full, and `GET /v1/models`, for its response headers, which the
 same test file checks; `GET /v1/responses/{response_id}` and its `input_items`, for
 their response headers, which `test/test_crew_api_response_reads.py` checks;
@@ -121,7 +121,9 @@ for their headers, which `test/test_crew_api_public_approvals.py` checks; and
 `GET /v1/crew/bots/{bot_id}/goals` and `GET /v1/crew/bots/{bot_id}/reports`, for
 their headers, which `test/test_crew_api_bot_goals.py` checks; and
 `POST /v1/crew/knowledge/search`, for its headers (also for `Idempotency-Key`, which it
-does not act on), which `test/test_crew_api_knowledge.py` checks. Each check
+does not act on), which `test/test_crew_api_knowledge.py` checks; and
+`POST /v1/crew/notifications`, for its response headers, which
+`test/test_crew_api_notifications.py` checks. Each check
 sends the request as the owner; none sends one with an app credential. Ten more
 carry the mark for their response headers and no test checks it: `POST /v1/crew/bots/{bot_id}/wake`
 (also for `Idempotency-Key`, which it does not act on), `GET /v1/crew/chats`,

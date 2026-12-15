@@ -39,7 +39,15 @@ Split out of ``transport_errors.py`` to keep that module under the file-line cap
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
+
+#: KAS's ``data.errorType`` for a request that failed on the network path:
+#: ``ClientNetworkError`` (KAS's name for ECONNREFUSED, ETIMEDOUT, ECONNABORTED or a
+#: timeout) and ``NetworkUnreachableError`` (ENOTFOUND, EAI_AGAIN, ENETUNREACH or
+#: EHOSTUNREACH). The ``message`` beside it names no such code, so the classifiers read
+#: the type name, which :func:`provider_data_text` keeps in the ``repr``.
+_RE_KAS_NETWORK_ERROR = re.compile(r"\b(?:ClientNetworkError|NetworkUnreachableError)\b")
 
 #: The ``data`` of the error reply the runtime hands a session in place of a chat
 #: prompt reply it dropped as oversize. ``transport_errors`` shows that error's

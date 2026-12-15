@@ -25,6 +25,10 @@ from kiro_crew.dashboard.handlers.sessions import (
     _service_wait_ping,
     api_session_keepalive,
 )
+from kiro_crew.dashboard.slot_queue_repository import (
+    RESTORED_QUEUE_KEY,
+    RESTORED_SEND_CHOSEN_KEY,
+)
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 SLOT = "test"
@@ -48,6 +52,7 @@ def _mock_state(slot: _ChatSlot | None = None) -> DashboardState:
     state.get_slot = MagicMock(side_effect=lambda name: state._slots.get(name))
     state.push_slots_update = MagicMock()
     state.sessions = MagicMock()
+    state.subagents = None
     return state
 
 
@@ -795,3 +800,218 @@ class TestSteerEndsWait:
 
         assert "end_wait" not in reply
         assert slot._wait_state is not None
+
+
+class TestQueuedEntryEndsWait:
+    """A queued entry reaches the agent only once its turn ends, and a sleeping
+    turn cannot end, so a tab would sleep through its own build notice."""
+
+    @staticmethod
+    def _start(slot: _ChatSlot, wait_id: str = "w1") -> tuple[DashboardState, dict]:
+        state = _mock_state(slot)
+        first = _ping(state, {"wait_id": wait_id, "seconds": 900, "remaining": 900})
+        return state, first
+
+    def test_an_entry_queued_mid_sleep_ends_it(self):
+        slot = _ChatSlot(SLOT)
+        state, first = self._start(slot)
+        assert "end_wait" not in first
+
+        slot.queue_append("[farm build finished] DONE", kind="cron_notification")
+        reply = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 895})
+
+        assert reply["end_wait"] == "w1"
+        assert reply["end_wait_reason"] == "queued"
+        assert slot._wait_state is None
+
+    def test_an_entry_queued_before_the_sleep_ends_it(self):
+        """The notice can land before the wait's first ping."""
+        slot = _ChatSlot(SLOT)
+        slot.queue_append("[farm build finished] DONE", kind="cron_notification")
+
+        _, first = self._start(slot)
+
+        assert first["end_wait"] == "w1"
+        assert first["end_wait_reason"] == "queued"
+
+    def test_one_entry_ends_only_one_sleep(self):
+        """A repeated `wait` must sleep, not return instantly."""
+        slot = _ChatSlot(SLOT)
+        slot.queue_append("notice")
+        _, first = self._start(slot, "w1")
+        state, second = self._start(slot, "w2")
+        later = _ping(state, {"wait_id": "w2", "seconds": 900, "remaining": 895})
+
+        assert first["end_wait"] == "w1"
+        assert "end_wait" not in second
+        assert "end_wait" not in later
+        assert slot._wait_state["wait_id"] == "w2"
+
+    def test_a_second_entry_ends_the_next_sleep(self):
+        slot = _ChatSlot(SLOT)
+        slot.queue_append("first notice")
+        self._start(slot, "w1")
+        state, _ = self._start(slot, "w2")
+
+        slot.queue_append("second notice")
+        reply = _ping(state, {"wait_id": "w2", "seconds": 900, "remaining": 895})
+
+        assert reply["end_wait"] == "w2"
+        assert reply["end_wait_reason"] == "queued"
+
+    def test_a_restored_card_waiting_for_a_person_does_not_end_it(self):
+        """The turn's end leaves a held card queued, so no message would come."""
+        slot = _ChatSlot(SLOT)
+        slot.queue_append("restored, unsent")
+        slot._queue[-1][RESTORED_QUEUE_KEY] = True
+        state, first = self._start(slot)
+        reply = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 895})
+
+        assert "end_wait" not in first
+        assert "end_wait" not in reply
+
+        slot.queue_append("[farm build finished] DONE", kind="cron_notification")
+        reply = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 890})
+
+        assert reply["end_wait_reason"] == "queued"
+
+    def test_a_restored_card_the_person_sent_ends_it(self):
+        slot = _ChatSlot(SLOT)
+        slot.queue_append("restored, sent")
+        slot._queue[-1][RESTORED_QUEUE_KEY] = True
+        slot._queue[-1][RESTORED_SEND_CHOSEN_KEY] = True
+
+        _, first = self._start(slot)
+
+        assert first["end_wait_reason"] == "queued"
+
+    @staticmethod
+    def _children_running(state: DashboardState) -> None:
+        state.subagents = MagicMock()
+        state.subagents.running_agents_for.return_value = [{"id": "child"}]
+
+    def test_a_peer_message_held_behind_running_sub_agents_does_not_end_it(self):
+        """The drain keeps a peer's message queued until the children finish."""
+        slot = _ChatSlot(SLOT)
+        state, first = self._start(slot)
+        self._children_running(state)
+        slot.queue_append("from a peer session")
+
+        reply = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 895})
+
+        assert "end_wait" not in first
+        assert "end_wait" not in reply
+
+    @pytest.mark.parametrize(
+        ("kind", "meta"),
+        [("cron_notification", None), ("", {"composer_send": True})],
+        ids=["system-injection", "composer-send"],
+    )
+    def test_an_entry_the_sub_agent_hold_releases_ends_it(self, kind, meta):
+        slot = _ChatSlot(SLOT)
+        state, _ = self._start(slot)
+        self._children_running(state)
+        slot.queue_append("released past the hold", kind=kind, meta=meta)
+
+        reply = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 895})
+
+        assert reply["end_wait_reason"] == "queued"
+
+    def test_pause_all_keeps_a_queued_notice_from_ending_it(self, monkeypatch):
+        """A paused slot starts nothing at its turn's end."""
+        from kiro_crew import crew_pause
+
+        monkeypatch.setattr(crew_pause, "holds_slot", lambda _slot: True)
+        slot = _ChatSlot(SLOT)
+        state, _ = self._start(slot)
+        slot.queue_append("[farm build finished] DONE", kind="cron_notification")
+
+        reply = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 895})
+
+        assert "end_wait" not in reply
+
+    @staticmethod
+    def _queue_priority(slot: _ChatSlot) -> None:
+        slot.queue_append("the person's priority send")
+        slot._queue[-1].update({"_responsive_human": True, "_directive_user_origin": True})
+
+    def test_a_priority_entry_passes_the_sub_agent_hold(self):
+        """The drain promotes it past running children, so it does arrive."""
+        slot = _ChatSlot(SLOT)
+        state, _ = self._start(slot)
+        self._children_running(state)
+        self._queue_priority(slot)
+
+        reply = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 895})
+
+        assert reply["end_wait_reason"] == "queued"
+
+    def test_a_priority_entry_under_a_teardown_hold_does_not_end_it(self):
+        """The teardown hold keeps even a priority entry queued."""
+        slot = _ChatSlot(SLOT)
+        state, _ = self._start(slot)
+        slot._pending_discard_conversation_key = "old-conversation"
+        self._queue_priority(slot)
+
+        reply = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 895})
+
+        assert "end_wait" not in reply
+
+    def test_a_teardown_hold_keeps_a_person_entry_but_not_a_notice(self):
+        slot = _ChatSlot(SLOT)
+        state, _ = self._start(slot)
+        slot._pending_discard_conversation_key = "old-conversation"
+        slot.queue_append("from a peer session")
+
+        held = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 895})
+        slot.queue_append("[farm build finished] DONE", kind="cron_notification")
+        released = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 890})
+
+        assert "end_wait" not in held
+        assert released["end_wait_reason"] == "queued"
+
+    def test_an_open_card_editor_keeps_a_person_entry_from_ending_it(self):
+        slot = _ChatSlot(SLOT)
+        state, _ = self._start(slot)
+        slot.queue_append("a card the person is editing")
+        slot._queue[-1]["_edit_holds"] = {"editor": time.monotonic() + 60.0}
+        slot.queue_append("from a peer session")
+
+        reply = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 895})
+
+        assert "end_wait" not in reply
+
+    def test_an_empty_queue_sleeps_normally(self):
+        slot = _ChatSlot(SLOT)
+        state, first = self._start(slot)
+        reply = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 895})
+
+        assert "end_wait" not in first
+        assert "end_wait" not in reply
+        assert slot._wait_state is not None
+
+    def test_a_button_end_does_not_claim_a_queued_reason(self):
+        """An End-wait click still reads as the user's when an entry is queued."""
+        slot = _ChatSlot(SLOT)
+        state, _ = self._start(slot)
+        slot._end_wait_request = "w1"
+        slot.queue_append("notice")
+
+        reply = _ping(state, {"wait_id": "w1", "seconds": 900, "remaining": 895})
+
+        assert reply["end_wait"] == "w1"
+        assert "end_wait_reason" not in reply
+        assert slot._wait_queue_seen == frozenset()
+
+    def test_a_contested_slot_is_not_ended_by_a_queued_entry(self):
+        slot = _ChatSlot(SLOT)
+        state = _mock_state(slot)
+        clk = _Clock()
+        with patch.object(sessions_mod, "time", clk):
+            _ping(state, {"wait_id": "w1", "seconds": 600, "remaining": 600})
+            _ping(state, {"wait_id": "w2", "seconds": 600, "remaining": 600})
+            slot.queue_append("notice")
+            reply = _ping(state, {"wait_id": "w1", "seconds": 600, "remaining": 595})
+
+        assert slot._wait_contested is True
+        assert "end_wait" not in reply
