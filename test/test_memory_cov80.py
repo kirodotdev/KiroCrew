@@ -174,6 +174,26 @@ class TestRecentHistoryDecay:
         assert "2 conversation(s)" in out
         assert "ancient" not in out.split("conversation(s)")[1]
 
+    def test_summary_ignores_headings_inside_an_entry(self, tmp_path):
+        store = MemoryStore(workspace=tmp_path)
+        store.init()
+        history = tmp_path / "memory" / "history"
+        self._write_day(
+            history,
+            20,
+            "# mid\n\n#### 09:00 UTC\nfirst-wxyv\n##### Findings\nstill-first-kkpp\nsee a####b\n\n"
+            "#### 10:00 UTC\nsecond-vvxx\n",
+        )
+        self._write_day(
+            history, 100, "# old\n\n#### 08:00 UTC\na\n##### sub\nb\n\n#### 09:00 UTC\nc\n"
+        )
+
+        out = store.read_recent_history(days=7)
+        assert "still-first-kkpp" in out
+        assert "second-vvxx" not in out
+        assert "_…1 more entries_" in out
+        assert "_2 conversation(s)_" in out
+
     def test_summary_of_day_without_entries_has_no_more_note(self, tmp_path):
         store = MemoryStore(workspace=tmp_path)
         store.init()

@@ -71,8 +71,11 @@ PREFERENCES_FILE = "preferences.md"
 PROJECTS_FILE = "projects.md"
 
 _DEFAULT_PREFERENCES = "# User Preferences\n\n<!-- Learned from conversations -->\n"
+_ADD_PREFERENCE_ATTEMPTS = 5
 _DEFAULT_PROJECTS = "# Active Projects\n\n<!-- Current work context -->\n"
 
+#: A ``#### `` entry heading at a line start, as ``append_history`` writes it.
+_ENTRY_STAMP = re.compile(r"^####[ \t]", re.MULTILINE)
 
 # Explicit history readers can stat and read many daily files. The assembled
 # string changes only when a day's history file is written
@@ -462,10 +465,17 @@ class MemoryStore:
     @named_store_operation
     def add_preference(self, preference: str) -> None:
         """Append a preference line, avoiding duplicates."""
-        content = self.read_preferences()
-        if preference not in content:
-            content += f"- {preference}\n"
-            self.write_preferences(content)
+        line = f"- {preference}"
+        # Compare-and-swap: a writer that lands between our read and write makes the
+        # write return False, and we merge into the new content instead of over it.
+        for _ in range(_ADD_PREFERENCE_ATTEMPTS):
+            content = self.read_preferences()
+            if line in (raw.strip() for raw in content.splitlines()):
+                return
+            updated = content if not content or content.endswith("\n") else content + "\n"
+            if self.write_preferences(updated + f"{line}\n", expected_baseline=content):
+                return
+        raise RuntimeError("preferences kept changing; preference not added")
 
     # ── Projects ──
 
@@ -827,18 +837,20 @@ class MemoryStore:
             elif i < 61:
                 parts.append(self._summarize_day(content))
             else:
-                n = content.count("####")
+                n = len(_ENTRY_STAMP.findall(content))
                 parts.append(f"# {day.strftime('%Y-%m-%d')}\n_{n} conversation(s)_")
         return "\n\n".join(parts)
 
     @staticmethod
     def _summarize_day(content: str) -> str:
         """Extract header + first entry from a daily history file."""
-        sections = content.split("####")
-        header = sections[0].strip()
-        first = sections[1].strip() if len(sections) > 1 else ""
+        starts = [m.start() for m in _ENTRY_STAMP.finditer(content)]
+        if not starts:
+            return content.strip()
+        header = content[: starts[0]].strip()
+        first = content[starts[0] + len("####") : starts[1] if len(starts) > 1 else None].strip()
         result = header + ("\n#### " + first if first else "")
-        n_more = len(sections) - 2
+        n_more = len(starts) - 1
         if n_more > 0:
             result += f"\n_…{n_more} more entries_"
         return result

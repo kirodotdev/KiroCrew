@@ -14,6 +14,7 @@ from source_corpus import iter_source_texts
 
 from conftest import make_dir_link, plant_day_link
 from kiro_crew.memory import MemoryStore
+from kiro_crew.testing.wait import default_timeout
 
 
 class TestMemoryStore:
@@ -65,6 +66,49 @@ class TestMemoryStore:
         prefs = store.read_preferences()
         assert prefs.count("dark mode") == 1
         assert "vim keybindings" in prefs
+
+    def test_add_preference_starts_on_its_own_line(self, tmp_path):
+        store = MemoryStore(workspace=tmp_path)
+        store.write_preferences("# Prefs\n\n- Use tabs always")
+        store.add_preference("dark mode")
+        assert store.read_preferences() == "# Prefs\n\n- Use tabs always\n- dark mode\n"
+
+    def test_add_preference_dedups_whole_lines_only(self, tmp_path):
+        store = MemoryStore(workspace=tmp_path)
+        store.write_preferences("# Prefs\n\n- Use tabs always\n")
+        store.add_preference("Use tabs")
+        assert "- Use tabs\n" in store.read_preferences()
+
+    def test_concurrent_add_preference_keeps_both(self, tmp_path):
+        import threading
+
+        store = MemoryStore(workspace=tmp_path)
+        store.write_preferences("# Prefs\n")
+        gate = threading.Barrier(2, timeout=default_timeout())
+        real_read = store.read_preferences
+        met: set[int] = set()
+
+        def read_then_meet():
+            content = real_read()
+            me = threading.get_ident()
+            if me not in met:
+                met.add(me)
+                try:
+                    gate.wait()
+                except threading.BrokenBarrierError:
+                    pass
+            return content
+
+        store.read_preferences = read_then_meet
+        threads = [threading.Thread(target=store.add_preference, args=(p,)) for p in ("aaa", "bbb")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=default_timeout())
+            assert not thread.is_alive()
+        prefs = real_read()
+        assert "- aaa\n" in prefs
+        assert "- bbb\n" in prefs
 
     def test_projects(self, tmp_path):
         store = MemoryStore(workspace=tmp_path)

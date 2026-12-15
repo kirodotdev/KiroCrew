@@ -32,6 +32,7 @@ from kiro_crew.user_json import strict_json_equal
 from kiro_crew.validation import ALLOWED_LESSON_CATEGORIES
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
+from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime import term_index as _term_index
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
@@ -879,8 +880,9 @@ def delete_semantic(
 def search_semantic(store: VectorMemoryStore, prefix: str) -> list[dict]:
     """Search semantic memory by key prefix."""
     rows = store._fetch_all_locked(
-        "SELECT * FROM semantic_memory WHERE key LIKE ? AND is_deleted = 0 ORDER BY key",
-        (prefix.rstrip("*").rstrip(".") + "%",),
+        "SELECT * FROM semantic_memory WHERE key LIKE ? ESCAPE '\\' AND is_deleted = 0 "
+        "ORDER BY key",
+        (_episodic_search._like_literal(prefix.rstrip("*").rstrip(".")) + "%",),
     )
     return [dict(r) for r in rows]
 
