@@ -108,6 +108,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         message_required_error,
         open_multipart,
         read_bounded_json,
+        read_capped_body,
         string_field_error,
     )
     from kiro_crew.dashboard.handlers._shared_route_guards import (  # noqa: F401
