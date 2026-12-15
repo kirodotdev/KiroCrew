@@ -548,7 +548,13 @@ Crew supplies discovery. Only literal JSON `true` in the original native setting
 disables inherited steering/AGENTS files; malformed values such as `"false"` or
 `1` preserve those instructions. Rollback still restores the original local value
 and key presence unchanged. For an inherited global preference, global changes are
-re-read at each launch. A pre-existing local preference is preserved in
+re-read at each launch. A session whose workspace is the home folder overlays the
+global `cli.json` itself, since that folder's `.kiro/settings/cli.json` is the
+global one; that file's native `true` is then Crew's, so its recorded
+`previousInheritance` gives the user's global preference (absent, or any value but
+literal `true`, inherits). Known limit: that overlay also reaches standalone kiro-cli
+outside Crew. It is not refused, because a refusal would leave home-folder sessions
+on their authored agents. A pre-existing local preference is preserved in
 `kirocrew.skillDiscovery.inheritFiles`; edit that boolean to change explicit
 steering/AGENTS inheritance while retaining the native skill metadata bound.
 This overlay also affects standalone native custom agents in that workspace.
