@@ -4416,6 +4416,21 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   `time.monotonic()`, so the gap between two timers quantizes too. Two wall-clock stamps
   taken back to back are a tie, not an order: see
   [class 7](#7-data-order-and-timestamp-ties).
+- **A ratio of two measured spans needs a denominator the clock can see.** On Windows,
+  `time.thread_time()` and `time.process_time()` step 15.625 ms on every CPython
+  version (GetThreadTimes / GetProcessTimes), and `monotonic()` and `time()` do too
+  through 3.12. `time.get_clock_info(...).resolution` reports 1e-07 s for the two CPU
+  clocks, so the reported resolution cannot size a floor. `perf_counter()` is
+  fine-grained (QueryPerformanceCounter). A call shorter than one tick reads 0 or one
+  tick, and the cheapest of several readings leans toward 0. Then `large / small`, or
+  `large < small * k` with a floor under a tick, judges a linear scan by its tick count
+  alone: the shared ReDoS helper in `test/conftest_redos.py` failed main on a correct
+  push gate with `handling a 20000-unit pump cost 0.266s of CPU against 0.0000s at
+  2000 units`. Before you divide by a CPU-clock reading, make it span at least four
+  ticks: grow the work until it does, as `test_brand_name_gate.py` does, or repeat the
+  call and read the mean per call. A floor in place of a CPU-clock reading is at least
+  one tick, never a few milliseconds. A wall-clock span you divide reads
+  `perf_counter()`. Counting the work avoids the clock entirely (D7).
 - **Mint an app token the way production mints it.** Creating an install record sets
   the app's token cutoff to no earlier than `time.time()`, and the auth check admits
   only `iat > cutoff`. A test that writes the record and then mints with a bare
