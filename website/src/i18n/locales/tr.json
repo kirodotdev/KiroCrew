@@ -4472,7 +4472,13 @@
       "scroll_for_more_count": "Devamı için kaydırın… ({{count}} tane kaldı)",
       "sheet_cols_truncated": "Ek sütunlar gösterilmiyor",
       "sheet_empty": "Boş sayfa",
-      "sheet_formulas_note": "Hesaplanan değerler bu dosyada saklanmıyor — formül hücreleri formüllerini gösterir",
+      "sheet_formulas_missing_values_note": "Bazı formül hücrelerinin kayıtlı değeri yok ve formüllerini gösterir",
+      "office_doc_draw_failed": "Dosyayı yeniden çizmek için Yeniden dene'ye bas veya kendi uygulamasında aç.",
+      "office_doc_content_redacted": "Bu dosya çizilmedi, çünkü metninde kimlik bilgisine benzeyen bir şey var. Aşağıdaki metin gizlendi.",
+      "office_doc_unreadable": "Bu dosya burada çizilemeyecek kadar büyük veya karmaşık. Aşağıda daha basit bir önizleme gösteriliyor.",
+      "office_doc_retry": "Yeniden dene",
+      "office_doc_zoom": "Yakınlaştırma",
+      "office_doc_fit_width": "Genişliğe sığdır",
       "sheet_loading": "Elektronik tablo yükleniyor…",
       "sheet_preview_failed": "Önizleme başarısız oldu.",
       "sheet_showing_rows": "İlk {{shown}} satır gösteriliyor",
@@ -11044,6 +11050,10 @@
         "delete": "Sil",
         "delete_failed": "Bu bildirim silinemedi. Yeniden deneyin.",
         "done": "Bitti"
+      },
+      "sectionMarkerRow": {
+        "end_of": "Bölüm sonu: {{label}}",
+        "unnamed": "adsız"
       },
       "dashboardPreviewPanel": {
         "badge": "Önizleme, uygulanmadı",
@@ -18623,6 +18633,8 @@
         "show_optimize_prompt_desc": "Mesaj girişinin menüsünde “İstemi optimize et” seçeneğini gösterir ve {{chord}} ile yazdığınız metni optimize etmenizi sağlar. Gizlemek için kapatın; bu durumda “Göndermeden önce optimize et” de kapalı kalır.",
         "show_pasted_text_in_full": "Yapıştırılan metnin tamamını göster",
         "show_pasted_text_in_full_desc": "Uzun bir yapıştırmayı yapıştırma çipine katlamak yerine mesaj girişinde düzenlenebilir metin olarak tutar. Kapalıyken {{chord}} tek bir yapıştırmayı metin olarak tutar. Çok büyük bir yapıştırma girişi yavaşlatabilir.",
+        "show_section_markers": "Bölüm işaretlerini göster",
+        "show_section_markers_desc": "Ajanın bir iş biriminin sonunu işaretlediği yere etiketli bir ayırıcı çizgi çizer.",
         "show_thinking_inline": "Düşünmeyi satır içinde göster",
         "show_timestamps": "Zaman damgalarını göster",
         "show_token_usage": "Bağlam belirteçlerini göster",

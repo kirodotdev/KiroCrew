@@ -3623,7 +3623,13 @@
       "scroll_for_more_count": "滚动查看更多…（剩余 {{count}} 行）",
       "sheet_cols_truncated": "部分列未显示",
       "sheet_empty": "空工作表",
-      "sheet_formulas_note": "文件未存储计算结果，公式单元格显示公式本身",
+      "sheet_formulas_missing_values_note": "部分公式单元格未存储计算结果，显示公式本身",
+      "office_doc_draw_failed": "点击“重试”重新绘制此文件，或在它自己的应用中打开。",
+      "office_doc_content_redacted": "此文件未绘制，因为其中的文字含有类似凭据的内容。下方显示的文字已隐去。",
+      "office_doc_unreadable": "此文件太大或太复杂，无法在此绘制。下方显示的是简化预览。",
+      "office_doc_retry": "重试",
+      "office_doc_zoom": "缩放",
+      "office_doc_fit_width": "适合宽度",
       "sheet_loading": "正在加载电子表格…",
       "sheet_preview_failed": "预览失败。",
       "sheet_showing_rows": "显示前 {{shown}} 行",
@@ -10707,6 +10713,10 @@
         "load_failed": "无法加载更早的消息",
         "retry": "重试"
       },
+      "sectionMarkerRow": {
+        "end_of": "章节 {{label}} 结束",
+        "unnamed": "未命名"
+      },
       "sessionSummary": {
         "empty_body": "摘要在一轮对话结束时生成。发送一条消息即可为此会话生成摘要。",
         "empty_generate_body": "此会话尚未生成摘要。",
@@ -16573,6 +16583,8 @@
         "show_context_percentage": "显示上下文百分比",
         "show_intermediate_reasoning_text_between_tool_ca": "显示工具调用之间的中间推理文本，而不是全部折叠",
         "show_occasional_feature_discovery_tips_above_the": "代理工作时在输入框上方不时显示功能发现提示",
+        "show_section_markers": "显示章节标记",
+        "show_section_markers_desc": "在智能体标记一项工作结束的位置绘制带标签的分隔线。",
         "show_thinking_inline": "内联显示思考过程",
         "show_timestamps": "显示时间戳",
         "show_token_usage": "显示上下文令牌",

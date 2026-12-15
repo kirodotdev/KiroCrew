@@ -1065,15 +1065,21 @@ system `wsl.exe` path.
 
 The project picker's **Open system folder picker…** button rides the same gate.
 `window.folderPickAPI` in [`preload.js`](../../website/electron/preload.js) has
-two calls, and neither passes anything to the main process. `available()`
+two calls. `available()` passes nothing; it
 invokes `dashboard:can-pick-folder`, which runs the three checks above and
 answers a boolean without opening anything; the picker shows the button only on
 `true`, so a browser tab, the PWA and a connection window pointed at a remote
-gateway keep the in-app picker alone. `pick()` invokes `dashboard:pick-folder`,
-which runs the same checks and then opens Electron's own
+gateway keep the in-app picker alone. `pick(startFolder)` invokes
+`dashboard:pick-folder`, which runs the same checks and then opens Electron's own
 `dialog.showOpenDialog` parented to the sender's window with fixed
-`openDirectory` options. The page cannot choose a default path, properties or
-filters. The dialog is drawn by the main process, so nothing is spawned and the
+`openDirectory` options. The page can only suggest where the dialog starts: the
+project picker sends the folder it lists (else the chat's project folder), and
+the theme **Browse…** button sends the folder typed in its field.
+[`folder-pick.js`](../../website/electron/folder-pick.js) uses that suggestion
+only when it is an absolute path to an existing local directory, refuses a path
+that starts with two separators (a network share or a Windows device path)
+before looking it up, and otherwise starts in the home folder. The page cannot
+choose properties or filters. The dialog is drawn by the main process, so nothing is spawned and the
 sandbox is unchanged. It answers the one absolute folder chosen, or `null` for a
 cancel or a malformed result, and a second request while a dialog is open
 answers `null`; a dialog that fails to open rejects, so the picker can say so

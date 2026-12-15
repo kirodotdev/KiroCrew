@@ -55,8 +55,8 @@ from kiro_crew.mcp_gateway.claim_pool import warm_claim_pool
 logger = logging.getLogger(__name__)
 
 #: Aggregate bound on the ENTIRE claim round-trip (connect + write + read-ack)
-#: so a wedged gatewayd can never stall a claim task past this budget (the
-#: task is fire-and-forget, but leaked tasks pile up).
+#: so a wedged gatewayd can never stall a claim task past this budget (leaked
+#: claim tasks nobody awaits would otherwise pile up).
 _CLAIM_TIMEOUT_SECS = 5.0
 
 #: Env variable carrying a stub's per-session token. Read by
@@ -343,12 +343,16 @@ def schedule_claim(
     work_dir: str = "",
     acp_backend: str = "",
     sandbox_mode: str = "",
-) -> None:
-    """Fire-and-forget claim push. Safe to call from sync code (``rekey()``).
+) -> Optional["asyncio.Task[bool]"]:
+    """Start a claim push and return its task. Safe to call from sync code (``rekey()``).
 
-    No-ops quietly when preconditions are missing (no gateway socket
-    configured, unknown pid, empty session key, or no running event loop) —
-    every one of those cases is a legitimate non-gateway or test context
+    The caller need not await the task: it is kept alive here until it ends. A
+    rekey's async caller awaits it through :func:`await_rekey_handoff` before the
+    claiming session's first request.
+
+    Returns None, sending nothing, when preconditions are missing (no gateway
+    socket configured, unknown pid, empty session key, or no running event
+    loop) — every one of those cases is a legitimate non-gateway or test context
     where claim-push simply does not apply.
     """
     if (
@@ -359,11 +363,11 @@ def schedule_claim(
         or pid <= 1
         or not session_key
     ):
-        return
+        return None
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return
+        return None
     task = loop.create_task(
         _claim_and_rebind(
             socket_path,
@@ -379,9 +383,41 @@ def schedule_claim(
     # Retain a reference so the task is never GC'd mid-flight; discard on done.
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)
+    return task
 
 
 _PENDING: set["asyncio.Task[bool]"] = set()
+
+#: What ``rekey()`` returns: its claim task and its signed-mapping publication,
+#: each None when that step did not start.
+RekeyHandoff = tuple[Optional["asyncio.Task[bool]"], Optional["asyncio.Future[None]"]]
+
+
+async def await_rekey_handoff(pending: object) -> None:
+    """Wait until a rekey's identity hand-off has landed, or its budget is spent.
+
+    *pending* is what ``rekey()`` returns: the claim task and the signed-mapping
+    publication it started, either of which may be None. Until the claim lands,
+    gatewayd stamps the session the runtime served before on every frame of the
+    token's stubs, and that stamp outranks every other identity source, so a
+    write the claiming session made in between would be recorded against the
+    previous session. ``session/new`` awaits its own claim for the same reason.
+
+    Bounded: the claim and the binding re-send that follows it each run under
+    :data:`_CLAIM_TIMEOUT_SECS`, and this wait stops at their sum, so a claim that
+    never lands delays the session start by that budget and does not hang it.
+    Never raises a step's failure: each step logs its own, and its exception is
+    read here so it is not reported again as never retrieved.
+    """
+    if not isinstance(pending, tuple):
+        return
+    steps = [step for step in pending if isinstance(step, asyncio.Future)]
+    if not steps:
+        return
+    done, _still_running = await asyncio.wait(steps, timeout=2 * _CLAIM_TIMEOUT_SECS)
+    for step in done:
+        if not step.cancelled():
+            step.exception()
 
 
 async def _claim_and_rebind(

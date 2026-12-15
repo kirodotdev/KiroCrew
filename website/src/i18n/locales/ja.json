@@ -3623,7 +3623,13 @@
       "scroll_for_more_count": "スクロールしてさらに表示… （{{count}} 件残り）",
       "sheet_cols_truncated": "追加の列は表示されていません",
       "sheet_empty": "空のシート",
-      "sheet_formulas_note": "計算結果はこのファイルに保存されていません — 数式セルには数式が表示されます",
+      "sheet_formulas_missing_values_note": "一部の数式セルには保存された値がないため、数式が表示されます",
+      "office_doc_draw_failed": "再試行を押してこのファイルを再描画するか、専用のアプリで開いてください。",
+      "office_doc_content_redacted": "このファイルのテキストに認証情報のようなものが含まれているため、描画しません。下に表示するテキストは伏せ字にしています。",
+      "office_doc_unreadable": "このファイルは大きすぎるか複雑すぎるため、ここでは描画できません。下に簡易プレビューを表示しています。",
+      "office_doc_retry": "再試行",
+      "office_doc_zoom": "ズーム",
+      "office_doc_fit_width": "幅に合わせる",
       "sheet_loading": "スプレッドシートを読み込み中…",
       "sheet_preview_failed": "プレビューに失敗しました。",
       "sheet_showing_rows": "先頭の {{shown}} 行を表示しています",
@@ -10707,6 +10713,10 @@
         "load_failed": "以前のメッセージを読み込めませんでした",
         "retry": "再試行"
       },
+      "sectionMarkerRow": {
+        "end_of": "セクション {{label}} の終わり",
+        "unnamed": "名前なし"
+      },
       "sessionSummary": {
         "empty_body": "サマリーはターンの終了時に作成されます。このセッションのサマリーを得るにはメッセージを送信してください。",
         "empty_generate_body": "このセッションのサマリーはまだ作成されていません。",
@@ -16573,6 +16583,8 @@
         "show_context_percentage": "コンテキスト率を表示",
         "show_intermediate_reasoning_text_between_tool_ca": "ツール呼び出し間の中間推論テキストを表示します。すべてを折りたたみません",
         "show_occasional_feature_discovery_tips_above_the": "エージェントが作業中にコンポーザーの上に時々機能発見ヒントを表示",
+        "show_section_markers": "セクション区切りを表示",
+        "show_section_markers_desc": "エージェントが作業の区切りを示した位置に、ラベル付きの区切り線を表示します。",
         "show_thinking_inline": "インライン思考を表示",
         "show_timestamps": "タイムスタンプを表示",
         "show_token_usage": "コンテキストトークンを表示",

@@ -377,7 +377,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "refresh_available_models": ("function", True, "92d6193dbe19", "client_model_selection"),
     "refresh_process_tree": ("function", True, "b60c5fea256e", "client_lifecycle"),
     "reject_tool": ("function", True, "8f224062db90", "client_permissions"),
-    "rekey": ("function", False, "d58f70d0bd6a", "client_lifecycle"),
+    "rekey": ("function", False, "a9b8eeff2f72", "client_lifecycle"),
     "release_settings_seed_claim": ("function", False, "b60c5fea256e", "client_class"),
     "report_native_children": ("function", False, "ccfc57bdf135", "client_native_children"),
     "resumed": ("property", False, "a6632a57e602", "client_class"),

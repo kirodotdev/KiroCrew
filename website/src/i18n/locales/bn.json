@@ -3700,7 +3700,13 @@
       "scroll_for_more_count": "আরও দেখতে স্ক্রল করুন… ({{count}}টি বাকি)",
       "sheet_cols_truncated": "অতিরিক্ত কলাম দেখানো হয়নি",
       "sheet_empty": "খালি ওয়ার্কশিট",
-      "sheet_formulas_note": "গণনা করা মান এই ফাইলে সংরক্ষিত নেই — সূত্র ঘরগুলি তাদের সূত্র দেখায়",
+      "sheet_formulas_missing_values_note": "কিছু সূত্র ঘরে সংরক্ষিত মান নেই, সেগুলি তাদের সূত্র দেখায়",
+      "office_doc_draw_failed": "ফাইলটি আবার আঁকতে আবার চেষ্টা করো চাপো, অথবা এটি এর নিজের অ্যাপে খোলো।",
+      "office_doc_content_redacted": "এই ফাইলটি আঁকা হয়নি কারণ এর লেখায় শংসাপত্রের মতো কিছু আছে। নিচে দেখানো লেখা সংশোধিত।",
+      "office_doc_unreadable": "এই ফাইলটি এখানে আঁকার জন্য খুব বড় বা জটিল। নিচে একটি সহজ প্রিভিউ দেখানো হয়েছে।",
+      "office_doc_retry": "আবার চেষ্টা করো",
+      "office_doc_zoom": "জুম",
+      "office_doc_fit_width": "প্রস্থে মানান",
       "sheet_loading": "স্প্রেডশিট লোড হচ্ছে…",
       "sheet_preview_failed": "প্রিভিউ ব্যর্থ হয়েছে।",
       "sheet_showing_rows": "প্রথম {{shown}}টি সারি দেখানো হচ্ছে",
@@ -10951,6 +10957,10 @@
         "load_failed": "আগের বার্তা লোড করা যায়নি",
         "retry": "আবার চেষ্টা করুন"
       },
+      "sectionMarkerRow": {
+        "end_of": "{{label}} বিভাগের শেষ",
+        "unnamed": "নামহীন"
+      },
       "sessionSummary": {
         "empty_body": "একটি টার্ন শেষ হলে সারসংক্ষেপ লেখা হয়। এই সেশনের জন্য একটি পেতে একটি মেসেজ পাঠান।",
         "empty_generate_body": "এই সেশনের সারসংক্ষেপ এখনও তৈরি হয়নি।",
@@ -17015,6 +17025,8 @@
         "show_context_percentage": "কনটেক্সট শতাংশ দেখান",
         "show_intermediate_reasoning_text_between_tool_ca": "সবকিছু গুটিয়ে না রেখে টুল কলের মাঝের মধ্যবর্তী রিজনিং টেক্সট দেখান",
         "show_occasional_feature_discovery_tips_above_the": "এজেন্ট কাজ করার সময় কম্পোজারের উপরে মাঝে মাঝে ফিচার আবিষ্কারের টিপস দেখাও",
+        "show_section_markers": "বিভাগ চিহ্নিতকারী দেখাও",
+        "show_section_markers_desc": "এজেন্ট যেখানে কাজের একটি অংশের শেষ চিহ্নিত করে, সেখানে একটি লেবেলযুক্ত বিভাজক রেখা দেখাও।",
         "show_thinking_inline": "চিন্তাভাবনা ইনলাইনে দেখান",
         "show_timestamps": "টাইমস্ট্যাম্প দেখান",
         "show_token_usage": "কনটেক্সট টোকেন দেখান",
