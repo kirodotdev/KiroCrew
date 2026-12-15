@@ -1,6 +1,6 @@
 ---
 title: An owner-set default model and reasoning effort per kind of sub-agent work
-status: in-progress
+status: draft
 author: leozhad
 created: 2026-12-13
 last-audited: 2026-12-13
@@ -14,8 +14,8 @@ superseded-by: []
 
 # RFC: An owner-set default model and reasoning effort per kind of sub-agent work
 
-Status: in progress. The implementation ships in the same pull request as this
-document, [#46306](https://github.com/kirodotdev/KiroCrew/pull/46306), for issue
+Status: draft, proposed and not yet accepted. The implementation ships in the
+same pull request as this document, [#46306](https://github.com/kirodotdev/KiroCrew/pull/46306), for issue
 [#46294](https://github.com/kirodotdev/KiroCrew/issues/46294). Nothing is on main:
 at `d2c519b74f`, `agent` has no `task_kind_models` or `task_kind_efforts` field and
 `spawn_run` has no `task_kind` argument. Acceptance is requested from a maintainer.
