@@ -442,6 +442,58 @@ def _executed_program_indices(
     return executed
 
 
+#: A frame word of plain words and globs joined by ``;``, ``|``, ``&&`` or ``||``, or one of
+#: those separators alone. No quote, ``$``, backtick, parenthesis, brace, redirection,
+#: comment, ``!`` or lone ``&``.
+_PLAIN_FRAME_WORD_RE = re.compile(
+    r"[;|]|&&|\|\||[\w.+/@:=*?\[\]-]*(?:(?:;|\||&&|\|\|)[\w.+/@:=*?\[\]-]+)*"
+)
+#: Programs that read file names and run, write or print nothing a later command could run.
+_LISTING_PROGRAMS = frozenset(
+    {"cd", "pwd", "true", "ls", "stat", "file", "du", "readlink", "realpath", "wc"}
+)
+
+
+def _glued_operand_indices(tokens: "list[str]", cased: "list[str] | None") -> "set[int]":
+    """Indices the unsplit reading runs that bash passes as operands (``cd /tmp;ls s* l*``).
+
+    The unsplit reading keeps ``/tmp;ls`` whole and takes ``s*`` for the program;
+    bash splits at the ``;`` and runs ``ls``, so ``s*`` is an operand, as in the
+    spaced ``cd /tmp ; ls s* l*``. Indices are listed only for a frame where every
+    word is a plain word, glob or glued join (:data:`_PLAIN_FRAME_WORD_RE`) and every
+    command starts with a bare program in :data:`_LISTING_PROGRAMS`; they are the
+    operands of a program word glued behind a separator. *cased* is *tokens* as written:
+    the frame must have been written in lower case, since ``LS`` is another program
+    than ``ls``. Any other frame, or one with no written case, keeps its run positions.
+    """
+    if cased != tokens or not all(_PLAIN_FRAME_WORD_RE.fullmatch(token) for token in tokens):
+        return set()
+    operands: set[int] = set()
+    for command in _split_commands_indexed(tokens, True):
+        # The program is the first word, named bare: no ``PATH=.`` prefix, no ``./ls``.
+        program_at, program = command[0]
+        if program not in _LISTING_PROGRAMS:
+            return set()
+        if tokens[program_at] == program:
+            continue  # the program is a word of its own: both readings agree on it
+        operands.update(idx for idx, _ in command[1:] if idx > program_at)
+    return operands
+
+
+def _glued_run_positions(
+    tokens: "list[str]", cased: "list[str] | None", executed: "set[int]"
+) -> "set[int]":
+    """The run positions of *tokens* with separators glued into words read as bash reads them.
+
+    *executed* is the unsplit reading. Its positions that are plain operands of a
+    program glued behind a separator are dropped (:func:`_glued_operand_indices`),
+    and the glued-split reading's run positions are added, so a position that
+    reading runs is never dropped.
+    """
+    kept = executed - _glued_operand_indices(tokens, cased)
+    return kept | _executed_program_indices(tokens, cased, glue_split=True)
+
+
 def _file_operand_indices(tokens: "list[str]", cased: "list[str] | None" = None) -> "set[int]":
     """Indices in *tokens* that are a plain operand of ``git`` running a file subcommand.
 

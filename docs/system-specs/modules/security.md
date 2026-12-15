@@ -1788,7 +1788,12 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     differ. The one body read as a script with its own quotes is one that `cat > F`
     stores in a plain file outside `/dev` and `/proc` (`_body_stored_in_file`), because
     any other body can come back as a word. Nothing is squeezed on Windows,
-    where PowerShell runs a `$( )` body as a command. It then
+    where PowerShell runs a `$( )` body as a command. A glob after a program
+    glued behind a `;`, `|`, `&&` or `||` (`cd /tmp;ls s* l*`) is that program's
+    operand, as in the spaced line, when the line holds only plain words and every
+    command runs a listing program such as `cd` or `ls` (`argv_rules._glued_run_positions`);
+    a glob bash runs after the separator (`cd /tmp;s?h local*`) keeps its host check
+    (`test_denied_commands_security_ssh_self_glued_operands.py`). It then
     reads the line through the self floor's `_heredoc_data_view`, which blanks each
     here-document body that no program on the line runs. When the view blanked a body
     and the blanked line reaches no ssh to this host, the line is allowed, so
