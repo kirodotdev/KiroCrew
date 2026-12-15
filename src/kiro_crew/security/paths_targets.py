@@ -10,7 +10,8 @@ declared paths become concrete targets goes here.
 
 ``kiro_crew.security.paths`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads the declarations
-in ``paths_lists`` and the resolver in ``paths_resolver``, both below it.
+in ``paths_lists``, the resolver in ``paths_resolver`` and the WSL Windows profiles in
+``paths_wsl_profiles``, all below it.
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ from .paths_resolver import (
     gate_expands_spelling,
     path_resolve_executor,
 )
+from .paths_wsl_profiles import _wsl_windows_profiles
 
 logger = logging.getLogger("kiro_crew.security.paths")
 
@@ -185,10 +187,10 @@ class _BuiltTargets(set[str]):
     RESOLVED come back spelled differently from the path it was asked about.
 
     WHICH paths those are is the entire scope of the flag, so they are named here
-    rather than left to be read as "every target". The build resolves six classes
-    of path and no others: ``$HOME``, ``KIROCREW_OS_HOME``, every entry of the
-    CALLER'S ``home_dirs`` list anchored under ``$HOME``, each such entry that
-    carries a crew prefix, re-anchored under ``KIROCREW_HOME``, each path in
+    rather than left to be read as "every target". The build resolves six classes of path and
+    no others: ``$HOME``, ``KIROCREW_OS_HOME``, every entry of the CALLER'S ``home_dirs`` list
+    anchored under ``$HOME`` and, for a floor or artifact-parent entry, each Windows profile, each
+    such entry that carries a crew prefix, re-anchored under ``KIROCREW_HOME``, each path in
     ``_KIRO_CLI_WRITE_TIER_LEAVES`` -- the agents dir, the MCP registry leaf, the
     permission rule files, the crewmate folder and its state files -- and KAS's
     key store (``_KAS_KEYS_DIR``), re-anchored under ``KIRO_HOME``, and each
@@ -201,9 +203,9 @@ class _BuiltTargets(set[str]):
     A symlinked dotfile under ``$HOME`` sets this flag whenever it is a protected
     entry or sits on the path to one, so a dotfile-managed home is a case to look
     for, and the commonest one. The trigger is the union this build resolves: a
-    ``home_dirs`` entry under ``$HOME`` (a linked ``~/.ssh``, ``~/.aws`` or
-    ``~/.kiro`` pins every tier whose list carries an entry under it), a
-    crew-prefixed entry of the caller's ``home_dirs`` under ``KIROCREW_HOME``, a
+    ``home_dirs`` entry under ``$HOME`` or a Windows profile (a linked ``~/.ssh``,
+    ``~/.aws`` or ``~/.kiro`` pins every tier whose list carries an entry under it),
+    a crew-prefixed entry of the caller's ``home_dirs`` under ``KIROCREW_HOME``, a
     kiro-cli path under ``KIRO_HOME``, or a DECLARED credential leaf under whichever
     harness variable relocates it. So a symlinked ``sessions`` or ``models`` leaf
     under a ``KIROCREW_HOME`` that sits below ``$HOME`` pins the write tier, and a
@@ -457,6 +459,12 @@ def _anchor_targets(
     # ``/home/x -> /local/home/x`` could not be followed in time.
     if logical_home.casefold() != home.casefold():
         sensitive_targets |= {_anchor(logical_home, d) for d in home_dirs}
+    # Each WSL Windows profile is one more home for the floor entries and the publish-artifact
+    # parents (not a write-only row): each is anchored there and resolved, as under ``$HOME``.
+    anchored = _SENSITIVE_HOME_DIRS + _KEYSTONE_ARTIFACT_PARENTS
+    for p in _wsl_windows_profiles():
+        for full in (_spelled_under(p, d) for d in anchored if d in listed):
+            sensitive_targets |= {full.casefold(), (resolve_target(full) or full).casefold()}
     # When KIROCREW_HOME points to a non-default path, the keystone secrets
     # (token_signing.key, refresh_chains.json, .local_secret, sel_hmac.key,
     # security_policy.json etc.) live directly under it — NOT under either of
@@ -559,7 +567,7 @@ def _anchor_targets(
                 sensitive_targets.add(_full_real.casefold())
     # Did any path this build resolved come through a symlink? Read off the memo
     # this build already filled -- the six classes named on ``_BuiltTargets``, so
-    # ``$HOME`` plus one entry per *home_dirs* entry on a host with no home override
+    # ``$HOME`` plus one entry per *home_dirs* entry off WSL with no home override
     # set, and about eighty more with every one set -- which costs one pass over
     # that dict and no extra filesystem work: the resolutions themselves are the
     # expense and they have already happened. The copies re-anchored under the
