@@ -65,7 +65,7 @@ async def _settle_live_session(
     crew_alias: str,
     agent_model: str,
     is_slash: bool,
-    is_person: bool,
+    person_projection: bool,
     require_binding: Callable[[], None],
 ) -> _LiveSessionSettle:
     """Settle *slot*'s live session before a claim of *session_key*, as the chat's turn does.
@@ -73,10 +73,12 @@ async def _settle_live_session(
     The caller holds ``slot_switch_session_lock(session_key)``. *kiro_agent*,
     *crew_alias* and *agent_model* are the resolved bindings' agent, canonical crew
     identity and default model, *cfg* the loaded config (None when unreadable),
-    *is_slash* whether the message is a slash command and *is_person* whether a person
-    sent it here (``_is_person_turn``). *require_binding* raises when the chat's
-    bindings changed during the awaits; it runs after the Kiro account check, before
-    the context cap.
+    *is_slash* whether the message is a slash command, and *person_projection*
+    whether to reset a scheduled run's batch for a person here
+    (:func:`_person_projection`): only the Kiro Workflows launch route asks, since a
+    turn's claim re-projects the batch itself (``reproject_person_turn``).
+    *require_binding* raises when the chat's bindings changed during the awaits; it
+    runs after the Kiro account check, before the context cap.
     """
     slot.model = _normalize_model(slot.model or "") or ""
     # The default a slot that pins nothing inherits, kept OUT of `slot.model`:
@@ -180,12 +182,12 @@ async def _settle_live_session(
     projection = await invalidate_stale_kas_session(
         state.sessions, session_key, kiro_agent or slot.agent or ""
     )
-    # A person's turn on a `cron:` session a scheduled run started gets a batch with
-    # the folder agent's consented hooks. An idle one is reset here, before the claim;
-    # a busy one is left for the claim's re-projection (`reproject_person_turn`).
+    # A person's launch on a `cron:` session a scheduled run started runs on a batch
+    # with the folder agent's consented hooks. An idle one is reset here, before the
+    # run starts; a busy one is the launch's no-session refusal.
     from kiro_crew.agent_sdk.spec_hooks import PROJECTION_FRESH
 
-    if is_person and projection == PROJECTION_FRESH:
+    if person_projection and projection == PROJECTION_FRESH:
         projection = await _person_projection(
             state, slot, session_key, kiro_agent or slot.agent or ""
         )

@@ -472,6 +472,35 @@ class _CronTab(_Agent):
         return provider
 
 
+async def test_a_persons_turn_leaves_a_scheduled_runs_batch_to_its_claim(monkeypatch):
+    from turn_harness import SlotSpec, TurnScript, run_turn
+
+    from kiro_crew.agent_sdk.spec_hooks import PROJECTION_FRESH
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: a chat whose live session's hook projection is fresh, and the step that
+    # resets a scheduled run's batch before a claim, recorded
+    before_claim: list[str] = []
+
+    async def fresh(_sessions, _key, _agent):
+        return PROJECTION_FRESH
+
+    async def projection(_state, _slot, session_key, _agent_id):
+        before_claim.append(session_key)
+        return PROJECTION_FRESH
+
+    # The turn's phases read these through the runner's namespace.
+    monkeypatch.setattr(chat_runner, "invalidate_stale_kas_session", fresh)
+    monkeypatch.setattr(chat_runner, "_person_projection", projection)
+
+    # When: a person sends a message in a chat
+    record = await run_turn(TurnScript(user_row=True), slot=SlotSpec())
+
+    # Then: the turn ran without that step: the claim's own re-projection decides
+    assert record.allocations
+    assert before_claim == []
+
+
 @pytest.mark.parametrize("running", [False, True], ids=["idle", "turn-reserved"])
 async def test_a_launch_in_a_cron_tab_on_the_scheduled_runs_batch_never_runs_on_it(
     monkeypatch, layout, running  # noqa: F811 -- the folder fixture

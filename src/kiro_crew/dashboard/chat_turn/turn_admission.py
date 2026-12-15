@@ -928,7 +928,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             crew_alias=crew_alias,
             agent_model=agent_model,
             is_slash=is_slash,
-            is_person=_person_turn,
+            # The claim below re-projects a scheduled run's batch for a person.
+            person_projection=False,
             require_binding=functools.partial(_require_current_binding, turn),
         )
     ).default_model
