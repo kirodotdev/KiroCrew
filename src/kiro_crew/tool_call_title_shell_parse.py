@@ -298,6 +298,27 @@ def _split_value_bundles(args: list[str], flags_with_vals: Collection[str]) -> l
     return out
 
 
+def _split_at_double_dash(
+    args: list[str], flags_with_vals: Collection[str]
+) -> tuple[list[str], list[str]]:
+    """*args* cut at the first ``--`` that is not an option's value.
+
+    The first list holds the words before it, the second the words after it: from
+    ``--`` on, every word is an operand, whatever it looks like (``rg -- --files``
+    searches for ``--files``). A ``--`` that follows a value option is that option's
+    value, as in ``-e --``, and cuts nothing.
+    """
+    is_value = False
+    for i, a in enumerate(args):
+        if is_value:
+            is_value = False
+        elif a == "--":
+            return args[:i], args[i + 1 :]
+        else:
+            is_value = _bundle_value_flag(a, flags_with_vals) is not None or a in flags_with_vals
+    return args, []
+
+
 def first_non_flag_operand(args: list[str], flags_with_vals: list[str]) -> str | None:
     args = _split_value_bundles(args, flags_with_vals)
     return _at(positional_operands(args, flags_with_vals), 0)

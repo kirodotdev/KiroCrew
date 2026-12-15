@@ -647,6 +647,86 @@
       }
     },
     {
+      "name": "rg: a dash word after -- is the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg -n -- --no-verify src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "--no-verify",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search '--no-verify' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "rg: --files after -- is a pattern, not the listing option",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg -- --files src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "--files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search '--files' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "rg: a dash word after the pattern and -- is the path",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg TODO -- -dir"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "-dir"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in -dir",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "rg: --files as the value of -e is the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg -e --files src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "--files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search '--files' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
       "name": "find -name",
       "input": {
         "kind": "execute",

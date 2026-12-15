@@ -30,6 +30,15 @@ corporate networks block those CDNs, which leaves the widget blank.
 
 ## Make it look designed
 
+- **The explanation goes in your reply text; the widget holds only the
+  picture.** No sentences inside boxes.
+- **You default to cards of text.** For *how does X work*, draw the
+  mechanism; for *what are the steps*, draw the flow. Cards are only for lists.
+- **Lint a drawing before you show it:** `python3 scripts/lint.py body.html`
+  (`scripts/` beside this file) draws it and prints a JSON list of geometry
+  faults. If the list is not empty, fix exactly those items once. Change
+  nothing else; a last `more-faults` item means run it once more. Exit 3
+  means no browser could draw it: say you checked the code, not the pixels.
 - **Draw the shape the content has**: a sequence as lanes, a flow as arrows,
   a quantity as a chart; cards and tables are for lists. Lead with the part
   the question asks about.
