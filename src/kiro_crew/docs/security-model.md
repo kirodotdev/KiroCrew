@@ -76,9 +76,10 @@ and a Bot with none set opens in Trust, which approves every call.
 In interactive mode you can approve a call once, trust that exact command, trust
 a command pattern, trust read-only commands, or trust everything for the
 session. An MCP tool's card can also always allow that one tool: that grant is
-saved to your config, applies in every chat, and stays until you remove it in
-**Settings → Security**. A separate ad-hoc "auto-approve" (YOLO) escalation
-turns prompting off in every chat for the `agent.yolo_duration` window (6 hours
+saved to your config, applies in every chat, and stays until you turn it off
+in **MCP Servers** ([Tool approvals](tool-approvals.md)). A separate ad-hoc
+"auto-approve" (YOLO) escalation turns prompting off in every chat for the
+`agent.yolo_duration` window (6 hours
 by default, or until you stop Kiro Crew). The YOLO card in
 **Settings → Security** turns it on, and its Turn off ends it in every chat while
 each chat keeps its own Normal, Reads or Trust. In a dashboard chat you drive, YOLO
