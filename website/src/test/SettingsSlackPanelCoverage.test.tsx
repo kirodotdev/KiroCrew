@@ -360,16 +360,18 @@ describe('SlackPanel enterprise allowlist editor', () => {
 
     fireEvent.change(tagInput(), { target: { value: 'lower' } })
     fireEvent.keyDown(tagInput(), { key: 'Enter' })
-    expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
-      'is not a valid ID',
-    )
+    // A hint about the typed value, tied to the box: not an alert.
+    await waitFor(() => expect(tagInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
+    expect(tagInput()).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByText('lower')).not.toBeInTheDocument()
 
-    // A valid one clears the notice and lands as a tag.
+    // A valid one clears the hint and lands as a tag.
     fireEvent.change(tagInput(), { target: { value: 'E000TWO' } })
     fireEvent.keyDown(tagInput(), { key: 'Enter' })
     expect(screen.getByText('E000TWO')).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/is not a valid ID/)).not.toBeInTheDocument()
+    expect(tagInput()).not.toHaveAttribute('aria-invalid')
   })
 
   it('ignores a blank submit and de-dupes an org already on the list', async () => {
@@ -482,9 +484,8 @@ describe('SlackPanel tracked channels editor', () => {
     await hydrated()
     fireEvent.change(trackInput(), { target: { value: 'D000DM' } })
     fireEvent.keyDown(trackInput(), { key: 'Enter' })
-    expect(await within(trackRow()).findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
-      'is not a valid ID',
-    )
+    await waitFor(() => expect(trackInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
+    expect(within(trackRow()).queryByRole('alert')).not.toBeInTheDocument()
     expect(within(trackRow()).queryByText('D000DM')).not.toBeInTheDocument()
   })
 })

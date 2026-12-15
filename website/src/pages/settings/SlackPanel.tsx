@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, type ComponentProps, type ReactNode } from 'react'
+import { useState, useEffect, useCallback, useId, useRef, type ComponentProps, type ReactNode } from 'react'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Check, AlertTriangle, Plus, X, Lock, RefreshCw, Info } from 'lucide-react'
@@ -298,6 +298,7 @@ export function TagListEditor({ label, description, hint, values, placeholder, o
 }) {
   const [draft, setDraft] = useState('')
   const [err, setErr] = useState('')
+  const errId = useId()
   const hasPending = !!draft.trim()
   const pendingCb = useRef(onPendingChange)
   useEffect(() => { pendingCb.current = onPendingChange }, [onPendingChange])
@@ -353,14 +354,15 @@ export function TagListEditor({ label, description, hint, values, placeholder, o
               pushes the Add button off the card at 320px. Letting the input shrink
               keeps both on one row at every width the repo supports. */}
           <Input value={draft} placeholder={placeholder} aria-label={label} className="min-w-0 flex-1 font-mono"
+            aria-invalid={err ? true : undefined} aria-describedby={err ? errId : undefined}
             onChange={e => { setDraft(e.target.value); setErr('') }}
             {...ime.bindEnter({ onEnter: add })} />
           <Btn onClick={add} disabled={!draft.trim()} className="shrink-0"><Plus size={13} /> {i18nT('pages.settings.slackPanel.add')}</Btn>
         </div>
       )}
-      {/* Client-side validation only ("X is not a valid ID") — there is nothing
-          for the agent to diagnose, so no hand-off. */}
-      <ErrorNotice message={err} variant="inline" />
+      {/* A validation hint, not an error: nothing was sent. Plain text tied to
+          the box, no alert role; an always-mounted polite region, so it is spoken. */}
+      <p id={errId} aria-live="polite" className="m-0 text-[12px] text-warn-text [overflow-wrap:anywhere] empty:hidden">{err}</p>
       {after}
     </div>
   )
