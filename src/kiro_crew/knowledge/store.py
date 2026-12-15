@@ -597,6 +597,7 @@ class KnowledgeStore:
     # Source rows: ``kiro_crew.knowledge.store_parts.source_rows``.
     _retire_one_in_txn = _source_rows._retire_one_in_txn
     retire_auto_registered_folder = _source_rows.retire_auto_registered_folder
+    remove_auto_registered_folders = _source_rows.remove_auto_registered_folders
     merge_source_properties = _source_rows.merge_source_properties
     revise_source_properties = _source_rows.revise_source_properties
     add_source = _source_rows.add_source

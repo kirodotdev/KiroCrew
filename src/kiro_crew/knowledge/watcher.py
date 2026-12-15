@@ -119,8 +119,39 @@ class KnowledgeWatcher:
         return await asyncio.to_thread(
             lambda: self.store.db.execute(sql, params).fetchall())
 
+    async def _remove_auto_registered_folders(self) -> None:
+        """Remove the folders an older Kiro Crew added itself that nobody touched.
+
+        On the sweep rather than at store open, so the write lock it takes never
+        sits on the startup path. The store's maintenance window and the deletes
+        both run on the worker thread, never on the loop; with nothing to remove,
+        the pass is the window plus one read of the walking sources at
+        ``pending_confirmation``. One audit line per removed source, beside the
+        scan funnel's ``knowledge.source.scan_denied``, written on the worker
+        thread right after that source's delete commits.
+        """
+        def audit(source: dict) -> None:
+            logger.info(
+                "Removed knowledge source %s (%s, %d items): an older Kiro Crew "
+                "registered it by itself and nobody confirmed it",
+                source["id"], source["uri"], source["items"],
+            )
+            sel().log_tool_invocation(
+                session_key="watcher", agent="folder-watcher",
+                tool_name="knowledge.source.auto_registered_removed",
+                outcome="success",
+                resources=f"source_id={source['id']} items={source['items']}",
+            )
+
+        await asyncio.to_thread(self.store.remove_auto_registered_folders, audit)
+
     async def _scan(self):
         """Check all watched sources for changes."""
+        try:
+            await self._remove_auto_registered_folders()
+        except Exception:
+            # Never blocks the sweep; the next sweep runs the pass again.
+            logger.exception("Removing auto-registered knowledge folders failed")
         # Global sweep budget: caps total extraction calls across ALL sources in
         # one sweep. Read live so the knob takes effect without a restart.
         sweep_budget = self._sweep_chunk_budget()
