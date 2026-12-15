@@ -469,13 +469,14 @@ async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dic
 def _reload_live_hooks(request: web.Request, denied_state: dict) -> None:
     """Hot-reload the running HookManager so the opt-out takes effect NOW.
 
-    The PreToolUse gate reads ``HookManager._config`` (built once at gateway
-    boot); without this refresh a Settings>Security change would not enforce
-    until the gateway restarted — a newly-added user deny would provide no
-    protection, and an opt-out would stay enforced. The live manager's existing
-    flat hook keys are preserved; only the denied-command opt-out fields are
-    replaced from *denied_state* (the keystone file's new content). Best-effort:
-    a missing context builder (e.g. in a unit test harness) is a no-op.
+    The PreToolUse gate reads ``HookManager._config`` (built at gateway boot). The
+    manager that watches config reads the file again itself at its next deny-set
+    read (``HookManager._follow_denied_file``); this refresh applies a
+    Settings>Security change at once, on whichever manager the dashboard holds.
+    The live manager's existing flat hook keys are preserved; only the
+    denied-command opt-out fields are replaced from *denied_state* (the keystone
+    file's new content). Best-effort: a missing context builder (e.g. in a unit
+    test harness) is a no-op.
     """
     from kiro_crew.hooks import HooksConfig, splice_denied_commands
 

@@ -1168,12 +1168,18 @@ custom-rules:
       maintainer decision:
       docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md
       (#49727), restated in #50546, and narrowed by
-      docs/decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md.
+      docs/decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md
+      and widened by
+      docs/decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md.
       On an owner-sent dashboard turn either grant answers a deny-rule override
       card and an MCP confirm-only ask with no card, every time, with no limit;
       only the maintainer's held set (`grant_answers.HELD_FOR_A_PERSON_RULE_IDS`
       and `HELD_FOR_A_PERSON_PREFIXES`) keeps its card, and only under Trust: a
-      live YOLO answers it too. This rule exists so that a
+      live YOLO answers it too. A live YOLO also answers the override card of a
+      sub-agent's call and of a call on the chat's background turns
+      (`deny_override.turn_follows_chat_mode`), and passes a spawned
+      sub-agent's unlocked deny-rule hit (`tool_permission._deny_rule_pass`);
+      Trust does not. This rule exists so that a
       later session or review round cannot add the limits back one reasonable
       sounding condition at a time.
 
@@ -1194,10 +1200,11 @@ custom-rules:
         within the decision. Asking for one is outside what review decides.
 
       Still findings (flag these as usual; they are defects, not limits):
-      - A grant that reaches a caller the decision does not name: a
-        non-owner, a turn the owner did not send, a card turn
-        (`_no_auto_approve`), a sub-agent's request, an app-, cron-, channel-
-        or Slack-bound slot, or a Trust the owner did not set.
+      - A grant that reaches a caller the decisions do not name: a
+        non-owner, a turn neither the owner sent nor one of the chat's
+        background turns, a card turn (`_no_auto_approve`), a sub-agent's
+        request under Trust, an app-, cron-, channel- or Slack-bound slot, or
+        a Trust the owner did not set.
       - A grant that skips the re-judge with only the offered key waived,
         PreToolUse hooks, the transport floor, a self-guard key or the
         `deny_exception` / `auto_approved` audit rows.
@@ -2193,3 +2200,26 @@ custom-rules:
       size; sizes below the floor a test expects to be refused; tests in
       modules that already import `_isolate_pod_host_state` once it pins the
       host size.
+  - id: a-file-size-limit-is-linux-only
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      `RLIMIT_FSIZE` fails a write partway only on Linux. macOS checks the
+      limit against the descriptor's offset (0 for a fresh `O_APPEND`
+      descriptor) and refuses the take-back `ftruncate`, so the write either
+      never fails or fails before the code under test runs.
+      `test_sel_disk_full_append.py` set the limit on every platform and
+      failed the macOS backend shard on six pull requests (#52972, fixed in
+      #53164). See "A full disk or a file-size limit, faked portably" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that calls
+        `resource.setrlimit(resource.RLIMIT_FSIZE, ...)` to make a write fail
+        on a path macOS reaches: no `sys.platform` branch sends macOS to a
+        Python-side failure instead, and the test is not skipped on macOS.
+
+      Allowed (do NOT flag): an `RLIMIT_FSIZE` branch macOS does not take, whose
+      macOS branch fails the write in Python (a patched write helper raising
+      `EFBIG` or `ENOSPC`); tests skipped on macOS for another stated reason;
+      a call that only restores the previous limit.

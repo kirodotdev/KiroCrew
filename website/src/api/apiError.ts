@@ -321,8 +321,9 @@ const jsonMessage = (trimmed: string, keys: readonly string[]): string => {
 }
 
 /**
- * True when a 429 came from the EDGE rather than from the gateway: exactly the
- * 429s `friendlyErrText` labels as a tunnel-edge throttle.
+ * True when a 429 came from in front of the gateway (the tunnel edge, the Kiro
+ * relay, another proxy) rather than from the gateway: exactly the 429s
+ * `friendlyErrText` reads as a wait-and-retry.
  *
  * The edge rejects a burst before the request reaches the gateway, so nothing
  * was applied and re-sending is safe. A 429 the gateway sends is a decision (a
@@ -369,9 +370,18 @@ export const friendlyErrText = (status: number, body: string): string => {
   // saves, turns it into the config.json sentence.
   if (status === 429) {
     // Any other 429 the gateway sent names its reason in `error`; one with no
-    // reason, like the tunnel edge's burst throttle, is a wait-and-retry.
-    return jsonMessage(trimmed, ['error', 'detail'])
-      || i18nT('api.client.rate_limited_by_the_tunnel_edge_http_429_too_man')
+    // reason was sent by something in front of it and is a wait-and-retry. Name
+    // the sender only when its body says who it is: the Kiro relay answers
+    // `{"reason": "rate_limited"}`, the tunnel edge (API Gateway) answers
+    // `{"message": "Rate exceeded"}`. Anything else stays neutral.
+    const gatewayReason = jsonMessage(trimmed, ['error', 'detail'])
+    if (gatewayReason) return gatewayReason
+    const sender = jsonMessage(trimmed, ['reason'])
+    if (sender === 'rate_limited') return i18nT('api.client.relay_rate_limited_http_429')
+    if (jsonMessage(trimmed, ['message']) === 'Rate exceeded') {
+      return i18nT('api.client.rate_limited_by_the_tunnel_edge_http_429_too_man')
+    }
+    return i18nT('api.client.rate_limited_http_429')
   }
   // Backends return errors as {"error": "…"} (or detail/message). Unwrap the
   // field so the UI shows the human message with its real newlines, not the
@@ -395,6 +405,21 @@ export const statusErrText = (status: number, body: string): string =>
   (status === 502 || status === 503) && looksLikeHtmlDocument(body)
     ? i18nT('api.client.server_temporarily_unavailable_http_status', { status })
     : `HTTP ${status}`
+
+/** The reads `api/transportHealth` recorded as the outage, shared by both error factories. */
+const outageReads = new WeakSet<Response>()
+
+/** Mark a read refused in front of the gateway whose message the outage recorded. */
+export const markOutageRead = (r: Response): void => { outageReads.add(r) }
+
+/**
+ * A marked read's message: its own cause, then the waiting sentence. That is the
+ * exact text the outage recorded for it, so only such a read's notice turns into
+ * the wait line (`isOutageMessage` matches by suffix). Every other message, any
+ * write's included, is unchanged and keeps its card.
+ */
+export const withOutageRead = (r: Response, message: string): string =>
+  outageReads.has(r) ? `${message.trimEnd()} ${i18nT('components.errorNotice.waiting_for_crew')}` : message
 
 /**
  * Read a failed `Response` and build the {@link ApiError} for it.
@@ -430,9 +455,9 @@ export async function toApiError(r: Response): Promise<ApiError> {
   const edge = gatewayAuth
     ? null
     : noteEdgeAuthChallenge(r.status, r.headers?.get?.('content-type') ?? null, body)
-  const message = edgeChallengeMessage(edge)
+  const message = withOutageRead(r, edgeChallengeMessage(edge)
     || friendlyErrText(r.status, body)
-    || statusErrText(r.status, body)
+    || statusErrText(r.status, body))
   // Every one of these needs a person: the gateway never saw the request, so a silent
   // retry a second later reproduces it whether a session lapsed or a firewall refused.
   const edgeChallenge = edge !== null

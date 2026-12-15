@@ -914,6 +914,9 @@ export interface Notification {
    *  `slot` then names its conductor, whose approval card is the only place it is
    *  decided, so the note offers no Approve or Reject of its own. Client-made. */
   crew_member?: string
+  /** A sub-agent's deny-rule override card: only the session's own override
+   *  choices answer it, so the note offers no Approve or Reject. Client-made. */
+  deny_override?: boolean
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
@@ -1036,8 +1039,8 @@ export interface CrewWorker {
   group: 'approval' | 'working' | 'with_conductor' | 'waiting' | 'done'
   /** ISO time of the worker's last turn or message; "" when it has none yet. */
   last_activity: string
-  /** When the session was created, from the session tree; larger is newer and 0
-   *  means unknown (a remote worker, or a session the tree has no record of). */
+  /** When the session was created, in epoch milliseconds from the session tree;
+   *  larger is newer and 0 means unknown (a remote worker, or a session the tree has no record of). */
   created_at?: number
   /** The work-ledger item the worker is bound to, or "" when it is not bound. */
   ledger_item: string

@@ -5,13 +5,10 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta
 from kiro_crew.config.sections_defaults import SectionReader
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 #: Longest stored value for any ``slack.code_channel_defaults`` string. A folder
 #: path, agent name or model id is far shorter; the cap keeps a hand-edited
@@ -26,11 +23,11 @@ CODE_CHANNEL_DEFAULT_MAX = 256
 CODE_CHANNEL_APPROVAL_ASK = "ask"
 CODE_CHANNEL_APPROVAL_MODES = (CODE_CHANNEL_APPROVAL_ASK, "trust_reads", "trust")
 
-#: How Slack reaches the Crew. ``socket`` is the Crew's own app over Socket Mode;
-#: ``relay`` is the Kiro relay's shared app, over the host connection. No setting
-#: selects ``relay`` yet: it needs the relay-mode answers as well.
+#: ``slack.transport`` values. ``socket`` is the Crew's own app over Socket Mode;
+#: ``relay`` is the Kiro relay's shared app, reached over the host connection.
 SLACK_TRANSPORT_SOCKET = "socket"
 SLACK_TRANSPORT_RELAY = "relay"
+SLACK_TRANSPORTS = (SLACK_TRANSPORT_SOCKET, SLACK_TRANSPORT_RELAY)
 
 
 @dataclass
@@ -315,6 +312,22 @@ class SlackConfig:
             tags=["slack"],
         ),
     )
+    transport: str = field(
+        default=SLACK_TRANSPORT_SOCKET,
+        metadata=_meta(
+            "Slack Transport",
+            "How Slack reaches this Crew. socket (default): the Crew's own Slack app, "
+            "over Socket Mode, with its own app and bot tokens. relay: a Shared Crew on "
+            "the Kiro relay gets channel messages, mentions and button clicks from the "
+            "relay's shared Slack app and answers through it, with no Slack token; the "
+            "owner and slack.shared_access users still decide who may drive it. Files, "
+            "modals, the Home tab, direct messages and slash commands are off in relay "
+            "mode.",
+            enum=list(SLACK_TRANSPORTS),
+            restart=True,
+            tags=["slack"],
+        ),
+    )
     dm_single_session: bool = field(
         default=False,
         metadata=_meta(
@@ -443,8 +456,9 @@ class SlackConfig:
             "create them, bind them to its work ledger and follow their status. "
             "Only on turns the owner started, only for workers it created itself, "
             "one level deep, filed in the channel's folder, with the channel's own "
-            "approval mode and never more; channels shared beyond this workspace "
-            "are excluded. Needs slack.code_channels on as well; a save that first "
+            "approval mode and never more; channels shared with another "
+            "organisation (Slack Connect) are excluded. "
+            "Needs slack.code_channels on as well; a save that first "
             "turns that on from the settings page turns this on with it, unless a "
             "value is already stored (an explicit off is kept). Off keeps the full "
             "channel containment: a conductor in a code channel cannot hand off "
@@ -689,6 +703,10 @@ def _validate_tracking_channels(raw: list) -> list[dict]:
 
     Rejects entries that are neither strings starting with C/D/G nor dicts with channel_id.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not raw:
         return []
     result: list[dict] = []
@@ -703,13 +721,13 @@ def _validate_tracking_channels(raw: list) -> list[dict]:
         else:
             rejected += 1
     if coerced:
-        logger.warning(
+        _warn_agent_field_once(
             "Config: slack.tracking_channels has %d bare string(s) — auto-coerced to "
             '{"channel_id": "..."} format. Prefer: [{"channel_id": "C...", "name": "..."}]',
             coerced,
         )
     if rejected:
-        logger.warning(
+        _warn_agent_field_once(
             "Config: slack.tracking_channels has %d invalid entries (expected objects with "
             '"channel_id" field or bare channel ID strings starting with C/D/G). '
             "These entries were ignored.",
@@ -741,6 +759,10 @@ def _validate_allowed_users(raw: list) -> list[dict]:
 
     Any other entry is ignored.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not raw:
         return []
 
@@ -766,7 +788,7 @@ def _validate_allowed_users(raw: list) -> list[dict]:
             result.append(renamed)
             coerced += 1
     if coerced:
-        logger.warning(
+        _warn_agent_field_once(
             'Config: slack.allowed_users has %d entry(ies) with a "user_id" key — '
             'auto-coerced to {"slack_id": "..."} format. '
             'Prefer: [{"slack_id": "U...", "name": "..."}]',

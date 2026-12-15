@@ -264,8 +264,12 @@ families — a different model routinely accepts what another's filter declined
   disables the feature (junk input collapses to disabled, never to enabled);
   the automatic sentinel defers to the `recommended_model` the provider's
   refusal envelope names, resolving to disabled when it names none; a concrete
-  id is used directly. The dashboard PATCH schema applies the same grammar and
-  validator as `agent.fallback_model`.
+  id is used directly. A Claude Code family alias
+  (`CLAUDE_CODE_PASSTHROUGH_ALIASES`) is kept as written, and
+  `_resolve_refusal_fallback_target` sends it as written only to a chat whose model
+  list holds it; any other chat (KAS lists no models) is sent its kiro id. The
+  dashboard PATCH schema applies the same grammar and validator as
+  `agent.fallback_model`.
 - `chat_turn.model_fallback._refusal_fallback_retry` (called with the turn) gates the
   retry: interactive prompts only (no nested depth, and only a turn whose
   ledger actor is `user` — a cron, autonudge, or sub-agent wake keeps the
@@ -596,11 +600,18 @@ text before that call stays. When no model writes text after the hop and the
 turn ends `refusal`, the cut text is put back, so the reply is not empty. Text
 a loop already passed on as it streamed (`stream_and_collect`'s `on_chunk`) is
 not taken back, so `stream_and_collect`'s retries that replay only an attempt
-with no text still count it. Not cut yet (#42779): `kirocrew chat`
-(`cli_chat.py`) and `messaging/driver.TurnDriver`, which show text to the reader
-as it arrives; and cron's post-token resume
-(`slack/gateway_runtime/cron_dispatch.py`), which keeps the partial from
-`on_chunk` ahead of the continuation's text after a transient error.
+with no text still count it. A channel turn's `messaging/driver.TurnDriver`
+cuts the same run from the reply it returns. It first releases what its text
+filters and redactor hold, keeps the run's leading whitespace (the tool-call
+break), and hands the cut text to the renderer as `REFUSAL_HOP`.
+`Renderer.on_refusal_hop` takes it back only while the renderer still holds it
+unsent (iMessage, Weixin, Feishu and Teams hold the whole reply until the turn
+ends, through `take_back_buffered`); the default keeps what was shown. A
+`refusal` terminal with no text after the hop sends `REFUSAL_KEPT`, which puts
+the text back on a renderer that took it. Not cut yet (#42779): `kirocrew chat`
+(`cli_chat.py`) and the renderers that show text as it arrives; and cron's
+post-token resume (`slack/gateway_runtime/cron_dispatch.py`), which keeps the
+partial from `on_chunk` ahead of the continuation's text after a transient error.
 
 The dashboard appends the line once from the turn's `finally`, as a persisted
 notice, whatever path ended the turn. The unattended surfaces (cron sequential

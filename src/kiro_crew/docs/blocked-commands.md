@@ -59,7 +59,7 @@ report the step you take in your own terminal.
 On a host with an enterprise governance policy, or where such a policy raises
 the sandbox tier, Kiro Crew does not hand out AWS credentials, and no sign-in
 changes that. The agent is told so, and asks you which way to AWS that host's
-administrator set up.
+administrator set up. You get no AWS confirm card for it.
 
 Each chat is also told this once, before any refusal, in an `[AWS ACCESS]` note
 on its first turn and again after a compaction. A Bot's own chat is told that
@@ -431,7 +431,8 @@ project, terminating an instance, releasing an address, and similar commands for
   (shown as its root, for example `gcloud compute instances delete`), or **all of these commands** (the
   whole rule). Global options such as `--region` do not change what an allow
   matches.
-- YOLO never asks.
+- YOLO never asks. Turning YOLO on while such a card waits answers it with
+  **Allow once**.
 - A run with nobody to ask (a cron job, the task runner, a workflow step, a
   background sub-agent) runs the command as before and records it in the
   security log.

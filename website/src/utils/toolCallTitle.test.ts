@@ -164,6 +164,151 @@ describe('a preprocessor option keeps the raw command (mirror of test_a_preproce
   })
 })
 
+describe('a bundle of short options reads as the options written apart (mirror of test_tool_call_title_option_bundles.py)', () => {
+  const derive = (command: string) => deriveToolCallTitle({ kind: 'execute', rawInput: { command } })
+  const title = (command: string) => derive(command).title
+  it.each([
+    ['du -hd 1 src', 'du -h -d 1 src', 'List files in src'],
+    ['du -sB M src', 'du -s -B M src', 'List files in src'],
+    ['tree -aL 2 src', 'tree -a -L 2 src', 'List files in src'],
+    ['tree -aI node_modules src', 'tree -a -I node_modules src', 'List files in src'],
+    ["ls -lI '*.pyc' src", "ls -l -I '*.pyc' src", 'List files in src'],
+    ['ls -lw 80 src', 'ls -l -w 80 src', 'List files in src'],
+    ["eza -lI '*.pyc' src", "eza -l -I '*.pyc' src", 'List files in src'],
+    ['grep -rnA 3 TODO src', 'grep -rn -A 3 TODO src', "Search 'TODO' in src"],
+    ['grep -rnm 5 TODO src', 'grep -rn -m 5 TODO src', "Search 'TODO' in src"],
+    ['grep -rniC 2 TODO src', 'grep -rni -C 2 TODO src', "Search 'TODO' in src"],
+    ['git grep -nA 3 TODO -- src', 'git grep -n -A 3 TODO -- src', "Search 'TODO' in src"],
+    ['rg -nC 3 TODO src', 'rg -n -C 3 TODO src', "Search 'TODO' in src"],
+    ['rg -inA 2 TODO src', 'rg -in -A 2 TODO src', "Search 'TODO' in src"],
+    ['rg -it py TODO src', 'rg -i -t py TODO src', "Search 'TODO' in src"],
+    ["rg -ig '*.py' TODO src", "rg -i -g '*.py' TODO src", "Search 'TODO' in src"],
+    // `-r` is rg's replace option, not grep's recursion: it takes `TODO`.
+    ['rg -nr TODO src', 'rg -n -r TODO src', "Search 'src'"],
+  ])('%s ends in a value option', (bundled, apart, want) => {
+    expect([title(bundled), title(apart)]).toEqual([want, want])
+  })
+  it.each([
+    'grep -rne TODO src',
+    'git grep -ne TODO -- src',
+    'rg -ne TODO src',
+    'rg -ine TODO src',
+  ])('%s ends in the pattern option', command => {
+    expect(title(command)).toBe("Search 'TODO' in src")
+  })
+  // `-tmd` is `-t md` and `-trust` is `-t rust`: the first letter that takes a
+  // value owns the rest of the word, so the last letter is not an option at all.
+  it.each([
+    'rg -tmd TODO src',
+    'rg -trust TODO src',
+    'grep -dread TODO src',
+    'grep -rnA3 TODO src',
+  ])('%s has its value attached', command => {
+    expect(title(command)).toBe("Search 'TODO' in src")
+  })
+  it.each([
+    // A long option that ends in a value letter is not a bundle.
+    ['rg --count TODO src', "Search 'TODO' in src"],
+    ['rg --no-config TODO src', "Search 'TODO' in src"],
+    // Neither is an operand that ends in one.
+    ['du -sh build', 'List files in build'],
+    ['ls -la view', 'List files in view'],
+    ['grep -rn TODO build', "Search 'TODO' in build"],
+    ['rg -n TODO build', "Search 'TODO' in build"],
+    // Only ASCII letters and digits are option letters.
+    ['du -éd 1 src', 'List files in 1'],
+    // A bundle whose letters take no value is unchanged.
+    ['ls -la src', 'List files in src'],
+    ['grep -rnE TODO src', "Search 'TODO' in src"],
+    // A word after `--` is an operand.
+    ['grep -rn -- -rnA src', "Search '-rnA' in src"],
+    ['ls -- -lI src', 'List files in -lI'],
+  ])('%s is read as before', (command, want) => {
+    expect(title(command)).toBe(want)
+  })
+  it.each([
+    ["grep -r -e '-rnA' src", "Search '-rnA' in src"],
+    ["grep -r --regexp '-rnA' src", "Search '-rnA' in src"],
+    ["grep -rne '-rnA' src", "Search '-rnA' in src"],
+    ["rg -e '-nC' src", "Search '-nC' in src"],
+    ["ls -I '-lw' src", 'List files in src'],
+  ])('%s keeps an option value whole even when it looks like a bundle', (command, want) => {
+    expect(title(command)).toBe(want)
+  })
+  // With the value read as the option's there is no pattern left to name.
+  it.each([
+    'grep -rnA 3',
+    'git grep -nA 3',
+    'rg -nC 3',
+  ])('%s keeps the raw command', command => {
+    const d = derive(command)
+    expect([d.title, d.kind, d.derived]).toEqual([command, 'execute', false])
+  })
+})
+
+describe('a pattern option in one word reads like the two-word spelling (mirror of test_tool_call_title_attached_pattern.py)', () => {
+  const title = (command: string) => deriveToolCallTitle({ kind: 'execute', rawInput: { command } }).title
+  it.each([
+    ['grep -rn -eTODO src', 'grep -rn -e TODO src'],
+    ['grep -rn --regexp=TODO src', 'grep -rn --regexp TODO src'],
+    ['grep -rn -eTODO -eFIXME src', 'grep -rn -e TODO -e FIXME src'],
+    ['egrep -rn -eTODO src', 'egrep -rn -e TODO src'],
+    ['git grep -n -eTODO -- src', 'git grep -n -e TODO -- src'],
+    ['rg -n -eTODO src', 'rg -n -e TODO src'],
+    ['rg -n --regexp=TODO src', 'rg -n --regexp TODO src'],
+    ['rg -nA 2 -eTODO src', 'rg -n -A 2 -e TODO src'],
+  ])('%s is %s', (attached, apart) => {
+    expect([title(attached), title(apart)]).toEqual(["Search 'TODO' in src", "Search 'TODO' in src"])
+  })
+  it.each([
+    // The value of an option passes through whole, even when it looks like one.
+    ['grep -r -e -eTODO src', "Search '-eTODO' in src"],
+    ['grep -r --regexp -eTODO src', "Search '-eTODO' in src"],
+    ['grep -rn -- -eTODO src', "Search '-eTODO' in src"],
+    // The first letter that takes a value owns the rest of the word.
+    ['grep -rnA1 -e TODO src', "Search 'TODO' in src"],
+    ['grep -rnm1e TODO src', "Search 'TODO' in src"],
+    ['grep -rnm1eTODO src', "Search 'src'"],
+    ['rg -rneTODO src', "Search 'src'"],
+    // A word that does not start with the option is not read for one: what the
+    // letters before an `e` are is the tool's to say, not this reader's.
+    ['rg -fqueries.txt -e TODO src', "Search 'TODO' in src"],
+    ['rg -n -fqueries.txt src', "Search 'src'"],
+    ['grep -rneTODO src', "Search 'src'"],
+    ['rg -ineTODO src', "Search 'src'"],
+    // An attached pattern that looks like an option is still the pattern: `rg
+    // --files` lists files, a pattern spelled `--files` is not that option.
+    ['grep -rn -e-v src', "Search '-v' in src"],
+    ['grep -rn --regexp=--files src', "Search '--files' in src"],
+    ['rg -n -e-v src', "Search '-v' in src"],
+    ['rg -n -e--files src', "Search '--files' in src"],
+    ['rg -n --regexp=--files src', "Search '--files' in src"],
+    // An option with nothing after it is the two-word spelling, and a longer option
+    // that only starts with the same letters is another option.
+    ['grep -rne TODO src', "Search 'TODO' in src"],
+    ['grep --regexp TODO src', "Search 'TODO' in src"],
+    ['grep -rn --regexp= TODO src', "Search 'TODO' in src"],
+    // An operand that holds an `e` is not an option.
+    ['grep -rn TODO service', "Search 'TODO' in service"],
+    ['rg -n TODO service', "Search 'TODO' in service"],
+    ["grep -rn --exclude-dir=build TODO src", "Search 'TODO' in src"],
+    ["grep -rn '--include=*.py' TODO src", "Search 'TODO' in src"],
+    ['rg --files-with-matches TODO src', "Search 'TODO' in src"],
+    ["rg -n '--glob=*.py' TODO src", "Search 'TODO' in src"],
+    // A listing reader has no pattern option: the word is a flag.
+    ['ls -eTODO src', 'List files in src'],
+    ['du -eTODO src', 'List files in src'],
+    ['tree -eTODO src', 'List files in src'],
+    ['ls -leTODO src', 'List files in src'],
+    // With only the pattern there is no folder to name.
+    ['grep -rn -eTODO', "Search 'TODO'"],
+    ['rg -n -eTODO', "Search 'TODO'"],
+    ['git grep -n -eTODO', "Search 'TODO'"],
+  ])('%s is read as %s', (command, want) => {
+    expect(title(command)).toBe(want)
+  })
+})
+
 describe('tokenizeShell', () => {
   it('splits words, connectors and newlines', () => {
     expect(tokenizeShell('ls -la && cat a\ngrep x | wc')).toEqual([

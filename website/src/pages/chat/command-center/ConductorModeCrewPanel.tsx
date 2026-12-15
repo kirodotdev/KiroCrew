@@ -903,7 +903,10 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct, o
   const shown = searching ? searchCrewWorkers(workers, query) : workers
   // ONE tree: a finished member keeps its place under its lead and is only
   // styled. A top-level tree that is finished all through folds into Finished.
-  const [sort, setSort] = useCrewWorkerSort()
+  // The sort switch shows with the search box; a saved Newest or Oldest does not
+  // reorder a list too short to show the switch that would undo it.
+  const [chosenSort, setSort] = useCrewWorkerSort()
+  const sort = showSearch ? chosenSort : 'default'
   const tree = useMemo(() => crewTree(shown, root, sort), [shown, root, sort])
   const unfinishedTops = tree.filter(n => !n.allDone)
   const finishedTops = tree.filter(n => n.allDone)
@@ -1198,8 +1201,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct, o
         </div>
       ) : (
         <div className="relative flex-1 min-h-0 flex flex-col">
-        {showSearch ? <CrewWorkerSearch query={query} onChange={setQuery} trailing={<CrewWorkerSortSwitch sort={sort} onChange={setSort} />} />
-          : workers.length > 1 && <div className="shrink-0 flex justify-end px-3 pt-3"><CrewWorkerSortSwitch sort={sort} onChange={setSort} /></div>}
+        {showSearch && <CrewWorkerSearch query={query} onChange={setQuery} trailing={<CrewWorkerSortSwitch sort={sort} onChange={setSort} />} />}
         {/* A paused crew can always be resumed, its root's tab closed or not; only Pause all needs a live root. */}
         {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} leadRunning={leadTurnRunning(slots, root)} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1.5" data-testid="conductor-mode-list">

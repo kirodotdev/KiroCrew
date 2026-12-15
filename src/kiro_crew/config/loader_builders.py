@@ -1132,7 +1132,8 @@ def _load_idle_exempt_keys(raw: object) -> list[str]:
         idle_exempt_keys.append(key)
 
     if overlong_count or overflow_count:
-        logger.warning(
+        # Once per disk read of the config files: ``load()`` runs this on every call.
+        _sections._warn_agent_field_once(
             "session.idle_exempt_keys: dropped %d key(s) longer than %d characters "
             "and %d past the %d-key limit; kept %d",
             overlong_count,
@@ -1149,13 +1150,14 @@ def _load_background_hold_secs(section: _sections.SectionReader) -> int:
 
     A value outside the range is not taken as written: a 0 would turn the hold off and
     a huge one would keep a launching session past its idle timeout for days. It is
-    clamped to the nearest bound, like the other session ints, and the log says so.
+    clamped to the nearest bound, like the other session ints, and the log says so once
+    per disk read of the config files, since ``load()`` runs this on every call.
     """
     lo, hi = _sections.HARNESS_BACKGROUND_HOLD_SECS_MIN, _sections.HARNESS_BACKGROUND_HOLD_SECS_MAX
     loaded = section.read("harness_background_hold_secs", _safe_int)
     clamped = min(max(loaded, lo), hi)
     if clamped != loaded:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "session.harness_background_hold_secs=%d is outside %d-%d; using %d",
             loaded,
             lo,
@@ -1686,14 +1688,14 @@ def _jira_custom_field_list(raw: list) -> list[str]:
 
     Only ``customfield_`` and ASCII digits is kept: the ids go into the issue
     request's field list as they are, so nothing else can change what it asks
-    for. Any other entry (a display name, say) is dropped with a warning.
+    for. Any other entry (a display name, say) is dropped, warned once per disk read.
     """
     ids: list[str] = []
     for item in raw:
         text = item.strip() if isinstance(item, str) else ""
         digits = text[len("customfield_") :]
         if not (text.startswith("customfield_") and digits.isascii() and digits.isdigit()):
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "dashboard.jira_auth custom_fields entry %r is not a Jira custom field id "
                 "(customfield_ and digits); it is ignored",
                 item,

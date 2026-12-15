@@ -422,6 +422,7 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
 )
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_auto_update_state,
+    _forget_crew_api_stops_in_memory,
     _forget_hook_load_backoff,
     _forget_host_exec_grant_cards,
     _forget_parsed_app_declarations,
@@ -432,6 +433,7 @@ from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_bot_chat_app_tools_state,
 )
+from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
 )
@@ -483,6 +485,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_dashboard_plain_caches,
     _forget_open_mcp_questions,
     _forget_seen_notifications_file,
+    _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
@@ -579,6 +582,7 @@ from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest
     _drop_buffered_recall_uses,
 )
 from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_relay_host_credential_or_slack_route,
     _no_relay_service_handlers,
     _no_seen_slack_clicks,
     _reset_unsaved_relay_instance_ids,
@@ -649,6 +653,7 @@ from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound fo
 from conftest_resets_stop_declines import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stop_declines_in_flight,
 )
+from conftest_resets_taskq import _forget_taskq_journal_choices  # noqa: E402,F401
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_crew_api_chat_places,
     _forget_gateway_instance_log,

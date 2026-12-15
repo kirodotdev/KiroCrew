@@ -62,6 +62,10 @@ def order(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record the module's side effects in call order, executing none of them."""
     calls: list[str] = []
     monkeypatch.setattr(
+        "kiro_crew._bootstrap.reexec_in_utf8_mode",
+        lambda: calls.append("reexec"),
+    )
+    monkeypatch.setattr(
         "kiro_crew.platform_compat.ensure_utf8_console",
         lambda: calls.append("utf8"),
     )
@@ -92,7 +96,8 @@ def test_run_as_main_fixes_the_console_and_ssl_before_starting_the_cli(
     order: list[str],
 ) -> None:
     namespace = _exec_entrypoint("__main__")
-    assert order == ["utf8", "ssl", "main"]
+    # The UTF-8 mode re-exec runs first, and only under ``__main__``.
+    assert order == ["reexec", "utf8", "ssl", "main"]
     # The CLI entry point is resolved inside the guard, not at module scope.
     assert namespace["main"] is not None
 
@@ -119,6 +124,7 @@ def test_gateway_reaches_the_cli_with_cyclic_gc_off(
 
     seen: list[bool] = []
     monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr("kiro_crew._bootstrap.reexec_in_utf8_mode", lambda: None)
     monkeypatch.setattr("kiro_crew.platform_compat.ensure_utf8_console", lambda: None)
     monkeypatch.setattr("kiro_crew._ssl_compat._ensure_ssl_certs", lambda: None)
     monkeypatch.setattr(cli_mod, "main", lambda: seen.append(gc.isenabled()))

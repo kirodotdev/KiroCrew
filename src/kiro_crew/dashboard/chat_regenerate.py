@@ -25,6 +25,7 @@ from kiro_crew.dashboard.chat_runner import (
     release_regenerate_on_done,
 )
 from kiro_crew.dashboard.chat_utils import (
+    CARRIED_USER_SEGMENT_META_KEY,
     GATEWAY_PROMPT_INJECT_KINDS,
     TEXT_INJECTED_META_KEY,
     adopt_variant_text,
@@ -55,6 +56,7 @@ from kiro_crew.history_schema import (
     HUMAN_TURN_META_KEY,
     PERSON_AUTHORITY_WITHHELD_META_KEY,
 )
+from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
@@ -335,6 +337,21 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 {"error": "empty user message", "code": "empty_user_message"}, status=400
             )
 
+        # The rewind route's Kiro Workflows guard, on this sibling door: the re-run
+        # retires every row after the request, and the request can start a second
+        # run, so a live run launched from it on is refused. After the refusals
+        # that hold on every press, so stopping the run is the last thing asked.
+        kas_refusal = kas_chat.rewind_refusal(slot.key, msgs[u_idx].get("ts"))
+        if kas_refusal is not None:
+            return web.json_response(
+                {
+                    "error": kas_refusal["error"],
+                    "code": kas_chat.REWIND_REFUSED_CODE,
+                    "runs": kas_refusal["runs"],
+                },
+                status=409,
+            )
+
         ai_msg = msgs[ai_idx]
         _rv = ai_msg.get("variants")
         variants: list[dict] = list(_rv) if isinstance(_rv, list) else []  # type: ignore[arg-type]
@@ -430,6 +447,11 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         ):
             if (msgs[u_idx].get("meta") or {}).get(_off) is True:
                 _regen_kwargs[_kwarg] = True
+        # An API request's row keeps its last user message, the only part read for
+        # skills: the plain text re-run here does not say where it starts.
+        _carried = _request_meta.get(CARRIED_USER_SEGMENT_META_KEY)
+        if _text_injected and isinstance(_carried, str):
+            _regen_kwargs["_carried_user_segment"] = _carried
         # A hold a restart restored into this idle slot is owed to this turn.
         # Regenerate writes no row of its own, so the notes land after the reply it
         # replaces, above the new one, and stay when the swap retires that reply:
@@ -809,6 +831,21 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         else:
             return web.json_response(
                 {"error": "index or ts required", "code": "index_or_ts_required"}, status=400
+            )
+
+        # The rewind route's Kiro Workflows guard, on this sibling door: this
+        # edit discards the same native conversation (``discard_conversation``
+        # below), so a live run launched from this message on is refused here
+        # too, before any mutation.
+        kas_refusal = kas_chat.rewind_refusal(slot.key, msgs[index].get("ts"))
+        if kas_refusal is not None:
+            return web.json_response(
+                {
+                    "error": kas_refusal["error"],
+                    "code": kas_chat.REWIND_REFUSED_CODE,
+                    "runs": kas_refusal["runs"],
+                },
+                status=409,
             )
 
         # Only the message's author may rewrite it for everyone in the session

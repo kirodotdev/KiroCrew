@@ -520,6 +520,8 @@ def _http_error_body(exc: urllib.error.HTTPError) -> dict:
     on the backend's actual message), then the raw body text, then
     ``str(exc)`` — so a non-JSON or empty error response still yields a usable
     ``{"error": ...}`` payload instead of an opaque ``"HTTP Error 400"``.
+    A 5xx without that JSON body also carries ``server_fault``: aiohttp's page for
+    a route that raised, among others, so the route may have acted before it failed.
 
     An HTTP response body is content originating outside Kiro Crew, so the
     decoded message is redacted (``redact_exfiltration_urls`` +
@@ -538,10 +540,12 @@ def _http_error_body(exc: urllib.error.HTTPError) -> dict:
     replay = ""
     replay_attempt: int | None = None
     hints: dict[str, str] = {}
+    answered = False
     if raw:
         try:
             parsed = json.loads(raw)
             if isinstance(parsed, dict) and "error" in parsed:
+                answered = True
                 message = str(parsed["error"])
                 # Keep api_spawn's "already counted" marker, or spawn_run
                 # double-reconciles in-process rejections and closes waves early.
@@ -592,6 +596,10 @@ def _http_error_body(exc: urllib.error.HTTPError) -> dict:
         # this explanation. The CLI reads the same table.
         message = explained
     out: dict = {"error": message}
+    if not answered and exc.code >= 500:
+        # The replay table keeps a route that raised as an unknown outcome, and
+        # ``mcp_session_once`` reads this mark the same way.
+        out["server_fault"] = True
     if counted:
         out["counted"] = True
     if code:

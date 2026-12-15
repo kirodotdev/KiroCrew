@@ -978,14 +978,20 @@ async def _sandbox_init_failure(self: AcpClient) -> AcpSandboxInitFailed | None:
         return None
     # The WHOLE tail, not its last line: the launcher's own refusal line is
     # what corroboration keys on, and a burst can end on the child's generic
-    # "failed to spawn" instead.
-    detail, _ = redact_exfiltration_urls(haystack)
+    # "failed to spawn" instead. It classifies the tail redacted as one text;
+    # the error shows it with a key the child wrapped across two lines masked.
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped
+
+    detail, _ = redact_exfiltration_urls(join_redacting_wrapped(self._stderr_lines))
     detail, _ = redact_credentials(detail)
+    classified, _ = redact_exfiltration_urls(haystack)
+    classified, _ = redact_credentials(classified)
     return await sandbox_init_failure(
         detail,
         crew_wrap=self._sandbox_wrapped_by_crew,
         mode=self._sandbox_mode,
         extra_hidden_dirs=self._sandbox_hidden_dirs,
+        corroboration_output=classified,
     )
 
 
@@ -1038,9 +1044,15 @@ async def _registration_throttle_line(self: AcpClient) -> str | None:
     await self._settle_stderr()
     if not self._stderr_lines:
         return None
-    line = registration_throttle_line("\n".join(self._stderr_lines))
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped, shown_line
+
+    tail = "\n".join(self._stderr_lines)
+    line = registration_throttle_line(tail)
     if line is None:
         return None
+    # Redacted alone below, the line could keep half of a key the child wrapped
+    # across two lines, so it is quoted from the tail with that key masked.
+    line = shown_line(tail, join_redacting_wrapped(self._stderr_lines), line)
     line, _ = redact_exfiltration_urls(line)
     line, _ = redact_credentials(line)
     return line

@@ -1802,16 +1802,19 @@ async def _reap_process_group(proc: asyncio.subprocess.Process) -> None:
     pump — would orphan processes that keep holding CPU/memory/file handles and
     locks, accumulating across runs.
 
-    Routed through :mod:`platform_compat` so the tree kill is portable:
-    ``killpg(getpgid)`` on POSIX (with the shim's broadcast-guard against
-    signalling pgid<=1 / our own group) and ``taskkill /T /F`` on Windows.
-    Sends SIGTERM to the tree, waits briefly, then escalates to SIGKILL; both
-    signal calls tolerate an already-exited target.
+    POSIX: :func:`platform_compat.terminate_and_reap` sends SIGTERM to the
+    group, waits up to the grace for it to empty, then sends SIGKILL to the
+    group id it read while the leader was alive. Resolving the group from the
+    pid again would fail once the leader has exited, and skip the SIGKILL for
+    a member that ignores SIGTERM. Windows: ``taskkill /T /F`` on the tree.
     """
     if proc.returncode is not None:
         return
     pid = proc.pid
     if pid is None:
+        return
+    if platform_compat.IS_POSIX:
+        await platform_compat.terminate_and_reap(proc, grace=_TEST_KILL_GRACE)
         return
     try:
         await platform_compat.kill_process_tree_async(pid, platform_compat.SIGTERM)

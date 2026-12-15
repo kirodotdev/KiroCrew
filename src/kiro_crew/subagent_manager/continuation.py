@@ -1720,8 +1720,7 @@ class ContinuationCoordinator(ManagerComponent):
             if provider_label == ACP_BACKEND_KAS:
                 # A KAS record is deleted on a later cleanup tick, not here, and a
                 # continue may still resume it until then. The prune queues that
-                # delete once the run is due, in the same pass that removes the
-                # run folder a continue would resume from.
+                # delete once no other run folder holds it back, as any could resume it.
                 return False
             return bool(_cleanup_session_files_sync(sid, provider_label))
         except Exception:

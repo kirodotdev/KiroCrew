@@ -3228,7 +3228,8 @@ completion keep), `run_turn.py` (`_run_inner_impl`: the session, the prompt and 
 streamed turn with its nested `_stream_with_transient_retry`; the pre-stream steps it
 calls -- the restore of a continuation's protected memory mode (`restore_memory_mode`),
 the inherited approval policy, the shared or dedicated session acquisition,
-the cleanup identity, the child's memory and folder steering, the spawn records,
+the cleanup identity, the refusal of a run whose model pin the session withheld
+(`refuse_withheld_pin`), the child's memory and folder steering, the spawn records,
 the `AgentSpawn`/`UserPromptSubmit` hooks, and on a new claude session the line
 naming a named agent's `model` pin it does not apply, prepended to
 the prompt and logged as a warning (`spec_builtin_tools_notice`) -- are plain functions in `turn_session.py`,
@@ -3383,7 +3384,7 @@ The MECHANISM that delivers that invariant is the write channel, not luck. `ensu
 
 ## Transient Retry (mid-stream 5xx) and dependency waits
 
-`_run_inner` streams through `_stream_with_transient_retry`. A transient backend error (the `-32603` class, per `acp_error_is_transient`) is first shown to the dependency adapters (`taskq.dependency.classify_exception`, [taskq.md](taskq.md) § Dependency waits). When the manager has a durable store and an adapter recognises the error — a provider throttle (`rate_limited`, `concurrency_exceeded`), a 5xx / connection loss (`dependency_unavailable`) — the run does NOT retry in the turn: `_yield_for_dependency` calls `coordinator.report(id, signal, generation)` (ONE store write: `running -> waiting_dependency` with the scope's `retry_at`), releases its lane slot through `admission.yield_slot(persist=False)`, reports a typed throttle to `AdaptiveController.record_provider_throttle(scope)`, arms the pump and parks on `_await_lane_resume(request=False)`. The park's WARNING line ends with its kind as a fixed phrase (`_park_cause`), for example `the dependency is throttling requests` for `rate_limited`, which keeps the "is throttling requests" wording that Kiro Crew's own throttle messages share, so a filter on that wording also finds `rate_limited` parks. The suffix never copies the signal's source or detail, which is an adapter's excerpt of a provider's, a server's or a failed tool's text: in the line it could carry task text from a run that keeps no row, a credential fragment that the adapter's cut split, or a stall signature that the session-health log scan reads. `kirocrew.subagent.dependency_waits` counts each wait the coordinator accepted, in `_dependency_report_db`, by kind and scope family ([metrics.md](metrics.md)). The coordinator wakes the scope by capacity — one probe, then `wake_per_tick` per `wake_spacing_secs` — and a live run's wake comes back through admission (`monitoring.taskq_wake_through` → `request_resume`; admission's `resume_grant` writes the `wake_wait` under the run's generation, so one wake is one write). After the grant the run replays the original prompt (zero activity) or sends `_TRANSIENT_CONTINUE_MSG` (any activity, one-shot, same rule as below). A scope the coordinator fails (attempts cap, wall-clock deadline) releases the parked run through `on_fail` (`SubagentInfo._wait_failed`) and the run ends `failed` with the provider error; a terminal signal (`auth_failed`, `permanent_param_error`, quota with no reset) propagates at once. Two runs throttled by the same provider therefore share one schedule and never two timers; the main chat reads the same schedule (`chat_runner._shared_dependency_delay`) without joining it.
+`_run_inner` streams through `_stream_with_transient_retry`. A transient backend error (the `-32603` class, per `acp_error_is_transient`) is first shown to the dependency adapters (`taskq.dependency.classify_exception`, [taskq.md](taskq.md) § Dependency waits). When the manager has a durable store and an adapter recognises the error — a provider throttle (`rate_limited`, `concurrency_exceeded`), a 5xx / connection loss (`dependency_unavailable`) — the run does NOT retry in the turn: `_yield_for_dependency` calls `coordinator.report(id, signal, generation)` (ONE store write: `running -> waiting_dependency` with the scope's `retry_at`), releases its lane slot through `admission.yield_slot(persist=False)`, reports a typed throttle to `AdaptiveController.record_provider_throttle(scope)`, arms the pump and parks on `_await_lane_resume(request=False)`. The park's WARNING line ends with its kind as a fixed phrase (`_park_cause`), for example `the dependency is throttling requests` for `rate_limited`, which keeps the "is throttling requests" wording that Kiro Crew's own throttle messages share, so a filter on that wording also finds `rate_limited` parks. The suffix never copies the signal's source or detail, which is an adapter's excerpt of a provider's, a server's or a failed tool's text: in the line it could carry task text from a run that keeps no row, a credential fragment that the adapter's cut split, or a stall signature that the session-health log scan reads. `kirocrew.subagent.dependency_waits` counts each wait the coordinator accepted, in `_dependency_report_db`, by kind and scope family ([metrics.md](metrics.md)). The coordinator wakes the scope by capacity — one probe, then `wake_per_tick` per `wake_spacing_secs` — and a live run's wake comes back through admission (`monitoring.taskq_wake_through` → `request_resume`; admission's `resume_grant` writes the `wake_wait` under the run's generation, so one wake is one write). After the grant the run replays the original prompt (zero activity) or sends `_TRANSIENT_CONTINUE_MSG` (any activity, one-shot, same rule as below). Every replay of the original prompt after a failure (after this wake, on a fallback candidate, and in the same-model retry below) first calls the provider's `discard_unanswered_prompt` through `llm_helpers._discard_failed_prompt`, fail-soft and after the wait, as `stream_and_collect` and the dashboard's retry do: on KAS a prompt that failed before any output keeps its user row, so without the rewind the sub-agent would read its task once per attempt. It sends nothing off KAS or for an answered prompt, and a `_TRANSIENT_CONTINUE_MSG` is sent without it. A scope the coordinator fails (attempts cap, wall-clock deadline) releases the parked run through `on_fail` (`SubagentInfo._wait_failed`) and the run ends `failed` with the provider error; a terminal signal (`auth_failed`, `permanent_param_error`, quota with no reset) propagates at once. Two runs throttled by the same provider therefore share one schedule and never two timers; the main chat reads the same schedule (`chat_runner._shared_dependency_delay`) without joining it.
 
 A run parked on any `_await_lane_resume` wait (this dependency wait, the infra retry, the stop recovery) whose own runtime handle is an `AcpSessionProvider` (its parent's shared runtime, or its own on an `ACP_BACKENDS_ACP_RUNTIME` backend) that reads dead is released by the next reaper sweep (`_release_dead_runtime_waits`, within `_REAPER_INTERVAL`, 60 s) and ends `failed` with the error that provider's `ensure_ready()` raises for a dead runtime (`AcpAuthRequired` when it died signed out, else `AcpProcessDied`), the same translation a turn on that provider gets, instead of at its wake or timeout: nothing restarts that runtime under the run. The mark (`SubagentInfo._runtime_gone`) is the (resume event, handle) pair the sweep set, so only the wait it interrupted honours it. A direct `AcpClient` run is left to its wake, which respawns its process, and a run with a prompt in flight to its stream.
 
@@ -5738,7 +5739,14 @@ its session reports that failure instead of the notice. Pinned by
   retention and owner from the latest valid durable cleanup generation instead of
   treating the record as non-retained. Provider cleanup runs before lock release;
   folder and protected-record removal follow only when every trusted generation
-  reports success. kiro-cli, Claude Code and Codex are the supported providers; a Claude
+  reports success or is left to another run folder. Every run of a continued conversation records
+  one session, which a continue of any run whose folder is left resumes, so a KAS session another
+  folder's protected record names as KAS is left to that folder, and the last folder recording it
+  cleans it; folders are listed afresh per decision and count only if still there once read. An
+  ended run also counts by a session only its `state.json` names, which its own cleanup cannot
+  delete. Inside its retry window a folder whose record names all its sessions stays whole while
+  one is held only by such runs, or by a holder whose record cannot be read or lacks a session
+  its run published. kiro-cli, Claude Code and Codex are the supported providers; a Claude
   run's cleanup deletes Claude Code's own store at the generation's recorded cwd
   (`agent_sdk/claude_transcripts.py`), and a missing cwd counts as not done. The same
   route answers `spawn_release`, whose disk half reads that cwd from the trusted
@@ -5754,10 +5762,9 @@ its session reports that failure instead of the notice. Pinned by
   done once that entry is written; the next cleanup tick sends
   `_kiro/session/delete` while KAS is the chat backend. An id the entry refuses
   (`..`, a `/`), a write error, or a sandboxed process answers not done.
-  Only the prune queues it, in the same pass that removes the run folder a
-  continue resumes from; a `spawn_release` of a KAS conversation queues
+  Only the prune queues it, by the holder rule above; a `spawn_release` of a KAS conversation queues
   nothing and answers `not_disposed`, because a continue may still resume the
-  session until the run is pruned.
+  session until the prune queues it.
   Unsupported providers and transient deletion
   failures preserve
   both retry surfaces for later sweeps, capped at 90 days so a permanently missing
@@ -5780,7 +5787,9 @@ its session reports that failure instead of the notice. Pinned by
   every sweep, so a shortened window applies on the next one; a rewritten
   tombstone evaluates the run in full and a missing one drops its entry; that
   table is process memory too, and the first sweep after a restart reads every
-  tombstone. A legacy SID present
+  tombstone. The holder check keeps each run's sessions the same way (`_RUN_SESSIONS`): it samples
+  a live run at each holder decision and an ended one (it gains no session) once a sweep, with its
+  `state.json`; it rereads a record whose read failed or whose sample changed. A legacy SID present
   only in agent-folder state/tombstone likewise preserves the folder inside the
   90-day window: it cannot authorize deletion, but the lookup gives a later trusted
   migration time to reclaim the transcript. At the hard ceiling, only the run
@@ -6259,7 +6268,7 @@ Decision + lifecycle:
   `AcpRuntime.keep_record_on_teardown` when the transcript is kept and the
   runtime `can_release()`, so `terminate_session` sends `session/close` (KAS's
   teardown verb `_kiro/session/delete` would remove what `spawn_continue`
-  loads). The tombstone pruner deletes the record with the run folder
+  loads). The tombstone pruner deletes the record once no other run folder holds it back
   (`_schedule_kas_session_delete`). On kiro-cli and codex `can_release()` is
   False and the teardown is unchanged.
 

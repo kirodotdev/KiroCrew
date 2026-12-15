@@ -462,7 +462,7 @@ class Channel:
         )
         self.members[agent_id] = agent
         if is_orchestrator:
-            self.orchestrator_id = agent_id
+            self._make_sole_orchestrator(agent_id)
         self._broadcast(
             "channel_agent_joined",
             {
@@ -473,10 +473,33 @@ class Channel:
         self._save()
         return agent
 
+    def _make_sole_orchestrator(self, agent_id: str) -> None:
+        # Routing hands every top-level human post to each seat whose flag is set, so a
+        # second flagged seat answers every post a second time.
+        for member in self.members.values():
+            member.is_orchestrator = member.id == agent_id
+        self.orchestrator_id = agent_id
+
+    def _hand_orchestrator_to_earliest_seat(self) -> None:
+        # Only the orchestrator receives an unmentioned top-level human post, so a room left
+        # without one silently drops every such post. The earliest-joined seat still running
+        # takes over, since routing skips a finished or failed one. A restored room has every
+        # seat finished, so its earliest seat takes over.
+        seats = list(self.members.values())
+        successor = next((s for s in seats if s.state not in ("done", "failed")), None)
+        successor = successor or next(iter(seats), None)
+        if successor is None:
+            self.orchestrator_id = None
+            return
+        successor.listen_mode = ListenMode.ALL
+        self._make_sole_orchestrator(successor.id)
+
     def remove_agent(self, agent_id: str, reason: str = "dismissed") -> bool:
         agent = self.members.pop(agent_id, None)
         if not agent:
             return False
+        if self.orchestrator_id == agent_id:
+            self._hand_orchestrator_to_earliest_seat()
         agent.state = "done"
         # Stop its loop as ``ChannelManager.close`` does. Left running, a working
         # member wrote "listening" back over "done", kept consuming, and held its
@@ -757,6 +780,14 @@ class Channel:
                 ),
             )
             ch.members[aid] = agent
+        # A saved room can carry several flagged seats; keep the one orchestrator_id names.
+        flagged = [aid for aid, member in ch.members.items() if member.is_orchestrator]
+        if flagged:
+            ch._make_sole_orchestrator(
+                ch.orchestrator_id if ch.orchestrator_id in flagged else flagged[0]
+            )
+        else:
+            ch._hand_orchestrator_to_earliest_seat()
         for md in data.get("messages", []):
             msg = ChannelMessage(
                 id=md["id"],
@@ -1503,7 +1534,8 @@ async def _stream_task(
                 # (``mate_held_rules``), or a call only a person may approve
                 # (``person_ask``): neither YOLO, channel trust nor a trusted
                 # command answers a call it covers; it reaches the card.
-                _web_held = bool(await person_ask.held_phrases(event, soft_confirm=not _yolo))
+                _web_phrases = await person_ask.held_phrases(event, soft_confirm=not _yolo)
+                _web_held = bool(_web_phrases)
                 _held = (
                     bool(
                         await asyncio.to_thread(
@@ -1746,6 +1778,9 @@ async def _stream_task(
                 if _ng_refusal is not None:
                     # ``log_text`` is a constant; ``detail`` is built from the unredacted command.
                     _prose += f"\nAsking again even though this is trusted: {_ng_refusal.log_text}."
+                _soft_line = await person_ask.soft_card_line(_web_phrases, event)
+                if _soft_line:
+                    _prose += f"\n{_soft_line}"
                 loop = asyncio.get_running_loop()
                 # Bind-target for a per-command trust decision on THIS
                 # approval: the canonical shell command ("" for non-shell

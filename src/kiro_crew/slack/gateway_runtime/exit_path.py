@@ -735,7 +735,13 @@ async def _shutdown_and_exit(
     """Use the same bounded cleanup for early owner stop and normal shutdown."""
     from kiro_crew.session import cleanup_orphaned_sessions
 
-    print("👻 Shutting down…")
+    # Best-effort, like the force exit's line: a gateway detached from a terminal
+    # that has since closed fails every write to stdout, and that must not stop
+    # the shutdown before its drains and its exit.
+    try:
+        print("👻 Shutting down…")
+    except Exception:
+        pass  # the shutdown must never be blocked by output
 
     # Exit status for the os._exit below. 0 for an operator stop (SIGTERM,
     # `systemctl stop`, Ctrl-C) so a restart-on-failure supervisor leaves
@@ -853,7 +859,10 @@ async def _shutdown_and_exit(
     except Exception:  # noqa: BLE001 - shutdown must not raise
         logger.warning("stopping app backends at exit failed", exc_info=True)
 
-    print("👻 Goodbye!")
+    try:
+        print("👻 Goodbye!")
+    except Exception:
+        pass  # the shutdown must never be blocked by output
     # Kill any kiro-cli processes that survived graceful shutdown.
     # Off-loop: still inside the orchestrator coroutine here.
     #

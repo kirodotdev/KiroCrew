@@ -12,7 +12,9 @@ selection. Take the `accept_batch` from a full `work_ledger_read` (no
 each entry carries that status, so the filter is a read of the document you
 already have — and pass that filtered document as its arguments
 (`{"items": [<the done entries>]}`). Then the filter is yours to apply, and it
-is not optional. `accept_batch` is composed from every open item whose
+is not optional. Leave out, too, an entry whose item's row in the same read has
+the `fail` verdict you recorded: that work is back with its worker until its
+next `done`. `accept_batch` is composed from every open item whose
 `acceptance` is concrete, whatever its status. An item whose bar still carries
 a placeholder (a `TBD` or blank `pr`, an unknown kind) is already left out, and
 its `acceptance_concrete` flag says so. It is the two-phase promotion seam, not
@@ -26,7 +28,7 @@ Pipe the same filtered document through the script with a **quoted heredoc**
 
 ```bash
 python3 <this skill's dir>/scripts/accept_eval.py <<'ACCEPT_BATCH'
-<the accept_batch document, with every non-done entry removed>
+<the accept_batch document, with every non-done entry and every entry you ruled fail removed>
 ACCEPT_BATCH
 ```
 

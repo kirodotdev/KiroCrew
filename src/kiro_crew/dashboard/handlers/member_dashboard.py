@@ -951,6 +951,7 @@ def read_fields(
     *,
     slot: str | None = None,
     prime_wait: float | None = None,
+    state: Any = None,
 ) -> Any:
     """One read of *manifest*'s field values for this crewmate, as the page gets them.
 
@@ -960,6 +961,11 @@ def read_fields(
     *prime_wait* caps the wait for cold slot folds (``DashboardFeed.wait_for_primes``);
     ``None`` is its default. The turn block passes ``0``, because a prompt build must
     not wait on a prime: a cold fold then reads as unseen, which the block skips.
+
+    *state*, the gateway's, picks the session folds' unit as the package page does
+    (:func:`_live_or_newest_unit`): the live session's, not a later unrelated chain's.
+    Without it the newest unit is read: the turn block's prompt build is not handed the
+    live unit, though the gateway installs other hooks on its context builder.
     """
     from kiro_crew import agent_panel
     from kiro_crew.crew_log import projection
@@ -975,6 +981,8 @@ def read_fields(
         session = _write_session(slug, member)
     else:
         session = _newest_unit(slot)
+    if state is not None:
+        session = _live_or_newest_unit(state, slot) or session
     # The reader's OWN panel record, picked by the panel read route's own rule, so the
     # page shows what that route shows and a crew sharing this slot never fills it. A
     # root session publishes no panel, so it has no owner and reads an empty one.

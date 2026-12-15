@@ -125,7 +125,7 @@
     "workers_search_clear": "清除搜索",
     "workers_search_empty": "没有与“{{query}}”匹配的团队成员。",
     "workers_sort_label": "排序成员",
-    "workers_sort_default": "默认",
+    "workers_sort_default": "未完成优先",
     "workers_sort_newest": "最新",
     "workers_sort_oldest": "最早",
     "worker_started_at": "开始于 {{time}}",
@@ -204,7 +204,9 @@
       "sign_in_url_not_verified_here": "此 {{productName}} 无法验证该登录 URL。此地址可能连到了另一个 {{productName}}，而非你想要的那个（例如经由转发端口），也可能该 URL 未完整复制。请确认此地址连到你想要的那个 {{productName}}，在那里运行 kirocrew token，然后将新的登录 URL 粘贴到下方。",
       "sign_in_page_gateway_id": "此页面由 ID 为 {{id}} 的 {{productName}} 提供。如果 kirocrew token 随你的 URL 打印了不同的 ID，则该 URL 属于另一个 {{productName}}。",
       "token_exchange_unreachable": "无法连接到网关，因此没有校验登录 URL。请确认它正在运行，然后再按一次 Enter。",
-      "unexpected_server_response": "服务器响应异常"
+      "unexpected_server_response": "服务器响应异常",
+      "relay_rate_limited_http_429": "请稍等：Kiro 中继正在限制发往这个 Crew 的请求（HTTP 429）。中继允许后，仪表板会再次尝试。",
+      "rate_limited_http_429": "请稍等：你的 Crew 前面的服务器正在限制请求（HTTP 429）。仪表板很快会再次尝试。"
     }
   },
   "app": {
@@ -2563,6 +2565,20 @@
         "crew_api_scope_artifacts_read": "读它自己的产物、产物的版本和评论",
         "crew_api_scope_artifacts_write": "创建、修改和删除它自己的产物，并在上面评论",
         "crew_api_scope_github_run": "让这台电脑用你的 GitHub 登录，替它运行你批准的 gh 命令。App 拿不到你的 GitHub 令牌",
+        "crew_api_unattended_line": "在它开启的对话里不问你就{{action}}",
+        "crew_api_unattended_fs_read": "读取这台电脑上的文件",
+        "crew_api_unattended_fs_write": "在这台电脑上创建和修改文件",
+        "crew_api_unattended_execute_bash": "在这台电脑上运行任何命令",
+        "crew_api_unattended_grep": "在这台电脑的文件里搜索内容",
+        "crew_api_unattended_glob": "按名称查找这台电脑上的文件",
+        "crew_api_unattended_web_fetch": "打开网页",
+        "crew_api_unattended_web_search": "搜索网络",
+        "crew_api_unattended_use_aws": "用你的 AWS 登录运行 AWS 命令",
+        "crew_api_unattended_mcp": "使用插件“{{server}}”中的“{{tool}}”",
+        "crew_api_unattended_other": "使用内置工具“{{tool}}”",
+        "crew_api_unattended_code": "在这台电脑的代码里查找定义和引用",
+        "crew_api_unattended_use_subagent": "把部分工作交给辅助代理",
+        "crew_api_unattended_knowledge": "搜索你的知识库并往里添加内容",
         "aws_cli_heading": "此应用还能用你的 AWS 配置文件运行 AWS 命令",
         "aws_cli_desc": "{{productName}} 代它只运行一组固定的 S3、Cost Explorer、STS 和标签命令，只传递配置文件名称。这些命令都不会输出 AWS 密钥。会产生费用的命令（如 S3 存储或 Cost Explorer）只有在你为该 AWS 账户确认此服务后才会运行。",
         "workflows_heading": "此应用以自身身份运行的工作流",
@@ -3046,6 +3062,7 @@
       "turn_interrupted_restored_card": "上一轮被中断。“恢复”只会重新运行那一轮。排队消息不会自动发送：请用“立即发送”(⚡)发送。",
       "turn_interrupted_restored_queue_other": "上一轮被中断。“恢复”只会重新运行那一轮。{{count}} 条排队消息不会自动发送：请展开队列（{{count}} 条已排队 ^），再用“立即发送”(⚡)逐条发送。",
       "upload_file": "上传文件",
+      "upload_photo_or_file": "照片或文件",
       "upload_file_title": "上传文件 · Ctrl+Shift+U",
       "upload_file_title_mac": "上传文件 · ⌘⇧U",
       "use_a_skill": "使用技能",
@@ -3117,7 +3134,8 @@
       "composer_action_footer_host": "{{productName}} 检查了草稿。{{app}} 仍然看不到它。",
       "composer_action_needs_empty": "{{app}} 只能插入到空消息中。请先清空草稿。",
       "composer_action_would_resolve": "{{app}} 的文本以 /、! 或 @ 开头，或包含 $skill、文件或图片，因此会被执行而不是作为文本发送。没有插入。",
-      "composer_action_footer": "{{app}} 看不到你的草稿。它的文字按原样插入，是否发送由你决定。"
+      "composer_action_footer": "{{app}} 看不到你的草稿。它的文字按原样插入，是否发送由你决定。",
+      "appSpotLabel": "{{app}} 控件"
     },
     "chatPane": {
       "agent_list": "代理列表",
@@ -3475,7 +3493,8 @@
     "errorNotice": {
       "dismiss": "忽略",
       "review_pending_change": "查看更改",
-      "open_config_note": "在“通知”中打开这条提示"
+      "open_config_note": "在“通知”中打开这条提示",
+      "waiting_for_crew": "正在等待你的 Crew 响应。"
     },
     "excalidrawBlock": {
       "render_failed": "无法渲染此图 — 显示源码"
@@ -8254,14 +8273,11 @@
       "load_failed": "无法加载此聊天的固定记忆。"
     },
     "workerGuidance": {
-      "missing": "现在没有这个名称的文件。",
       "chip": "worker 指引 · {{n}}",
-      "title": "仅限这个聊天的 worker 指引",
+      "title": "worker 指引文件",
       "intro_access": "文件只添加说明，无法给 worker 新的工具或访问权限。",
       "load_failed": "无法加载指引文件。",
-      "save_failed": "无法保存你的选择。请重试。",
       "no_files": "还没有指引文件。在 {{global}} 或工作区的 {{project}} 下添加一个。",
-      "layer_project": "项目",
       "layer_global": "全局",
       "ignored": "已忽略的设置：{{keys}}",
       "error_unreadable": "请确认文件存在、是真实文件而不是链接、小于 32 KB，并以 UTF-8 保存。",
@@ -8269,16 +8285,32 @@
       "error_name_mismatch": "将 `name:` 设为文件名（{{stem}}）。",
       "error_bad_name": "将文件名和 `name:` 改为用连字符连接的小写单词。",
       "error_no_description": "在文件的 front matter 中添加 `description:` 行。",
-      "default_when_none": "未指定指引的任务默认使用",
-      "default_none": "无",
       "rules_label": "conductor 规则",
-      "rules_none": "还没有。在 {{global}} 或工作区的 {{project}} 下添加 conductor.md。",
+      "rules_global": "全局",
+      "rules_project": "这个工作区",
+      "rules_global_scope": "作用于每个使用内置 conductor 的聊天。",
+      "rules_project_scope": "作用于这个工作区里使用内置 conductor 的聊天。",
+      "rules_found": "已找到",
+      "rules_missing": "还没有文件",
+      "rules_unusable": "未读取。请确认文件不为空、是真实文件而不是链接、小于 32 KB、以 UTF-8 保存并且可以读取。",
+      "rules_no_workspace": "这个聊天没有工作区",
       "steering_label": "工作区 Steering",
       "steering_note": "Steering 文件也会用于这个聊天。",
       "steering_open": "查看此聊天中的 Steering",
-      "edit_by_hand": "指引文件和 conductor.md 需要手动编辑。修改从 conductor 下一次分派的任务开始生效。",
+      "edit_by_hand": "请在上面的路径手动编辑这些文件。指引的修改从下一次分派的任务开始生效。conductor.md 的修改从之后新开的 conductor 聊天开始生效。",
       "item_chip_hint": "来自 {{path}} 的 worker 指引",
-      "omitted": "还有 {{n}} 个文件没有列出。conductor 仍可按名称使用它们。"
+      "omitted": "还有 {{n}} 个文件没有列出。conductor 仍可按名称使用它们。",
+      "how_picks": "conductor 每轮都会读下面的名称和说明。它为每个任务挑一个说明与工作相符的文件，都不相符时就不挑。",
+      "board_label": "看板上每个任务都有标签，显示它用了哪个指引。",
+      "layer_workspace": "工作区",
+      "hides_global": "遮住了同名的全局文件。"
+    },
+    "uninstalledBuiltinSkillsList": {
+      "title": "已删除的内置技能",
+      "load_failed": "无法加载已删除的内置技能。",
+      "restore": "恢复",
+      "restoring": "正在恢复…",
+      "restore_failed": "无法恢复此技能，请重试。"
     },
     "softConfirm": {
       "high_risk": "高风险：此云命令无法撤销。“允许一次”只放行这一次调用。",
@@ -8289,6 +8321,18 @@
       "always_root": "立即运行，并始终允许此命令（任意参数）",
       "always_rule": "立即运行，并始终允许以下所有命令",
       "always_hint": "你可以随时在设置中移除允许。"
+    },
+    "connectionBanner": {
+      "title": "暂时无法连接到你的 Crew",
+      "cause_relay_rate_limited": "Kiro 中继正在限制发往这个 Crew 的请求。",
+      "cause_edge_rate_limited": "隧道边缘正在限制发往这个 Crew 的请求。",
+      "cause_rate_limited": "你的 Crew 前面的服务器正在限制请求（HTTP 429）。",
+      "cause_relay_offline": "你的 Crew 所在的电脑没有连接到 Kiro 中继。",
+      "cause_proxy_unavailable": "你的 Crew 前面的服务器返回了 HTTP {{status}}。",
+      "cause_network": "与你的 Crew 的网络连接已断开。",
+      "retry_in": "将在 {{wait}}后重试。",
+      "retrying_now": "正在重试。",
+      "retry": "立即重试"
     }
   },
   "hooks": {
@@ -8622,6 +8666,8 @@
       }
     },
     "appDetailStartup": {
+      "denied_hint": "解决阻止此应用运行的问题，然后选择“重新检查”。",
+      "unsafe_name_hint": "此应用名称无法显示在可复制的命令中；批准启动前，在运行 {{productName}} 的机器上使用仪表板以外的终端检查应用。",
       "title": "加载仪表板时运行",
       "on": "已开启",
       "needs_approval": "需要批准",
@@ -9548,10 +9594,12 @@
         "err_changed": "显示这份列表后，这个文件夹的钩子已更改，因此没有开启。发送一条消息即可查看新列表。",
         "err_config_changed": "显示这张卡片后，这个文件夹的配置已更改，因此没有开启。在这个文件夹中开始一个新对话，即可查看当前配置并开启它。",
         "err_blocked": "Crew 无法批准这个文件夹的配置。打开“详细信息”查看原因，修复后在这个文件夹中开始一个新对话。",
+        "err_stale": "请开始新的聊天以查看该文件夹的当前设置。此行显示后设置已更改，所以没有开启任何内容。",
         "err_other": "Crew 没有保存你的选择。请刷新页面后重试。",
         "read_failed": "Crew 没能确认项目钩子是否已开启。请重新加载页面，查看当前状态。",
         "details": "详情",
         "save_failed": "无法更改项目 hooks",
+        "save_failed_claude": "无法更改 Claude Code 设置",
         "show_commands": "显示命令"
       },
       "activityViewer": {
@@ -10458,6 +10506,7 @@
         "member_rebind_kept_agent": "{{bot}} 现已设为使用 {{agent}}，但此聊天仍在运行它开始时使用的智能体 {{recorded}}。要使用 {{agent}}，请与 {{bot}} 开始一个新聊天。",
         "member_harness_elsewhere": "{{bot}} 在自己的聊天中运行在 {{bot_harness}} 上，而此聊天仍运行在 {{chat_harness}} 上。要使用 {{bot_harness}}，请打开 {{bot}} 自己的聊天。",
         "agent_no_tools": "{{agent}} 没有列出任何工具，所以在此聊天中无法运行命令、处理文件或使用 MCP 服务器。",
+        "workflow_no_reply": "Kiro Agent 没有在此聊天中回复该工作流。",
         "agent_no_tools_open": "选择它的工具",
         "mcp_client_credentials_secret_needed_single": "{{names}}未连接。它的 OAuth 客户端需要客户端密钥，而 {{productName}} 没有可发送的密钥。请在 MCP 服务器页面该服务器的行中添加密钥，然后开始一个新聊天。",
         "mcp_client_secret_needed_single": "{{names}}未连接：授权服务器拒绝了它的 OAuth 客户端。如果它是机密客户端，请在 MCP 服务器页面该服务器的行中添加它的客户端密钥，然后开始一个新聊天。否则，请检查该客户端是否被允许使用此登录流程。",
@@ -10659,6 +10708,8 @@
         "updated": "更新于",
         "updated_behind": "{{when}}更新，落后于当前对话",
         "where_it_stands": "当前进展",
+        "where_you_left_off": "上次的进度：{{recap}}",
+        "where_you_left_off_failed": "无法加载上次的进度。",
         "you_asked_for": "你的要求"
       },
       "fileBrowserRail": {
@@ -11048,7 +11099,8 @@
       "messageContextMenu": {
         "copy_link_text": "复制链接文本",
         "copy_link_address": "复制链接地址",
-        "open_link_new_tab": "在新标签页中打开链接"
+        "open_link_new_tab": "在新标签页中打开链接",
+        "search_with_google": "用 Google 搜索"
       },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}}（预览）",
@@ -12035,6 +12087,8 @@
       "kind_section_normal": "普通",
       "kind_section_mate": "来自 Bot",
       "filter_crew_description": "只显示 Conductor mode 对话",
+      "filter_cron": "定时任务",
+      "filter_cron_description": "只显示定时任务对话",
       "skip_running_sessions_other": "跳过 {{n}} 个运行中的会话",
       "cleanup_move_count_other": "{{n}} 个会话将被移至较早的会话。",
       "show_sessions_count_other": "显示 {{n}} 个会话",
@@ -12946,7 +13000,8 @@
         "kas_subagents_permissions": "子代理无需批准即可运行的，仅限其所在对话无需批准即可运行的内容。即使 shell 已预先批准，denyByDefault 列表仍然生效。",
         "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。",
         "conductor_worker_guidance": "conductor 聊天的 worker 指引",
-        "conductor_worker_guidance_desc": "让 conductor 聊天把 {{global}} 或工作区的 {{project}} 中某个文件里的说明交给某一类 worker，并为 conductor 加上 conductor.md 规则。文件在每个聊天里单独挑选。文件只添加说明，无法给 worker 新的工具或访问权限。"
+        "conductor_worker_guidance_desc": "conductor 聊天遵循 {{rulesGlobal}} 或工作区 {{rulesProject}} 下的 conductor.md，并能把 {{global}} 或工作区 {{project}} 下文件里的说明交给 worker。conductor 按说明为每个任务挑一个。文件只添加说明，不给工具或权限。",
+        "conductor_worker_guidance_doc": "conductor.md 和 workers/ 文件夹如何工作"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -14694,6 +14749,7 @@
         "saving": "保存中…",
         "delete_failed_error": "无法删除“{{name}}”：{{error}}",
         "readonly_skill_error": "此技能在磁盘上管理，无法在此页面中更改。",
+        "uninstall_not_recorded_error": "等技能文件夹可写入后再删除一次。这次删除没有保存，下次重启时它会回来。",
         "disk_conflict_title": "未保存：此技能的文件在你打开后被编辑过",
         "disk_conflict_message": "某个智能体或其他应用修改了此文件。你的编辑仍保留在下方的表单中。请选择要保留的版本；选择后即可再次使用“保存”。",
         "disk_conflict_list_message": "代理或其他应用更改了“{{name}}”的文件。打开该技能以选择要保留的版本。",
@@ -15415,7 +15471,6 @@
       "view_executions": "执行记录",
       "view_list": "列表",
       "add_job": "添加任务",
-      "agent": "代理 ·",
       "ask_in_chat": "在聊天中询问",
       "batch_delete_failed": "批量删除失败",
       "browse_all_templates": "浏览全部模板",
@@ -15428,7 +15483,6 @@
       "click_again_to_confirm": "再次点击以确认",
       "collapse": "折叠",
       "command_shell": "命令 · shell",
-      "confirm_delete_job": "删除？",
       "go_to_chat": "前往聊天",
       "create_your_first_job": "创建你的第一个任务",
       "batchActions": {
@@ -15479,13 +15533,11 @@
       "deleting_2": "正在删除…",
       "disable_strict_schedule_allow_jitter": "允许少量随机延迟",
       "enable_strict_schedule_no_jitter": "按准确时间运行",
-      "error": "错误",
       "expand": "展开",
       "failed": "失败",
       "failed_to_load_jobs": "加载定时任务失败",
       "filter_jobs": "筛选任务…",
       "hide_message": "隐藏消息",
-      "id": "ID",
       "job_could_not_be_deleted_other": "{{count}} 个任务中有 {{failed}} 个无法删除",
       "jobs_noun": "任务",
       "just_now": "刚刚",
@@ -15503,14 +15555,12 @@
       "no_result": "无结果",
       "no_scheduled_jobs_yet": "尚无定时任务",
       "now": "现在",
-      "ok": "确定",
       "open_chat": "打开聊天",
       "or": "或",
       "pause": "暂停",
       "partial": "部分",
       "partial_hint": "运行已完成，但安全网关拒绝了其中部分工具调用。",
       "paused": "已暂停",
-      "ready": "就绪",
       "render_in": "渲染于",
       "resume": "恢复",
       "resume_to_run": "先恢复才能运行",
@@ -15526,10 +15576,8 @@
       "select_all_jobs": "选择所有任务",
       "select_deselect_all_jobs_matching_the_current_fi": "选择 / 取消选择所有可见任务（已折叠文件夹除外）",
       "start_from_a_pre_made_schedule": "从预设计划开始",
-      "status": "状态",
       "this_will_permanently_remove_the_scheduled_job_t": "将永久删除此定时任务，操作无法撤销。此操作无法撤销。",
       "try_remind_me_to_check_my_pipeline_every_morning": "— 试试“提醒我每天早上检查流水线”",
-      "type": "类型",
       "strict_badge": "精确时间",
       "view_last_result": "查看最近一次结果",
       "writes_badge_tooltip": "此模板的定时任务会推送分支、开 PR 或修改 issue。它的防护约束只是对代理的指示，并非强制策略。",
@@ -15569,7 +15617,6 @@
       "never_runs_note": "没有匹配的日期 · 请编辑计划",
       "full_run_text_load_failed": "无法加载上次运行的完整文本，因此下方文本可能不完整。任务设置不受影响。",
       "jobs_table": "计划任务",
-      "type_crewmate": "Bot",
       "filter_by_crewmate": "按 Bot 筛选",
       "all_crewmates": "所有 Bot",
       "section_yours": "你的日程",
@@ -15591,7 +15638,10 @@
       "waiting_to_start_hint": "此次运行尚未开始。定时任务会在计划时间之后的随机时刻开始，以免所有定时任务同时开始。",
       "cancel_waiting_run": "在开始前取消此次运行",
       "waiting_to_start": "等待中",
-      "starts_by": "最晚 {{time}} 开始"
+      "starts_by": "最晚 {{time}} 开始",
+      "last_ran_at": "上次运行 {{time}}",
+      "started_at": "{{time}}开始",
+      "last_run_failed": "失败"
     },
     "servicesTab": {
       "channels": "聊天平台",
@@ -16030,7 +16080,7 @@
         "armed_why_host": "只有网关主机上的人才能批准此更新。批准后，进度会显示在这里。",
         "overnight_update": "夜间自动更新",
         "overnight_update_description": "有更新可用时，{{productName}} 会在你所在时区的午夜后不久重启并切换到新版本。正在运行的对话会从中断处继续，每个对话都保留自己的设置。关闭后，更新会等你自己重启时再生效。",
-        "overnight_update_did_not_come_in": "版本 {{version}} 未能在夜间装上，因此夜间不会再尝试。下次退出 {{productName}} 时会安装。"
+        "overnight_update_did_not_come_in": "版本 {{version}} 未能在夜间装上。下一个夜里会再试一次，或在下次退出 {{productName}} 时安装。"
       },
       "botChannelPanel": {
         "allowed_user_ids": "允许的用户 ID",
@@ -20090,6 +20140,7 @@
       "profile_worker_cap": "同时运行的工作会话",
       "profile_worker_cap_hint": "{{name}} 同时最多能保持打开的会话数：工作会话，以及在它们之下打开的每个会话。会话在关闭前一直计数，即使工作已经完成；达到上限后，新会话会被拒绝，直到有会话关闭。你自己与 {{name}} 的对话和子代理运行不计入。只有你能修改，{{name}} 不能。",
       "profile_worker_cap_none": "不限",
+      "profile_worker_cap_conducting": "{{limit}}（“工作会话可担任指挥”已开启）",
       "schedule_up_next": "下一次",
       "schedule_in": "{{time}}后运行",
       "schedule_none": "还没有任何日程会自动唤醒这个 Bot。",
@@ -20514,6 +20565,66 @@
     "layoutEditorHarness": {
       "title": "布局编辑器测试台",
       "reset": "重置布局"
+    },
+    "wrapped": {
+      "wordmark": "{{productName}} 年度回顾",
+      "banner_title": "你的 {{year}} 年 {{productName}} 年度回顾来了",
+      "banner_body": "时长、独立完成、最常用模型，还有你最忙的一天。",
+      "banner_open": "查看我的年度回顾",
+      "banner_dismiss": "暂不",
+      "intro_body": "今年你和你的团队完成了不少事。一起回头看看吧。",
+      "hours_kicker": "你的团队工作了",
+      "hours_unit_other": "小时",
+      "hours_body_other": "相当于 {{days}} 整天，消耗 {{credits}} 个 Kiro 积分。",
+      "hours_body_plain_other": "相当于 {{days}} 整天。",
+      "hours_body_credits_only": "消耗 {{credits}} 个 Kiro 积分。",
+      "weeks_caption": "每个方块代表一周",
+      "solo_kicker": "你的代理自己动手干了",
+      "solo_unit_other": "次",
+      "solo_body": "无需你开口，占全部工作的 {{percent}}。",
+      "model_kicker": "你最常用的模型",
+      "model_body": "它承担了你 {{percent}} 的轮次。",
+      "model_row": "{{model}} · {{percent}}",
+      "model_other": "其他",
+      "model_none": "自动",
+      "busy_kicker": "你最忙的一天",
+      "busy_unit_other": "个会话",
+      "busy_body": "就在 {{date}}。平时一天：{{usual}}。",
+      "busy_value_other": "{{value}} 个会话",
+      "summary_title": "我和我的团队，这一年干得漂亮。",
+      "summary_cta": "组建你的团队",
+      "stat_hours": "工作时长",
+      "stat_solo": "独立完成",
+      "stat_model": "最常用模型",
+      "stat_busy": "最忙的一天",
+      "share_card": "分享这张卡片",
+      "share_year": "分享我的 {{year}}",
+      "previous": "上一张卡片",
+      "next": "下一张卡片",
+      "close": "关闭",
+      "sheet_title": "分享你的 {{year}}",
+      "mode_single": "单张图片",
+      "mode_all_other": "全部 {{count}} 张卡片",
+      "pick_summary": "总结",
+      "pick_card": "当前卡片（第 {{n}} 张，共 {{total}} 张）",
+      "note_summary": "不想公开的内容，取消勾选即可。",
+      "note_card": "卡片将按所见内容原样保存。",
+      "download": "下载 PNG",
+      "copy": "复制图片",
+      "share": "分享",
+      "save_all_other": "保存全部 {{count}} 张",
+      "share_text_other": "我的 {{year}} 年 {{productName}}：代理工作了 {{hours}} 小时。组建你的团队：{{url}}",
+      "toast_saved": "已保存 {{name}}",
+      "toast_saved_all_other": "已按顺序保存 {{count}} 张图片。",
+      "toast_copied": "图片已复制，可随处粘贴。",
+      "toast_copy_unsupported": "此浏览器无法复制图片，已改为保存图片。",
+      "toast_shared": "已分享。",
+      "toast_site_paste": "已打开 {{site}}，把图片粘贴到你的帖子里。",
+      "toast_site_saved_other": "已保存。已打开 {{site}}，把图片添加到你的帖子里。",
+      "toast_failed": "无法生成图片：{{reason}}",
+      "usage_title": "你的 {{year}} 年度回顾",
+      "share_text_plain": "我与 {{productName}} 一起度过的 {{year}} 年。组建你的团队：{{url}}",
+      "usage_open": "打开"
     }
   },
   "privacyDisclosure": {

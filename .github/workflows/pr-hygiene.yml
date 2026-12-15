@@ -78,6 +78,32 @@ jobs:
           fi
           echo "PR title follows conventional commits: $PR_TITLE"
 
+      # ── AGENTS.md subject line on the title and new commits ─────────
+      # AGENTS.md's `<type>: <summary — max 72 chars, imperative, lowercase,
+      # no period>`, on the PR title (the squash commit) and each commit from
+      # the merge-base to the head; main's own history is never read. The
+      # script is read from the base ref so a branch cannot weaken its own
+      # check; the checkout copy runs only while the base tip has no such
+      # file. Dependabot writes its own capitalised subjects.
+      - name: Check commit subjects against AGENTS.md
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          MERGE_BASE: ${{ steps.diffbase.outputs.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_TIP: ${{ github.event.pull_request.base.sha }}
+        run: |
+          script="$(mktemp)"
+          listed="$(git ls-tree --name-only "$BASE_TIP" -- .github/scripts/commit_subject_check.py)"
+          if [ -n "$listed" ]; then
+            git show "$BASE_TIP:.github/scripts/commit_subject_check.py" > "$script"
+          else
+            cp .github/scripts/commit_subject_check.py "$script"
+          fi
+          log_file="$(mktemp)"
+          git log --no-merges --format='%H %s' "$MERGE_BASE..$HEAD_SHA" > "$log_file"
+          python3 "$script" "$log_file"
+
       # ── Frozen goal sections ────────────────────────────────────────
       # Every PR states its goal once, at open: a `**Goal:**` line under
       # Problem / Motivation, plus Why it matters and Not a goal. The rules

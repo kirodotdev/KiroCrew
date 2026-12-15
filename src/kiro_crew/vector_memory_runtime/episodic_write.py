@@ -8,9 +8,9 @@ and evict episodes and read one row.
 
 The functions are bound on ``VectorMemoryStore`` as the class attributes of the same name
 and take the store as ``self``. Store fields read: ``embed_fn``, ``_db_lock``,
-``_dedup_threshold``, ``_episodic_max``, ``_faiss_index``, ``_faiss_id_map``,
-``_space_generation``, ``_lineage``, ``_epi_rel`` and ``_epi_guard``. Written:
-``_faiss_writes_since_save``.
+``_dedup_threshold``, ``_embedding_dim``, ``_episodic_max``, ``_faiss_index``, ``_faiss_id_map``,
+``_faiss_data_version``, ``_space_generation``, ``_lineage``, ``_epi_rel`` and ``_epi_guard``.
+Written: ``_faiss_writes_since_save``, and a dropped or stale index (``build_faiss_index``).
 """
 
 from __future__ import annotations
@@ -57,6 +57,7 @@ def write_episodic(
     metadata: dict | None = None,
     before_commit: "Callable[[str], None] | None" = None,
     after_commit: "list[Callable[[], None]] | None" = None,
+    exact_text: bool = False,
 ) -> bool:
     """Write an episodic memory; ``True`` only if a row was written.
 
@@ -79,6 +80,7 @@ def write_episodic(
             metadata=metadata,
             before_commit=before_commit,
             after_commit=after_commit,
+            exact_text=exact_text,
         )
         is EpisodicWriteOutcome.WRITTEN
     )
@@ -89,18 +91,22 @@ def _lower_text(value: str | bytes | int | float | None) -> str | bytes | int | 
     return value.lower() if isinstance(value, str) else value
 
 
-def duplicate_episode_id(self: VectorMemoryStore, text: str) -> str | None:
+def duplicate_episode_id(
+    self: VectorMemoryStore, text: str, *, exact_text: bool = False
+) -> str | None:
     """The live episode the text-hash dedup takes *text* for, else ``None``.
 
     The one rule :func:`write_episodic_outcome` refuses a duplicate by: the same text
-    on v2, the same first 80 characters ignoring case on v1. The store's lock is
-    reentrant, so the writer calls this again under the lock it holds for the insert.
+    on v2, the same first 80 characters ignoring case on v1. *exact_text* asks for the
+    same text on v1 too, for a writer that dedups by exact text (the agent import, whose
+    edited chunk is a new row). The store's lock is reentrant, so the writer calls this
+    again under the lock it holds for the insert.
     """
     text = text.strip()
     # A plain locked read, as the writer's dedup always was: the patch of the
     # resident scoring set is the only writer-side caller of ``_fetch_one_locked``.
     with self._db_lock:
-        if self.algorithm_version == "v2":
+        if self.algorithm_version == "v2" or exact_text:
             predicate, value = "text = ?", text
         elif text[:80].isascii():
             # An ASCII prefix can only equal a stored prefix that lowers to ASCII, and
@@ -139,6 +145,7 @@ def write_episodic_outcome(
     metadata: dict | None = None,
     before_commit: "Callable[[str], None] | None" = None,
     after_commit: "list[Callable[[], None]] | None" = None,
+    exact_text: bool = False,
 ) -> "EpisodicWriteOutcome":
     """Write an episodic memory with optional embedding and dedup.
 
@@ -185,6 +192,9 @@ def write_episodic_outcome(
     event, which commits, is appended to the list for the caller to run after
     its own commit.
     Without it, nothing changes for other callers.
+
+    ``exact_text`` makes the text dedup refuse only the same text on v1 too
+    (see :func:`duplicate_episode_id`); the similarity dedup is unchanged.
     """
     if before_commit is not None and not preserve_existing:
         raise ValueError("before_commit needs preserve_existing")
@@ -254,7 +264,7 @@ def write_episodic_outcome(
     # Text-hash dedup: reject near-identical text before expensive embedding.
     # The store shares one SQLite connection across worker threads, so even
     # this read must use the same lock as the write-side double-check.
-    duplicate = self.duplicate_episode_id(text)
+    duplicate = self.duplicate_episode_id(text, exact_text=exact_text)
     if duplicate is not None:
         logger.debug("Episodic text-hash dedup: prefix matches id=%s", duplicate)
         return EpisodicWriteOutcome.DUPLICATE
@@ -315,10 +325,38 @@ def write_episodic_outcome(
         # unnecessary embed in the common case, but cannot prevent a native
         # writer from inserting the same text between that check and this
         # critical section.
-        duplicate = self.duplicate_episode_id(text)
+        duplicate = self.duplicate_episode_id(text, exact_text=exact_text)
         if duplicate is not None:
             logger.debug("Episodic text-hash dedup under lock: prefix matches id=%s", duplicate)
             return EpisodicWriteOutcome.DUPLICATE
+        if (
+            self.algorithm_version != "v2"
+            and embedding_blob is not None
+            and vm._HAS_FAISS
+            and _HAS_NUMPY
+            and len(embedding_blob) == self._embedding_dim * 4  # a width the built index holds
+            and (
+                self._faiss_index is None or self._faiss_data_version != self._sqlite_data_version()
+            )
+        ):
+            # A restore, an edit, a model swap or a rollback drops the index, and another
+            # connection's commit leaves it stale; nothing else in a long-lived store rebuilds it.
+            # Rebuild it as the consolidation child does, in one read snapshot so the build cannot
+            # drop what it read, and once more when another connection commits during the build.
+            for _ in range(2):
+                try:
+                    self.db.execute("BEGIN")
+                    try:
+                        self.build_faiss_index()
+                    finally:
+                        self.db.rollback()
+                except Exception:  # noqa: BLE001 - the index is derived; the episode still lands
+                    logger.warning("FAISS rebuild failed; writing without its dedup", exc_info=True)
+                    self._faiss_index = None
+                    self._faiss_id_map = []
+                    break
+                if self._faiss_data_version == self._sqlite_data_version():
+                    break
         # Dedup via FAISS — only when THIS write has an embedding. The index
         # being non-empty says nothing about the current write: with embeddings
         # disabled (embedding_provider="none") or a transient embed failure,
@@ -332,7 +370,11 @@ def write_episodic_outcome(
             and self._faiss_index.ntotal > 0  # type: ignore[attr-defined]
         ):
             query_vec = np.frombuffer(embedding_blob, dtype=np.float32).reshape(1, -1)
-            distances, indices = self._faiss_index.search(query_vec, 5)  # type: ignore[attr-defined]
+            # Every vector, nearest first: any number of ghosts (below) can sit nearer than
+            # the live duplicate. The flat index scores each vector for any k, and the scan
+            # stops at the first hit the threshold does not clear.
+            index = self._faiss_index
+            distances, indices = index.search(query_vec, index.ntotal)  # type: ignore[attr-defined]
             for dist, idx in zip(distances[0], indices[0]):
                 if idx == -1:
                     break
@@ -340,6 +382,9 @@ def write_episodic_outcome(
                 if cosine_sim > self._dedup_threshold:
                     existing_id = self._faiss_id_map[int(idx)]
                     existing = self._get_episodic(existing_id)
+                    stamp = self._faiss_data_version  # None: used as is, as the search uses it
+                    if stamp is not None and stamp != self._sqlite_data_version():
+                        break  # another connection committed since the build: skip the dedup
                     if existing is None:
                         # The matched vector points to a tombstoned/deleted row
                         # (a "ghost": tombstone paths set is_deleted=1 but never
@@ -381,6 +426,8 @@ def write_episodic_outcome(
                             source,
                         )
                         return EpisodicWriteOutcome.DUPLICATE
+                else:
+                    break
 
         if preserve_existing:
             mem_id = str(uuid4())

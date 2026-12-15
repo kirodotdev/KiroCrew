@@ -2040,7 +2040,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Kiro Workflows on Kiro Agent",
-      "help": "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. This build has no surface that reads it yet, so setting it changes nothing. No effect unless the backend is Kiro Agent.",
+      "help": "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When on, a dashboard chat's model can start Kiro Agent workflow runs, the dashboard can start, follow and answer them, and the gateway reconnects a chat's interrupted runs when it starts. No effect unless the backend is Kiro Agent.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2874,7 +2874,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Watchdog RSS Limit (MiB)",
-      "help": "Recycle a session when its process tree resident memory exceeds this many MiB (default 4096). 0 disables; the internal background runtime recycles at 1536 MiB, or at this value when it is lower. Busy sessions (turn in flight) are never recycled. A process above the limit when the watchdog takes its size, at its second reading of it, is left running and recycled only once it doubles: so with many MCP servers or a long first turn. Not so for a process read under the limit more than about twelve minutes before, or for a chat recycled in the last 24 hours.",
+      "help": "Recycle a session when its process tree resident memory exceeds this many MiB (default 4096). 0 disables; the internal background runtime recycles once it grows past 1536 MiB, or past this value when it is lower. Busy sessions (turn in flight) are never recycled. A process above the limit when the watchdog takes its size, at its second reading of it, is left running and recycled only once it doubles: so with many MCP servers or a long first turn. Not so for a process read under the limit more than about twelve minutes before, or for a chat recycled in the last 24 hours.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4096
@@ -3261,6 +3261,10 @@
         "ollama_url": "http://127.0.0.1:11434",
         "ollama_model": "",
         "ollama_allow_remote": false,
+        "ollama_auth": "none",
+        "ollama_aws_region": "",
+        "ollama_aws_service": "execute-api",
+        "ollama_aws_profile": "",
         "embedding_threads": 4,
         "embedding_bulk_threads": 1,
         "embedding_bulk_duty": 0.2,
@@ -3403,6 +3407,69 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_auth",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama Request Signing",
+      "help": "How requests to memory.ollama_url are authenticated. 'none' sends them as they are. 'aws_sigv4' signs every request with AWS Signature Version 4, for a server behind an IAM-authorized endpoint such as API Gateway; credentials come from the AWS default chain or memory.ollama_aws_profile and need the botocore package. A request that cannot be signed is not sent.",
+      "hasChildren": false,
+      "enumValues": [
+        "none",
+        "aws_sigv4"
+      ],
+      "defaultValue": "none",
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_aws_region",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama AWS Region",
+      "help": "Region the 'aws_sigv4' signature is scoped to (for example 'us-west-2'). Empty uses AWS_REGION, then AWS_DEFAULT_REGION; with none of them set the backend sends nothing.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "",
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_aws_service",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama AWS Service",
+      "help": "Service name the 'aws_sigv4' signature is scoped to. 'execute-api' is API Gateway; 'lambda' is a Lambda function URL.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "execute-api",
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_aws_profile",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama AWS Profile",
+      "help": "Named AWS profile whose credentials sign 'aws_sigv4' requests. Empty uses the default credential chain. Only the name is stored, never a secret.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "",
       "requiresRestart": true
     },
     {
@@ -7412,6 +7479,7 @@
         "choice": "auto",
         "isolation": "shared",
         "report_changes": false,
+        "task_judge": false,
         "local_network_access": true,
         "live": {
           "enabled": true,
@@ -7481,6 +7549,20 @@
       "tags": [],
       "label": "Report what a step changed",
       "help": "After a click, a typed entry or a choice in a list, the browser's answer also says what the page did: a new address or title, a dialog that opened or closed, new alert or status text, the names of fields that failed validation, and the controls that appeared or went away. The agent then needs fewer page reads between steps. Each step takes a fraction of a second longer, and the report covers the page's own document, not what is inside frames. Off by default.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "browser.task_judge",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Judge fast loops and keep site notes",
+      "help": "When the browser's fast loop (`reflex`) ends, the decision model also judges whether the goal was reached, whether the site blocked the automated browser, and why it failed. Up to five short notes per site about steps that failed or did nothing are kept on this computer, and the next fast loop or page open on that site gets them. Notes never hold the goal, typed values, links, e-mail addresses or long numbers. Works only while the decision model may help the browser. Off by default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -8590,6 +8672,7 @@
         "reactions_enabled": true,
         "show_thinking": true,
         "show_timing_footer": true,
+        "transport": "socket",
         "dm_single_session": false,
         "home_tab_builtin": true,
         "home_tab_sessions_per_kind": 5,
@@ -8892,6 +8975,26 @@
       "defaultValue": true
     },
     {
+      "path": "slack.transport",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "slack"
+      ],
+      "label": "Slack Transport",
+      "help": "How Slack reaches this Crew. socket (default): the Crew's own Slack app, over Socket Mode, with its own app and bot tokens. relay: a Shared Crew on the Kiro relay gets channel messages, mentions and button clicks from the relay's shared Slack app and answers through it, with no Slack token; the owner and slack.shared_access users still decide who may drive it. Files, modals, the Home tab, direct messages and slash commands are off in relay mode.",
+      "hasChildren": false,
+      "enumValues": [
+        "socket",
+        "relay"
+      ],
+      "defaultValue": "socket",
+      "requiresRestart": true
+    },
+    {
       "path": "slack.dm_single_session",
       "kind": "core",
       "type": "boolean",
@@ -9046,7 +9149,7 @@
         "slack"
       ],
       "label": "Code Channel Dispatch",
-      "help": "Let a Slack code channel's own session hand work to worker sessions: create them, bind them to its work ledger and follow their status. Only on turns the owner started, only for workers it created itself, one level deep, filed in the channel's folder, with the channel's own approval mode and never more; channels shared beyond this workspace are excluded. Needs slack.code_channels on as well; a save that first turns that on from the settings page turns this on with it, unless a value is already stored (an explicit off is kept). Off keeps the full channel containment: a conductor in a code channel cannot hand off work. Off when unset, and a missing, unreadable or malformed value reads as off. Takes effect on the next call; no restart.",
+      "help": "Let a Slack code channel's own session hand work to worker sessions: create them, bind them to its work ledger and follow their status. Only on turns the owner started, only for workers it created itself, one level deep, filed in the channel's folder, with the channel's own approval mode and never more; channels shared with another organisation (Slack Connect) are excluded. Needs slack.code_channels on as well; a save that first turns that on from the settings page turns this on with it, unless a value is already stored (an explicit off is kept). Off keeps the full channel containment: a conductor in a code channel cannot hand off work. Off when unset, and a missing, unreadable or malformed value reads as off. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -14849,7 +14952,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Workers at once",
-      "help": "How many sessions that run as this Bot may be open at once: its worker sessions and the sessions they open, on any template or as the Bot, at any depth (not the Bot's own chat, a person's chats or sub-agent runs). A session_create, session_revive or session_fork past it is refused with bot_worker_cap_reached until one of them is closed. Set by the owner on the Bot's settings page; the Bot cannot change it. 0 (the default) sets no limit while Workers can conduct is off; while it is on, 0 means at most 4. Otherwise 1 to 32, used as set.",
+      "help": "How many sessions that run as this Bot may be open at once: its worker sessions and the sessions they open, on any template or as the Bot, at any depth (not the Bot's own chat, a person's chats or sub-agent runs). A session_create, session_revive or session_fork past it is refused with bot_worker_cap_reached until enough of them are closed: one at the limit, more when more are already open than it allows (the refusal says how many). Set by the owner on the Bot's settings page; the Bot cannot change it. 0 (the default) sets no limit while Workers can conduct is off; while it is on, 0 means at most 4. Otherwise 1 to 32, used as set.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
