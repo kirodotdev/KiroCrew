@@ -325,7 +325,9 @@ three of them:
   `action=decide`, and read the reply with `session_read_message`. When your check leaves it an
   ask case and you relay it, load and call `work_ask_record` in that
   turn: `what` you need, `why` only they can, each option with its `outcome`,
-  and your `pick` with `pick_why`.
+  and your `pick` with `pick_why`. A person's hold ("wait for my next
+  instruction") is not an answer: leave the ask standing and the item open,
+  send the worker nothing and record no `decide`.
 - **`progress`** — informational. Do nothing.
 **A claimed `pr` is not an acceptance condition.** When a worker reports a pull
 request while the item's stored `acceptance` still holds a placeholder, the batch
@@ -457,6 +459,14 @@ sends that step; when that step arrives, report `progress` before you start it,
 so the stale backstop covers you again. Stay quiet past the staleness window and your item is
 flagged `stale` whatever you last reported; that flag and `orphaned` are the
 backstop for a worker that died, not a signal to lean on.
+
+**When your next step needs your conductor's reply, report and end your
+turn.** That covers a decision, an answer only a person can give, and the next
+command. Report `question`, `blocked` or `done` as the rules above say, then
+stop. Never `wait`, `sleep` or poll a file for that reply: a message your
+conductor sends while you wait is held until your wait or your turn ends, so
+waiting only delays the very reply you want. The reply arrives as your next
+message.
 
 **Your `done` is a claim, not an acceptance.** Your conductor runs the acceptance
 evaluator over the item's own bar and decides. You have no parameter that writes

@@ -261,7 +261,9 @@ three of them:
   `action=decide`, and read the reply with `session_read_message`. When your check leaves it an
   ask case and you relay it, load and call `work_ask_record` in that
   turn: `what` you need, `why` only they can, each option with its `outcome`,
-  and your `pick` with `pick_why`.
+  and your `pick` with `pick_why`. A person's hold ("wait for my next
+  instruction") is not an answer: leave the ask standing and the item open,
+  send the worker nothing and record no `decide`.
 - **`progress`** — informational. Do nothing.
 
 """,

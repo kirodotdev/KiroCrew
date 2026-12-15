@@ -60,6 +60,15 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    ask record it does not hold. A worker's new report releases it, and so do your
    `decide` and `close` (they clear the ask); `goal` does not.
 
+   **A hold is not a decision.** When the person puts the item on hold or says to
+   wait for their next instruction, leave the ask standing: record no `decide` and
+   send the worker nothing until they give that instruction. A `decide` clears the
+   ask, so the quiet item reads as its worker's and counts as stalled. When a
+   worker's new report releases a held ask, record it again with
+   `work_ask_record`. A hold is ask case (e), one they said they will decide: when
+   the Needs-human checklist runs again, it neither picks a default for it nor
+   closes the item.
+
    **Whenever you relay an item's question to the person, load and call
    `work_ask_record` in that turn** (`item_id`, `what`, `why`,
    `options=[{label, outcome}]`, `pick`, `pick_why`). It is deferred, so load it
