@@ -552,6 +552,10 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # The advertised-models listener: each boot binds one to its own dashboard
     # state's ``models_changed`` broadcast (``dashboard.server``), replacing the last.
     ("kiro_crew.model_registry", "_advertised_models_changed"): "rebuilt by each boot",
+    # The chats a boot held back from a resume: each boot's read of the last
+    # stop's record (``restart_resume.take_stop_cut_by_update_ordered``) starts
+    # by replacing the list, so no earlier boot's holds carry over.
+    ("kiro_crew.dashboard.restart_resume", "_held_this_boot"): "rebuilt by each boot",
     ("kiro_crew.platform.governance_profiles", "_PROFILE_GENERATION"): "counter",
     # Host facts re-probed on their own TTL or backoff: the user login session
     # behind cgroup scopes and the machine's own host names. A boot that
