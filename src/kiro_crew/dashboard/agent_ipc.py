@@ -44,7 +44,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -70,6 +70,9 @@ from kiro_crew.mcp_gateway.socketsec import (
 )
 from kiro_crew.sel import sel as _sel_fn
 from kiro_crew.session_token_sig import verify_session_token
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.listen_backlog import SiteBacklog
 
 logger = logging.getLogger(__name__)
 
@@ -441,6 +444,18 @@ def _remove_socket(path: Path) -> None:
         pass
 
 
+def fabric_backlog() -> SiteBacklog:
+    """A dashboard listener's ``backlog=``: none off (main's call, aiohttp's 128); on, the
+    fabric's depth (``listen_backlog``, which loads only then)."""
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if not runtime_fabric_on():
+        return {}
+    from kiro_crew.dashboard.listen_backlog import site_backlog_kwargs  # noqa: PLC0415 -- on only
+
+    return site_backlog_kwargs()
+
+
 async def start_agent_site(runner: web.AppRunner, port: int) -> Path | None:
     """Bind the agent socket on *runner*, beside the dashboard's own unix site.
 
@@ -454,9 +469,7 @@ async def start_agent_site(runner: web.AppRunner, port: int) -> Path | None:
         path = agent_socket_path(port)
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(subprocess_executor(), _prepare_socket_path, path)
-        from kiro_crew.dashboard.listen_backlog import site_backlog_kwargs
-
-        site = web.UnixSite(runner, str(path), **site_backlog_kwargs())
+        site = web.UnixSite(runner, str(path), **fabric_backlog())
         await site.start()
         await loop.run_in_executor(subprocess_executor(), chmod_socket_0600, path)
     except Exception as exc:

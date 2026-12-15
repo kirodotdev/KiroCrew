@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import agent_spec_injections, agent_state, crewmate_prompts
+from kiro_crew import agent_spec_injections, agent_state, crewmate_prompts, edition_locks
 from kiro_crew.agent_discovery import skill_resource_uris
 from kiro_crew.agent_files import (
     AGENT_FILENAME,
@@ -562,10 +562,10 @@ def worker_prompt() -> str:
     crewmate's worker carries too (``crewmate_prompts`` ``worker.coding_rules``),
     then the shared ask core and worker tail (``output_contract``)."""
     rules = crewmate_prompts.text("worker.coding_rules")
-    from kiro_crew import fabric_texts  # noqa: PLC0415 -- off, not on a helper's path
-
-    prompt = fabric_texts.joined(agent_mod._WORKER_PROMPT_SECTIONS).rstrip()
-    return f"{prompt}\n\n{rules}\n\n{ASK_CORE}{WORKER_ASK_TAIL}"
+    if on := edition_locks.runtime_fabric_on():
+        from kiro_crew.fabric_texts import joined  # noqa: PLC0415 -- on only
+    prompt = joined(agent_mod._WORKER_PROMPT_SECTIONS) if on else agent_mod._WORKER_SYSTEM_PROMPT
+    return f"{prompt.rstrip()}\n\n{rules}\n\n{ASK_CORE}{WORKER_ASK_TAIL}"
 
 
 def _install_worker_agent() -> None:

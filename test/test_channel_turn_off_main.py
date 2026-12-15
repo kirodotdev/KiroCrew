@@ -54,7 +54,7 @@ _RESENT_OFF_PROBE = """
 import sys
 from types import SimpleNamespace
 
-from kiro_crew.fabric_fields import resent
+from kiro_crew.messaging.dispatch_recovery import resent
 
 assert "kiro_crew.messaging.driver_fabric" not in sys.modules
 driver = SimpleNamespace(still_due=lambda: True)
