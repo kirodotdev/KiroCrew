@@ -1406,8 +1406,11 @@ open the app's card:
   and never drawn inside code, inline code, math, raw HTML or an existing link. A
   token an edition's autolink rule already linked stays that link.
 - Hovering the span calls `show({ text, rect })` on the app whose pattern matches
-  the span's whole text. The span carries no owner: the host re-derives it from the
-  text, so a span written in raw message HTML reaches nothing a pattern would not.
+  the span's whole text. On touch, where nothing hovers, a tap on the span calls it
+  at once, and the card stays until the next tap (on the span again, or anywhere
+  outside the card); a tap on a link still follows the link. The span carries no
+  owner: the host re-derives it from the text, so a span written in raw message
+  HTML reaches nothing a pattern would not.
 - `ctx.setTextPatternsOff(ids)` reports which ids the app's own settings turn off.
   The host remembers it across reloads, so the first paint after a reload already
   follows the app's settings although the module only loads on the first hover.
