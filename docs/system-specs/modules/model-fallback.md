@@ -600,11 +600,18 @@ text before that call stays. When no model writes text after the hop and the
 turn ends `refusal`, the cut text is put back, so the reply is not empty. Text
 a loop already passed on as it streamed (`stream_and_collect`'s `on_chunk`) is
 not taken back, so `stream_and_collect`'s retries that replay only an attempt
-with no text still count it. Not cut yet (#42779): `kirocrew chat`
-(`cli_chat.py`) and `messaging/driver.TurnDriver`, which show text to the reader
-as it arrives; and cron's post-token resume
-(`slack/gateway_runtime/cron_dispatch.py`), which keeps the partial from
-`on_chunk` ahead of the continuation's text after a transient error.
+with no text still count it. A channel turn's `messaging/driver.TurnDriver`
+cuts the same run from the reply it returns. It first releases what its text
+filters and redactor hold, keeps the run's leading whitespace (the tool-call
+break), and hands the cut text to the renderer as `REFUSAL_HOP`.
+`Renderer.on_refusal_hop` takes it back only while the renderer still holds it
+unsent (iMessage, Weixin, Feishu and Teams hold the whole reply until the turn
+ends, through `take_back_buffered`); the default keeps what was shown. A
+`refusal` terminal with no text after the hop sends `REFUSAL_KEPT`, which puts
+the text back on a renderer that took it. Not cut yet (#42779): `kirocrew chat`
+(`cli_chat.py`) and the renderers that show text as it arrives; and cron's
+post-token resume (`slack/gateway_runtime/cron_dispatch.py`), which keeps the
+partial from `on_chunk` ahead of the continuation's text after a transient error.
 
 The dashboard appends the line once from the turn's `finally`, as a persisted
 notice, whatever path ended the turn. The unattended surfaces (cron sequential
