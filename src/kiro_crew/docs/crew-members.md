@@ -122,7 +122,11 @@ the Bot last updated it. In the tab, a link on the page
 to a saved artifact or to a file in the Bot's workspace opens in this side
 panel, as the same link in the Bot's chat does. A link to another dashboard page
 opens in place, and any other link opens in your browser. A link to a file
-outside the workspace opens nothing and says so.
+outside the workspace opens nothing and says so. File links need a workspace
+path that starts with `/`, as on macOS and Linux: when the Bot's workspace is a
+Windows folder (`C:\...`), a file link, inside the workspace or not, does not
+open in this side panel and shows no notice, while a link to a saved artifact
+still does.
 Links on the page do not open from the saved file: the page runs with the same
 limits it has in the tab, where links open through the dashboard, and a saved
 file has no dashboard. The Artifacts list is not offered here, though an artifact
