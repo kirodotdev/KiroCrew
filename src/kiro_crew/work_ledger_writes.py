@@ -200,7 +200,8 @@ def ensure_conductor(
 ) -> ConductorRecord:
     """Create *slot_key*'s ledger if absent, and return the record either way.
 
-    Idempotent; never overwrites an existing goal, round or depth. Use
+    Idempotent; never overwrites an existing goal, round or depth. A header that is
+    present but unreadable is refused ``no_ledger``, not replaced. Use
     ``apply_conductor_action(slot_key, "goal", ...)`` to change the goal.
 
     *depth* and *parent_item* are server-owned (from :func:`child_depth`, never a
@@ -222,6 +223,9 @@ def ensure_conductor(
         existing = read_conductor(slot_key, strict=True)
         if existing is not None:
             return existing
+        # A strict read answers None for torn, empty or oversized content too.
+        if (directory / _CONDUCTOR_FILE).exists():
+            return _header_under_lock(slot_key, "it was not recreated")
         record = ConductorRecord(
             slot_key=slot_key,
             goal=checked_goal,

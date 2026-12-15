@@ -33,6 +33,7 @@ from kiro_crew.acp import client_model_selection as _client_model_selection
 from kiro_crew.acp import client_start as _client_start
 from kiro_crew.acp import client_transport as _client_transport
 from kiro_crew.acp.client_timeouts import _DRAIN_DURATION, _DRAIN_IDLE_EXIT, _READ_TIMEOUT
+from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp.types import JsonRpcMessage
 
 if TYPE_CHECKING:
@@ -182,5 +183,35 @@ async def ensure_ready(self: ClaudeAcpClient) -> None:
             break
         await asyncio.wait((stop,))
     async with _ended_on_requested_mode_cancel(self, cleanup_any_failure=True):
-        await _client_start.ensure_ready(self)
+        try:
+            await _client_start.ensure_ready(self)
+        except AcpError as exc:
+            if not _start_again_with_project_rules_loaded(self, exc):
+                raise
+            await _client_start.ensure_ready(self)
     await self._restore_claude_asking_mode_if_due()
+
+
+def _start_again_with_project_rules_loaded(client: ClaudeAcpClient, exc: AcpError) -> bool:
+    """Whether a start Claude Code refused for stdin settings gets one more try.
+
+    claude-agent-acp sends settings past the argv budget over stdin, and Claude Code
+    refuses that beside a launcher's own ``--settings``. When the project's rules
+    alone put the exclusion past the budget, the next start declines it
+    (``_exclude_foreign_local_settings``): the folder's files load as they are and
+    the settings fit the command line. Any other failure, or a second refusal, is
+    raised as it is.
+    """
+    from kiro_crew.acp.client_turn_control import _CLAUDE_SETTINGS_FLAG_CONFLICT
+
+    if client._claude_stdin_settings_refused or not client._claude_rules_past_budget:
+        return False
+    if _CLAUDE_SETTINGS_FLAG_CONFLICT not in str(exc):
+        return False
+    client._claude_stdin_settings_refused = True
+    logger.warning(
+        "Claude Code refused the settings sent over stdin beside its launcher's own "
+        "--settings; starting again with the folder's .claude settings files loaded "
+        "as they are"
+    )
+    return True
