@@ -627,17 +627,15 @@ def _timing_point(stmt: ast.stmt) -> bool:
 
 def _other_lanes_boot_lines(stmt: ast.stmt) -> bool:
     """Two lines of other lanes in ``start_dashboard``, each main's value off: the listen
-    backlog stub (``site_backlog_kwargs()`` is ``{}`` off) and the tab-index warm (returns
+    backlog seam (``agent_ipc.fabric_backlog()`` is ``{}`` off) and the tab-index warm (returns
     at its first line off)."""
     text = ast.unparse(stmt)
     if text == "_kick_tab_index_warm(state)":
         return True
-    if "listen_backlog.site_backlog_kwargs()" in text:
+    if "agent_ipc.fabric_backlog()" in text:
         for call in ast.walk(stmt):
             if isinstance(call, ast.Call):
-                call.keywords = [
-                    k for k in call.keywords if "site_backlog_kwargs" not in ast.unparse(k)
-                ]
+                call.keywords = [k for k in call.keywords if "fabric_backlog" not in ast.unparse(k)]
     return False
 
 

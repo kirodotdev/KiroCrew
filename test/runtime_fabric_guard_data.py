@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "a0c32180523"
+MAIN_BASE = "6a53730cb95"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -140,12 +140,9 @@ BYTE_MOVE: dict[str, str] = {
     "kiro_crew.workflows.runner_errors": "L4",
 }
 
-#: Added modules that answer main's value off and hold no fabric state.
-SEAM_STUBS: dict[str, str] = {
-    "kiro_crew.dashboard.listen_backlog": "L9",
-    "kiro_crew.fabric_fields": "L2",
-    "kiro_crew.fabric_texts": "L2",
-}
+#: Added modules that answer main's value off and hold no fabric state (none now: the
+#: three it held load only on, rf/rw-gw-mem2).
+SEAM_STUBS: dict[str, str] = {}
 
 #: Guard 2, the ONE allowlist: modules a switch-off start may load that main's own
 #: start does not. Everything else new in ``sys.modules`` off is a red.
@@ -217,12 +214,27 @@ SWITCH_VALUE_PROXIES: frozenset[tuple[str, str]] = frozenset(
 
 SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
     {
-        # The three seam stubs: each answers main's value off (L2, L9).
+        # Seams of the three fabric modules (listen_backlog, fabric_fields, fabric_texts):
+        # each answers main's value off, and nothing imports them off (Guard 2 (i)).
         ("kiro_crew.dashboard.listen_backlog", "dashboard_listen_backlog"),
         ("kiro_crew.fabric_fields", "narrowed"),
         ("kiro_crew.fabric_fields", "tool_off"),
         # The driver's re-send relay: None off, so TurnDriver._drive iterates main's events.
-        ("kiro_crew.fabric_fields", "resent"),
+        ("kiro_crew.messaging.dispatch_recovery", "resent"),
+        # Off sites that load no fabric module (rf/rw-gw-mem2): each reads the switch and
+        # runs main's line off.
+        ("kiro_crew.acp.kas_agents", "to_client_custom_agent"),
+        ("kiro_crew.agent_materialization.conductor_agents", "_conductor_shipped_grants"),
+        ("kiro_crew.agent_materialization.conductor_agents", "_conductor_spec"),
+        ("kiro_crew.agent_materialization.service_agents", "_mount_team_lead_dispatch"),
+        ("kiro_crew.agent_materialization.service_agents", "_install_team_lead_agent"),
+        ("kiro_crew.agent_materialization.worker_agent", "worker_prompt"),
+        ("kiro_crew.context_assembly.member", "ledger_rules_block"),
+        ("kiro_crew.crewmate_prompts", "text"),
+        ("kiro_crew.dashboard.agent_ipc", "fabric_backlog"),
+        ("kiro_crew.ledger_wake", "wake_turn_text"),
+        ("kiro_crew.mate_worker_conducts", "conducting_worker_kit"),
+        ("kiro_crew.mcp_tools.table", "ToolTable.validate"),
         ("kiro_crew.fabric_texts", "sections"),
         ("kiro_crew.fabric_texts", "text"),
         # Base reads no lane owns (found on the trial merge 7d84eb67759).
