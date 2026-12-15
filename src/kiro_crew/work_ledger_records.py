@@ -344,6 +344,8 @@ class ConductorRecord:
     #: the runtime fabric on: lifted limits then still enforce it, whatever its number.
     #: Stored only when true, so a header without it reads and writes as on main.
     concurrency_cap_set: bool = False
+    #: Off, a marked cap above main's range an on write stored: re-stored, never shown.
+    kept_cap: int | None = field(default=None, repr=False, compare=False)
     #: :attr:`created_total` when the current goal started, so the goal's own
     #: creates are the difference. Only a goal write with ``new_goal=True`` moves
     #: it: a reworded goal text, a round bump or a cap raise keeps the count.
@@ -397,13 +399,21 @@ class ConductorRecord:
             "goal_version": self.goal_version,
             "recorded_at": self.recorded_at,
             "created_total": self.created_total,
-            "concurrency_cap": self.concurrency_cap,
+            "concurrency_cap": (with_mark and self.kept_cap) or self.concurrency_cap,
             **({"concurrency_cap_set": True} if with_mark and self.concurrency_cap_set else {}),
             "goal_items_base": self.goal_items_base,
             "goal_id": self.goal_id,
             "round_started_at": self.round_started_at,
             **({"worker_guidance": dict(self.worker_guidance)} if self.worker_guidance else {}),
         }
+
+    @staticmethod
+    def _kept_cap(raw: dict[str, Any]) -> int | None:
+        number = _finite_int(raw.get("concurrency_cap"))
+        if raw.get("concurrency_cap_set") is not True or number is None:
+            return None
+        on_range = 1 <= number <= FABRIC_MAX_GOAL_CONCURRENCY_CAP
+        return number if on_range and number != _stored_concurrency_cap(number) else None
 
     @classmethod
     def from_dict(cls, raw: Any) -> ConductorRecord:
@@ -429,6 +439,7 @@ class ConductorRecord:
             created_total=max(0, _as_int(raw.get("created_total"), 0)),
             concurrency_cap=_stored_concurrency_cap(raw.get("concurrency_cap")),
             concurrency_cap_set=raw.get("concurrency_cap_set") is True,
+            kept_cap=cls._kept_cap(raw),
             goal_items_base=(
                 max(0, _as_int(raw.get("goal_items_base"), 0))
                 if "goal_items_base" in raw

@@ -105,3 +105,42 @@ def test_every_write_of_the_conductor_file_keeps_the_stored_mark():
                 writes.append(f"{module.__name__}:{call.lineno}:{ast.unparse(call.args[1])}")
     assert len(writes) >= 6, writes
     assert all(w.endswith(".to_stored_dict()") for w in writes), writes
+
+
+def _on_cap_then_off_write(monkeypatch, cap: int, off_cap: int | None = None) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
+    wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=cap)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    if off_cap is not None:
+        wl.apply_conductor_action(CONDUCTOR, "goal", concurrency_cap=off_cap)
+    wl.apply_conductor_action(CONDUCTOR, "goal", goal="g2")
+
+
+def test_off_a_write_keeps_a_cap_an_on_run_set_above_mains_range_and_shows_mains(monkeypatch):
+    """Off, a header write stores the person's on cap back, while every reader gets 32."""
+    from kiro_crew.dashboard.warm_task_brief_inputs import ledger_digest
+
+    _on_cap_then_off_write(monkeypatch, 100)
+    assert _header()["concurrency_cap"] == 100
+    record = wl.read_conductor(CONDUCTOR)
+    assert record is not None and record.concurrency_cap == 32
+    assert record.to_dict()["concurrency_cap"] == 32
+    assert "concurrency_cap_set" not in record.to_dict()
+    mains = wl.ConductorRecord.from_dict({**record.to_dict(), "concurrency_cap": 32})
+    assert ledger_digest(record, [], {}) == ledger_digest(mains, [], {})
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_on_again_a_cap_set_on_survives_an_off_write_and_an_off_cap_wins(monkeypatch):
+    _on_cap_then_off_write(monkeypatch, 100)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    record = wl.read_conductor(CONDUCTOR)
+    assert record is not None and (record.concurrency_cap, record.concurrency_cap_set) == (
+        100,
+        True,
+    )
+    _on_cap_then_off_write(monkeypatch, 100, off_cap=20)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    record = wl.read_conductor(CONDUCTOR)
+    assert record is not None and record.concurrency_cap == 20
