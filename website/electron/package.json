@@ -328,6 +328,7 @@
       "focus-cursor.js",
       "folder-pick.js",
       "session-lock.js",
+      "display-journal.js",
       "permission-handler.js",
       "browser-view.js",
       "browser-annotate.js",

@@ -2014,6 +2014,15 @@ this snapshot.
   path (`showMainWindow`, `activateMainWindow`, and therefore the tray items and
   the summon hotkey) calls `app.show()` first: a hidden app ignores
   `win.show()`.
+- On macOS, every sleep, wake, screen lock and unlock, and every display added,
+  removed or changed writes one `display: <event>` line to `gateway-launch.log`
+  ([`display-journal.js`](../../website/electron/display-journal.js)): each
+  display's id, bounds and scale factor, and the main window's full-screen
+  state, visibility, frame and the first display whose work area it overlaps
+  by at least 80 px each way (`null` when there is none; `window=null` before
+  the main window exists). A display event also names that display (`id=`),
+  and a metrics change the metrics that changed (`changed=`). Writing them
+  changes nothing on screen.
 
 ## Code signing & notarization (macOS)
 
