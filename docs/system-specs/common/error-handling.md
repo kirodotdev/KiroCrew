@@ -389,6 +389,14 @@ Notable terminal (non-retryable) classes:
   usage limit: a short-term rate limit clears on its own, so it stays a retryable
   throttle — it is the named-window wording, not the 429, that marks a spent
   allowance a retry cannot recover.
+  Every field name and value Kiro Crew ASSUMES about a Kiro limit that names its
+  window (5-hour, weekly, monthly) lives in one module,
+  `src/kiro_crew/usage_limit_contract.py`: the `UsageWindow` enum, the frozen
+  `LimitWindow(window, percent, reset_at)`, the Kiro engine's limit `errorType`s,
+  the assumed 402 `data` keys for the reason and the reset, and the assumed
+  GetUsageLimits window keys. A reader imports it and never spells a wire name
+  itself, so the real contract is an edit to that file alone. Every user-visible
+  use sits behind the `usage_limit_windows` Feature Preview, default off.
 
 The auth family has exactly ONE transient member, **credential propagation**.
 Bedrock refuses a freshly minted credential with "The security token included in
