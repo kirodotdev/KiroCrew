@@ -671,7 +671,10 @@ def test_a_persons_turn_reprojects_a_scheduled_batch_for_a_folder_targets_hooks(
     assert (resets, _lead_mark(provider)) == (1, (["lead"], True, True))
 
 
-def test_a_persons_turn_reads_a_targets_hooks_from_the_runtimes_folder(layout, tmp_path):
+def test_a_persons_turn_reads_a_targets_hooks_from_the_runtimes_folder(
+    layout, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import asyncio
     from types import SimpleNamespace
 
