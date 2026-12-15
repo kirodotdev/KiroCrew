@@ -568,6 +568,20 @@ class TestIsSensitiveBashCommand:
         assert _check_imds_access("curl http://93.184.216.34/") is None
         assert canonicalize_ip("8.8.8.8") == "8.8.8.8"
 
+    def test_imds_ipv6_with_a_dotted_tail_blocked(self) -> None:
+        from kiro_crew.security import _check_imds_access
+
+        # RFC 4291 mixed notation: the IPv6 endpoint's last 32 bits as a dotted quad.
+        for cmd in (
+            "curl -g http://[fd00:ec2::0.0.2.84]/latest/meta-data/",
+            "curl -g http://[FD00:0EC2:0:0:0:0:0.0.2.84]/",
+            "ping -6 fd00:ec2::0.0.2.84",
+            "echo fd00:ec2::0.0.2.84.",
+        ):
+            assert _check_imds_access(cmd) is not None, cmd
+            assert is_sensitive_bash_command(cmd) is not None, cmd
+        assert _check_imds_access("curl -g http://[fd00:ec2::0.0.2.85]/") is None
+
     # ── IMDS via shell EXPANSION (GHSA-x2m8-5ff9-f479, CWE-185 / CWE-693) ──
     # The deny view stops BEFORE shell expansion, so a dotted token that splices an
     # expansion into an octet reaches the gate with the literal 169.254.169.254
