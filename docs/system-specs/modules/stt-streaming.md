@@ -908,7 +908,11 @@ and the acceleration actually compiled into the installed runtime. Having a GPU
 does not establish that the recognizer uses it; a CPU-only runtime can make a large
 model much slower than real time even after warming. Streaming cadence is a limit
 on cosmetic work, not a real-time performance guarantee. `stt.idle_evict_secs`
-releases weights after a quiet spell to bound resident memory. Decodes run on
+releases weights after a quiet spell to bound resident memory. The idle sweep does
+not know about live sessions; a session's next cosmetic decode that finds NOTHING
+resident starts loading them again in the background (`LocalSession._reload_if_released`,
+`restore_only`: never over another caller's model, never fetching a missing file), and
+cosmetic decodes skip until it lands. A failed one waits for the next utterance. Decodes run on
 `executors.stt_executor()` and hold `WhisperEngine._decode_lock`: `whisper_full`
 mutates the context, so two concurrent decodes on one context corrupt each other,
 and a superseded partial aborts rather than queueing.

@@ -233,6 +233,9 @@ class LocalSession:
         # Set by prepare(); every decode carries it so a concurrent session
         # cannot retarget this one's model or language unnoticed.
         self._key: LoadedKey | None = None
+        # The reload `_reload_if_released` started, and whether it failed this utterance.
+        self._reload: asyncio.Task[LoadedKey | None] | None = None
+        self._reload_failed = False
 
     @property
     def ended(self) -> bool:
@@ -394,6 +397,8 @@ class LocalSession:
         phrase = self._joined(self._buffers.phrase)
         if phrase.size == 0:
             return []
+        if not self._reload_if_released():
+            return []
         try:
             text = await self._engine.decode(
                 _padded(phrase),
@@ -448,6 +453,9 @@ class LocalSession:
         self._buffers = _Buffers()
         self._committed = ""
         self._last_partial = 0.0
+        self._reload_failed = False
+        if self._reload is not None and self._reload.done():
+            self._reload = None  # the final above used what it loaded, or loaded again
         self._endpointer = Endpointer(silence_ms=self._silence_ms)
         return event
 
@@ -533,6 +541,9 @@ class LocalSession:
         without a decode: transcribing room tone spends a decode to learn nothing
         and invites a hallucination into text the user cannot see being formed.
         """
+        if not self._reload_if_released():
+            self._buffers.take_phrase()  # out of the live text as on main, not decoded
+            return False
         phrase = self._joined(self._buffers.take_phrase())
         if not _is_audible(phrase):
             return False
@@ -556,6 +567,42 @@ class LocalSession:
             return False
         self._committed = f"{self._committed} {text}".strip()
         return True
+
+    def _reload_if_released(self) -> bool:
+        """Whether a cosmetic decode can run now; reload a model the idle sweep released.
+
+        The sweep does not know about live sessions, and with nothing resident `decode`
+        answers ``""``, so the live text stopped until the final reloaded. The first
+        cosmetic decode to find NOTHING resident starts that reload as a task, so `feed`
+        never waits for a load; ``restore_only`` keeps a model another caller loaded
+        and fetches no missing one. A failed one waits for the next utterance.
+        """
+        task = self._reload
+        if task is not None:
+            if not task.done():
+                return False
+            self._reload = None
+            key = None if task.cancelled() else task.result()
+            if key is None:
+                self._reload_failed = True
+                return False
+            self._key = key
+        if self._key is None or self._engine.loaded_key is not None:
+            return True
+        if not self._reload_failed:
+            self._reload = asyncio.create_task(self._restore())
+        return False
+
+    async def _restore(self) -> LoadedKey | None:
+        try:
+            result = await self._engine.ensure_loaded(
+                self._model_name, self._language, restore_only=True
+            )
+        except Exception:  # noqa: BLE001 -- cosmetic; the final re-prepares and reports
+            logger.warning("Reloading the released speech model failed", exc_info=True)
+            return None
+        # No await since the load lock was released, so this is the key just loaded.
+        return self._engine.loaded_key if result.ok else None
 
     def _with_committed(self, text: str) -> str:
         return f"{self._committed} {text}".strip() if self._committed else text
