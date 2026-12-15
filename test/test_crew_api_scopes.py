@@ -257,7 +257,8 @@ def test_the_routes_that_serve_an_app_credential() -> None:
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC
         assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), *local}
-    assert crew_api_auth.app_owner_only_routes() == set()
+    # The one Public route no app is served yet: a chat's items, for the machine owner.
+    assert crew_api_auth.app_owner_only_routes() == {"/v1/crew/chats/{chat_id}/items"}
 
 
 @pytest.mark.asyncio

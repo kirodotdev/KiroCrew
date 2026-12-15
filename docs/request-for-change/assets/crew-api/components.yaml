@@ -121,6 +121,7 @@ components:
       - model_not_found
       - method_not_supported
       - response_in_progress
+      - chat_busy
       - approval_already_resolved
       - grant_request_already_resolved
       - resync_required
@@ -1676,6 +1677,16 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/ChatInstance'
+    ChatItemList:
+      description: One page of a chat's message items. Amendment, 2026-12-15, proposed.
+      allOf:
+      - $ref: '#/components/schemas/ListEnvelope'
+      - type: object
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/MessageItem'
     BotList:
       allOf:
       - $ref: '#/components/schemas/ListEnvelope'

@@ -4984,6 +4984,10 @@
       "earlierMessagesBar": {
         "load_earlier_messages": "Load earlier messages"
       },
+      "sectionMarkerRow": {
+        "end_of": "End of section: {{label}}",
+        "unnamed": "unnamed"
+      },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}} (preview)",
         "badge": "Preview, not applied",
@@ -8191,6 +8195,8 @@
         "show_a_favicon_and_page_title_instead_of_the_raw_summary": "Each linked site sees a request from your IP address.",
         "show_context_percentage": "Show Context Percentage",
         "show_intermediate_reasoning_text_between_tool_ca": "Show intermediate reasoning text between tool calls instead of collapsing everything",
+        "show_section_markers": "Show section markers",
+        "show_section_markers_desc": "Draw a labelled divider where the agent marks the end of one unit of work.",
         "show_thinking_inline": "Show Thinking Inline",
         "show_timestamps": "Show Timestamps",
         "show_token_usage": "Show Context Tokens",
@@ -8860,7 +8866,22 @@
         "not_applied_on": "Sharing is still off: turning it on is saved but not applied yet.",
         "not_applied_off": "Sharing is still on: turning it off is saved but not applied yet.",
         "not_applied_add": "{{name}} isn't on the list Slack uses yet: adding them is saved but not applied.",
-        "not_applied_remove": "{{name}} is still on the list Slack uses: removing them is saved but not applied yet."
+        "not_applied_remove": "{{name}} is still on the list Slack uses: removing them is saved but not applied yet.",
+        "roles_pending": "Names and roles are saved here, but they don't change what anyone on the list can do yet.",
+        "name_label": "Name for {{id}}",
+        "name_placeholder": "Name",
+        "name_invalid": "Use one line of up to {{max}} characters with a letter or a digit, without any of {{chars}}, and not the word “{{word}}”.",
+        "role_label": "Role for {{name}}",
+        "role_guest": "Guest",
+        "role_member": "Member",
+        "member_confirm_title": "Make “{{name}}” a member?",
+        "member_confirm_body": "Once roles take effect, a member may ask for work that changes things, save lessons, and look up your saved memory, notes of your other chats included.",
+        "member_confirm_label": "Make member",
+        "lines_label": "May ask for",
+        "lines_size": "{{lines}} of {{maxLines}} lines, {{chars}} of {{maxChars}} characters",
+        "lines_unusable": "Fix {{file}} in the {{productName}} data folder. Until then, none of this list's lines apply.",
+        "everyone_label": "Everyone on the list may ask for",
+        "record_unreadable": "Fix or delete {{file}} in the {{productName}} data folder, then try again. Until then, everyone on the list counts as a guest."
       },
       "slackPanel": {
         "add": "Add",

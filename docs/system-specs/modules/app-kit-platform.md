@@ -3936,7 +3936,7 @@ is owner-gated by default:
 | Caller | Outcome |
 |---|---|
 | a dashboard session (present, empty app claim) that is the owner or an admitted Shared Crew teammate | passes; the handler's own owner and identity checks apply |
-| any other dashboard session (a messaging-allowlist link) | 403 `owner_only` (`require_owner_for_dashboard_caller`); `POST /api/chat`, which names its slot in the body, asks the same gate |
+| any other dashboard session (a messaging-allowlist link) | 403 `owner_only` (`require_owner_for_dashboard_caller`); `POST /api/chat` and `POST /v1/chat/completions`, which name their slot in the body, ask the same gate |
 | no app claim (an internal-secret call with no derived app) | passes; the handler's own owner and identity checks apply. A caller the host check does not place on the host acts only on its own slot on the project, workspace, agent, fork and close routes, and is refused on the regenerate, edit-resend, rewind, continue, repair-images, side-turn and queue edit and cancel routes unless it is a `cron:` script on a slot it opened ([dashboard-token-auth](dashboard-token-auth.md#session-less-internal-calls-from-a-sandboxed-process)) |
 | app that owns the slot (`slot._app == request["app"]`) while the slot still runs on its own session and writes its own transcript | passes. The slot's own session is `dashboard:<key>`, or, for a task-runner result tab `task-review-<token>`, the `taskrunner:<task_id>:chat:<token>` session minted for that tab (`own_session_key`) |
 | app that owns the slot, but the slot is linked to another session or writes another transcript | 404 `slot_not_found`, plus an SEL `app_isolation` denial naming the route |
@@ -6180,7 +6180,11 @@ The boundary:
   `pointerover`, fired once as the pointer enters a link, so a pointer already
   resting on one when the listeners attach is not seen: a test that hovers right
   after page load waits for that attribute first
-  (`playwright/link-preview-frame-sandbox.spec.ts`).
+  (`playwright/link-preview-frame-sandbox.spec.ts`). A touch pointer (each event's
+  own `pointerType`) never hovers: a tap (one finger lifted within 500 ms and 10 px
+  of its press, and no scroll of what holds the span from 100 ms before it) on a span
+  shows that card at once, a second tap while it shows unpinned or a tap elsewhere
+  ends it, and a tap on a link stays a click.
 - **What the frame gets.** Only `postMessage` traffic: the hovered URL or text, the
   anchor rect, the theme, the modifier keys, and plain key presses while a card
   shows (`linkPreviewProtocol.ts`). Never the chat DOM, a cookie (its requests are
@@ -6238,7 +6242,7 @@ The boundary:
   invocation (there are no card controls on `ctx`), so a late completion for an
   earlier hover names the earlier show and the dashboard drops it. Dismissal
   (leave, Escape, blur, or a scroll that moves the link before its card is
-  open) retires the current invocation too, and a ready card
+  open, or at any time for a tapped span) retires the current invocation too, and a ready card
   that was not yet visible is still sent `hide`, so a late `open` never shows a
   dismissed card. An unnamed text pattern is named by its declaration index before
   the grant filter runs, so a pattern waiting for approval never renames a later
@@ -17884,7 +17888,14 @@ with the redacted error last (the feed truncates a row at its end; tested by
 `test_a_failure_note_says_what_happens_next_before_the_error`). It leaves the old
 version running and is retried on later checks, up to `MAX_FAILED_ATTEMPTS` (3) tries
 at one published version: each try stops and restarts the app, so a refusal that recurs
-every time (an admission denial, a withdrawn trust grant) settles instead of repeating. A retryable refusal (a startup hook
+every time (an admission denial, a withdrawn trust grant) settles instead of repeating. The
+count and whether the note was posted come from a read of the file retried through a
+Windows sharing violation; when that read still fails, both come from this run's own
+records (a gateway start clears them): the note is posted again at most once per run while
+the file stays unreadable, and a version that keeps failing settles after three tries in
+this run. A count taken from those records never lowers the one the file holds for that
+version, and is not added to it either, so a try made while the file could not be read can
+leave that version tried more than three times in all. A retryable refusal (a startup hook
 still running) records nothing. All notes go on `system.apps`. `update_notify` skips an
 app whose effective mode is `on`, so one release is never announced by both producers;
 a `never` app is still announced, and so is an `on` app the updater cannot touch

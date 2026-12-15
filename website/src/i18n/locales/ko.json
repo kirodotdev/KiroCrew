@@ -3622,7 +3622,13 @@
       "scroll_for_more_count": "스크롤하여 더 보기… ({{count}}개 남음)",
       "sheet_cols_truncated": "추가 열은 표시되지 않음",
       "sheet_empty": "빈 시트",
-      "sheet_formulas_note": "계산된 값이 이 파일에 저장되어 있지 않습니다 — 수식 셀에는 수식이 표시됩니다",
+      "sheet_formulas_missing_values_note": "일부 수식 셀에는 저장된 값이 없어 수식이 표시됩니다",
+      "office_doc_draw_failed": "다시 시도를 눌러 이 파일을 다시 그리거나 해당 앱에서 여세요.",
+      "office_doc_content_redacted": "이 파일의 텍스트에 자격 증명처럼 보이는 내용이 있어 그리지 않습니다. 아래 텍스트는 가려져 있습니다.",
+      "office_doc_unreadable": "이 파일은 너무 크거나 복잡해서 여기에서 그릴 수 없습니다. 아래에 더 간단한 미리보기가 표시됩니다.",
+      "office_doc_retry": "다시 시도",
+      "office_doc_zoom": "확대/축소",
+      "office_doc_fit_width": "너비에 맞춤",
       "sheet_loading": "스프레드시트 로드 중…",
       "sheet_preview_failed": "미리보기에 실패했습니다.",
       "sheet_showing_rows": "처음 {{shown}}개 행 표시 중",
@@ -10704,6 +10710,10 @@
         "load_failed": "이전 메시지를 불러올 수 없습니다",
         "retry": "다시 시도"
       },
+      "sectionMarkerRow": {
+        "end_of": "섹션 {{label}} 끝",
+        "unnamed": "이름 없음"
+      },
       "sessionSummary": {
         "empty_body": "요약은 턴이 끝날 때 작성됩니다. 이 세션의 요약을 받으려면 메시지를 보내세요.",
         "empty_generate_body": "이 세션은 아직 요약되지 않았습니다.",
@@ -16576,6 +16586,8 @@
         "show_context_percentage": "컨텍스트 비율 표시",
         "show_intermediate_reasoning_text_between_tool_ca": "모두 접지 않고 도구 호출 사이의 중간 추론 텍스트를 표시합니다",
         "show_occasional_feature_discovery_tips_above_the": "에이전트가 작업하는 동안 입력창 위에 기능 안내 팁을 간간이 표시합니다",
+        "show_section_markers": "섹션 구분선 표시",
+        "show_section_markers_desc": "에이전트가 작업 단위의 끝을 표시한 곳에 레이블이 있는 구분선을 그립니다.",
         "show_thinking_inline": "사고 과정 인라인 표시",
         "show_timestamps": "타임스탬프 표시",
         "show_token_usage": "컨텍스트 토큰 표시",
@@ -18334,7 +18346,22 @@
         "not_applied_on": "공유가 아직 꺼져 있습니다: 켜기는 저장되었지만 아직 적용되지 않았습니다.",
         "not_applied_off": "공유가 아직 켜져 있습니다: 끄기는 저장되었지만 아직 적용되지 않았습니다.",
         "not_applied_add": "{{name}}은(는) 아직 Slack이 사용하는 목록에 없습니다: 추가는 저장되었지만 적용되지 않았습니다.",
-        "not_applied_remove": "{{name}}은(는) 아직 Slack이 사용하는 목록에 있습니다: 제거는 저장되었지만 아직 적용되지 않았습니다."
+        "not_applied_remove": "{{name}}은(는) 아직 Slack이 사용하는 목록에 있습니다: 제거는 저장되었지만 아직 적용되지 않았습니다.",
+        "roles_pending": "이름과 역할은 여기에 저장되지만, 목록에 있는 사람이 할 수 있는 일은 아직 바뀌지 않습니다.",
+        "name_label": "‘{{id}}’의 이름",
+        "name_placeholder": "이름",
+        "name_invalid": "문자나 숫자가 들어간 {{max}}자 이하의 한 줄을 사용하세요. {{chars}} 문자는 쓸 수 없고 ‘{{word}}’(이)라는 단어도 쓸 수 없습니다.",
+        "role_label": "‘{{name}}’의 역할",
+        "role_guest": "게스트",
+        "role_member": "멤버",
+        "member_confirm_title": "‘{{name}}’을(를) 멤버로 지정하시겠습니까?",
+        "member_confirm_body": "역할이 적용되면 멤버는 무언가를 변경하는 작업을 요청하고, 학습 내용을 저장하고, 다른 채팅의 노트를 포함해 저장된 메모리를 조회할 수 있게 됩니다.",
+        "member_confirm_label": "멤버로 지정",
+        "lines_label": "요청할 수 있는 것",
+        "lines_size": "{{maxLines}}줄 중 {{lines}}줄, {{maxChars}}자 중 {{chars}}자",
+        "lines_unusable": "{{productName}} 데이터 폴더의 ‘{{file}}’을(를) 고치세요. 그때까지 이 목록의 줄은 모두 적용되지 않습니다.",
+        "everyone_label": "목록의 모든 사람이 요청할 수 있는 것",
+        "record_unreadable": "{{productName}} 데이터 폴더의 ‘{{file}}’을(를) 고치거나 삭제한 다음 다시 시도하세요. 그때까지 목록의 모든 사람은 게스트로 취급됩니다."
       },
       "slackPanel": {
         "add": "추가",

@@ -3776,7 +3776,13 @@
       "scroll_for_more_count": "Role para ver mais… ({{count}} restantes)",
       "sheet_cols_truncated": "Colunas adicionais não exibidas",
       "sheet_empty": "Planilha vazia",
-      "sheet_formulas_note": "Os valores calculados não estão salvos neste arquivo — as células de fórmula mostram sua fórmula",
+      "sheet_formulas_missing_values_note": "Algumas células de fórmula não têm valor salvo e mostram sua fórmula",
+      "office_doc_draw_failed": "Pressione Tentar novamente para redesenhar o arquivo ou abra-o no próprio app.",
+      "office_doc_content_redacted": "Este arquivo não é desenhado porque o texto contém algo que parece uma credencial. O texto abaixo está ocultado.",
+      "office_doc_unreadable": "Este arquivo é grande ou complexo demais para ser desenhado aqui. Abaixo há uma prévia mais simples.",
+      "office_doc_retry": "Tentar novamente",
+      "office_doc_zoom": "Zoom",
+      "office_doc_fit_width": "Ajustar à largura",
       "sheet_loading": "Carregando planilha…",
       "sheet_preview_failed": "Falha na pré-visualização.",
       "sheet_showing_rows": "Mostrando as primeiras {{shown}} linhas",
@@ -11192,6 +11198,10 @@
         "load_failed": "Não foi possível carregar as mensagens anteriores",
         "retry": "Tentar novamente"
       },
+      "sectionMarkerRow": {
+        "end_of": "Fim da seção: {{label}}",
+        "unnamed": "sem nome"
+      },
       "sessionSummary": {
         "empty_body": "O resumo é escrito quando um turno termina. Envie uma mensagem para obter um desta sessão.",
         "empty_generate_body": "Esta sessão ainda não foi resumida.",
@@ -17460,6 +17470,8 @@
         "show_context_percentage": "Mostrar porcentagem de contexto",
         "show_intermediate_reasoning_text_between_tool_ca": "Mostrar o texto de raciocínio intermediário entre as chamadas de ferramenta em vez de recolher tudo",
         "show_occasional_feature_discovery_tips_above_the": "Mostrar dicas ocasionais de descoberta de recursos acima do compositor enquanto o agente trabalha",
+        "show_section_markers": "Mostrar marcadores de seção",
+        "show_section_markers_desc": "Desenha um divisor com rótulo onde o agente marca o fim de uma unidade de trabalho.",
         "show_thinking_inline": "Mostrar raciocínio embutido",
         "show_timestamps": "Mostrar carimbos de hora",
         "show_token_usage": "Mostrar os tokens de contexto",
@@ -19266,7 +19278,22 @@
         "not_applied_on": "O compartilhamento ainda está desligado: a mudança para ligar está salva, mas ainda não foi aplicada.",
         "not_applied_off": "O compartilhamento ainda está ligado: a mudança para desligar está salva, mas ainda não foi aplicada.",
         "not_applied_add": "{{name}} ainda não está na lista que o Slack usa: a adição está salva, mas não foi aplicada.",
-        "not_applied_remove": "{{name}} ainda está na lista que o Slack usa: a remoção está salva, mas ainda não foi aplicada."
+        "not_applied_remove": "{{name}} ainda está na lista que o Slack usa: a remoção está salva, mas ainda não foi aplicada.",
+        "roles_pending": "Nomes e funções ficam salvos aqui, mas ainda não mudam o que alguém da lista pode fazer.",
+        "name_label": "Nome para {{id}}",
+        "name_placeholder": "Nome",
+        "name_invalid": "Use uma única linha de até {{max}} caracteres com uma letra ou um dígito, sem nenhum de {{chars}}, e que não seja a palavra “{{word}}”.",
+        "role_label": "Função de {{name}}",
+        "role_guest": "Convidado",
+        "role_member": "Membro",
+        "member_confirm_title": "Tornar “{{name}}” membro?",
+        "member_confirm_body": "Quando as funções entrarem em vigor, um membro poderá pedir trabalho que muda coisas, salvar lições e consultar sua memória salva, incluindo as notas dos seus outros chats.",
+        "member_confirm_label": "Tornar membro",
+        "lines_label": "Pode pedir",
+        "lines_size": "{{lines}} de {{maxLines}} linhas, {{chars}} de {{maxChars}} caracteres",
+        "lines_unusable": "Corrija {{file}} na pasta de dados do {{productName}}. Até lá, nenhuma linha desta lista se aplica.",
+        "everyone_label": "Todas as pessoas da lista podem pedir",
+        "record_unreadable": "Corrija ou exclua {{file}} na pasta de dados do {{productName}} e tente de novo. Até lá, todas as pessoas da lista contam como convidadas."
       },
       "slackPanel": {
         "add": "Adicionar",

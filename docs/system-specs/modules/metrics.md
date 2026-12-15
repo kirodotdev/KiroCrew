@@ -1675,7 +1675,11 @@ fail the read: `_parse_token_history` reads a token or `cost` field that is not 
 finite number (a null, a string, an int wider than a double) as 0;
 `cost_breakdown` counts a row with no credits as a turn that billed none and
 skips one whose `credits` is not a finite number, and `slot_spend` skips both,
-all through `usage_spend._finite_number`.
+all through `usage_spend._finite_number`. One row's bad name does not fail it
+either: `_parse_token_history` reads a `model` or `provider` that is not a string
+(a null, a number, a bool, a list, an object) as a missing one, so the row still
+counts in the totals and the daily rows, and only the groupings by that name
+leave it out.
 
 **Subagent turns are excluded from both readers.** `usage.is_session_slot(slot)`
 drops any row whose `telemetry_channel_of` is `subagent`, at the point the row is

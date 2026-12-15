@@ -3699,7 +3699,13 @@
       "scroll_for_more_count": "Scrollen für mehr… (noch {{count}})",
       "sheet_cols_truncated": "Weitere Spalten werden nicht angezeigt",
       "sheet_empty": "Leeres Arbeitsblatt",
-      "sheet_formulas_note": "Berechnete Werte sind in dieser Datei nicht gespeichert — Formelzellen zeigen ihre Formel",
+      "sheet_formulas_missing_values_note": "Einige Formelzellen haben keinen gespeicherten Wert und zeigen ihre Formel",
+      "office_doc_draw_failed": "Drücke „Erneut versuchen“, um die Datei neu zu zeichnen, oder öffne sie in ihrer eigenen App.",
+      "office_doc_content_redacted": "Diese Datei wird nicht gezeichnet, weil ihr Text etwas enthält, das wie ein Zugangsschlüssel aussieht. Der Text unten ist geschwärzt.",
+      "office_doc_unreadable": "Diese Datei ist zu groß oder zu komplex, um sie hier zu zeichnen. Unten siehst du eine einfachere Vorschau.",
+      "office_doc_retry": "Erneut versuchen",
+      "office_doc_zoom": "Zoom",
+      "office_doc_fit_width": "An Breite anpassen",
       "sheet_loading": "Tabelle wird geladen…",
       "sheet_preview_failed": "Vorschau fehlgeschlagen.",
       "sheet_showing_rows": "Erste {{shown}} Zeilen werden angezeigt",
@@ -10948,6 +10954,10 @@
         "load_failed": "Frühere Nachrichten konnten nicht geladen werden",
         "retry": "Erneut versuchen"
       },
+      "sectionMarkerRow": {
+        "end_of": "Ende des Abschnitts: {{label}}",
+        "unnamed": "unbenannt"
+      },
       "sessionSummary": {
         "empty_body": "Die Zusammenfassung entsteht am Ende eines Durchlaufs. Sende eine Nachricht, um eine für diese Sitzung zu erhalten.",
         "empty_generate_body": "Diese Sitzung wurde noch nicht zusammengefasst.",
@@ -17018,6 +17028,8 @@
         "show_context_percentage": "Kontextprozentsatz anzeigen",
         "show_intermediate_reasoning_text_between_tool_ca": "Zwischenzeitlichen Reasoning-Text zwischen Werkzeugaufrufen anzeigen, statt alles einzuklappen",
         "show_occasional_feature_discovery_tips_above_the": "Gelegentliche Tipps zu Funktionen über dem Eingabefeld anzeigen, während der Agent arbeitet",
+        "show_section_markers": "Abschnittsmarken anzeigen",
+        "show_section_markers_desc": "Zeichnet eine beschriftete Trennlinie dort, wo der Agent das Ende einer Arbeitseinheit markiert.",
         "show_thinking_inline": "Denkprozess inline anzeigen",
         "show_timestamps": "Zeitstempel anzeigen",
         "show_token_usage": "Kontext-Token anzeigen",
@@ -18800,7 +18812,22 @@
         "not_applied_on": "Teilen ist noch aus: Das Einschalten ist gespeichert, aber noch nicht übernommen.",
         "not_applied_off": "Teilen ist noch an: Das Ausschalten ist gespeichert, aber noch nicht übernommen.",
         "not_applied_add": "{{name}} steht noch nicht auf der Liste, die Slack nutzt: Das Hinzufügen ist gespeichert, aber nicht übernommen.",
-        "not_applied_remove": "{{name}} steht noch auf der Liste, die Slack nutzt: Das Entfernen ist gespeichert, aber noch nicht übernommen."
+        "not_applied_remove": "{{name}} steht noch auf der Liste, die Slack nutzt: Das Entfernen ist gespeichert, aber noch nicht übernommen.",
+        "roles_pending": "Namen und Rollen werden hier gespeichert, ändern aber noch nicht, was jemand auf der Liste tun kann.",
+        "name_label": "Name für {{id}}",
+        "name_placeholder": "Name",
+        "name_invalid": "Verwende eine Zeile mit höchstens {{max}} Zeichen, die einen Buchstaben oder eine Ziffer enthält, ohne eines der Zeichen {{chars}}, und nicht das Wort „{{word}}“.",
+        "role_label": "Rolle für {{name}}",
+        "role_guest": "Gast",
+        "role_member": "Mitglied",
+        "member_confirm_title": "„{{name}}“ zum Mitglied machen?",
+        "member_confirm_body": "Sobald Rollen wirksam werden, kann ein Mitglied Arbeit anfordern, die etwas ändert, Lektionen speichern und deine gespeicherten Erinnerungen durchsuchen, einschließlich der Notizen deiner anderen Chats.",
+        "member_confirm_label": "Zum Mitglied machen",
+        "lines_label": "Darf anfordern",
+        "lines_size": "{{lines}} von {{maxLines}} Zeilen, {{chars}} von {{maxChars}} Zeichen",
+        "lines_unusable": "Repariere {{file}} im Datenordner von {{productName}}. Bis dahin gilt keine Zeile dieser Liste.",
+        "everyone_label": "Alle auf der Liste dürfen anfordern",
+        "record_unreadable": "Repariere oder lösche {{file}} im Datenordner von {{productName}} und versuche es dann erneut. Bis dahin gelten alle auf der Liste als Gast."
       },
       "slackPanel": {
         "add": "Hinzufügen",

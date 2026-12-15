@@ -232,6 +232,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.show-full-titles-while-scrolling': ['long titles', 'full chat title', 'truncated titles'],
   'chat.show-optimize-prompt': ['optimize prompt button', 'prompt optimizer button', 'hide optimize button'],
   'chat.show-pasted-text-in-full': ['large paste', 'pasted text collapsed', 'expand paste'],
+  'chat.show-section-markers': ['section markers', 'section dividers', 'end of section', 'chapter breaks', 'show section breaks', 'hide section markers'],
   'chat.show-thinking-inline': ['show thinking', 'show thinking in chat', 'show reasoning', 'hide thinking', 'thinking blocks', 'see the model thinking'],
   'chat.show-timestamps': ['time', 'clock', 'message time'],
   'chat.simplified-tool-call-names': ['friendly tool names', 'raw tool names', 'tool call labels'],

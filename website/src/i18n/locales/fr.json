@@ -3776,7 +3776,13 @@
       "scroll_for_more_count": "Faites défiler pour en voir plus… ({{count}} lignes restantes)",
       "sheet_cols_truncated": "Colonnes supplémentaires non affichées",
       "sheet_empty": "Feuille vide",
-      "sheet_formulas_note": "Les valeurs calculées ne sont pas enregistrées dans ce fichier — les cellules de formule affichent leur formule",
+      "sheet_formulas_missing_values_note": "Certaines cellules de formule n’ont pas de valeur enregistrée et affichent leur formule",
+      "office_doc_draw_failed": "Appuie sur Réessayer pour redessiner ce fichier, ou ouvre-le dans son application.",
+      "office_doc_content_redacted": "Ce fichier n’est pas dessiné, car son texte contient ce qui ressemble à un identifiant secret. Le texte ci-dessous est masqué.",
+      "office_doc_unreadable": "Ce fichier est trop volumineux ou complexe pour être dessiné ici. Un aperçu plus simple s’affiche ci-dessous.",
+      "office_doc_retry": "Réessayer",
+      "office_doc_zoom": "Zoom",
+      "office_doc_fit_width": "Ajuster à la largeur",
       "sheet_loading": "Chargement de la feuille de calcul…",
       "sheet_preview_failed": "Échec de l'aperçu.",
       "sheet_showing_rows": "Affichage des {{shown}} premières lignes",
@@ -11192,6 +11198,10 @@
         "load_failed": "Impossible de charger les messages précédents",
         "retry": "Réessayer"
       },
+      "sectionMarkerRow": {
+        "end_of": "Fin de la section : {{label}}",
+        "unnamed": "sans nom"
+      },
       "sessionSummary": {
         "empty_body": "Le résumé est écrit à la fin d'un tour. Envoyez un message pour en obtenir un pour cette session.",
         "empty_generate_body": "Cette session n'a pas encore été résumée.",
@@ -17460,6 +17470,8 @@
         "show_context_percentage": "Afficher le pourcentage de contexte",
         "show_intermediate_reasoning_text_between_tool_ca": "Afficher le texte de raisonnement intermédiaire entre les appels d'outils au lieu de tout replier",
         "show_occasional_feature_discovery_tips_above_the": "Afficher de temps en temps des astuces de découverte des fonctionnalités au-dessus de la zone de rédaction pendant que l’agent travaille",
+        "show_section_markers": "Afficher les marqueurs de section",
+        "show_section_markers_desc": "Trace un séparateur étiqueté là où l’agent marque la fin d’une unité de travail.",
         "show_thinking_inline": "Afficher la réflexion en ligne",
         "show_timestamps": "Afficher les horodatages",
         "show_token_usage": "Afficher les jetons de contexte",
@@ -19266,7 +19278,22 @@
         "not_applied_on": "Le partage est toujours désactivé : l’activation est enregistrée, mais pas encore appliquée.",
         "not_applied_off": "Le partage est toujours activé : la désactivation est enregistrée, mais pas encore appliquée.",
         "not_applied_add": "{{name}} n’est pas encore sur la liste qu’utilise Slack : l’ajout est enregistré, mais pas appliqué.",
-        "not_applied_remove": "{{name}} est toujours sur la liste qu’utilise Slack : le retrait est enregistré, mais pas encore appliqué."
+        "not_applied_remove": "{{name}} est toujours sur la liste qu’utilise Slack : le retrait est enregistré, mais pas encore appliqué.",
+        "roles_pending": "Les noms et les rôles sont enregistrés ici, mais ils ne changent pas encore ce que peuvent faire les personnes de la liste.",
+        "name_label": "Nom pour {{id}}",
+        "name_placeholder": "Nom",
+        "name_invalid": "Utilise une seule ligne de {{max}} caractères au plus, avec une lettre ou un chiffre, sans aucun des caractères {{chars}}, et qui n’est pas le mot « {{word}} ».",
+        "role_label": "Rôle de {{name}}",
+        "role_guest": "Invité",
+        "role_member": "Membre",
+        "member_confirm_title": "Faire de « {{name}} » un membre ?",
+        "member_confirm_body": "Une fois les rôles en vigueur, un membre pourra demander un travail qui modifie des choses, enregistrer des leçons et consulter ta mémoire enregistrée, y compris les notes de tes autres chats.",
+        "member_confirm_label": "Rendre membre",
+        "lines_label": "Peut demander",
+        "lines_size": "{{lines}} lignes sur {{maxLines}}, {{chars}} caractères sur {{maxChars}}",
+        "lines_unusable": "Corrige {{file}} dans le dossier de données de {{productName}} ; d’ici là, aucune ligne de cette liste ne s’applique.",
+        "everyone_label": "Toutes les personnes de la liste peuvent demander",
+        "record_unreadable": "Corrige ou supprime {{file}} dans le dossier de données de {{productName}}, puis réessaie. D’ici là, toutes les personnes de la liste comptent comme invitées."
       },
       "slackPanel": {
         "add": "Ajouter",

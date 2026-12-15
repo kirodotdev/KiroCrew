@@ -101,6 +101,27 @@ def _fresh_computer_use_gateway_facts():
 
 
 @per_test_guard
+def _fresh_macos_keyboard_layout():
+    """Start and end every test with no keyboard layout bound or remembered.
+
+    ``macos_keyboard_layout._carbon`` keeps the Carbon handle bound on first use and
+    ``_tables`` each layout's table by input source, so a fake Carbon or a fake layout
+    one test installed would otherwise answer a later test's key press.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.macos_keyboard_layout")
+        if module is not None:
+            module.reset()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _fresh_windows_uia_client_facts():
     """Start and end every test with no UI Automation client fact remembered.
 

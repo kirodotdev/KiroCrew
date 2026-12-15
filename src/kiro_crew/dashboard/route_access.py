@@ -550,6 +550,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # whose grant holds the chat list scope, or the owner gate and then the machine owner
     # alone. Reads only. Contract test: test_crew_api_chats.py.
     ("GET", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.list", PREVIEW),
+    # One listed chat's finished turns as output items (crew_api_chat_items): the owner
+    # gate and then the machine owner alone; no app. Reads only.
+    # Contract test: test_crew_api_chat_items.py.
+    ("GET", crew_api_chat_names.ITEMS_PATH): RouteAccess("crew_api.chats.items.list", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.
@@ -613,6 +617,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
     # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.
     ("GET", "/api/usage/wrapped"): RouteAccess("usage.wrapped.read", UNSTABLE),
+    # Owner dashboard only, from this machine's own browser; never an app token or
+    # an internal caller (slack_shared_access.py). Writes one listed person's role
+    # or name to the people record.
+    ("PUT", "/api/slack/shared-access/users/{user_id}"): RouteAccess(
+        "slack.shared_access.set_person", UNSTABLE
+    ),
 }
 
 

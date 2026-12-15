@@ -3776,7 +3776,13 @@
       "scroll_for_more_count": "Scorri per altro… ({{count}} rimanenti)",
       "sheet_cols_truncated": "Colonne aggiuntive non mostrate",
       "sheet_empty": "Foglio vuoto",
-      "sheet_formulas_note": "I valori calcolati non sono salvati in questo file — le celle con formule mostrano la formula",
+      "sheet_formulas_missing_values_note": "Alcune celle con formule non hanno un valore salvato e mostrano la formula",
+      "office_doc_draw_failed": "Premi Riprova per ridisegnare il file, oppure aprilo nella sua app.",
+      "office_doc_content_redacted": "Questo file non viene disegnato perché il testo contiene qualcosa che sembra una credenziale. Il testo qui sotto è oscurato.",
+      "office_doc_unreadable": "Questo file è troppo grande o complesso per essere disegnato qui. Qui sotto c’è un’anteprima più semplice.",
+      "office_doc_retry": "Riprova",
+      "office_doc_zoom": "Zoom",
+      "office_doc_fit_width": "Adatta alla larghezza",
       "sheet_loading": "Caricamento del foglio di calcolo…",
       "sheet_preview_failed": "Anteprima non riuscita.",
       "sheet_showing_rows": "Prime {{shown}} righe visualizzate",
@@ -11192,6 +11198,10 @@
         "load_failed": "Impossibile caricare i messaggi precedenti",
         "retry": "Riprova"
       },
+      "sectionMarkerRow": {
+        "end_of": "Fine della sezione: {{label}}",
+        "unnamed": "senza nome"
+      },
       "sessionSummary": {
         "empty_body": "Il riepilogo viene scritto quando un turno finisce. Invia un messaggio per ottenerne uno per questa sessione.",
         "empty_generate_body": "Questa sessione non è ancora stata riassunta.",
@@ -17460,6 +17470,8 @@
         "show_context_percentage": "Mostra la percentuale del contesto",
         "show_intermediate_reasoning_text_between_tool_ca": "Mostra il testo del ragionamento intermedio tra le chiamate agli strumenti invece di comprimere tutto",
         "show_occasional_feature_discovery_tips_above_the": "Mostra di tanto in tanto suggerimenti sulle funzionalità sopra la casella di composizione mentre l’agente lavora",
+        "show_section_markers": "Mostra i separatori di sezione",
+        "show_section_markers_desc": "Disegna un divisore con etichetta dove l’agente segna la fine di un’unità di lavoro.",
         "show_thinking_inline": "Mostra il ragionamento inline",
         "show_timestamps": "Mostra i timestamp",
         "show_token_usage": "Mostra i token di contesto",
@@ -19266,7 +19278,22 @@
         "not_applied_on": "La condivisione è ancora disattivata: l'attivazione è salvata, ma non ancora applicata.",
         "not_applied_off": "La condivisione è ancora attiva: la disattivazione è salvata, ma non ancora applicata.",
         "not_applied_add": "{{name}} non è ancora nell'elenco che usa Slack: l'aggiunta è salvata, ma non applicata.",
-        "not_applied_remove": "{{name}} è ancora nell'elenco che usa Slack: la rimozione è salvata, ma non ancora applicata."
+        "not_applied_remove": "{{name}} è ancora nell'elenco che usa Slack: la rimozione è salvata, ma non ancora applicata.",
+        "roles_pending": "Nomi e ruoli vengono salvati qui, ma non cambiano ancora ciò che può fare chi è nell'elenco.",
+        "name_label": "Nome per {{id}}",
+        "name_placeholder": "Nome",
+        "name_invalid": "Usa una sola riga di massimo {{max}} caratteri con una lettera o una cifra, senza nessuno di {{chars}}, e che non sia la parola «{{word}}».",
+        "role_label": "Ruolo di {{name}}",
+        "role_guest": "Ospite",
+        "role_member": "Membro",
+        "member_confirm_title": "Rendere «{{name}}» un membro?",
+        "member_confirm_body": "Quando i ruoli saranno attivi, un membro potrà chiedere lavoro che modifica le cose, salvare lezioni e consultare la tua memoria salvata, comprese le note delle tue altre chat.",
+        "member_confirm_label": "Rendi membro",
+        "lines_label": "Può chiedere",
+        "lines_size": "{{lines}} righe su {{maxLines}}, {{chars}} caratteri su {{maxChars}}",
+        "lines_unusable": "Correggi {{file}} nella cartella dati di {{productName}}. Fino ad allora, nessuna riga di questo elenco è valida.",
+        "everyone_label": "Tutte le persone nell'elenco possono chiedere",
+        "record_unreadable": "Correggi o elimina {{file}} nella cartella dati di {{productName}}, poi riprova. Fino ad allora, tutte le persone nell'elenco contano come ospiti."
       },
       "slackPanel": {
         "add": "Aggiungi",

@@ -14,6 +14,7 @@ import ast
 import asyncio
 import inspect
 import json
+import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -1634,16 +1635,21 @@ _MANY = 1000
 
 
 def test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once(
-    log, tmp_path
+    log, tmp_path, monkeypatch
 ) -> None:
     from kiro_crew.dashboard.crew_api_event_records import MAX_FILE_BYTES
 
     # The stream already near full: what retention keeps is the newest half of it.
+    # Filling it takes some 35,000 appends. Each syncs to disk, which on a busy
+    # disk is slow enough to pass the test timeout, so the filling skips the sync.
+    # The burst under test below syncs every event as the product does.
     filler = {"chat": "chat_" + "f" * 32, "turn": 1, "result": "completed"}
     path = log.directory / f"{OWNER_STREAM}.jsonl"
-    while not path.exists() or path.stat().st_size < MAX_FILE_BYTES - 64 * 1024:
-        for _ in range(500):
-            log.announce("chat.turn.completed", None, keys=(OWNER_STREAM,), **filler)
+    with monkeypatch.context() as unsynced:
+        unsynced.setattr(os, "fsync", lambda _fd: None)
+        while not path.exists() or path.stat().st_size < MAX_FILE_BYTES - 64 * 1024:
+            for _ in range(500):
+                log.announce("chat.turn.completed", None, keys=(OWNER_STREAM,), **filler)
     recent = log.events_after(OWNER_STREAM, None, 0)["latest_seq"]
     before = path.stat().st_size
 

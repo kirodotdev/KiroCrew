@@ -1224,7 +1224,9 @@ icon; an unrecognised or absent name renders a generic panel glyph.
 A link preview shows the app's own card when the user hovers a link in a chat
 message (links elsewhere in the dashboard never reach an app). The host owns detection (which links, the 300 ms hover delay, leave,
 Escape, scroll and blur); the app owns the card, which runs in a sandboxed frame.
-No app code runs until a link on one of the provider's `hosts` is hovered.
+No app code runs until a link on one of the provider's `hosts` is hovered, or a
+`textPatterns` match is hovered or tapped. On a touch screen a tap on a link stays a
+click and opens no card; a tap on a `textPatterns` match opens its card (below).
 
 ```json
 {
@@ -1260,7 +1262,7 @@ its fetches are refused.
 At most **one** provider per app; a link goes to the first enabled app whose
 `hosts` claim it.
 
-**Where the module runs.** Never in the dashboard's document. On the first hover
+**Where the module runs.** Never in the dashboard's document. On the first hover or tap
 the dashboard creates an iframe for the provider that is `sandbox="allow-scripts"`
 with no `allow-same-origin`, and loads a frame document the gateway serves at
 `/app-frame/<app>/linkPreviews/<id>/…` with its own `Content-Security-Policy: sandbox
@@ -1301,7 +1303,7 @@ export function activate(ctx: {
       dock(edge: 'left' | 'right' | null): void
     }
   }): void
-  leave(): void              // the pointer left the link; the card may hold itself open
+  leave(): void              // the pointer left the link, or a tap ended a tapped card; the card may hold itself open
   hide(reason: string): void // 'scroll' | 'escape' | 'blur' | 'other-provider' | 'disabled'
   theme?(theme: 'dark' | 'light'): void
   dispose?(): void           // the app was disabled
@@ -1318,7 +1320,7 @@ Two ways to draw:
   at most 8 cards stay pinned. `card.dragBy` moves it (use `screenX`/`screenY`
   deltas: the frame moves under the pointer) and `card.dock` sticks it to an edge.
   A scroll inside the card stays in the frame and never closes it. A scroll
-  elsewhere never closes a card that is already open, even when it moves the
+  elsewhere never closes a hovered card that is already open, even when it moves the
   hovered link (a streaming reply pulling the chat along): the card stays where
   it is, and the module gets `leave` on the first pointer move outside the card
   and the link. A scroll that moves the link while its show is still in the
@@ -1357,7 +1359,7 @@ logs the error and draws its own card where the app's card would be. The card
 says which of the three happened (it took too long, the app reported an error,
 the app is not available) and has **Retry**, which disposes that provider's
 failed frame and loads a new one for the same link, and a close button; Escape
-closes it too. Without Retry, the next hover at least 30 seconds later tries
+closes it too. Without Retry, the next hover or tap at least 30 seconds later tries
 again. When the app is disabled the host sends `hide('disabled')`
 and `dispose`, then removes the frame.
 
@@ -1410,7 +1412,15 @@ open the app's card:
   text, so a span written in raw message HTML reaches nothing a pattern would not.
 - `ctx.setTextPatternsOff(ids)` reports which ids the app's own settings turn off.
   The host remembers it across reloads, so the first paint after a reload already
-  follows the app's settings although the module only loads on the first hover.
+  follows the app's settings although the module only loads on the first hover or tap.
+- A tap is a touch pointer's, read from the tap itself, so a mouse or pen on a
+  touch screen still hovers. A tap on the span calls `show` at once, without the
+  hover delay and with every `modifiers` key false, and the end of the tap is not a
+  `leave`. The module gets `leave` on a tap outside the card and the span or a
+  second tap on the span while its card shows (after it closed the card, a tap sends
+  `leave` and a new `show`; after it pinned it, a tap opens a fresh card), and `hide`
+  on Escape, blur or a scroll that moves the span. A press held past half a second,
+  one that drags, one with a second finger down, or one in a scroll is no tap.
 - A pattern must compile with its flags and must not match the empty string. It is
   never run on the dashboard's thread, not even for that check: matching and the
   empty-string test happen in a Web Worker, one batch per render, with a hard budget
