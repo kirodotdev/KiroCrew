@@ -105,6 +105,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # operation/resources fields of a pre-handler denial (the SEL audit STORE,
         # not a logging handler). It redacts an audit record, not agent-output egress.
         "dashboard/server_runtime/security_middleware.py",
+        # Pure helper: `value_row` redacts a held env value's JSON before it builds
+        # the NAME=value pairs of the Claude settings row. It emits nothing; the
+        # notice row it feeds (`append_and_surface`) is the egress.
+        "dashboard/claude_settings_words.py",
         # The Claude child tool title on the parent session, redacted as the event is
         # built, like acp/session_handle_dispatch.py above. The event reaches the
         # browser through the runner's native cards, which are registered sinks.
@@ -116,6 +120,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # redacted before the row is handed to `append_and_surface`; the transcript
         # broadcast is the registered sink.
         "dashboard/harness_project_config_notice.py",
+        # The held Claude settings row's text and command rows, redacted before the row
+        # is handed to `append_and_surface`; the transcript broadcast is the registered sink.
+        "dashboard/claude_project_settings_notice.py",
+        # `kirocrew project-settings status`: values and hook commands, redacted before
+        # they are printed to the owner's own terminal.
+        "project_settings_cli.py",
         # Pure derivation: `shape_snapshot` runs the page's `page_safe_for` on each
         # bound field value before a widget block reads it, `redact_via_context` on
         # each string before the sanitizer seam, and `page_safe_for` again on the
