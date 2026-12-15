@@ -145,10 +145,12 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
 
 #: Each server's whole ``tools/list`` with the fabric off, by sha256 of its sorted JSON,
 #: as a fresh process on a fresh home lists it (this suite's own floor changes a list).
-# B=41b3bb88f3c value: sha256(json.dumps(<module>._list_tools(), sort_keys=True)) in a fresh home
-# mcp_core_tool_list is main 4dc354ab44c's.
+#: The person's home is a fresh one too: the core list names the agents under
+#: ``~/.kiro/agents``, so the real ``HOME`` would make the digest this host's.
+# main 4dc354ab44c value: sha256(json.dumps(<module>._list_tools(), sort_keys=True)) with
+# KIROCREW_HOME and HOME both empty folders and KIRO_HOME / XDG_* unset
 MAINS_LIST_SHAS = {
-    "mcp_core_tool_list": "6ad98e4c6ac9f2a767e9b3354ebee66212f9bcc66798aead77c7c385d174d1f5",
+    "mcp_core_tool_list": "9453a6e62433956b7a0e55a3a7eb22016ed67f89db585725a5a8295e039d279b",
     "mcp_dashboard_tool_list": "bd66b6c5da17c182a28bdc784457e36c35ec78652a0aa2a74ac4dda992b03032",
     "mcp_work_tool_list": "f197169ff5e4552836f363d2161a7cde7e311e901a61d4822c86622a454a45f3",
 }
@@ -169,7 +171,12 @@ def test_an_off_list_is_mains_byte_for_byte(tmp_path):
     import kiro_crew
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("KIROCREW_")}
-    env["KIROCREW_HOME"] = str(tmp_path)
+    for name in ("KIRO_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+        env.pop(name, None)
+    home = tmp_path / "person"
+    home.mkdir()
+    env["HOME"] = env["USERPROFILE"] = str(home)
+    env["KIROCREW_HOME"] = str(tmp_path / "crew")
     env["PYTHONPATH"] = str(Path(kiro_crew.__file__).parent.parent)
     out = subprocess.run(
         [sys.executable, "-c", _LIST_SHAS_SCRIPT],
