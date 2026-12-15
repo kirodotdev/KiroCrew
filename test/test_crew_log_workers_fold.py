@@ -837,8 +837,8 @@ def _workers_read_calls(monkeypatch) -> "list[tuple[str, tuple[str, ...]]]":
 
     calls: "list[tuple[str, tuple[str, ...]]]" = []
     real = pr.units_in_succession
-    monkeypatch.setattr(pr, "workers_children", lambda slot: ["c1", "c2"])
-    monkeypatch.setattr(pr, "worker_units", lambda child, units: ())
+    monkeypatch.setattr(crew_log, "workers_children", lambda slot: ["c1", "c2"])
+    monkeypatch.setattr(crew_log, "worker_units", lambda child, units: ())
     monkeypatch.setattr(
         pr,
         "units_in_succession",

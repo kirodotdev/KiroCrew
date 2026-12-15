@@ -50,7 +50,8 @@ async def _settle() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("runtime_fabric_on")  # the give-back is the fabric's: off has no budget
+# The give-back is the fabric's: off has no budget.
+@pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 async def test_idle_pool_workers_leave_room_for_a_worker_of_another_identity(monkeypatch):
     budget = AgentBudget(read_free=lambda: 0)  # at the memory floor
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)  # read by workflow_memory_fabric

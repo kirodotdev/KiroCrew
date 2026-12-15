@@ -136,6 +136,10 @@ _ALLOW_SHELL: frozenset[tuple[str, str]] = frozenset(
 #: minting route lands beside its siblings when a human classifies it.
 _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
     {
+        # Entry grants (crew_api_entry_grants): making one answers its client
+        # secret, and the exchange answers an access token.
+        ("POST", "/v1/crew/owner/grants"),
+        ("POST", "/v1/crew/token"),
         # The remote terminal: both routes start an unsandboxed shell on the
         # remote host, and a shell can run the remote's own token mint as a
         # verified local process, which hands back an owner credential that

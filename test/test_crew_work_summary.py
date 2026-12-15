@@ -103,6 +103,26 @@ def test_an_answered_person_wait_is_the_worker_s_again():
     assert only["stale_at_ms"] == NOW_MS - 2 * 60_000 + WINDOW_MS
 
 
+def test_a_standing_ask_is_never_stalled_and_a_decide_for_a_hold_is():
+    # The person put the item on hold and the conductor left its ask standing: an
+    # hour of quiet still counts it as the person's, never as stalled.
+    asked = dict(ASK, written_at=_stamp(59))
+    held = _item("h", status="question", reason="needs_human", last_report_at=_stamp(60), ask=asked)
+    summary = _summary([held])
+    assert (summary["person"], summary["items"]) == (1, [])
+    # A `decide` clears the ask, so the same quiet item is its worker's: stale now.
+    decided = _item(
+        "h",
+        status="question",
+        reason="needs_human",
+        last_report_at=_stamp(60),
+        decided_at=_stamp(30),
+    )
+    summary = _summary([decided])
+    assert summary["person"] == 0
+    assert summary["items"][0]["stale_at_ms"] == NOW_MS
+
+
 def test_a_quiet_item_is_stale_now_and_a_looping_worker_never():
     quiet = _item("q", last_report_at=_stamp(40))
     assert _summary([quiet])["items"][0]["stale_at_ms"] == NOW_MS

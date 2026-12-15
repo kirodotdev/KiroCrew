@@ -92,7 +92,7 @@ def test_off_the_ledger_conductor_rules_are_mains_block(monkeypatch):
     block = fabric_texts.rules_block(
         agent._SHARED_CONDUCTOR_RULES_BLOCK, agent._LEDGER_CONDUCTOR_RULES
     )
-    # B=41b3bb88f3c value: sha256(agent._SHARED_CONDUCTOR_RULES_BLOCK)
+    # main ff2251e2cd2 value: sha256(agent._SHARED_CONDUCTOR_RULES_BLOCK)
     assert hashlib.sha256(block.encode()).hexdigest() == (
-        "280ca801a3918232d3a37d6b377b42fea1956b03a3151c4979a36a706e9dec52"
+        "c2c8d613c92e04061e106a392f6bb82e02793ffbc756a3bbc5ca599f9b56663e"
     )

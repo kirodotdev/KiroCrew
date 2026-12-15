@@ -54,6 +54,9 @@ def _daemon_in_process(_floor_monkeypatch: pytest.MonkeyPatch) -> list[dict[str,
     _floor_monkeypatch.setattr(claim_mod, "_send_claim_frame", _deliver)
     # The runtime pids here name no process; each test's sessions are live.
     _floor_monkeypatch.setattr(claim_mod.platform_compat, "pid_exists", lambda _pid: True)
+    _floor_monkeypatch.setattr(
+        claim_mod.platform_compat, "get_process_start_id", lambda pid: f"start-{pid}"
+    )
     return delivered
 
 
@@ -85,6 +88,41 @@ async def test_a_replay_names_every_live_session_to_a_restarted_daemon(
     assert (await _next_caller(parent_backend, parent_reader)).session_key == PARENT_KEY
     assert (await _next_caller(sub_backend, sub_reader)).session_key == SUB_KEY
     await _close(parent_reader, parent_task)
+    await _close(sub_reader, sub_task)
+
+
+@pytest.mark.asyncio
+async def test_a_claim_built_with_no_start_token_is_not_replayed(
+    monkeypatch: pytest.MonkeyPatch, _daemon_in_process: list[dict[str, Any]]
+) -> None:
+    """Nothing ties its pid to the claimed runtime, so a recycled pid would inherit it.
+
+    gatewayd takes a missing start token as a match. Replayed, the claim would
+    name the session to whatever process holds the pid number now, here a stub
+    that reconnects carrying the token. The claim with a start token is still sent.
+    """
+    monkeypatch.setattr(claim_mod.platform_compat, "get_process_start_id", lambda _pid: None)
+    await claim_mod.send_claim("/s", _PID, PARENT_KEY, None, TOKEN_A)
+    monkeypatch.setattr(claim_mod.platform_compat, "get_process_start_id", lambda _pid: "gen-1")
+    await claim_mod.send_claim("/s", _PID, SUB_KEY, None, TOKEN_B)
+    gw._TOKEN_BINDINGS.clear()
+    _daemon_in_process.clear()
+
+    recycled_backend, recycled_reader, recycled_task = await _live_conn(
+        monkeypatch, PARENT_KEY, TOKEN_A, "stub-recycled"
+    )
+    sub_backend, sub_reader, sub_task = await _live_conn(
+        monkeypatch, PARENT_KEY, TOKEN_B, "stub-sub"
+    )
+
+    assert await claim_mod.replay_claims("/s") == 1
+
+    assert [f["stub_session_token"] for f in _daemon_in_process] == [TOKEN_B]
+    assert TOKEN_A not in gw._TOKEN_BINDINGS
+    assert TOKEN_A not in claim_mod._SENT_CLAIMS
+    assert await _next_caller(recycled_backend, recycled_reader) is None
+    assert (await _next_caller(sub_backend, sub_reader)).session_key == SUB_KEY
+    await _close(recycled_reader, recycled_task)
     await _close(sub_reader, sub_task)
 
 

@@ -3,7 +3,7 @@
 Three legs, three trust classes:
 
 * :func:`run_ask` -- the ``browser`` op ``ask``, called from ``/api/browser/op``
-  (internal secret) under the op lock and the session's fence, after the tab is
+  (internal secret) under the chat window's lock and the session's fence, after the tab is
   bound and its stream is running. It binds the ask to the page
   (``browser_harness.quick_ask.bind_ask``) and puts it on the card.
 * ``POST /api/browser/ask/poll`` (internal secret, strict path) -- the parked

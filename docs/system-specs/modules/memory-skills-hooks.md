@@ -2764,12 +2764,16 @@ its cluster in a deeper (light theme) or paler (dark theme) shade of its colour,
 semibold, one size for every topic (13 px on a canvas under 600 px, 15 wider),
 with no count. The build names each topic from the terms its rows share
 (`memory_graph_names`): their tags and key namespaces, and two-word phrases that
-at least 15% of its rows' text repeats, scored by class-based TF-IDF (how many
+at least 15% of its rows' text repeats (whole words in the Latin script, since
+the stop words are English ones), scored by class-based TF-IDF (how many
 of the cluster's rows carry a term, against how many across all clusters), tags
 weighted 3 times a phrase. A term with a digit (an id, a hash, a PR number) is
-never a name; one that looks like a handle (no vowel, a short all-caps code) or
-names a person (a bot that keeps a store beside this one, an `@handle`, a
-capitalised word before a reporting verb such as "Ray decided") is pushed down
+never a name; one that looks like a handle (no vowel, a short all-caps code; a
+word in one script with a letter outside A-Z, such as `развертывание` or `für`,
+is not held to the vowel test, but a fullwidth `ｐｍｍ`, whose letters fold to
+A-Z, is) or names a person (a bot that keeps a store beside this one, an
+`@handle`, a capitalised word before a reporting verb such as "Ray decided") is
+pushed down
 to a tenth. When even the best term scores under 0.04, the topic takes the
 first three meaningful words of the nearest-to-centre row that gives a title.
 A term never starts or ends with a function word, an adverb or a verb fragment
@@ -9789,7 +9793,12 @@ rather than silently succeeding, so the UI shows a failed toggle instead of a
 no-op it reports as applied. The key it strips before rewriting is matched at
 column 0 only: an indented `inject_on_trigger:` sits inside a block scalar (a
 description that documents the flag, say), and deleting that line would rewrite
-the skill's prose while changing a setting. Every outcome is SEL-audited, rejections included —
+the skill's prose while changing a setting. Turning injection on also strips a line the
+loader reads alone as the opt-out (`inject_on_trigger : false`). A spaced key whose
+value is a block scalar stays, and the toggle returns False and writes nothing. It also
+returns False when the loader would read any other field differently: removing a line
+between a block scalar and an indented line would join that line to the block.
+Every outcome is SEL-audited, rejections included —
 turning injection off changes what the agent is guaranteed to see, so "who made
 this skill advisory, and when" has to be answerable.
 

@@ -28,7 +28,10 @@ approval routes serve the owner alone. ``/v1/crew/capabilities`` and ``/v1/crew/
 the machine owner and a verified app credential; the app's ``agents`` come from its
 grant alone.
 ``/v1/crew/grant`` is not behind ``owner_route``: it serves an app credential its own
-grant and answers a first-party session 404 (``crew_api_grant_self``).
+grant and answers a first-party session 404 (``crew_api_grant_self``). Nor is
+``/v1/crew/token``, which takes no bearer: on the entry port it trades an entry grant's
+secret for a token, and the owner makes that grant with ``POST /v1/crew/owner/grants``
+(``crew_api_entry_grants``).
 ``/v1/crew/bots`` serves a verified app credential the Bots of its grant and the
 machine owner every Bot (``crew_api_bots``). ``/v1/crew/bots/{bot_id}/goals`` and
 ``/v1/crew/bots/{bot_id}/reports`` read one of those Bots (``crew_api_bot_goals``), and
@@ -41,7 +44,9 @@ its ``/versions`` keep that rule (``crew_api_artifact_changes``), and so do its
 dashboard chats as metadata to the machine owner and to an app credential whose grant
 holds the chat list scope (``crew_api_chats``). ``/v1/crew/knowledge/search`` searches the
 user's knowledge library for the machine owner and for an app credential that holds
-``knowledge.read`` and ``knowledge:read`` (``crew_api_knowledge``).
+``knowledge.read`` and ``knowledge:read`` (``crew_api_knowledge``). ``/v1/crew/notifications``
+puts a note in the user's bell for the machine owner and for an app credential that holds
+``notifications.send`` and ``notifications:send`` (``crew_api_notifications``).
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ from aiohttp import web
 from kiro_crew.dashboard import (
     crew_api_approvals,
     crew_api_conversations,
+    crew_api_entry_grants,
     crew_api_grant_changes,
     crew_api_grant_requests,
     crew_api_idempotency,
@@ -87,6 +93,7 @@ from kiro_crew.dashboard.crew_api_grant_self import api_grant_self
 from kiro_crew.dashboard.crew_api_instance import api_capabilities, api_info
 from kiro_crew.dashboard.crew_api_knowledge import api_knowledge_search
 from kiro_crew.dashboard.crew_api_models import api_models
+from kiro_crew.dashboard.crew_api_notifications import api_notification_send
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
@@ -113,6 +120,13 @@ def register(app: web.Application) -> None:
     app.router.add_get(
         "/v1/crew/owner/grants",
         owner_route(crew_api_grant_requests.list_grants, "crew_api.grants.list"),
+    )
+    # An entry grant, for an app on another machine (crew_api_entry_grants).
+    app.router.add_post(
+        "/v1/crew/owner/grants",
+        owner_route(
+            crew_api_entry_grants.create_entry_grant, crew_api_entry_grants.CREATE_OPERATION
+        ),
     )
     app.router.add_delete(
         "/v1/crew/owner/grants/{grant_id}",
@@ -180,6 +194,8 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/crew/capabilities", api_capabilities)
     app.router.add_get("/v1/crew/info", api_info)
     app.router.add_get("/v1/crew/grant", api_grant_self)
+    # No bearer and entry port only: an entry grant's secret buys its token here.
+    app.router.add_post("/v1/crew/token", crew_api_entry_grants.api_token)
     app.router.add_get("/v1/crew/bots", api_bots)
     app.router.add_get("/v1/crew/bots/{bot_id}/goals", api_bot_goals)
     app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
@@ -196,3 +212,4 @@ def register(app: web.Application) -> None:
     # Only an installed App's credential; a command id holds ``/`` (crew_api_github_commands).
     app.router.add_post(GITHUB_COMMAND_ROUTE, api_github_command)
     app.router.add_post("/v1/crew/knowledge/search", api_knowledge_search)
+    app.router.add_post("/v1/crew/notifications", api_notification_send)

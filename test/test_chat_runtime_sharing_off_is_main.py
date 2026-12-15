@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -145,7 +146,10 @@ def test_the_key_is_mains():
     params = inspect.signature(crs.ChatRuntimeKey.build).parameters
     key = crs.ChatRuntimeKey.build(**{a: v for a, v in kw.items() if a in params})
     assert [f.name for f in dataclasses.fields(key)] == MAIN["key_fields"]
-    assert json.loads(json.dumps(dataclasses.asdict(key), default=repr)) == MAIN["key"]
+    # Main's ``_freeze_path`` spells the folder through ``Path``, so it keys this
+    # platform's separator: main's own answer here, not the Linux spelling it was printed with.
+    want = {**MAIN["key"], "work_dir": str(Path(MAIN["key"]["work_dir"]))}
+    assert json.loads(json.dumps(dataclasses.asdict(key), default=repr)) == want
 
 
 # ── The sharing seams, switch off ──

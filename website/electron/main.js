@@ -120,6 +120,7 @@ const {
 const { createWindowLifecycle } = require("./window-lifecycle");
 const { createIpcRegistrar } = require("./ipc-registrar");
 const { registerSignInAgain } = require("./sign-in-again");
+const { registerComputerUseGrant } = require("./computer-use-grant");
 const { createDownloadExpectations } = require("./download-expectations");
 const { installEarlyBootGuard } = require("./early-boot-guard");
 
@@ -915,6 +916,18 @@ app.whenReady().then(async () => {
     assertLocalDashboard: ipcRegistrar.assertLocalDashboard,
     backendUrl: BACKEND_URL,
     mintLocalToken: (url) => gateway.mintLocalToken(url),
+  });
+  // Behind the same gate, and before the first dashboard window so its first
+  // click is seen; see computer-use-grant.js.
+  registerComputerUseGrant({
+    ipcMain: electron.ipcMain,
+    app,
+    assertLocalDashboard: ipcRegistrar.assertLocalDashboard,
+    getGatewayOwnership: () => gateway.getGatewayOwnership(),
+    ownsLocalListener: () => gateway.ownsLocalListener(),
+    systemPreferences: electron.systemPreferences,
+    platform: process.platform,
+    log: glog,
   });
   windows.syncTray();
   const mainWindow = windows.createMainWindow();
