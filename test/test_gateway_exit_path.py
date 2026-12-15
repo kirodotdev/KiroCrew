@@ -1,7 +1,8 @@
 """The shutdown signal handlers and the bounded exit in ``gateway_runtime/exit_path.py``.
 
-``_install_shutdown_signal_handlers`` puts one handler on SIGINT and SIGTERM. The
-first signal cancels any wheel apply in flight and sets the shared shutdown event;
+``_install_shutdown_signal_handlers`` puts one handler on SIGINT, SIGTERM and, while
+it is at its default, SIGHUP. The first signal cancels any wheel apply in flight and
+sets the shared shutdown event;
 the second claims the exit and hands it to one non-daemon ``kc-force-exit``
 thread, which drains the SEL audit queue, reaps orphaned sessions, drains the
 member event log, drains SEL again and then the ``gateway.log`` queue, none of
@@ -84,8 +85,19 @@ def seams(monkeypatch: pytest.MonkeyPatch):
             thread.join(5.0)
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, orch: Any = None) -> dict[Any, Any]:
-    """Install the handlers on the running loop and return them by signal."""
+#: Windows has no SIGHUP, and there the install handles SIGINT and SIGTERM only.
+_HANGUP = getattr(signal, "SIGHUP", None)
+_needs_sighup = pytest.mark.skipif(_HANGUP is None, reason="Windows has no SIGHUP")
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch, orch: Any = None, *, hangup: Any = signal.SIG_DFL
+) -> dict[Any, Any]:
+    """Install the handlers on the running loop and return them by signal.
+
+    *hangup* is the SIGHUP disposition the install reads: ``SIG_DFL`` for a gateway
+    started in the foreground, ``SIG_IGN`` for one started under ``nohup``.
+    """
     handlers: dict[Any, Any] = {}
     loop = asyncio.get_running_loop()
     monkeypatch.setattr(
@@ -95,7 +107,15 @@ def _install(monkeypatch: pytest.MonkeyPatch, orch: Any = None) -> dict[Any, Any
     )
     if orch is None:
         orch = gw.GatewayOrchestrator.__new__(gw.GatewayOrchestrator)
-    orch._install_shutdown_signal_handlers()
+    real_getsignal = signal.getsignal
+    # Process-wide, so it ends with the install, its only reader here.
+    with pytest.MonkeyPatch.context() as during_install:
+        during_install.setattr(
+            signal,
+            "getsignal",
+            lambda signum: hangup if signum == _HANGUP else real_getsignal(signum),
+        )
+        orch._install_shutdown_signal_handlers()
     return handlers
 
 
@@ -115,12 +135,46 @@ def _join_force_exit(seams: SimpleNamespace) -> threading.Thread:
 
 
 @pytest.mark.asyncio
-async def test_both_signals_share_one_handler(monkeypatch, seams) -> None:
+async def test_every_stop_signal_shares_one_handler(monkeypatch, seams) -> None:
     handlers = _install(monkeypatch)
+    stops = {signal.SIGINT, signal.SIGTERM} | ({_HANGUP} if _HANGUP is not None else set())
+    assert set(handlers) == stops
+    assert {handler.func for handler in handlers.values()} == {handlers[signal.SIGINT].func}
+    for sig, handler in handlers.items():
+        assert handler.args == (sig,)
+
+
+@_needs_sighup
+@pytest.mark.asyncio
+async def test_an_inherited_hangup_ignore_is_kept(monkeypatch, seams) -> None:
+    """Started under ``nohup``, a hangup leaves the gateway running."""
+    handlers = _install(monkeypatch, hangup=signal.SIG_IGN)
     assert set(handlers) == {signal.SIGINT, signal.SIGTERM}
-    assert handlers[signal.SIGINT].func is handlers[signal.SIGTERM].func
-    assert handlers[signal.SIGINT].args == (signal.SIGINT,)
-    assert handlers[signal.SIGTERM].args == (signal.SIGTERM,)
+
+
+@_needs_sighup
+@pytest.mark.asyncio
+async def test_a_hangup_stops_like_sigterm_and_a_repeat_is_ignored(monkeypatch, seams) -> None:
+    """A closed terminal or a killed tmux session runs the graceful stop. The hangup
+    is not a Ctrl+C the user chose, and the second one the shell's exit delivers
+    must not turn it into a force exit."""
+    event = threading.Event()
+    monkeypatch.setattr(gw, "shutdown_event", event)
+    log = MagicMock(name="logger")
+    monkeypatch.setattr(gw, "logger", log)
+    orch = gw.GatewayOrchestrator.__new__(gw.GatewayOrchestrator)
+    handlers = _install(monkeypatch, orch)
+    assert _HANGUP in handlers
+
+    handlers[_HANGUP]()
+    assert event.is_set()
+    handlers[_HANGUP]()
+
+    assert not orch._force_exit_claimed.is_set()
+    assert seams.threads == [] and seams.timers == []
+    seams.compat.hard_exit.assert_not_called()
+    log.warning.assert_called_once()
+    assert "SIGHUP" in log.warning.call_args.args
 
 
 @pytest.mark.asyncio
