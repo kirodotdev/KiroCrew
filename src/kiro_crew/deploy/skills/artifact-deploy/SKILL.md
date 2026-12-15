@@ -178,8 +178,9 @@ not *rewrites business logic*.
 
 - **POSIX platform (Linux / macOS)** — deploy scripts require `bash`.
   Windows is not supported; use WSL (Windows Subsystem for Linux) to run the
-  Kiro Crew gateway if your host OS is Windows. The backend returns HTTP 400
-  with a clear message on unsupported platforms.
+  Kiro Crew gateway if your host OS is Windows. On native Windows the deploy
+  routes return HTTP 403 `cloud_deployment_denied` with an error that says to
+  use WSL.
 - AWS access configured **once in the Artifact Deploy console** (profiles registered
   in `~/.kiro/crew/deploy/profiles.json`, verified at `/deploy`).
   Prefer a **least-privilege deploy profile**, not admin (see Security).

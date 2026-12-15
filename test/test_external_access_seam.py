@@ -301,6 +301,46 @@ class TestCloudDeploymentGating:
         assert resp.status == 403
         assert json.loads(resp.text)["code"] == "cloud_deployment_denied"
 
+    def test_the_403_says_use_wsl_on_native_windows(self, monkeypatch):
+        """The agent relays ``error`` verbatim, so it must name the fix the old 400 gave."""
+        import asyncio as _asyncio
+
+        from kiro_crew.deploy import handlers as dh
+
+        _with_policy(monkeypatch, DefaultExternalAccessPolicy())
+        _report_os_name(monkeypatch, "nt")
+
+        async def _never(_request):  # pragma: no cover - must not run
+            raise AssertionError("handler ran despite a denied policy")
+
+        resp = _asyncio.run(dh._cloud_gated(_never)(_FakeRequest()))
+
+        assert resp.status == 403
+        assert json.loads(resp.text) == {
+            "error": "Artifact Deploy requires a POSIX shell (bash) for deploy scripts. "
+            "Use WSL (Windows Subsystem for Linux) to run the Kiro Crew gateway on Windows.",
+            "code": "cloud_deployment_denied",
+        }
+
+    def test_an_edition_403_on_windows_does_not_say_use_wsl(self, monkeypatch):
+        """An edition's denial would hold under WSL too."""
+        import asyncio as _asyncio
+
+        from kiro_crew.deploy import handlers as dh
+
+        _with_policy(monkeypatch, _NoCloud())
+        _report_os_name(monkeypatch, "nt")
+
+        async def _never(_request):  # pragma: no cover - must not run
+            raise AssertionError("handler ran despite a denied policy")
+
+        body = json.loads(_asyncio.run(dh._cloud_gated(_never)(_FakeRequest())).text)
+
+        assert body == {
+            "error": "cloud deployment is disabled for this installation",
+            "code": "cloud_deployment_denied",
+        }
+
     def test_a_raising_policy_denies_deployment(self, monkeypatch):
         from kiro_crew.dashboard.handlers._shared import admits_cloud_deployment
 
