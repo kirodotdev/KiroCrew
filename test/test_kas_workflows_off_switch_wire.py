@@ -167,8 +167,13 @@ _TOOLED_AGENTS = [{"id": _AGENT, "name": _AGENT, "prompt": "pinned", "tools": ["
 
 
 async def _new_and_load(
-    monkeypatch: pytest.MonkeyPatch, *, starter: bool, router_fails: bool = False
+    monkeypatch: pytest.MonkeyPatch, *, starter: bool, router_fails: str = ""
 ) -> tuple[dict, dict]:
+    """The chat's ``session/new`` and ``session/load`` on a Kiro Agent runtime with the stand-in.
+
+    *router_fails* says where building the router failed first: ``"first-frame"`` in the
+    stand-in at a run's first frame, ``"get-router"`` in a ``get_router()`` call elsewhere.
+    """
     from pathlib import PurePosixPath
     from types import SimpleNamespace
 
@@ -229,7 +234,7 @@ async def _new_and_load(
     # No router yet: the runtime carries the stand-in that builds it at a run's first frame.
     assert router_mod.built_router() is None
     assert isinstance(rt._workflow_sink, _SinkUntilRouter)
-    if router_fails:
+    if router_fails == "first-frame":
 
         def _no_router():
             raise RuntimeError("the router could not be built")
@@ -238,6 +243,16 @@ async def _new_and_load(
         monkeypatch.setattr(router_mod, "get_router", _no_router)
         assert not rt._workflow_sink.claims_notification("_kiro/workflow/run_start")
         monkeypatch.setattr(router_mod, "get_router", real_get_router)
+    elif router_fails == "get-router":
+
+        def _unbuildable(*_args, **_kwargs):
+            raise RuntimeError("the router could not be built")
+
+        real_router_class = router_mod.KasWorkflowRouter
+        monkeypatch.setattr(router_mod, "KasWorkflowRouter", _unbuildable)
+        with pytest.raises(RuntimeError):
+            router_mod.get_router()
+        monkeypatch.setattr(router_mod, "KasWorkflowRouter", real_router_class)
 
     handle = await rt.create_session(
         cwd=_CWD, agent=_AGENT, mcp_servers=_MCP_ROSTER, session_key="dashboard:chat-7"
@@ -280,8 +295,22 @@ async def test_a_stand_in_whose_router_failed_to_build_offers_no_workflow_tools(
     # Given: a switched-on chat on a Kiro Agent runtime whose stand-in sink could not
     # build the router at a run's first frame
     # When: the chat's session starts and loads
-    frames = await _new_and_load(monkeypatch, starter=True, router_fails=True)
+    frames = await _new_and_load(monkeypatch, starter=True, router_fails="first-frame")
     # Then: each is sent workflows off and no workflow tools, as with no sink at all
+    for params in frames:
+        assert _workflow_key(params) == {"enabled": False}
+        assert "run_workflow" not in _tools(params)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_get_router_leaves_a_waiting_stand_in_offering_no_workflow_tools(
+    monkeypatch,
+):
+    # Given: a switched-on chat on a Kiro Agent runtime whose stand-in still waits for a
+    # router, and a get_router() call elsewhere (a chat turn) that failed to build it
+    # When: the chat's session starts and loads
+    frames = await _new_and_load(monkeypatch, starter=True, router_fails="get-router")
+    # Then: each is sent workflows off and no workflow tools
     for params in frames:
         assert _workflow_key(params) == {"enabled": False}
         assert "run_workflow" not in _tools(params)

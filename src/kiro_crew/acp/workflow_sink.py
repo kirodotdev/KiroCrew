@@ -173,6 +173,17 @@ def bind_waiting_sinks(router: Any) -> None:
         waiting.bind(router)
 
 
+def mark_waiting_unavailable() -> None:
+    """Mark every runtime's waiting sink as one whose router could not be built.
+
+    Called when building the router failed (``kas_workflows.router.get_router``), so
+    a later session start on any of those runtimes offers no workflow tools
+    (:func:`routes_runs`) and their reader loops do not try again per frame.
+    """
+    for waiting in list(_WAITING):
+        waiting._unavailable = True
+
+
 def existing_router() -> Any | None:
     """The gateway's workflow router if something already built it, else None.
 

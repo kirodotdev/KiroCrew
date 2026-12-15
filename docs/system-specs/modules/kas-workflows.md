@@ -108,7 +108,9 @@ runtime's start builds no router and turning the switch on finds every process. 
 router module another thread is still importing counts as no router
 (`workflow_sink.existing_router`). A session start offers the workflow tools only
 on a runtime whose sink routes runs (`workflow_sink.routes_runs`): not with no sink,
-and not with a stand-in whose router could not be built. The reader loop
+and not with a stand-in whose router could not be built, at the runtime's first
+frame or by a failed `get_router()` anywhere, which marks every waiting stand-in
+(`mark_waiting_unavailable`). The reader loop
 (`src/kiro_crew/acp/runtime_reader_loop.py`) offers the sink three kinds of frame:
 
 - Run notifications (`wire.NOTIFICATION_METHODS`) are claimed: they go to the router
