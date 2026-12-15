@@ -18288,6 +18288,7 @@
         "pinned_by_policy": "Durch die Sicherheitsrichtlinie deiner Organisation erzwungen",
         "edition_rule_badge": "Edition",
         "edition_rule_tooltip": "Von der Edition dieser Installation hinzugefügt, nicht aus dem integrierten Katalog. Standardmäßig aktiv, und du kannst sie ausschalten.",
+        "custom_rule_capped": "Greift nur innerhalb der ersten 2.000 Zeichen eines Befehls.",
         "pinned_for_the_host_surface": "Vom Profil der Host-Surface gesetzt. Das ist die Obergrenze nur für In-Process-Host-Aktionen — andere Surfaces haben eigene Profile und erlauben dies möglicherweise.",
         "policy": "Richtlinie",
         "policy_profile": "Richtlinie ∩ Profil",
