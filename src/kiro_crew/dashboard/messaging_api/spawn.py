@@ -1180,7 +1180,11 @@ async def api_spawn(request: web.Request) -> web.Response:
         manager = state.subagents
         if manager is None:
             return ""
-        from kiro_crew.subagent import _selection_kind
+        from kiro_crew.subagent import (
+            _EFFORT_PIN_REASON,
+            _dedicated_start_drops_effort,
+            _selection_kind,
+        )
 
         try:
             # Only a template run can ever take the shared arm. This reporting
@@ -1195,6 +1199,17 @@ async def api_spawn(request: web.Request) -> web.Response:
                 child_aws_profile=child_aws_profile,
                 start_backend=start_backend,
             )
+            # As the run reads it: a level its own process would drop pins nothing.
+            if getattr(plan, "reason", "") == _EFFORT_PIN_REASON and (
+                _dedicated_start_drops_effort(info, plan, start_backend)
+            ):
+                plan = manager._sharing_plan(
+                    info,
+                    cfg=plan_cfg,
+                    child_aws_profile=child_aws_profile,
+                    start_backend=start_backend,
+                    effort_dropped=True,
+                )
             pins = (getattr(plan, "eff_model", ""), getattr(plan, "eff_effort", ""))
             if not any(isinstance(p, str) and p for p in pins):
                 return ""

@@ -363,12 +363,14 @@ def _sharing_plan(
     cfg: Any,
     child_aws_profile: ResolvedAwsProfile | None = None,
     start_backend: str | None = None,
+    effort_dropped: bool = False,
 ) -> _SharingPlan:
     return self._run_events._sharing_plan_impl(
         info,
         cfg=cfg,
         child_aws_profile=child_aws_profile,
         start_backend=start_backend,
+        effort_dropped=effort_dropped,
     )
 
 

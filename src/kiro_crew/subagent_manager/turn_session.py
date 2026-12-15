@@ -312,13 +312,14 @@ async def start_kwargs(
     #
     # The one sharing decision (``_sharing_plan``), which admission also read
     # to price this start: template execution, not ``keep``, the eligibility
-    # predicate, no reasoning-effort pin, and a model only where the parent's
-    # runtime takes one per session.
+    # predicate, no reasoning-effort pin the run's own process would apply, and
+    # a model only where the parent's runtime takes one per session.
     #
     # An UNPINNED start may take a model from ``model.route``'s derived tiers
     # (``decisions.model_route_derive``, off by default). Decided before the
     # sharing plan, which reads the routed model as a pin.
-    await _facade()._route_unpinned_start(info, kind, self._manager._sessions)
+    _sa = _facade()
+    await _sa._route_unpinned_start(info, kind, self._manager._sessions)
     from kiro_crew.config import load_memo
     from kiro_crew.config.loader import KiroCrewConfig
 
@@ -336,12 +337,22 @@ async def start_kwargs(
         )
     except Exception:
         start_backend = None
+    child_aws_profile = await self._resolve_child_aws_profile(info)
     plan = self._manager._sharing_plan(
-        info,
-        cfg=cfg,
-        child_aws_profile=await self._resolve_child_aws_profile(info),
-        start_backend=start_backend,
+        info, cfg=cfg, child_aws_profile=child_aws_profile, start_backend=start_backend
     )
+    # The drop verdict reads agent files, so off the loop, and only when the
+    # effort is what keeps the run off the shared arm.
+    if plan.reason == _sa._EFFORT_PIN_REASON and await asyncio.to_thread(
+        _sa._dedicated_start_drops_effort, info, plan, start_backend
+    ):
+        plan = self._manager._sharing_plan(
+            info,
+            cfg=cfg,
+            child_aws_profile=child_aws_profile,
+            start_backend=start_backend,
+            effort_dropped=True,
+        )
     eff_model = plan.eff_model
     # Record the EFFECTIVE pin (per-spawn, else the role pin for the kind of work
     # the spawn names, else the role_models['subagent'] pin) as the requested side
@@ -622,6 +633,16 @@ async def _start_session(
                 agent,
                 lambda: self._manager._create_shared_session(info, session_key, agent),
             )
+            # A shared plan carries an effort only when the run's own process would
+            # drop it; the factory that logs such a drop never ran for this session.
+            if extra_kwargs.get("reasoning_effort_override"):
+                _sa.logger.warning(
+                    "reasoning effort '%s' will not be applied (session %s) — the model "
+                    "or harness the sub-agent resolves to takes no effort level, so it "
+                    "runs on its parent's runtime",
+                    extra_kwargs["reasoning_effort_override"],
+                    session_key,
+                )
     else:
         # The dedicated process's ``session/new`` runs under the same
         # ``SessionStartGate`` as a shared session's; hand it the same

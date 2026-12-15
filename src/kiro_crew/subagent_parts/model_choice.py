@@ -455,8 +455,10 @@ def effort_drop_reason(
     effort-capable; ``""`` means the effort will be delivered, none was
     requested, its outcome is decided at session start
     (:func:`effort_pending_note`), or the selection could not be resolved.
-    Reporting-only: never raises and never influences whether or how a spawn
-    proceeds. ``crew_agent`` has the same namespace semantics as allocation.
+    Never raises or refuses a spawn; it decides only whether a run whose level
+    would be dropped may share its parent's runtime
+    (:func:`_dedicated_start_drops_effort`). ``crew_agent`` has the same
+    namespace semantics as allocation.
     """
     if _launch_effort_note(backend, reasoning_effort):
         return ""
@@ -472,6 +474,33 @@ def effort_drop_reason(
     if not model_supports_effort(resolved):
         return f"model '{resolved}' does not support effort configuration"
     return ""
+
+
+def _dedicated_start_drops_effort(
+    info: "SubagentInfo", plan: Any, start_backend: str | None
+) -> str:
+    """Why *plan*'s effort would not be applied on a process of the run's own, or ``""``.
+
+    :func:`effort_drop_reason` for the model and effort *plan* carries, judged on
+    *start_backend*, the backend that process would start on
+    (``mate_worker.subagent_start_backend``, as the plan got it). ``None`` (not
+    resolved) gets no verdict, and neither does a required run, whose backend is
+    picked at its cold start. Reads config and agent files: never on the event
+    loop. Never raises.
+    """
+    try:
+        if not plan.eff_effort or info.require or start_backend is None:
+            return ""
+        template = info.agent or getattr(info.execution_context, "template_id", "")
+        return effort_drop_reason(
+            plan.eff_model,
+            plan.eff_effort,
+            template,
+            crew_agent="",
+            backend=start_backend,
+        )
+    except Exception:
+        return ""
 
 
 #: Receipt text for a run whose sharing plan carries a model or effort (a

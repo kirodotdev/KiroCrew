@@ -787,7 +787,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_settle_digest_holds": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_sharing_plan": (
         "method",
-        "(self, info: 'SubagentInfo', *, cfg: 'Any', child_aws_profile: 'ResolvedAwsProfile | None' = None, start_backend: 'str | None' = None) -> '_SharingPlan'",
+        "(self, info: 'SubagentInfo', *, cfg: 'Any', child_aws_profile: 'ResolvedAwsProfile | None' = None, start_backend: 'str | None' = None, effort_dropped: 'bool' = False) -> '_SharingPlan'",
     ),
     "_should_stagger_queue": (
         "method",

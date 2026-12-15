@@ -390,7 +390,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     ),
     "_sharing_plan_impl": (
         "function",
-        "(self, info: 'SubagentInfo', *, cfg: 'Any', child_aws_profile: 'ResolvedAwsProfile | None' = None, start_backend: 'str | None' = None) -> '_SharingPlan'",
+        "(self, info: 'SubagentInfo', *, cfg: 'Any', child_aws_profile: 'ResolvedAwsProfile | None' = None, start_backend: 'str | None' = None, effort_dropped: 'bool' = False) -> '_SharingPlan'",
         "run_start",
     ),
     "_aws_profile_split_possible": (
