@@ -100,4 +100,5 @@ def test_off_the_ledger_conductor_rules_are_mains_block(monkeypatch, tmp_path):
         "import hashlib\nfrom kiro_crew import agent\n"
         "print(hashlib.sha256(agent._SHARED_CONDUCTOR_RULES_BLOCK.encode()).hexdigest())"
     )
-    assert hashlib.sha256(block.encode()).hexdigest() == main_value(tmp_path, script, pin)
+    ours = hashlib.sha256(block.encode()).hexdigest()
+    assert ours == main_value(tmp_path, script, pin, ours=ours, what="conductor rules block")

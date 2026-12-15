@@ -667,17 +667,19 @@ _MAIN_OFF_DIGESTS = {
 )
 def test_off_the_code_of_a_seam_without_a_harness_is_mains(path, name):
     """Queueing (``_turn_admit``) and the two failure arms carry main's lines off."""
-    from runtime_fabric_main_parent import main_file, main_parent
+    from runtime_fabric_main_parent import main_file, main_parent, static_pin
 
     import kiro_crew
 
     digest, drop = _MAIN_OFF_DIGESTS[(path, name)]
+    source = (Path(kiro_crew.__file__).parent / path).read_text(encoding="utf-8")
+    got = hashlib.sha256(_off_projection(source, name, drop).encode()).hexdigest()
     rev = main_parent()
     if rev is not None:
         mains = main_file(rev, f"src/kiro_crew/{path}").decode("utf-8")
         digest = hashlib.sha256(_off_projection(mains, name, drop).encode()).hexdigest()
-    source = (Path(kiro_crew.__file__).parent / path).read_text(encoding="utf-8")
-    got = hashlib.sha256(_off_projection(source, name, drop).encode()).hexdigest()
+    else:
+        digest = static_pin(got, digest, f"{path}:{name} off digest")
     assert got == digest, (
         f"{path}:{name} with the switch off is no longer main {rev or 'a0c32180523'}'s "
         "function. "

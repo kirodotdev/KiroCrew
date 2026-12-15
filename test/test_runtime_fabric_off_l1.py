@@ -282,7 +282,10 @@ def test_off_the_settings_schema_serves_mains_keys_and_none_of_the_fabrics(monke
     # paths
     digest = hashlib.sha256(json.dumps(mains).encode()).hexdigest()
     pin = "1019 7b0412a9891283b24bc809970ed55127b95123f06edf15ac7ea5c556526267f3"
-    assert f"{len(mains)} {digest}" == main_value(tmp_path, _MAINS_SETTINGS_SCRIPT, pin)
+    ours = f"{len(mains)} {digest}"
+    assert ours == main_value(
+        tmp_path, _MAINS_SETTINGS_SCRIPT, pin, ours=ours, what="settings schema paths"
+    )
     by_path = {e.path: e for e in schema.SCHEMA_REGISTRY}
     for path in _FABRIC_PATHS:
         assert all_settings.descriptor(by_path[path]) is None, path

@@ -230,14 +230,17 @@ def _skip_where_main_moved(rev: str | None, what: str, at_parent: list[str], pin
 def test_each_consumer_renders_mains_text_off_and_the_trunks_on(
     fabric, name, tmp_path, monkeypatch, mains_at_parent
 ):
+    from runtime_fabric_main_parent import static_pin
+
     rev, renderings, _texts = mains_at_parent
     main, trunk = HASHES[name]
     out = _renderings(tmp_path, monkeypatch)
+    got = _sha(out[name])
     if not fabric:
-        assert _sha(out[name]) == (renderings[name] if rev else main), name
+        assert got == (renderings[name] if rev else static_pin(got, main, f"{name} off")), name
         return
     _skip_where_main_moved(rev, name, [renderings.get(name, "")], [main])
-    assert _sha(out[name]) == trunk, name
+    assert got == static_pin(got, trunk, f"{name} on"), name
 
 
 def test_only_the_recorded_names_differ_between_the_two_texts(tmp_path, monkeypatch):
@@ -302,6 +305,8 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 ):
     """A gateway that ran on wrote the trunk's text; the install an off start runs
     (``service_boot`` rebuilds every spec at start) writes main's over it."""
+    from runtime_fabric_main_parent import static_pin
+
     from kiro_crew.agent_files import CONDUCTOR_AGENT_FILENAME
     from kiro_crew.agent_materialization.worker_agent import worker_prompt
 
@@ -316,12 +321,16 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
     rewritten = json.loads((specs / CONDUCTOR_AGENT_FILENAME).read_text(encoding="utf-8"))
     rev, renderings, _texts = mains_at_parent
     mains = renderings if rev else {name: pins[0] for name, pins in HASHES.items()}
-    assert _sha(rewritten["prompt"]) == mains["conductor_spec"]
-    assert _sha(worker_prompt()) == mains["worker_spec"]
+    off = {"conductor_spec": _sha(rewritten["prompt"]), "worker_spec": _sha(worker_prompt())}
+    if not rev:
+        static_pin(off, {k: mains[k] for k in off}, "the off install's prompts")
+    assert off["conductor_spec"] == mains["conductor_spec"]
+    assert off["worker_spec"] == mains["worker_spec"]
     _skip_where_main_moved(
         rev, "conductor_spec", [renderings.get("conductor_spec", "")], [HASHES["conductor_spec"][0]]
     )
-    assert _sha(written["prompt"]) == HASHES["conductor_spec"][1]
+    on = _sha(written["prompt"])
+    assert on == static_pin(on, HASHES["conductor_spec"][1], "conductor_spec on install")
 
 
 #: The model-read files a person or the Guide reads in either state, by sha256 of
@@ -357,11 +366,12 @@ def test_the_prompt_skills_and_docs_are_mains_byte_for_byte(rel):
     # A Windows checkout writes these with CRLF (no ``.gitattributes`` row keeps them LF);
     # the digest is of git's LF bytes, which every other byte must still match.
     data = path.read_bytes().replace(b"\r\n", b"\n")
-    from runtime_fabric_main_parent import main_file, main_parent
+    from runtime_fabric_main_parent import main_file, main_parent, static_pin
 
     rev = main_parent()
     if rev is None:
-        assert hashlib.sha256(data).hexdigest() == MAINS_STATIC_FILE_SHAS[rel]
+        got = hashlib.sha256(data).hexdigest()
+        assert got == static_pin(got, MAINS_STATIC_FILE_SHAS[rel], f"{rel} sha256")
     else:
         assert data == main_file(rev, f"src/kiro_crew/{rel}"), rev
 
@@ -508,6 +518,8 @@ def test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against(
     text. A change on main to one of these texts turns this red until someone has
     carried main's change into the fabric's text (``fabric_texts_on.ON_TEXTS``,
     ``crewmate_prompts_fabric.json``) and recorded main's new sha here."""
+    from runtime_fabric_main_parent import static_pin
+
     monkeypatch.delenv(edition_locks.RUNTIME_FABRIC_ENV, raising=False)
     rev, _renderings_at_parent, at_parent = mains_at_parent
     texts = _mains_text_by_name()
@@ -516,7 +528,7 @@ def test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against(
     pins = [MAINS_TEXT_SHAS.get(k, "") for k in keys]
     _skip_where_main_moved(rev, name, [at_parent.get(k, "") for k in keys], pins)
     found = [_sha(texts[k]) for k in keys]
-    assert found == pins, (
+    assert found == static_pin(found, pins, f"main's text of {name}"), (
         "main's text changed under this name; carry the change into the fabric's "
         f"text, then record the new sha: {dict(zip(keys, found))}"
     )

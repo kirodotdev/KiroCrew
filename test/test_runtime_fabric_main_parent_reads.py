@@ -1,10 +1,12 @@
 """``runtime_fabric_main_parent`` reads main's tree with lazy fetching off: a blob a
-blobless clone lacks skips the test with that reason; every other failed read is red."""
+blobless clone lacks skips the test with that reason; every other failed read is red.
+A pin that does not match skips only at a depth-1 checkout of a merge (S16)."""
 
 from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -107,3 +109,87 @@ def test_a_missing_blob_outside_a_partial_clone_stays_red(partial):
     clone, first = partial
     _git(clone, "config", "--unset", "remote.origin.promisor")
     _stays_red(lambda: mp.main_file(first, "a.txt"))
+
+
+@pytest.fixture
+def merge_clone(tmp_path: Path, monkeypatch):
+    """``clone(branch, depth)``: a clone of a seed whose ``merged`` branch is a merge
+    (first parent ``main``) and whose ``single`` branch is not, set as ``mp.REPO``."""
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "-q", "-b", "main")
+    for name in ("base", "main"):
+        (seed / f"{name}.txt").write_text(name, encoding="utf-8")
+        _git(seed, "add", f"{name}.txt")
+        _git(seed, "commit", "-q", "-m", name)
+        if name == "base":
+            _git(seed, "branch", "ours")
+    _git(seed, "checkout", "-q", "ours")
+    (seed / "ours.txt").write_text("ours", encoding="utf-8")
+    _git(seed, "add", "ours.txt")
+    _git(seed, "commit", "-q", "-m", "ours")
+    _git(seed, "branch", "single")
+    _git(seed, "checkout", "-q", "main")
+    _git(seed, "merge", "-q", "--no-ff", "-m", "merge", "ours")
+    _git(seed, "branch", "merged")
+
+    def clone(branch: str, depth: int | None) -> Path:
+        dest = tmp_path / f"{branch}-{depth}"
+        extra = ["--depth", str(depth)] if depth else []
+        _git(tmp_path, "clone", "-q", *extra, "--branch", branch, seed.as_uri(), str(dest))
+        monkeypatch.setattr(mp, "REPO", dest)
+        return dest
+
+    return clone
+
+
+def _judged_red(ours, pin) -> None:
+    """The caller's assert judges *ours* against the pin: a skip would hide the red."""
+    try:
+        assert ours == mp.static_pin(ours, pin, "the value")
+    except pytest.skip.Exception as skipped:
+        pytest.fail(f"skipped instead of red: {skipped}")
+    except AssertionError:
+        return
+    pytest.fail("a stale pin passed")
+
+
+def test_a_stale_pin_at_a_depth_one_merge_skips_with_the_reason(merge_clone):
+    merge_clone("merged", 1)
+    assert mp.main_parent() is None
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        mp.static_pin("ours", "pin", "the value")
+    why = str(skipped.value)
+    for part in ("S16: the value is 'ours'", "depth 1", sys.platform, "depth-2 jobs"):
+        assert part in why, why
+
+
+def test_a_stale_dict_pin_names_the_keys_that_differ(merge_clone):
+    merge_clone("merged", 1)
+    with pytest.raises(pytest.skip.Exception, match="keys b, c"):
+        mp.static_pin({"a": 1, "b": 2, "c": 3}, {"a": 1, "b": 9}, "the lists")
+
+
+def test_main_value_at_a_depth_one_merge_skips_a_stale_pin(merge_clone, tmp_path):
+    merge_clone("merged", 1)
+    with pytest.raises(pytest.skip.Exception, match="S16: the digest"):
+        mp.main_value(tmp_path, "print(1)", "pin", ours="ours", what="the digest")
+
+
+def test_an_equal_pin_at_a_depth_one_merge_is_judged_and_passes(merge_clone, tmp_path):
+    merge_clone("merged", 1)
+    assert mp.static_pin("same", "same", "the value") == "same"
+    assert mp.main_value(tmp_path, "print(1)", "same", ours="same", what="x") == "same"
+
+
+@pytest.mark.parametrize(
+    "branch, depth", [("merged", 2), ("merged", None), ("single", 1), ("single", None)]
+)
+def test_a_stale_pin_anywhere_else_stays_red(merge_clone, branch, depth):
+    merge_clone(branch, depth)
+    _judged_red("ours", "pin")
+
+
+def test_a_stale_pin_outside_a_repository_stays_red(tmp_path, monkeypatch):
+    monkeypatch.setattr(mp, "REPO", tmp_path)  # git fails: no reason, no skip
+    _judged_red("ours", "pin")

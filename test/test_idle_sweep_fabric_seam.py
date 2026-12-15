@@ -41,16 +41,16 @@ _SEAM = (
 _MAIN_SHA256 = "c6f722524af7f960246f21ca65aca7d3624d7d0071e7347c9a042063d1fc3a2a"
 
 
-def _mains_sha256() -> str:
-    """The pin; in CI's merge into main, main's method at that first parent, cut from
-    its file the way ``inspect.getsource`` cuts it."""
+def _mains_sha256(ours: str) -> str:
+    """The pin (``static_pin``); in CI's merge into main, main's method at that first
+    parent, cut from its file the way ``inspect.getsource`` cuts it."""
     import ast
 
-    from runtime_fabric_main_parent import main_file, main_parent
+    from runtime_fabric_main_parent import main_file, main_parent, static_pin
 
     rev = main_parent()
     if rev is None:
-        return _MAIN_SHA256
+        return static_pin(ours, _MAIN_SHA256, "SessionCleanup._expire_idle sha256")
     text = main_file(rev, "src/kiro_crew/session_cleanup.py").decode("utf-8")
     cls = next(
         c
@@ -71,7 +71,8 @@ def test_the_sweep_off_is_main_s_function() -> None:
     source = inspect.getsource(SessionCleanup._expire_idle)
     assert source.count(_SEAM) == 1, "the seam at the top of _expire_idle changed"
     main = source.replace(_SEAM, "", 1)
-    assert hashlib.sha256(main.encode("utf-8")).hexdigest() == _mains_sha256(), (
+    ours = hashlib.sha256(main.encode("utf-8")).hexdigest()
+    assert ours == _mains_sha256(ours), (
         "SessionCleanup._expire_idle is no longer main's sweep (a0c32180523). Carry "
         "main's change into idle_sweep_fabric.expire_idle (the sweep with the runtime "
         "fabric on), then pin the new hash here."
