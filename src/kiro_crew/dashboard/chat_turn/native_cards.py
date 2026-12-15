@@ -673,7 +673,9 @@ async def _on_subagent_list(turn: _ChatTurn, event) -> None:
     )
     # A co-tenant's roster, fanned out by a shared runtime, is not this turn's.
     turn._turn_native_activity = turn._turn_native_activity or not event.runtime_global
-    if event.runtime_global and is_shared_chat_runtime(turn.client):
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if event.runtime_global and runtime_fabric_on() and is_shared_chat_runtime(turn.client):
         # A roster that names no session, on a process other chats share, may be
         # any of them: its rows (names, tasks) are drawn on no chat. A lone chat
         # and a parent sharing only with its own sub-agents keep drawing it.
