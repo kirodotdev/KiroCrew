@@ -4485,6 +4485,8 @@
       "remote_media_sites": "Siti: <host/>",
       "remote_media_gateway_refused": "L’indirizzo di questo contenuto multimediale passa dal server di questa dashboard. Il sito che raggiungerebbe non può essere mostrato qui.",
       "refused_link_destination": "Link non attivo: la sua destinazione non può essere aperta qui.",
+      "source_title_tip": "{{label}}: {{title}}",
+      "source_title_failed": "Impossibile caricare il titolo di questo link.",
       "couldnt_copy_select_the_text_to_copy_it_manually": "Impossibile copiare — seleziona il testo per copiarlo manualmente",
       "couldnt_copy_the_full_session_id_for_label": "Impossibile copiare l’ID di sessione completo di {{label}}.",
       "couldnt_copy_the_session_id_label": "Impossibile copiare l’ID di sessione {{label}}.",
