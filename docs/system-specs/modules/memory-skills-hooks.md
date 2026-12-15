@@ -9305,7 +9305,13 @@ optional `install_slug` hook (documented on the Protocol in `base.py`, probed by
 `<label>-<12 hex of sha256(owner/repo:path)>` instead. The digest covers the
 case-sensitive identity and excludes the ref, so re-importing at a newer commit
 lands on the same key and hits the existing 409 -- an update, not a second copy.
-The hook is additive: a provider that omits it, including `skillsh`, keeps the
+`skillsh` supplies it too, as `<label>-<12 hex of sha256(id)>` over the exact
+`owner/repo/skill` id, and adds `legacy_install_slug`, the key its installs used
+before (`_slugify(id)`). When the new key is absent and that earlier key exists,
+search shows the skill Installed and install answers 409 or updates it in place
+there. An earlier-key folder records no source id, so two ids that collided
+before this change still share that one folder; only new installs are kept apart.
+The hook is additive: a provider that omits it keeps the
 derived-from-id key exactly, and whatever a provider returns is still slugified
 and still gated by `_SAFE_SLUG_RE`, so it names a key without widening what a key
 may be.
