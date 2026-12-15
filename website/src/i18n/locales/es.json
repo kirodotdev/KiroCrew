@@ -10865,6 +10865,7 @@
         "replying": "{{name}} está respondiendo…",
         "reply_placeholder": "Responder en el hilo…",
         "reply_after_retry": "Pulsa Reintentar para cargar el hilo y luego responde.",
+        "read_only_note": "{{name}} no puede hacer cambios en un hilo, porque un hilo no tiene solicitud de aprobación. No es un ajuste. Pide el cambio en el chat principal.",
         "send_reply": "Enviar respuesta",
         "err_replying": "{{name}} todavía está respondiendo. Espera esa respuesta.",
         "err_parent_gone": "Ese mensaje ya no está en este chat.",

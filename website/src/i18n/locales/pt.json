@@ -10865,6 +10865,7 @@
         "replying": "{{name}} está respondendo…",
         "reply_placeholder": "Responder no tópico…",
         "reply_after_retry": "Toque em Tentar de novo para carregar o tópico e depois responda.",
+        "read_only_note": "{{name}} não pode fazer alterações em um tópico, porque um tópico não tem pedido de aprovação. Isso não é uma configuração. Peça a alteração no chat principal.",
         "send_reply": "Enviar resposta",
         "err_replying": "{{name}} ainda está respondendo. Espere essa resposta.",
         "err_parent_gone": "Essa mensagem não está mais neste chat.",

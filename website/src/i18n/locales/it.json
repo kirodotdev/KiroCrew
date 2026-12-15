@@ -10865,6 +10865,7 @@
         "replying": "{{name}} sta rispondendo…",
         "reply_placeholder": "Rispondi nel thread…",
         "reply_after_retry": "Premi Riprova per caricare il thread, poi rispondi.",
+        "read_only_note": "{{name}} non può apportare modifiche in un thread, perché un thread non ha una richiesta di approvazione. Non è un’impostazione. Chiedi la modifica nella chat principale.",
         "send_reply": "Invia risposta",
         "err_replying": "{{name}} sta ancora rispondendo. Aspetta quella risposta.",
         "err_parent_gone": "Quel messaggio non è più in questa chat.",

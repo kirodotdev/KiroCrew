@@ -10865,6 +10865,7 @@
         "replying": "{{name}} est en train de répondre…",
         "reply_placeholder": "Répondre dans le fil…",
         "reply_after_retry": "Appuie sur Réessayer pour charger le fil, puis réponds.",
+        "read_only_note": "{{name}} ne peut rien modifier dans un fil, car un fil n’a pas de demande d’approbation. Ce n’est pas un réglage. Demande la modification dans la discussion principale.",
         "send_reply": "Envoyer la réponse",
         "err_replying": "{{name}} est encore en train de répondre. Attends cette réponse.",
         "err_parent_gone": "Ce message n'est plus dans cette conversation.",

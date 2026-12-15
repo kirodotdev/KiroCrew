@@ -4315,7 +4315,7 @@ the turn runs under `READ_ONLY` on the side chat's confinement (kiro-cli: the
 derived `<agent>--readonly` spec; claude, goose and Strands: a `side_read_only`
 session, with the boundary `THREAD_BOUNDARY_PROMPT_NO_SHELL`,
 `THREAD_BOUNDARY_PROMPT_LISTING` and `THREAD_BOUNDARY_PROMPT_FILE_READS`
-respectively); elsewhere `REJECT_ALL` with `THREAD_BOUNDARY_PROMPT_NO_TOOLS`. Actions go through the main chat, and the boundary prompt says so.
+respectively); elsewhere `REJECT_ALL` with `THREAD_BOUNDARY_PROMPT_NO_TOOLS`. Actions go through the main chat, and the boundary prompt says so; every read-only boundary also says why: the thread panel has no approval prompt, and no setting turns changes on (the context-only boundary keeps its own backend reason). The panel states the same limit above its composer (`pages.chat.thread.read_only_note`), before the first reply, so a refusal does not read as a setting left off.
 On a `READ_ONLY` thread turn where Kiro Crew fires the agent spec's own `hooks`, each
 permission request first asks the PreToolUse hooks of the spec the session runs, under the
 thread key, as a Side Chat turn does (`channel_spec_hooks.SessionSpecGate`; see [side](side.md)).

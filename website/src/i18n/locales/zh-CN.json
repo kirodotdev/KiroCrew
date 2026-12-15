@@ -10399,6 +10399,7 @@
         "replying": "{{name}} 正在回复…",
         "reply_placeholder": "在话题中回复…",
         "reply_after_retry": "按“重试”加载话题，然后再回复。",
+        "read_only_note": "{{name}} 不能在话题里做更改，因为话题没有审批提示。这不是一项设置。需要更改时，到主对话里提出吧。",
         "send_reply": "发送回复",
         "err_replying": "{{name}} 还在回复中，等它回复完。",
         "err_parent_gone": "这条消息已不在此对话中。",
