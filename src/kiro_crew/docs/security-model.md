@@ -73,6 +73,25 @@ read once when Kiro Crew starts, so a change takes effect at the next restart.
 A Bot's chat and its workers follow the Bot's own **Permissions** mode instead,
 and a Bot with none set opens in Trust, which approves every call.
 
+A mode, a Bot's **Permissions** included, decides only the calls that would ask.
+On the Kiro CLI and KAS, a tool the chat's agent pre-approves in its
+`allowedTools` runs without asking in Normal, Reads and Trust alike. The default
+agent, which dashboard chats and a Bot's own chat are built from, pre-approves,
+among others, Kiro Crew's own tools (`@kirocrew-core`: sending messages, the
+browser, memory, artifacts and the rest), `web_fetch`, `web_search`, the
+schedule tools that list, pause, resume and trigger a job or remove one or all
+of them, and the guide and Bot self-service tools; a Bot's own chat also
+pre-approves its work-ledger tools. The browser's `js`, `cdp`, `http_get` and
+`upload` steps still ask on their own card unless the chat trusts all tools or
+YOLO is on ([Browser control](browser-control.md#what-the-agent-can-do-to-a-page)),
+and a governance policy that covers a pre-approved tool takes its pre-approval
+away. To make Kiro Crew's own tools ask, name one of them in
+`hooks.confirm_tools` (for example `@kirocrew-core/send_message`). From the next
+restart every agent Kiro Crew builds, a Bot's own chat included, loses the whole
+`@kirocrew-core` pre-approval, and those tools reach the approval prompt like
+any other. That covers `@kirocrew-core` only: the schedule, guide and Bot tools
+need a pattern of their own.
+
 In interactive mode you can approve a call once, trust that exact command, trust
 a command pattern, trust read-only commands, or trust everything for the
 session. An MCP tool's card can also always allow that one tool: that grant is
