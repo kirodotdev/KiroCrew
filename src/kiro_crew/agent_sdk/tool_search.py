@@ -93,7 +93,6 @@ __all__ = [
     "kas_client_meta_settings",
     "kas_engine_loader_survives",
     "kas_never_defer_ids",
-    "one_by_one_ids",
     "resume_takes_tool_search_replay",
     "spec_grants_tool_search",
     "with_client_meta_settings",
@@ -475,10 +474,10 @@ def engine_loader_never_defer_ids(spec: dict[str, Any] | None) -> list[str]:
     its author picked it, and the still-starting wait (:data:`_MCP_LOADING`) it
     mounts. The agent's job tools (:func:`job_tool_ids`) are the caller's to add.
     """
-    return sorted({*_declared_ids(_MCP_LOADING, spec), *one_by_one_ids(spec)})
+    return sorted({*_declared_ids(_MCP_LOADING, spec), *_one_by_one_ids(spec)})
 
 
-def one_by_one_ids(spec: dict[str, Any] | None) -> list[str]:
+def _one_by_one_ids(spec: dict[str, Any] | None) -> list[str]:
     """The MCP tools *spec*'s ``tools`` names one by one (``@server/tool``, no glob),
     as ``neverDefer`` ids, sorted."""
     ids: set[str] = set()
