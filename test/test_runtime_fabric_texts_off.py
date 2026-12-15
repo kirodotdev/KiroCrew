@@ -11,7 +11,10 @@ paragraph in the conductor's, its time sentence and its wake-check wording in al
 carried as written into the on text too), and every hash main 41b3bb88f3c's (one worker
 per independent line, and the plan check when an item closes), and the worker spec's
 and ``crewmate:worker.principles`` main d4fa08b4e84's (report-and-end-the-turn
-rule, carried as written into the on text too).
+rule, carried as written into the on text too), and the conductor and team-lead
+specs' and the member patrol's main a3ac3685ab4's (#53764's parallel-lines paragraph
+in all three and its agent-table row in the conductor's, carried as written into
+the on text too).
 """
 
 from __future__ import annotations
@@ -38,20 +41,20 @@ from kiro_crew import (
 #: at that first parent instead (``_mains_rendering_shas``).
 HASHES = {
     "conductor_spec": (
-        "9ee9a019577842b61dff7f7521dbff53b43ccfeca71ff431b3a21aad4b006403",
-        "a83c57a22027c9460a4524e755368bae004ee5f2dc739b060e125332a21d9629",
+        "c7a3cb205ba28e4fdbd9bf8d0bb1153f62b157b0365b6eb25a799b844e294b38",
+        "bfc13df953db6b84bf96a3baed22e417b7ab93aff942e23c6a62fe931d4ab07a",
     ),
     "team_lead_spec": (
-        "c47c3339e5819f9746c74ff4aab8629abe6faaeb950343ae2060ff0f8d580a0c",
-        "e6ac901e4df6fc73f04af914ca0cbb6619ac528d51195232b17746940063523d",
+        "b6a3515489102c76608f4112fb3c985c3ab09537a007b6058811de531cbe3542",
+        "ff2f2572e770cb3cbd1d8dd3e5753721d46ab897b35b8ab934efb0d4b0e36cf6",
     ),
     "worker_spec": (
         "d53c60c74d5bb6c92460b82abd044e36c1c8089de54c97b5863566887b001269",
         "ea6576c2e0ba29f4c8bae06112790c1cc867c5bbf65b5c4f4563bed6bc3707af",
     ),
     "member:conductor.patrol": (
-        "d973eed0242aa23b913f5ca495647ee884fb5a446d99b2b31e501726cefbb594",
-        "6225f4c1acfd891d745ccf621881b4cd90f94454e719d47b75e81467fed24811",
+        "2e2bdb4ecfa2cc5cfd7b5ce9378ca51533c7a99ca4c0e70374e26f74e773af3c",
+        "a46da74e52bf030eb387df285c1520f74e85e7beea6ad81cbee2a9ffe3874f80",
     ),
     "patrol_message": (
         "bcd1933abe1c684ad4d46451ea29b001fdfb2ed5ffdf788913f9c774a8096d3c",
