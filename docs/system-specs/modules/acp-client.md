@@ -6503,19 +6503,6 @@ stored MCP sign-in grant) and every `mcpServers` value (its `env`, `headers` and
 gate, non-blocking queue, redaction and owner-only file are the read side's. The
 DEBUG diagnostics stay content-free.
 
-### Developer switch: a faked usage-limit reply (`usage_limit_dev_fakes.py`)
-
-`KIROCREW_DEV_FAKE_402_FILE=<file>` swaps every `session/prompt` reply both readers
-read (a frame whose `result` carries `stopReason`) for the JSON-RPC `error` object
-in that file, as if the engine had answered the turn with an HTTP 402. The swap
-runs after `record_frame`, so a recording keeps the real frame, and before the
-skill projection and routing, so everything downstream sees only the error. It
-is ignored, with one warning, unless `KIROCREW_HOME` is set to a path outside
-`seed._protected_homes()`. Unset, it is one environment lookup per frame. The
-fake bodies and the recipe: `test/usage_limit_fakes.py` and
-[worktree-verification-recipes](../../guides/worktree-verification-recipes.md)
-(Recipe 4b).
-
 ### Turn-boundary loss diagnostics (content-free)
 
 Three places in `AcpSessionHandle.prompt` could destroy or omit a turn's evidence

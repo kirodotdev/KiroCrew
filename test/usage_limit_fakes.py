@@ -11,7 +11,9 @@ assumed field name there changes every fake here with it. Two kinds:
   credit amount.
 
 ``python test/usage_limit_fakes.py write DIR`` writes one JSON file per fake into
-DIR for the switches in ``kiro_crew.usage_limit_dev_fakes``, plus ``kiro-cli``: the
+DIR: each 402 as a reply script for the packaged fake ACP backend
+(``KIROCREW_FAKE_ACP_SCRIPT``), which fails the first chat turn of every session
+with it; each usage body for ``kiro_crew.usage_limit_dev_fakes``; and ``kiro-cli``: the
 packaged fake ACP backend behind a launcher whose ``whoami`` names a fake signed-in
 account, so the credit refresh publishes the fake usage answer with no real
 sign-in (recipe: ``docs/guides/worktree-verification-recipes.md``). POSIX only.
@@ -122,11 +124,16 @@ def usage_new_shape(now: float, *, with_credits: bool = True) -> dict[str, Any]:
     return body
 
 
+def reply_script(error: dict[str, Any]) -> dict[str, Any]:
+    """A fake ACP backend reply script failing each session's first chat turn with *error*."""
+    return {"replies": [{"error": error}]}
+
+
 def write(directory: Path, now: float) -> dict[str, Path]:
-    """Write one JSON file per fake into *directory*; returns them by name."""
+    """Write every fake into *directory*; returns the files by name."""
     fakes = {
-        "kas-402.json": kas_402_error(),
-        "new-402.json": new_shape_402_error(now + 2 * 3600),
+        "kas-402-script.json": reply_script(kas_402_error()),
+        "new-402-script.json": reply_script(new_shape_402_error(now + 2 * 3600)),
         "usage-today.json": usage_today(),
         "usage-new.json": usage_new_shape(now),
         "usage-new-percent-only.json": usage_new_shape(now, with_credits=False),

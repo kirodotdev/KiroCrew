@@ -93,7 +93,6 @@ from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway.claim import send_agent_binding, stub_entry_agents
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.usage_limit_dev_fakes import fake_prompt_reply
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import AcpClient
@@ -974,7 +973,6 @@ async def _read_message(
         # again when a turn loop replays it out of _buffer.
         if self.memory_mode == "persistent":
             await record_frame(self.backend, data, len(line))
-        data = fake_prompt_reply(data)  # dev switch; see kiro_crew.usage_limit_dev_fakes
 
         projection = getattr(self, "_native_skill_projection", None)
         if projection is not None:

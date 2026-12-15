@@ -73,7 +73,6 @@ from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.kas_workflows.asks import user_input_no_answer
 from kiro_crew.kas_workflows.router_answers import log_id as kas_log_id
 from kiro_crew.metrics.events import CHILD_PERMISSION_ROUTED, emit_counter
-from kiro_crew.usage_limit_dev_fakes import fake_prompt_reply
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -601,7 +600,6 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 data.get("method")
             ):
                 await record_frame(self._acp_backend, data, len(line))
-            data = fake_prompt_reply(data)  # dev switch; see kiro_crew.usage_limit_dev_fakes
 
             projection = getattr(self, "_native_skill_projection", None)
             if projection is not None:

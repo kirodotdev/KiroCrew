@@ -322,27 +322,24 @@ so keep a fresh crash home until its logs and sessions are no longer needed.
 
 ## Recipe 4b: fake a spent usage limit and a usage answer
 
-Two developer switches in
-[`usage_limit_dev_fakes.py`](../../src/kiro_crew/usage_limit_dev_fakes.py) show
-the usage-limit paths with no real account and no spent limit. Each names a JSON
-file; unset, nothing changes. Both are ignored, with one warning, unless
-`KIROCREW_HOME` is an isolated home, which a pod always is.
+Two test doubles show the usage-limit paths with no real account and no spent
+limit. Unset, neither changes anything.
 
 | Variable | The file holds | What changes |
 |---|---|---|
-| `KIROCREW_DEV_FAKE_402_FILE` | one JSON-RPC `error` object | every `session/prompt` reply becomes that error |
-| `KIROCREW_DEV_FAKE_USAGE_FILE` | one GetUsageLimits body | the credit pill's usage reads answer with it, through the real mapping, with no credential or network call |
+| `KIROCREW_FAKE_ACP_SCRIPT` | a reply script for the packaged fake ACP backend ([scripted-test-model](../../src/kiro_crew/docs/scripted-test-model.md)) | the first chat turn of each session fails with the script's JSON-RPC `error` object, over the real ACP transport |
+| `KIROCREW_DEV_FAKE_USAGE_FILE` | one GetUsageLimits body | the credit refresh reads it through the real mapping, with no credential or network call ([`usage_limit_dev_fakes.py`](../../src/kiro_crew/usage_limit_dev_fakes.py)); ignored, with a warning, unless `KIROCREW_HOME` is an isolated home, which a pod always is |
 
-The fakes are written by [`test/usage_limit_fakes.py`](../../test/usage_limit_fakes.py),
-the one place the fake bodies live, built from
-[`usage_limit_contract.py`](../../src/kiro_crew/usage_limit_contract.py):
-`kas-402.json` (today's KAS shape, `data.errorType: UsageLimitReachedError`),
-`new-402.json` (the assumed new shape, with a window and a reset),
-`usage-today.json`, `usage-new.json` and `usage-new-percent-only.json`. It also
-writes `kiro-cli`, a launcher for the packaged fake ACP backend whose `whoami`
-names a fake account: the turn runs on no model, and the credit refresh, which
-publishes a reading only for a signed-in account, needs no real sign-in. POSIX
-only.
+[`test/usage_limit_fakes.py`](../../test/usage_limit_fakes.py) is the one place
+the fake bodies live, built from
+[`usage_limit_contract.py`](../../src/kiro_crew/usage_limit_contract.py). Its
+`write` command writes `kas-402-script.json` (today's KAS shape,
+`data.errorType: UsageLimitReachedError`), `new-402-script.json` (the assumed new
+shape, with a window and a reset), `usage-today.json`, `usage-new.json` and
+`usage-new-percent-only.json`. It also writes `kiro-cli`, a launcher for the fake
+backend whose `whoami` names a fake account: the turn runs on no model, and the
+credit refresh, which publishes a reading only for a signed-in account, needs no
+real sign-in. POSIX only.
 
 ```bash
 set -euo pipefail
@@ -352,7 +349,7 @@ FAKES="$(mktemp -d)"
 
 kirocrew pod up "$WT" --seed minimal \
   --env KIROCREW_KIRO_BIN="$FAKES/kiro-cli" \
-  --env KIROCREW_DEV_FAKE_402_FILE="$FAKES/new-402.json" \
+  --env KIROCREW_FAKE_ACP_SCRIPT="$FAKES/new-402-script.json" \
   --env KIROCREW_DEV_FAKE_USAGE_FILE="$FAKES/usage-new.json"
 trap 'kirocrew pod down "$WT"' EXIT
 
@@ -362,12 +359,13 @@ kirocrew pod api "$WT" POST /api/sessions/usage/refresh --allow-write | jq -e '
 ' >/dev/null
 ```
 
-For the 402, send any message in the pod's dashboard (`kirocrew pod status "$WT"
---json` gives its URL): the fake's reply streams, then the turn ends on the
-error. Swap `new-402.json` for `kas-402.json` for today's shape, and
-`usage-new.json` for `usage-new-percent-only.json` for an answer without the
-credit amount. A `pod up` without the two switch entries clears them: the same
-turn ends on the reply, and the refresh answers `available: false`.
+For the 402, send any message in a new chat in the pod's dashboard
+(`kirocrew pod status "$WT" --json` gives its URL): the turn ends on the error,
+and the next message in that chat gets the fake's ordinary reply. Use
+`kas-402-script.json` for today's shape, and `usage-new-percent-only.json` for an
+answer without the credit amount. A `pod up` without those `--env` entries
+clears them: the turn ends on the reply, and the refresh answers
+`available: false`.
 
 ## Recipe 5: the scenario phase
 

@@ -1,4 +1,4 @@
-"""The dev switches that fake a spent usage limit and a usage answer, and the shared fakes."""
+"""The shared usage-limit fakes, and the dev switch that fakes a usage answer."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import usage_limit_fakes as fakes
 
 from kiro_crew import usage_limit_dev_fakes as dev
 from kiro_crew.dashboard.handlers import kiro_usage_api as api
+from kiro_crew.testing import scripted_replies
 from kiro_crew.usage_limit_contract import (
     LIMIT_ERROR_TYPES,
     LIMIT_REASON_KEY,
@@ -23,7 +24,6 @@ from kiro_crew.usage_limit_contract import (
 )
 
 NOW = 1_800_000_000.0
-PROMPT_REPLY = {"jsonrpc": "2.0", "id": 7, "result": {"stopReason": "end_turn"}}
 
 
 @pytest.fixture
@@ -62,14 +62,26 @@ class TestFakes:
             (UsageWindow.WEEKLY, 62.5, NOW + 3 * 86400),
         ]
 
+    @pytest.mark.parametrize("shape", ["today", "new"])
+    def test_a_reply_script_carries_the_whole_402(self, shape: str) -> None:
+        error = fakes.kas_402_error() if shape == "today" else fakes.new_shape_402_error(NOW + 60)
+        script = scripted_replies.parse_script(json.dumps(fakes.reply_script(error)), "s.json")
+        assert script.warnings == []
+        (reply,) = script.ordered
+        assert (reply.error_code, reply.error, reply.error_data) == (
+            error["code"],
+            error["message"],
+            error["data"],
+        )
+
     def test_write_puts_every_fake_on_disk(self, tmp_path: Path) -> None:
         paths = fakes.write(tmp_path, NOW)
-        assert json.loads(paths["new-402.json"].read_text()) == fakes.new_shape_402_error(
-            NOW + 7200
+        assert json.loads(paths["new-402-script.json"].read_text()) == fakes.reply_script(
+            fakes.new_shape_402_error(NOW + 7200)
         )
         assert set(paths) == {
-            "kas-402.json",
-            "new-402.json",
+            "kas-402-script.json",
+            "new-402-script.json",
             "usage-today.json",
             "usage-new.json",
             "usage-new-percent-only.json",
@@ -77,68 +89,12 @@ class TestFakes:
         }
 
 
-class TestFakePromptReply:
-    def test_off_returns_the_frame_itself(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv(dev.ENV_FAKE_402_FILE, raising=False)
-        assert dev.fake_prompt_reply(PROMPT_REPLY) is PROMPT_REPLY
-
-    @pytest.mark.parametrize("shape", ["today", "new"])
-    def test_on_swaps_a_prompt_reply_for_the_error(
-        self, shape: str, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        error = fakes.kas_402_error() if shape == "today" else fakes.new_shape_402_error(NOW + 60)
-        monkeypatch.setenv(dev.ENV_FAKE_402_FILE, str(_write(tmp_path, "e.json", error)))
-        assert dev.fake_prompt_reply(PROMPT_REPLY) == {"jsonrpc": "2.0", "id": 7, "error": error}
-
-    @pytest.mark.parametrize(
-        "frame",
-        [
-            {"jsonrpc": "2.0", "method": "session/update", "params": {"stopReason": "x"}},
-            {"jsonrpc": "2.0", "id": 3, "result": {"sessionId": "s"}},
-            {"jsonrpc": "2.0", "id": 4, "error": {"code": 1, "message": "m"}},
-        ],
-    )
-    def test_on_leaves_every_other_frame(
-        self, frame: dict, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        path = _write(tmp_path, "e.json", fakes.kas_402_error())
-        monkeypatch.setenv(dev.ENV_FAKE_402_FILE, str(path))
-        assert dev.fake_prompt_reply(frame) is frame
-
-    def test_a_real_home_ignores_the_switch(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        real = tmp_path / "real"
-        monkeypatch.setenv("KIROCREW_HOME", str(real))
-        monkeypatch.setattr("kiro_crew.seed._protected_homes", lambda: {real.resolve()})
-        monkeypatch.setattr(dev, "_warned", set())
-        path = _write(tmp_path, "e.json", fakes.kas_402_error())
-        monkeypatch.setenv(dev.ENV_FAKE_402_FILE, str(path))
-        with caplog.at_level(logging.WARNING, logger=dev.__name__):
-            assert dev.fake_prompt_reply(PROMPT_REPLY) is PROMPT_REPLY
-        assert "isolated data home" in caplog.text
-
-    def test_no_home_set_ignores_the_switch(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("KIROCREW_HOME", raising=False)
-        path = _write(tmp_path, "e.json", fakes.kas_402_error())
-        monkeypatch.setenv(dev.ENV_FAKE_402_FILE, str(path))
-        assert dev.fake_prompt_reply(PROMPT_REPLY) is PROMPT_REPLY
-
-    def test_an_unreadable_file_leaves_the_frame(
-        self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv(dev.ENV_FAKE_402_FILE, str(tmp_path / "missing.json"))
-        assert dev.fake_prompt_reply(PROMPT_REPLY) is PROMPT_REPLY
-
-
 class TestInstallUsageFake:
     @pytest.fixture(autouse=True)
-    def _restore_api(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _restore_api(self, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
         # Pin the three names the switch replaces so each test's undo restores them.
         for name in ("_post", "fetch_usage_limits", "fetch_usage_limits_with_credential"):
-            monkeypatch.setattr(api, name, getattr(api, name))
+            _floor_monkeypatch.setattr(api, name, getattr(api, name))
 
     def test_off_replaces_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(dev.ENV_FAKE_USAGE_FILE, raising=False)
@@ -146,13 +102,26 @@ class TestInstallUsageFake:
         assert dev.install_usage_fake() is False
         assert api.fetch_usage_limits is before
 
-    def test_a_real_home_replaces_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("home", ["unset", "real"])
+    def test_a_real_or_unset_home_replaces_nothing(
+        self,
+        home: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        monkeypatch.delenv("KIROCREW_HOME", raising=False)
-        path = _write(tmp_path, "u.json", fakes.usage_today())
-        monkeypatch.setenv(dev.ENV_FAKE_USAGE_FILE, str(path))
-        assert dev.install_usage_fake() is False
+        real = tmp_path / "real"
+        if home == "unset":
+            monkeypatch.delenv("KIROCREW_HOME", raising=False)
+        else:
+            monkeypatch.setenv("KIROCREW_HOME", str(real))
+        monkeypatch.setattr("kiro_crew.seed._protected_homes", lambda: {real.resolve()})
+        monkeypatch.setenv(dev.ENV_FAKE_USAGE_FILE, str(_write(tmp_path, "u.json", {})))
+        before = api.fetch_usage_limits
+        with caplog.at_level(logging.WARNING, logger=dev.__name__):
+            assert dev.install_usage_fake() is False
+        assert api.fetch_usage_limits is before
+        assert "isolated data home" in caplog.text
 
     def test_both_reads_answer_with_the_body_through_the_real_mapping(
         self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
@@ -178,6 +147,13 @@ class TestInstallUsageFake:
         dev.install_usage_fake()
         result = api.fetch_usage_limits(expected_arn=None)
         assert result.usage is None and result.plan_without_limit is True
+
+    def test_an_unreadable_file_reads_as_no_answer(
+        self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(dev.ENV_FAKE_USAGE_FILE, str(tmp_path / "missing.json"))
+        dev.install_usage_fake()
+        assert api.fetch_usage_limits(expected_arn=None).usage is None
 
     def test_a_real_token_still_takes_the_real_request(
         self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
