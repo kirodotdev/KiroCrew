@@ -498,9 +498,11 @@ anywhere; `pod up` / `provision` fail earlier on their own preconditions
 A pod is per-user, disposable, and must never need administrator rights.
 `sc.exe create` needs `SeCreateServiceNamePrivilege` and installs a machine-wide
 LocalSystem service, so it fails that on both counts. `schtasks.exe` creates a
-task in the calling user's own namespace with no elevation, which is the same
-shape as `systemd --user` and launchd's `gui/<uid>`. So the Windows backend is
-Task Scheduler, and `kiro_crew.pod.windows` states the five consequences:
+task as the calling user with no elevation. Task Scheduler keeps one folder tree
+per machine, so each pod's task goes in a folder named by the user's SID
+(`\KiroCrew\pods\<SID>`), which is the same shape as `systemd --user` and
+launchd's `gui/<uid>`. So the Windows backend is Task Scheduler, and
+`kiro_crew.pod.windows` states the five consequences:
 
 - **No task-level env vars.** A task carries one command line and the user's
   profile environment, so the pod plane the CLI resolved would be lost. The
@@ -716,17 +718,20 @@ Dev Fleet action, `pod up`, or manually launched wrapper.
 
    ```powershell
    $name = 'my-worktree'
-   $p = python -c 'import json,sys; from kiro_crew.pod.config import PodConfig; from kiro_crew.pod import windows as w; from kiro_crew.pod import _windows_run as r; c=PodConfig.load(); n=sys.argv[1]; print(json.dumps(dict(task=w.task_name(c,n), home=str(c.home_dir(n)), sidecars=[str(f(c,n)) for f in (w.task_script_path,w.pid_record_path,w.result_path,w.handoff_marker_path,r.path)]+[str(c.env_file(n)),str(c.refusal_file(n))])))' $name | ConvertFrom-Json
+   $p = python -c 'import json,sys; from kiro_crew.pod.config import PodConfig; from kiro_crew.pod import windows as w; from kiro_crew.pod import _windows_run as r; c=PodConfig.load(); n=sys.argv[1]; print(json.dumps(dict(task=w.task_name(c,n), old_task=w.legacy_task_name(c,n), home=str(c.home_dir(n)), sidecars=[str(f(c,n)) for f in (w.task_script_path,w.pid_record_path,w.result_path,w.handoff_marker_path,r.path)]+[str(c.env_file(n)),str(c.refusal_file(n))])))' $name | ConvertFrom-Json
    $p | Format-List
    ```
 
-   Defaults are task `\KiroCrew\pods\kirocrew-pod\my-worktree`, HOME
+   Defaults are task `\KiroCrew\pods\<your SID>\kirocrew-pod\my-worktree`, HOME
    `%USERPROFILE%\.kirocrew-pods\my-worktree`, and sidecars under
    `%USERPROFILE%\.kiro\crew\pods`: `kirocrew-pod.my-worktree.cmd`, `.winpid`,
    `.winresult`, `.handoff`, `.winrun`, plus `my-worktree.env` and
    `my-worktree.refused`. The isolated OS home is inside the pod HOME; do not
    delete the host's `%USERPROFILE%\.kiro\crew` or the checkout. Overrides
    replace these defaults; inspect the resolved values and the task action.
+   A pod started by a build from before the SID folder has its task at
+   `old_task` (`\KiroCrew\pods\kirocrew-pod\my-worktree`). If Task Scheduler
+   shows only that one, run `$p.task = $p.old_task` before the next steps.
 
 2. In Task Scheduler, locate that exact task and disable it. Equivalently, for
    a task confirmed present:
