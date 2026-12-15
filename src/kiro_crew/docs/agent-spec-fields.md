@@ -248,7 +248,7 @@ underneath.
 
 | Harness (`acp_backend`) | Mirror | Delivered | Translated | Not delivered, with the class |
 |---|---|---|---|---|
-| `claude` | `claude_code.py` | `mcpServers` [1]; `availableModels`, `permissions.defaultMode`, in `settings.local.json` [2]; `model` over `session/set_config_option` | `tools` → the array's allowlist [3], and the session's `tools` option of built-ins for an agent Crew does not write (below the table); `disabledTools` → `permissions.deny` rules (`mcp__<server>__<tool>`, each name written as Claude Code writes it, any character outside `[A-Za-z0-9_-]` as `_`), so a narrowed server stays MOUNTED; an `excludedTools` entry `@builtin/<Name>` naming a Claude Code built-in as Claude Code spells it (a plain name, letters, digits and `_`, starting with a capital letter: `@builtin/Workflow`) → a bare `<Name>` rule there, so that one Claude Code built-in is off and the others stay | `autoApprove` — gate-preserving; `prompt` — context-instead; `resources` — no-reader [6]; `hooks` — no channel; `toolsSettings` — no channel [11] |
+| `claude` | `claude_code.py` | `mcpServers` [1]; `availableModels`, `permissions.defaultMode`, in `settings.local.json` [2]; `model` over `session/set_config_option` | `tools` → the array's allowlist [3], and the session's `tools` option of built-ins for an agent Crew does not write (below the table); `disabledTools` → `permissions.deny` rules (`mcp__<server>__<tool>`, each name written as Claude Code writes it, any character outside `[A-Za-z0-9_-]` as `_`), so a narrowed server stays MOUNTED; an `excludedTools` entry `@builtin/<Name>` naming a Claude Code built-in as Claude Code spells it (a plain name, letters, digits and `_`, starting with a capital letter: `@builtin/Workflow`) → a bare `<Name>` rule there, so that one Claude Code built-in is off and the others stay | `autoApprove` — gate-preserving; `prompt` — context-instead, and outside a Bot's session also `_meta.systemPrompt` for a named agent whose prompt renders as written ([claude-code-provider](../../../docs/system-specs/modules/claude-code-provider.md)); `resources` — no-reader [6]; `hooks` — no channel; `toolsSettings` — no channel [11] |
 | `codex` | `codex.py` | `mcpServers`, narrowed three ways [4]; `model` [5] | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, except Crew's control plane [7] | `availableModels` — harness-owns-the-vocabulary; `permissions.defaultMode` — fixed-by-governance (`mode=read-only`); `autoApprove` — gate-preserving; `prompt` — context-instead; `resources` — no-reader [6]; `hooks` — no channel; `toolsSettings` — no channel [11] |
 | `opencode` | `opencode.py` | `mcpServers`, no transport filter; `model` [5] | `tools` → the array's allowlist [3]; `disabledTools` → a `deny` rule in the seeded `permission` config, server kept mounted; withheld whole only when a lower config source outranks the rule [7]; `hooks` → fired by Crew's turn loop | as `codex` except `hooks`, with `permissions.defaultMode` fixed at `ask` and read back off the harness's own resolved config |
 | `mimocode` | `mimocode.py` (its own projection, the same rules as `opencode`) | as `opencode` | as `opencode`, except `hooks` | as `opencode`, with the config seeded through `MIMOCODE_CONFIG_CONTENT` and read back from `mimo debug config`; `hooks` — withheld, because some of the harness's own tools never ask, so a hook fired from the permission request would miss them; `resources` and `toolsSettings` — withheld |
@@ -721,8 +721,9 @@ itself:
   exception and gets the short `_KAS_FALLBACK_PROMPT` brief for its one-shot text
   tasks. On claude it gets the same brief as the session's system prompt, in
   place of Claude Code's coding preset, which describes tools the agent does
-  not have. Any other agent whose spec declares `"tools": []` runs on claude
-  with a short text-only system prompt in place of that preset.
+  not have. Any other agent whose spec declares `"tools": []` and carries no
+  prompt of its own runs on claude with a short text-only system prompt in place
+  of that preset.
 
 On Windows these Crew readers of a `file://` declaration take `file:///C:/...`,
 the form `Path.as_uri()` writes, as the absolute `C:/...`: the KAS and
@@ -796,7 +797,8 @@ dashboard chat on the default agent sends its session head in place of the stub
 `[CRITICAL RULES]` and `[TOOL NAMES]`), so the engine's prompt cache serves them on
 later chats (`session_head.py`); a remote-workspace notice after the head does not
 stop it being recognised. The turn after a compaction re-sends the block on every
-backend. On kiro-cli the persona still arrives both
+backend but claude, where Claude Code keeps the envelope's system prompt through its
+compaction and the block carries only text that prompt does not hold. On kiro-cli the persona still arrives both
 natively and through the injection.
 
 The reader also recognizes an older managed `file://` pointer under a Crew data
