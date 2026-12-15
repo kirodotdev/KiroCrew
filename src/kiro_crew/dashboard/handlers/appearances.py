@@ -40,6 +40,7 @@ from aiohttp import BodyPartReader, web
 from kiro_crew.appearance_packs import DEFAULT_PACK
 from kiro_crew.appearance_packs.transfer import MAX_BUNDLE_BYTES, fetch_petdex_pet
 from kiro_crew.dashboard.appearances import (
+    RosterUnreadableError,
     delete_pack_if_unworn,
     get_appearance_store,
     import_pack,
@@ -429,6 +430,9 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
     alternative is a roster of blank faces the user cannot explain. ``?force=1``
     is the deliberate override: the crews keep their dangling reference and
     render the name-derived ghost, which is what an absent pack already means.
+    While the crew list cannot be read, who wears the pack is unknown, so an
+    unforced delete refuses with the 503 ``config_unreadable`` that
+    ``chat_folder_cleanup`` gives when channel settings cannot be read.
 
     The guard itself is ``dashboard.appearances.delete_pack_if_unworn``, and it
     applies to the crew library only. Crew Companion keeps its own library and
@@ -441,7 +445,19 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
     pack_id = request.match_info["id"]
     if pack_id == DEFAULT_PACK:
         return _bad_request("the built-in pack cannot be deleted", "builtin_pack")
-    deleted, wearers = await delete_pack_if_unworn(pack_id, force=request.query.get("force") == "1")
+    try:
+        deleted, wearers = await delete_pack_if_unworn(
+            pack_id, force=request.query.get("force") == "1"
+        )
+    except RosterUnreadableError:
+        logger.warning("appearances: pack delete refused, the crew list could not be read")
+        return web.json_response(
+            {
+                "error": "the crew list could not be read, so the pack was not deleted",
+                "code": "config_unreadable",
+            },
+            status=503,
+        )
     if wearers:
         return web.json_response(
             {

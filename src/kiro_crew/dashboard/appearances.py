@@ -102,8 +102,20 @@ async def crews_wearing(pack_id: str) -> list[str]:
 
     A fresh read of the config on every call; the lock discipline that makes
     the answer usable is the caller's -- see :func:`delete_pack_if_unworn`.
+    Raises :class:`RosterUnreadableError` when that read could not read or
+    parse ``config.json`` or ``config.local.json``.
     """
     return await asyncio.to_thread(_crews_wearing_sync, pack_id)
+
+
+class RosterUnreadableError(Exception):
+    """This config load could not read or parse ``config.json`` or ``config.local.json``.
+
+    ``KiroCrewConfig.load()`` does not raise for such a file: it carries on
+    without it (defaults for ``config.json``, no overlay for ``config.local.json``),
+    so a crew only that file names is missing, and "nobody wears it" would let
+    the delete remove art that crew still wears.
+    """
 
 
 def _crews_wearing_sync(pack_id: str) -> list[str]:
@@ -114,6 +126,10 @@ def _crews_wearing_sync(pack_id: str) -> list[str]:
 
     wanted = pack_id_key(pack_id)
     cfg = KiroCrewConfig.load()
+    # The per-read markers rather than ``degraded_sections``, whose whole-config
+    # marker lasts the process: a repaired file is believed on the next delete.
+    if cfg._base_unreadable or cfg._overlay_unreadable:
+        raise RosterUnreadableError("the crew roster could not be read")
     return sorted(
         name
         for name, agent in cfg.agents.items()
@@ -128,7 +144,10 @@ async def delete_pack_if_unworn(pack_id: str, *, force: bool = False) -> tuple[b
 
     Returns ``(deleted, wearers)``. ``wearers`` is non-empty only when the delete
     was REFUSED, so a caller distinguishes "still worn" from "no such pack" by
-    that list rather than by re-deriving it.
+    that list rather than by re-deriving it. An unforced delete whose config
+    load could not read or parse a config file raises
+    :class:`RosterUnreadableError` and deletes nothing; a forced one never
+    reads the roster.
 
     Three mechanics carry the guarantee:
 
