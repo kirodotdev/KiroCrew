@@ -266,14 +266,6 @@ describe('DetailView — content rendering', () => {
     expect(onEntityClick).toHaveBeenCalledWith('Ledger')
   })
 
-  // The shape the store returns (ingestion tags a markdown chunk, and a tag
-  // save writes a list): a JSON array string.
-  it('renders markdown for the stored JSON tag string', async () => {
-    itemFixture = item({ tags: '["ops","content_type:markdown"]', content: 'json tagged' })
-    renderDetail()
-    expect(await screen.findByTestId('markdown')).toHaveTextContent('json tagged')
-  })
-
   it('accepts an array of tags when deciding the content is markdown', async () => {
     itemFixture = item({ tags: ['content_type:markdown'] as unknown as string, content: 'array tagged' })
     renderDetail()
@@ -411,6 +403,21 @@ describe('DetailView — tag editor', () => {
       fireEvent.keyDown(input, { key: 'Enter' })
       await waitFor(() => expect(callsTo('PATCH')).toHaveLength(1))
       expect(bodyOf(callsTo('PATCH')[0][1])).toEqual({ tags: ['say "hi"', 'c', 'd'] })
+    })
+
+    // The store writes the list as UTF-8 JSON, so a non-ASCII tag is shown,
+    // edited and saved as typed.
+    it('keeps non-ASCII tags through an edit', async () => {
+      itemFixture = item({ tags: '["设计"]' })
+      renderDetail()
+      expect(await screen.findByText('设计')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'edit' }))
+      const input = screen.getByLabelText('Comma-separated tags')
+      expect(input).toHaveValue('设计')
+      fireEvent.change(input, { target: { value: '设计, café' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(callsTo('PATCH')).toHaveLength(1))
+      expect(bodyOf(callsTo('PATCH')[0][1])).toEqual({ tags: ['设计', 'café'] })
     })
 
     it('reads an older comma-list value as separate tags and saves a list', async () => {

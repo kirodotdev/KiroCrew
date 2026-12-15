@@ -82,6 +82,7 @@ test.describe('Knowledge list on a 390 px phone', () => {
     await expect(page.getByText('[]', { exact: true })).toHaveCount(0)
     await expect(page.getByTestId('knowledge-item-tags')).toHaveCount(1)
     await expect(page.getByTestId('knowledge-item-tags')).toHaveText('design')
+    await expect(page.getByText('Artifacts', { exact: true })).toBeVisible()
     await expect(page.getByText('artifact://', { exact: true })).toHaveCount(0)
   })
 })
