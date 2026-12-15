@@ -1754,7 +1754,17 @@ no longer destroy older turns.
 
 - **Frozen prefix**: the first `slot._disk_older_count` on-disk message lines —
   the turns OLDER than the in-memory window (set at restore/resume/rehydrate
-  from `len(disk) - window`). A save never changes their count or order. The
+  from `len(disk) - window`). A save never changes their count or order,
+  except after a size rotation by another writer: the slot records the
+  `rotation_generation` that count was taken under (`_disk_older_generation`),
+  and a save that finds another one under the lock counts the prefix again
+  (`write_guards.prefix_rows_after_rotation`: the rows above the last copy of
+  the window's first row, else above the first copy of another window row, 0
+  when no window row is left, every row when no window row was saved yet;
+  never more than the count), so the rows the rotation kept are not written a
+  second time above the window. That save lowers the count and records the
+  generation it wrote; a rewind's or a regenerate's own snapshot save that
+  counted again leaves both to the next save. The
   one change it makes to their bytes is the **file-change copy bound**
   (`transcript_merge._file_change_prefix_bound`), applied when the prefix is
   read from disk and never on the cached fast path or a rewrite save. After a
@@ -3028,6 +3038,27 @@ archived instead of being permanently deleted:
   frozen-prefix dashboard save archives only the originals of the rows the
   file-change bound rewrites (`file-changes`) and its foreign-dedup drops
   (`foreign-dedup`).
+- **No second rotate copy**: `_maybe_rotate` leaves out of its segment every
+  dropped row that carries a `meta.mid` and that a `rotate` segment of the same
+  chat already holds with every field equal
+  (`history_archive_text.already_archived`). An id-less row is always archived:
+  two real id-less rows can be equal in every field. Only the leading run of
+  such rows is left out, and the first row that is not one ends it: the full
+  read folds a segment whose head repeats the archive's tail, and a gap inside
+  that head would break the fold. When the row after that run has no id and
+  the newest `rotate` segment holds it (a crash before the live rewrite left
+  that copy), the run is cut back to the last index where the newest segment's
+  rows start, or to nothing: the read folds an id-less row only by the
+  identical head of adjacent segments. The digest encodes with `surrogatepass`, so a row that
+  persisted an escaped lone surrogate is digested too. An open tab saves its
+  whole window back after another writer's rotation, so without this each later
+  append archived that window again. The read walks segments newest first and
+  stops once every dropped row is found, or after the first segment whose first
+  row is not newer than the oldest dropped row (`ts` compared as instants). Each
+  segment's digests are held by its stat in `_digest_memo` (16 MiB), filled by
+  the rotation that writes it, so a chat that rotates on every append does not
+  read its segments again. A row it does not find is archived as before; when
+  every dropped row is found, no segment is written.
 - **Atomic writes**: exclusive-create (`open mode 'x'`) avoids TOCTOU clobber
 - **Durable before the replace**: `_archive_lines` fsyncs the archive file and
   syncs the archive directory and its parent (`atomic_write.fsync_dir`, a no-op

@@ -2745,12 +2745,15 @@ is not a dead end: it says the host may reach AWS another way that its
 administrator set up, and the agent's copy adds the step
 (`resolve.NOT_SERVED_STEP`): tell the person what it ran and ask which way the
 host uses. The text names no route and no tool, because Kiro Crew points an
-agent at no credential tool it does not own. The person's card shows the same
-reason, and in place of the sign-in step (`identity.SIGN_IN_STEP`), which changes
-nothing there, it says to tell the agent the host's other way
-(`identity.OTHER_WAY_STEP`). Both readers are chosen by a flag, not by the
-sentence: `Resolved.served` is carried on the ask (`state.Ask.served`) to the
-card and to the refusal. `AWS_HANDOUT_LINE` in `deny_guidance.py` says a refusal
+agent at no credential tool it does not own. The person gets no person-only
+AWS card on such a host: nothing can be handed out there, so a yes could grant
+nothing, and an agent that asked again raised one more card each time. A chat
+whose approval mode asks about every tool still shows its ordinary card. `hold.first_use` holds
+no call there, and `acp.kas_aws_ask` adds no `ask` rule, so the call runs and
+the tool refuses it, also when the hold never saw it (`access.answer` reads
+`host_is_served` itself then). The flag is not chosen by the sentence:
+`Resolved.served` is carried on the ask (`state.Ask.served`) to the hold and
+to the refusal. `AWS_HANDOUT_LINE` in `deny_guidance.py` says a refusal
 gives no access through that call and does not mean the host has no AWS access.
 No text Kiro Crew sends an agent tells it to act on what the tool's answer
 says: the agent reports the answer, and
@@ -2759,8 +2762,8 @@ says: the agent reports the answer, and
 **Only a person answers the first ask for an identity** (`person_ask`,
 `aws_vend.hold`). Four mechanisms, each needed:
 
-1. A call that resolves to an identity no person confirmed, or to none, is held
-   at every caller that can answer a permission request on its
+1. On a host that is served, a call that resolves to an identity no person
+   confirmed, or to none, is held at every caller that can answer a permission request on its
    own, by the transport's trusted server and tool identity, never by a title or
    a payload. No Trust, YOLO, `auto` job, hook grant, trusted pattern, channel
    trust or approve-for-me answers it; a surface with nobody to ask refuses it
@@ -2768,7 +2771,7 @@ says: the agent reports the answer, and
 2. Its waiting card carries the person-only mark in all three card stores (a
    chat, the background registry, a channel), so a Trust or YOLO grant's sweep
    of waiting cards leaves it open. The dashboard card offers no standing grant.
-3. On KAS an exact `ask` rule for the tool outranks every `allow`
+3. On KAS, on a host that is served, an exact `ask` rule for the tool outranks every `allow`
    (`acp.kas_aws_ask`), so the call comes back as a request. The harness is
    answered allow-once whatever was pressed.
 4. The gateway confirms nothing unless its own gate recorded an approval for
