@@ -6822,6 +6822,14 @@ verbatim; with a string selector the replace path names `learn_remove` with that
 the `learn_list` wording. The `semantic_similarity` reply still never suggests
 removing the protected lesson.
 
+A stored lesson that carries a `repo_scope` is also checked against the saving
+session's own project. When that session's slot has a project and
+`project_scope_satisfied`, the gate its next session start runs, says the scope does
+not match it, `POST /api/lessons` adds `scope_unmatched: true` and the `learn_add` tool
+appends a warning that states the matching rule. The save stands either way, because a
+lesson scoped to another repository is a legitimate one; a session with no project
+gets no flag.
+
 **The result's truth value is `wrote`, deliberately.** `bool(result)` is `wrote`,
 the predicate a bare `if` on the result asks, so the three callers
 that only branch on success (`history_consolidation_memory.py` consolidation counting, the
@@ -6834,7 +6842,8 @@ flag, since a bare `if` on any object is legal. `stored` is the separate propert
 "is my lesson in the store" (true for a no-op re-submit, which is NOT a write). Surfaces
 that report to a human or a model — the `learn add` CLI, the `POST /api/lessons` response
 (`ok` / `outcome` / `reason` / `superseded`, plus `winner` / `winner_repo_scope` on a
-deduped write and `swept` / `swept_dropped` for the internal caller while a contradiction-sweep notice is pending), the `learn_add` tool result — read `outcome`
+deduped write, `scope_unmatched` on a scoped lesson the saving session's project cannot
+load, and `swept` / `swept_dropped` for the internal caller while a contradiction-sweep notice is pending), the `learn_add` tool result — read `outcome`
 and `reason`, and name the `superseded` rules when there are any.
 The dashboard Memory tab clears its draft and refreshes the list only for `inserted`
 or `enriched`; `unchanged` clears the draft but reports that it was already stored,

@@ -449,6 +449,16 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     _lesson_silo, refusal = await resolve_lesson_memory_store(request, state, "lessons.create")
     if refusal is not None:
         return refusal
+    # A scope is judged only when a session loads its lessons, so one the saving
+    # session's own project can never satisfy (often the repository's own folder name) is
+    # stored, listed and never loaded. Asked here of the same gate and the same project
+    # the next session start uses, so the answer reveals nothing that start would not.
+    from kiro_crew.project_scope import project_scope_satisfied
+
+    project = getattr(memory_changes.slot_for_session(state, sk), "project", None)
+    scope_unmatched = False
+    if repo_scope and project:
+        scope_unmatched = not await asyncio.to_thread(project_scope_satisfied, repo_scope, project)
     from kiro_crew.memory_provider.chokepoints import session_route
 
     memory_route = await asyncio.to_thread(session_route, _lesson_silo, sk or None)
@@ -468,6 +478,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             repo_scope=repo_scope,
             applies=applies,
             written_by=written_by,
+            scope_unmatched=scope_unmatched,
         )
     memory_refusal = await _prepare_member_lesson_store(_lesson_silo)
     if memory_refusal is not None:
@@ -874,6 +885,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     if winner:
         response["winner"] = winner
         response["winner_repo_scope"] = winner_repo_scope
+    if stored and scope_unmatched:
+        response["scope_unmatched"] = True
     # ``swept`` names what an EARLIER save's background sweep deleted after that save
     # had answered: no other response can carry it. Stored text, redacted like
     # ``superseded``.
