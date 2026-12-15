@@ -2304,7 +2304,10 @@ installed harness that runs it, or for a lost hook say none does (`harness_that_
 of the selectable harnesses that can start here, never the one that loses it, the
 install's default first, then Kiro Agent, then the first by its picker label; for a
 lost limit only Kiro CLI is checked, and without it no harness is named). The prompt
-(`guard_prompt`) ends there. The line (`guard_notice`)
+(`guard_prompt`) then says what "Allow once" does (`_allow_once`: `Allow once runs
+only this start without the check; the next start asks again.`, or `without them`
+when more than the hook is lost or the file is unreadable) and ends there. The line
+(`guard_notice`)
 also says where to switch when it names a harness: in a chat tab the row's `meta`
 (`kind: backend_guards`, `place: agent_harness`, `copy`) draws the copy with a link
 to Settings > Agent Harness, and every other place (the run's `guard_note`, a
