@@ -7,7 +7,6 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 import re as _re
 from collections.abc import Iterable
 from urllib.parse import urlsplit as _urlsplit
@@ -18,9 +17,6 @@ from kiro_crew.config.sections_dashboard import (
     LINK_PATTERNS_MAX,
     LinkPatternRule,
 )
-
-logger = logging.getLogger("kiro_crew.config.loader")
-
 
 _GITLAB_HOST_NAME_RE = _re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
 
@@ -309,20 +305,24 @@ def _coerce_github_hosts(raw: object, *, claimed: Iterable[str] = ()) -> list[st
     warning rather than kept: one host cannot name two providers, and keeping it
     on the GitLab or Jira side means this list never changes how those resolve.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     taken = set(claimed)
     out: list[str] = []
     for host in _coerce_gitlab_hosts(raw):
         if host in _GITHUB_PUBLIC_HOSTS:
             continue
         if ":" in host:
-            logger.warning(
+            _warn_agent_field_once(
                 "dashboard.github_hosts entry %r names a port; gh cannot reach a "
                 "GitHub host on a non-default port, so it is ignored",
                 host,
             )
             continue
         if host in taken:
-            logger.warning(
+            _warn_agent_field_once(
                 "dashboard.github_hosts entry %r is also listed in gitlab_hosts or "
                 "jira_hosts; it is ignored as a GitHub Enterprise host",
                 host,
@@ -345,13 +345,17 @@ def _coerce_bitbucket_server_hosts(raw: object, *, claimed: Iterable[str] = ()) 
     holds the hosts another provider allowlist already owns; such an entry is
     refused with a warning so this list never changes how those resolve.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     taken = set(claimed)
     out: list[str] = []
     for host in _coerce_gitlab_hosts(raw):
         if host in _BITBUCKET_CLOUD_HOSTS:
             continue
         if host in taken:
-            logger.warning(
+            _warn_agent_field_once(
                 "dashboard.bitbucket_server_hosts entry %r is also listed in gitlab_hosts, "
                 "jira_hosts or github_hosts; it is ignored as a Bitbucket Server host",
                 host,
@@ -370,11 +374,15 @@ def _coerce_gerrit_hosts(raw: object, *, claimed: Iterable[str] = ()) -> list[st
     ``claimed`` holds the hosts another provider allowlist already owns; such an
     entry is refused with a warning so this list never changes how those resolve.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     taken = set(claimed)
     out: list[str] = []
     for host in _coerce_gitlab_hosts(raw):
         if host in taken:
-            logger.warning(
+            _warn_agent_field_once(
                 "dashboard.gerrit_hosts entry %r is also listed in gitlab_hosts, jira_hosts, "
                 "github_hosts or bitbucket_server_hosts; it is ignored as a Gerrit host",
                 host,
