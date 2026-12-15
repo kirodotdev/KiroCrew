@@ -279,6 +279,7 @@ GET /v1/crew/bots/{bot_id}/goals
 GET /v1/crew/bots/{bot_id}/reports
 GET /v1/crew/capabilities
 GET /v1/crew/chats
+GET /v1/crew/chats/{chat_id}/items
 GET /v1/crew/events
 GET /v1/crew/grant
 GET /v1/crew/info

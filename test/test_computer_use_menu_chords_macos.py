@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from computer_use_fake_carbon import us_table
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
     _req,
@@ -117,7 +118,7 @@ def _stage_textedit(fakes: _Fakes) -> None:
 
 def _find(spec: str, **kwargs: Any) -> Any:
     keycode, flags = keymap.parse_key(spec)
-    return _menus().find_menu_item(_APP.pid, keycode, flags, **kwargs)
+    return _menus().find_menu_item(_APP.pid, keycode, flags, us_table(), **kwargs)
 
 
 def _reads(fakes: _Fakes, name: str) -> list:
@@ -160,10 +161,10 @@ class TestAnItemsShortcut:
         ],
     )
     def test_it_is_the_pair_parse_key_gives_its_chord(self, char, mods, chord) -> None:
-        assert _menus().item_chord(char, mods) == keymap.parse_key(chord)
+        assert _menus().item_chord(char, mods, us_table()) == keymap.parse_key(chord)
 
     def test_a_capital_letter_adds_no_shift(self) -> None:
-        assert _menus().item_chord("S", 0) != keymap.parse_key("cmd+S")
+        assert _menus().item_chord("S", 0, us_table()) != keymap.parse_key("cmd+S")
 
     @pytest.mark.parametrize(
         ("char", "mods"),
@@ -171,7 +172,7 @@ class TestAnItemsShortcut:
         ids=["no-command", "empty", "two-chars", "arrow", "not-on-the-keymap"],
     )
     def test_a_shortcut_without_cmd_or_a_typable_character_is_none(self, char, mods) -> None:
-        assert _menus().item_chord(char, mods) is None
+        assert _menus().item_chord(char, mods, us_table()) is None
 
 
 # ── the walk ──
@@ -355,7 +356,7 @@ class TestTheRefusal:
     @staticmethod
     def _ask(spec: str, frontmost: "bool | None") -> "str | None":
         keycode, flags = keymap.parse_key(spec)
-        return _menus().background_chord_refusal(_APP, spec, keycode, flags, frontmost)
+        return _menus().background_chord_refusal(_APP, spec, keycode, flags, frontmost, us_table())
 
     def test_a_background_menu_shortcut_names_the_item(self, fakes: _Fakes) -> None:
         _stage_textedit(fakes)

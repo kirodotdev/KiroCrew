@@ -42,7 +42,9 @@ own grant created (``crew_api_artifacts``). ``PATCH`` and ``DELETE`` of one arti
 its ``/versions`` keep that rule (``crew_api_artifact_changes``), and so do its
 ``/comments`` (``crew_api_artifact_comments``). ``/v1/crew/chats`` lists the user's
 dashboard chats as metadata to the machine owner and to an app credential whose grant
-holds the chat list scope (``crew_api_chats``). ``/v1/crew/knowledge/search`` searches the
+holds the chat list scope (``crew_api_chats``), and
+``/v1/crew/chats/{chat_id}/items`` reads one listed chat's finished turns to the machine
+owner alone (``crew_api_chat_items``). ``/v1/crew/knowledge/search`` searches the
 user's knowledge library for the machine owner and for an app credential that holds
 ``knowledge.read`` and ``knowledge:read`` (``crew_api_knowledge``). ``/v1/crew/notifications``
 puts a note in the user's bell for the machine owner and for an app credential that holds
@@ -79,6 +81,8 @@ from kiro_crew.dashboard.crew_api_artifacts import (
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bot_wake import api_bot_wake, lose_running_wakes
 from kiro_crew.dashboard.crew_api_bots import api_bots
+from kiro_crew.dashboard.crew_api_chat_items import api_chat_items
+from kiro_crew.dashboard.crew_api_chat_names import ITEMS_PATH as CHAT_ITEMS_PATH
 from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
 from kiro_crew.dashboard.crew_api_chat_turn_events import open_chat_turn_streams
 from kiro_crew.dashboard.crew_api_chats import api_chats
@@ -201,6 +205,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
     app.router.add_post("/v1/crew/bots/{bot_id}/wake", api_bot_wake)
     app.router.add_get(CHATS_PATH, api_chats)
+    app.router.add_get(CHAT_ITEMS_PATH, api_chat_items)
     app.router.add_get("/v1/crew/artifacts", api_artifact_list)
     app.router.add_post("/v1/crew/artifacts", api_artifact_create)
     app.router.add_get("/v1/crew/artifacts/{artifact_id}", api_artifact_read)

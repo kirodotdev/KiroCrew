@@ -46,7 +46,13 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# The repository root joins sys.path only when it is missing. A test process that
+# loads this file already has it behind ``test/``; moved to the front there, it
+# would make a child that a later test spawns import the root ``conftest.py`` as
+# ``conftest``.
+_ROOT_DIR = str(Path(__file__).resolve().parents[1])
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 from scripts.ci_test_selection_enforce import listable  # noqa: E402
 
 # ---------------------------------------------------------------------------

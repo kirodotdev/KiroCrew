@@ -1638,6 +1638,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop_console_queue_listener,
         _stop_file_log_listener,
         _stop_log_queue_listener,
+        _under_kiro_crew,
         drain_log_queue_before_hard_exit,
     )
     from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401

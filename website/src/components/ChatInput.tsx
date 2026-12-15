@@ -80,6 +80,7 @@ import { HoldToTalkBar, MicButton, VoiceCaptureStatus } from './chat-input/Voice
 import { AgentChip, ContextUsageControl, ModelChip, SessionControlChips, useContextPopover, useShelfMeasure } from './chat-input/ContextShelf'
 import { useAutoCompactThreshold } from './chat-input/autoCompact'
 import { useOfflinePlaceholder } from './chat-input/offlinePlaceholder'
+import { useGatewayConnecting } from '../hooks/useConnected'
 import { AttachMenu, isUploadFileChord, usePlusMenu } from './chat-input/attach'
 import { ComposerActionMenuItems, useComposerActionMenu } from './chat-input/composerActions'
 import { PromptStashStatusRegion } from './PromptStashStatusLine'
@@ -351,6 +352,7 @@ function ChatInput({
   // same pattern ChatPane uses for its at-send reads.
   const chatStore = useAppStore()
   const offlinePlaceholder = useOfflinePlaceholder()
+  const gatewayConnecting = useGatewayConnecting()
   const terminal = useTerminalCommand({
     value, slotId, project, target: terminalCommands,
     hasAttachments: pendingFiles.length > 0 || pendingDirs.length > 0 || pendingSessions.length > 0 || !!knowledgeChip,
@@ -957,7 +959,7 @@ function ChatInput({
     ? i18nT('components.chatInput.optimize_prompt_busy_optimizing_another_chat')
     : i18nT('components.chatInput.optimize_prompt')
   const optimizeRowTitle = !connected
-    ? offlineProps(connected, i18nT('utils.offline.optimize')).title
+    ? offlineProps(connected, i18nT('utils.offline.optimize'), undefined, gatewayConnecting).title
     : optimizePending && !optimizing
       ? i18nT('components.chatInput.optimizing_another_chat_please_wait')
       : touchInput ? undefined : i18nT('components.chatInput.optimize_prompt_2', { shortcut: platformShortcut('Cmd+Shift+Enter') })
@@ -1761,7 +1763,7 @@ function ChatInput({
                   disabled={continuing || disabled || optimizing || !connected}
                   title={continueLabel}
                   data-testid="composer-continue"
-                  {...offlineProps(connected, i18nT('utils.offline.continue'), continueLabel)}
+                  {...offlineProps(connected, i18nT('utils.offline.continue'), continueLabel, gatewayConnecting)}
                 >
                   {continuing ? <Loader2 size={14} className="animate-spin" /> : <RotateCw size={14} />}
                   {i18nT('components.chatInput.resume')}
@@ -1773,7 +1775,7 @@ function ChatInput({
                 disabled={(!value.trim() && !pendingFiles.length && !hasSessionRefs && !hasQuote) || disabled || holdSend || optimizing || !connected}
                 title={holdSend ? holdSendReason : undefined}
                 aria-label={i18nT('components.chatInput.send')}
-                {...offlineProps(connected, i18nT('utils.offline.send'), i18nT('components.chatInput.send'))}
+                {...offlineProps(connected, i18nT('utils.offline.send'), i18nT('components.chatInput.send'), gatewayConnecting)}
                 {...uiLocation('composer.send')}
               >
                 <ArrowUp size={18} />

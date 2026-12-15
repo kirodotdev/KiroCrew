@@ -159,7 +159,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "Ask the user to change how your own chat approves tools: normal (look "
                 "things up on your own, ask before anything else), trust_reads (also "
                 "search your memory, past chats, skills and knowledge library on your "
-                "own) or trust (act without asking). " + _CARD_NOTE
+                "own) or trust (act without asking). On the Kiro CLI and KAS, a tool "
+                "your agent pre-approves runs without asking in every mode. " + _CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",

@@ -653,11 +653,13 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         slot._dashboard_card_exempt = True
 
     # App-Kit ownership enforcement — mirror chat_handlers.api_chat
-    # Non-app callers (dashboard, CLI) have no app identity and legitimately
-    # skip this check — they access all slots, same as /api/chat. This is
-    # safe because mixed_internal_paths already gates access via X-Internal-Secret.
+    # Non-app callers (dashboard, CLI) have no app identity and skip this check,
+    # as on /api/chat. mixed_internal_paths admits an X-Internal-Secret caller and
+    # a dashboard session alike; the per-slot checkpoint decides the session
+    # first (slot_ownership.PERSON_CHECKPOINT_ROUTES): only the owner or an
+    # admitted teammate reaches this handler.
     # Note: app_middleware only runs for app-scoped paths; for mixed_internal_paths
-    # callers (dashboard, CLI, curl), request["app"] is unset — treat as non-app.
+    # callers (dashboard, CLI, curl), request["app"] is "" or unset — treat as non-app.
     request_app = request.get("app", "") or ""
     is_dashboard_caller = request_app == ""
     if not is_dashboard_caller:
