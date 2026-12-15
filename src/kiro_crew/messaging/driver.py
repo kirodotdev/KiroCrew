@@ -60,8 +60,8 @@ from kiro_crew.constants import (
     STEER_NOTICE_BOUND_SECS,
 )
 from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import run_in_tool_gate_pool
+from kiro_crew.fabric_fields import resent
 from kiro_crew.messaging import session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
@@ -1160,12 +1160,7 @@ class TurnDriver:
             stream = self.provider.stream(prompt, **gated)
             return stream if opened == 1 else drop_echo(stream)
 
-        if self.still_due is not None and runtime_fabric_on():  # the pre-output re-send
-            from kiro_crew.messaging.driver_fabric import resend_events
-
-            events = resend_events(self, gated, message)
-        else:
-            events = continue_timed_out_calls(open_prompt, message)
+        events = resent(self, gated, message) or continue_timed_out_calls(open_prompt, message)
         async for event in events:
             if self.event_tap is not None:
                 try:

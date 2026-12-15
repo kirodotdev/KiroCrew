@@ -64,3 +64,14 @@ def schema_of(name: str) -> Any:
     from kiro_crew.fabric_fields_on import FABRIC_SCHEMAS
 
     return FABRIC_SCHEMAS.get(name)
+
+
+def resent(driver: Any, gated: dict[str, Any], message: str) -> Any:
+    """*driver*'s pre-output re-send (``driver_fabric.resend_events``) while the fabric is
+    on and the driver opted in with ``still_due``; ``None`` off (loading nothing), so
+    ``TurnDriver._drive`` iterates main's ``continue_timed_out_calls``."""
+    if not runtime_fabric_on() or getattr(driver, "still_due", None) is None:
+        return None
+    from kiro_crew.messaging.driver_fabric import resend_events
+
+    return resend_events(driver, gated, message)
