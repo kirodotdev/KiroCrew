@@ -198,6 +198,7 @@ def _gate_case(
         return free
 
     monkeypatch.setattr("kiro_crew.subagent.check_memory_available", _memory)
+    _events_while_the_spawn_runs(harness, mgr)
     info, events, sel = harness._spawn_capturing_queued(mgr, parent_session_key=parent)
     outcomes = [c[1]["outcome"] for c in sel.return_value.log_tool_invocation.call_args_list]
     return {
@@ -210,6 +211,33 @@ def _gate_case(
         "min_gb": seen,
         "queue": len(mgr._queue),
     }
+
+
+def _events_while_the_spawn_runs(harness: Any, mgr: Any) -> None:
+    """Record a ``subagent_queued`` emit only while the spawn's own task runs.
+
+    A started run outlives that task: ``asyncio.run`` cancels it, and its recovery
+    and slot release emit queue-depth frames in the shutdown window, whose length
+    is host load. Main's values hold no such frame; this keeps them out.
+    """
+    spawn, sink = mgr.spawn, harness._queued_sink
+    owner: list[Any] = []
+
+    def _spawn(*a: Any, **k: Any) -> Any:
+        owner.append(asyncio.current_task())
+        return spawn(*a, **k)
+
+    def _sink() -> tuple[list[dict[str, Any]], Any]:
+        events, on_event = sink()
+
+        async def _while_owned(etype: str, info: Any, extra: dict[str, Any]) -> None:
+            if owner and not owner[0].done():
+                await on_event(etype, info, extra)
+
+        return events, _while_owned
+
+    mgr.spawn = _spawn
+    harness._queued_sink = _sink
 
 
 def _tree_case() -> list[Any]:
