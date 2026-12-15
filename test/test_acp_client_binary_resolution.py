@@ -277,6 +277,82 @@ class TestResolveClaudeAcpBin:
             str(shim), "claude-agent-acp", _CLAUDE_ACP_PKG_ENTRY
         ) == str(entry)
 
+    @staticmethod
+    def _windows_npm_adapter(
+        tmp_path: Path, monkeypatch, launcher: str, nodes: dict[str, Path]
+    ) -> tuple[Path, Path]:
+        """``npm i -g`` of the adapter on Windows: *launcher* beside the package, on PATH.
+
+        *nodes* holds the ``node`` PATH answers. Every other rung is silent.
+        """
+        from kiro_crew.acp import client as client_mod
+
+        prefix = tmp_path / "npm"
+        prefix.mkdir()
+        shim = prefix / launcher
+        shim.write_text("@echo off\n", encoding="utf-8")
+        entry = prefix / "node_modules" / _CLAUDE_ACP_PKG_ENTRY
+        entry.parent.mkdir(parents=True)
+        entry.write_text("// adapter\n", encoding="utf-8")
+        for node in nodes.values():
+            node.parent.mkdir(parents=True, exist_ok=True)
+            node.write_bytes(b"MZ")
+        on_path = {"claude-agent-acp": shim, **nodes}
+        monkeypatch.delenv("CLAUDE_AGENT_ACP_BIN", raising=False)
+        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+        monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "no-mise"))
+        monkeypatch.setattr(client_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            client_mod.platform_compat,
+            "is_executable_file",
+            lambda p, **_kw: Path(p).is_file() and Path(p).suffix in (".cmd", ".bat", ".exe"),
+        )
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: None)
+        monkeypatch.setattr(
+            client_mod.shutil,
+            "which",
+            lambda name, path=None: str(on_path[name]) if name in on_path else None,
+        )
+        return shim, entry
+
+    @pytest.mark.parametrize(
+        "node_dir", ["nodejs", "npm"], ids=["node-on-path", "node-exe-beside-the-shim"]
+    )
+    def test_windows_npm_cmd_shim_is_run_as_its_script_under_node(
+        self, tmp_path, monkeypatch, node_dir
+    ):
+        """No batch file runs between Crew and the adapter: the spawn gets ``[node, script]``.
+
+        The ``node.exe`` npm put beside the shim wins, as the shim itself picks it.
+        """
+        from kiro_crew.acp import client as client_mod
+
+        path_node = tmp_path / "nodejs" / "node.exe"
+        _shim, entry = self._windows_npm_adapter(
+            tmp_path, monkeypatch, "claude-agent-acp.cmd", {"node": path_node}
+        )
+        node = tmp_path / node_dir / "node.exe"
+        node.write_bytes(b"MZ")
+        argv, _search_path = client_mod._resolve_claude_acp_bin()
+        assert argv == [str(node), str(entry.resolve())]
+
+    def test_windows_npm_cmd_shim_with_no_node_is_not_returned(self, tmp_path, monkeypatch):
+        from kiro_crew.acp import client as client_mod
+
+        self._windows_npm_adapter(tmp_path, monkeypatch, "claude-agent-acp.cmd", {})
+        argv, _search_path = client_mod._resolve_claude_acp_bin()
+        assert argv is None
+
+    def test_a_launcher_that_is_not_a_batch_file_runs_as_is(self, tmp_path, monkeypatch):
+        """Only a batch shim is unwrapped: an ``.exe`` beside the package is the program."""
+        from kiro_crew.acp import client as client_mod
+
+        launcher, _entry = self._windows_npm_adapter(
+            tmp_path, monkeypatch, "claude-agent-acp.exe", {"node": tmp_path / "n" / "node.exe"}
+        )
+        argv, _search_path = client_mod._resolve_claude_acp_bin()
+        assert argv == [os.path.realpath(launcher)]
+
 
 class TestResolveClaudeCodeExecutable:
     def test_env_override_wins(self, tmp_path, monkeypatch):
