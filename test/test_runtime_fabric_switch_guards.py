@@ -889,9 +889,10 @@ def test_rows_round_trip_through_the_tsv(tmp_path: Path) -> None:
 @_DRAFT
 def test_every_seam_keeps_its_pinned_off_projection() -> None:
     """Tree and data only, so it runs at any clone depth: every row, kind main too,
-    holds its off projection's digest."""
+    holds its off projection's digest. On CI's merge (first parent main without this PR)
+    a digest that is only main's edit merged passes; once the PR lands, a plain ratchet."""
     seams = g.guard4_seams(REPO, DATA)
-    found = g.check_projection(seams, g.read_rows(), DATA, REPO, None)
+    found = g.check_projection(seams, g.read_rows(), DATA, REPO, None, g._gm.merge_main(REPO))
     assert not found, "\n".join(map(str, found))
 
 

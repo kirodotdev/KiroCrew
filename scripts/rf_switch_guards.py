@@ -633,6 +633,7 @@ def _sibling(name: str) -> ModuleType:
 
 
 _g3 = _sibling("rf_switch_guards_g3")
+_gm = _sibling("rf_switch_guards_merge")
 _git_env, MAIN_COPY_SUFFIX, RUN_ARTIFACT = _g3._git_env, _g3.MAIN_COPY_SUFFIX, _g3.RUN_ARTIFACT
 modified_test_files, runnable_main_tests = _g3.modified_test_files, _g3.runnable_main_tests
 main_copy_name, original_id, failed_ids = _g3.main_copy_name, _g3.original_id, _g3.failed_ids
@@ -684,7 +685,17 @@ def run_main_tests(
 # ── Guard 4: the off projection ──────────────────────────────────────────────────
 
 ROWS_PATH = REPO / "test" / "runtime_fabric_guard4_rows.tsv"
-ROW_FIELDS = ("module", "function", "digest", "kind", "lane", "reason", "main_at")
+ROW_FIELDS = (
+    "module",
+    "function",
+    "digest",
+    "kind",
+    "lane",
+    "reason",
+    "main_at",
+    "main_digest",
+    "delta",
+)
 TODO_REASON = "TODO: why the off projection is not main's"
 
 
@@ -697,6 +708,9 @@ class Row:
     lane: str
     reason: str
     main_at: str
+    #: main's function at MAIN_BASE and our ordered -/+ lines against it (merge fallback).
+    main_digest: str = ""
+    delta: str = ""
 
     @property
     def key(self) -> tuple[str, str]:
@@ -1157,9 +1171,12 @@ def check_projection(
     data: ModuleType,
     root: Path = REPO,
     main_rev: str | None = None,
+    merge_rev: str | None = None,
 ) -> list[Finding]:
     """Guard 4 on the tree at *root*: every seam's off projection has its pinned digest;
-    a ``main`` row also equals main's function at *main_rev* (skipped when None)."""
+    a ``main`` row also equals main's function at *main_rev* (skipped when None). On a
+    merge whose first parent *merge_rev* is main, a failed digest that is only main's edit
+    merged passes (``rf_switch_guards_merge``)."""
     copies = getattr(data, "SWITCH_COPIES", {})
     out: list[Finding] = []
     seams = set(seams)
@@ -1195,7 +1212,9 @@ def check_projection(
                 )
             )
             continue
-        if digest_of(text) != row.digest:
+        if digest_of(text) != row.digest and not (
+            merge_rev and _gm.merged_is_mains(sys.modules[__name__], row, text, merge_rev)
+        ):
             out.append(
                 Finding(
                     rel,
@@ -1254,6 +1273,8 @@ def pin(
         hit = main_projection(main_rev, module, qual, digest)
         is_main = hit is not None and digest_of(hit[1]) == digest
         main_at = hit[0] if hit else ""
+        same = hit is not None and hit[0] == f"{module}:{qual}"
+        base = (digest_of(hit[1]), _gm.delta_digest(hit[1], text)) if same else ("", "")
         if old is None:
             row = Row(
                 module,
@@ -1263,6 +1284,7 @@ def pin(
                 lane_of(f"src/{module.replace('.', '/')}.py"),
                 "" if is_main else (TODO_REASON if hit else "TODO: no main function found"),
                 main_at,
+                *base,
             )
             log.append(f"new {row.kind} {module}:{qual} {digest}")
         else:
@@ -1274,6 +1296,7 @@ def pin(
                 old.lane,
                 old.reason,
                 main_at or old.main_at,
+                *base,
             )
             if old.digest != digest:
                 log.append(f"digest {module}:{qual} {old.digest} -> {digest}")
@@ -1476,7 +1499,7 @@ def _projection_cli(args: argparse.Namespace, data: ModuleType, paths: list[str]
         write_rows(merged)
         print(f"Guard 4 pin: {len(new)} row(s) against {rev}; {len(log)} change(s) printed")
         return 0
-    found = check_projection(seams, rows, data, root, rev)
+    found = check_projection(seams, rows, data, root, rev, _gm.merge_main(root))
     if args.diff:
         for key, row in sorted(rows.items()):
             if row.kind == "shaped":
