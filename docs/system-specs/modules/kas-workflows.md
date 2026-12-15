@@ -160,14 +160,18 @@ nobody watches.
   one matching both the shell and a write tool, with no `excludedTools` entry
   matching the shell or `run_workflow` and at least one write tool still left after
   `excludedTools`, since Kiro Agent's filter removes only the tools an exclusion
-  matches (`"*"` excluding `code` or `delete_file` keeps workflows; excluding
-  `write` or all five write tools takes them away). The check reads the projected
+  matches (`"*"` excluding `delete_file` keeps workflows; excluding `write` or all
+  four write tools takes them away). The check reads the projected
   list Kiro Agent filters its tools with, so an entry matches exactly as Kiro
   Agent's `matchesPattern`, in Kiro Agent's tool filter, has it: an id (`execute_bash`
   also matches `execute_pwsh`, and the reverse), a tag (`shell`, `write`,
   `@builtin`), or a `*` or `?` pattern over ids and tags. The write tools are the
-  ones Kiro Agent tags `write`: `fs_write`, `str_replace`, `fs_append`,
-  `delete_file` and `code`. `builtin`, `filesystem`, `all`, `@builtin/` and
+  file writers Kiro Agent tags `write`: `fs_write`, `str_replace`, `fs_append` and
+  `delete_file`. Kiro Agent tags `code` `write` too, but mounts it only while code
+  intelligence is on, so `code` is not counted: an agent whose only write tool is
+  `code` (`"*"` excluding `fs_write`, which the projection turns into the four
+  file writers) gets no workflows, whether code intelligence is on or off.
+  `builtin`, `filesystem`, `all`, `@builtin/` and
   `@builtin/*` match no tool there, so a list of only those gets no workflows and an
   exclusion of them takes none away. A run's steps
   run as Kiro Agent's own step agents unless its plan names another, each with

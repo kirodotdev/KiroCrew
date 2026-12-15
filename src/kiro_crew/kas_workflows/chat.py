@@ -225,19 +225,18 @@ class _StepTool(NamedTuple):
 #: The tools a run's steps use whatever the chat agent's list says: Kiro Agent's
 #: step agents carry the shell and file writes. A chat agent whose list grants
 #: neither cannot start work it could not do itself. The ids and tags are Kiro
-#: Agent's: the shell (``tools/default/execute-bash.ts``), and every tool tagged
-#: ``write`` (``fs_write``, ``str_replace``, ``fs_append``, the ones its
+#: Agent's: the shell (``tools/default/execute-bash.ts``), and the file writers
+#: tagged ``write`` (``fs_write``, ``str_replace``, ``fs_append``, the ones its
 #: ``workflow/agent-write-access.ts`` ``FILE_WRITER_PROBE_TOOLS`` counts, plus
-#: ``delete_file`` and ``code``).
+#: ``delete_file``). ``code`` is tagged ``write`` too but is not counted: Kiro
+#: Agent mounts it only with code intelligence on, so an agent whose only write
+#: tool is ``code`` gets no workflows.
 _STEP_SHELL = tuple(
     _StepTool(i, frozenset({"shell", "@builtin"})) for i in ("execute_bash", "execute_pwsh")
 )
-_STEP_WRITES = (
-    *(
-        _StepTool(i, frozenset({"write", "@builtin"}))
-        for i in ("fs_write", "str_replace", "fs_append", "delete_file")
-    ),
-    _StepTool("code", frozenset({"read", "write", "@builtin"})),
+_STEP_WRITES = tuple(
+    _StepTool(i, frozenset({"write", "@builtin"}))
+    for i in ("fs_write", "str_replace", "fs_append", "delete_file")
 )
 #: The tool that starts a run (``tools/run-workflow.ts``); a list naming it asks for runs.
 _RUN_TOOL = (_StepTool("run_workflow", frozenset({"@builtin"})),)

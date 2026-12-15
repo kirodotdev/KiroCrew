@@ -14,6 +14,7 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 from kas_workflow_helpers import ChatProvider, FakeRuntime
 
+from kiro_crew.acp import kas_cli_settings
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_LOAD
@@ -200,6 +201,7 @@ def test_a_chat_agent_whose_tools_allow_a_run_gets_workflows(tools):
         ["@builtin/*"],
         ["filesystem", "execute_bash"],
         ["@builtin/shell", "@builtin/write"],
+        ["execute_bash", "code"],
     ],
 )
 def test_a_wide_form_that_gives_no_shell_or_writes_gives_no_workflows(tools):
@@ -281,6 +283,29 @@ def test_a_listed_write_tool_counts_only_when_no_exclusion_takes_it(tools, allow
 
     # When / Then: it allows a run's steps only while another listed write tool is left
     assert chat.agent_allows_workflows([agent], "mine") is allowed
+
+
+@pytest.mark.parametrize("code_intelligence", [True, False])
+@pytest.mark.parametrize("tools", ["*", ["execute_bash", "fs_write", "code"]])
+def test_excluding_every_file_writer_but_code_gives_no_workflows(
+    monkeypatch, tools, code_intelligence
+):
+    # Given: kiro-cli's code intelligence on or off, and an agent whose exclusions are
+    # the projection of "fs_write", every file writer but code (Kiro Agent mounts code
+    # only with code intelligence on)
+    monkeypatch.setattr(
+        kas_cli_settings,
+        "kiro_cli_code_intelligence_enabled",
+        lambda *_args, **_kwargs: code_intelligence,
+    )
+    agent = {
+        "id": "mine",
+        "tools": tools,
+        "excludedTools": ["fs_write", "str_replace", "fs_append", "delete_file"],
+    }
+
+    # When / Then: code does not count as a write tool, so it does not allow a run's steps
+    assert chat.agent_allows_workflows([agent], "mine") is False
 
 
 @pytest.mark.asyncio
