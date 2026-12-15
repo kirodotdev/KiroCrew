@@ -800,6 +800,22 @@ abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
 signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
 covered by this control.
 
+**Windows interop stays on inside the sandbox under WSL 2.** WSL 2 lets a Linux
+program start a Windows program (`explorer.exe`, `clip.exe`, `code`, any `.exe`
+under `/mnt/c`), and a Linux install of Kiro Crew inside WSL 2 does not turn
+that off in any `agent.sandbox` tier: the launcher's env scrub keeps
+`WSL_INTEROP` and `WSL_DISTRO_NAME`, and it neither masks `/run/WSL` nor touches
+the binfmt handler WSL registers for Windows binaries. A Windows program started
+from an agent shell runs as the Windows user, outside the Linux sandbox, so the
+sandbox's hidden and read-only paths do not bind it. This is untested on a WSL 2
+host: what has been checked is that the launcher leaves those variables and
+`/run/WSL` in place. Removing interop in the sandbox would also take Windows
+programs, a Windows Git credential manager included, away from every agent in a
+WSL install, so it is an open decision, not an oversight. Until then an operator
+turns interop off for the whole distro, as
+[Windows interop in the WSL install](../guides/windows-install.md#windows-interop-in-the-wsl-install)
+describes.
+
 **No audit dashboard.** SEL events are queryable over the API
 (`/api/sel/events`, `/api/sel/verify`) but there is no UI to browse, filter or
 alert on them, so tamper detection and anomaly spotting are manual.
