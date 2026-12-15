@@ -431,9 +431,7 @@ class TestRepositoryConfigIsNeverLoadedByJj:
         ],
         ids=["repo", "workspace"],
     )
-    def test_an_old_config_is_refused_even_with_a_config_id(
-        self, repo, jj, config, ident, where
-    ):
+    def test_an_old_config_is_refused_even_with_a_config_id(self, repo, jj, config, ident, where):
         """A jj before 0.37 ignores ``config-id`` and reads the old file."""
         holder = repo / ".jj" / where if where else repo / ".jj"
         (holder / config).write_text("[ui]\n")
