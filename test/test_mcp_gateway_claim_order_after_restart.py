@@ -77,7 +77,9 @@ def restart(monkeypatch):
     for record in granted.values():
         record.port = port
     monkeypatch.setattr(claim_mod, "_SENT_CLAIMS", claims)
-    monkeypatch.setattr(claim_mod, "_BOUND_AGENTS", {"lean-0": (ME, None, frozenset({"a"}))})
+    # The binding carries its claim's token; replay names no agents for one without it.
+    binding = (ME, claims["lean-0"]["pid_start_id"], frozenset({"a"}))
+    monkeypatch.setattr(claim_mod, "_BOUND_AGENTS", {"lean-0": binding})
     monkeypatch.setattr(http_session, "_GRANTED", granted)
     monkeypatch.setattr(http_session, "_PASS_TOLD", {})
     log: list[tuple[str, str]] = []

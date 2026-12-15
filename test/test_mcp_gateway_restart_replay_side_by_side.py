@@ -78,7 +78,9 @@ def restart(monkeypatch):
         "caller": {"session_key": "stub-chat"},
     }
     monkeypatch.setattr(claim_mod, "_SENT_CLAIMS", OrderedDict({STUB_TOKEN: claim_frame}))
-    monkeypatch.setattr(claim_mod, "_BOUND_AGENTS", {STUB_TOKEN: (ME, None, frozenset({"a"}))})
+    # The binding carries the same token; replay names no agents for one without it.
+    binding = (ME, claim_frame["pid_start_id"], frozenset({"a"}))
+    monkeypatch.setattr(claim_mod, "_BOUND_AGENTS", {STUB_TOKEN: binding})
     monkeypatch.setattr(http_session, "_grant", _grant)
     monkeypatch.setattr(http_session, "_ask", _ask)
     monkeypatch.setattr(claim_mod, "_send_claim_frame", _claim)
