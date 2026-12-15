@@ -74,6 +74,7 @@ from kiro_crew.messaging.renderer import (
     count_redaction_tags,
     redaction_notice,
     repaired_after_a_sent_tail,
+    take_back_buffered,
 )
 from kiro_crew.messaging.split import close_open_fence, iter_fence_spans
 from kiro_crew.messaging.transport import TransportCapabilities
@@ -530,6 +531,22 @@ class WhatsAppRenderer(Renderer):
         if self._fold_at is not None:
             return
         self._buf.clear()
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        """Drop the refused text; the open bubble is edited into what is left.
+
+        Only while nothing is final, as :meth:`retract_text`: a sealed chunk or a
+        fold cannot be taken back, and their offsets index this buffer. A flush in
+        flight settles first, so the guards read what it sealed.
+        """
+        await self._cancel_flush()
+        taken = (
+            not (self._sealed_count or self._sealed_segments or self._segment_start)
+            and self._fold_at is None
+            and take_back_buffered(self._buf, text)
+        )
+        self._schedule_flush()
+        return taken
 
     def _schedule_flush(self) -> None:
         """Arm one coalescing flush. Single-flight by construction.

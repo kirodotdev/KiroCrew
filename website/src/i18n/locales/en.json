@@ -1056,6 +1056,7 @@
         "health_unknown": "Unknown",
         "kind_sso": "SSO",
         "kind_credential_process": "Credential process",
+        "kind_login": "AWS login",
         "kind_other": "Other",
         "default_profile": "Default profile",
         "not_connected_yet": "Not connected yet",
@@ -1064,6 +1065,7 @@
         "reconnect_error": "Could not load reconnect guidance.",
         "reconnect_hint_sso": "Sign in again to refresh this connection, then Refresh this page.",
         "reconnect_hint_credential_process": "Run this command in your terminal to renew the credentials, then Refresh this page.",
+        "reconnect_hint_login": "Run this command in your terminal and choose your project in the browser, then Refresh this page. No browser on the machine that runs the command? Add --remote.",
         "reconnect_hint_other": "Run this command in your terminal to restore the connection, then Refresh this page.",
         "copy": "Copy",
         "copied": "Copied",
@@ -2367,7 +2369,7 @@
     "projectAwsProfile": {
       "bound_title": "AWS profile for this project: {{profile}}",
       "inherited_from": "Set on parent folder {{dir}}",
-      "expired_title": "The SSO sign-in for {{profile}} has expired. Run aws sso login --profile {{profile}} in a terminal.",
+      "expired_title": "The sign-in for {{profile}} has expired. Run aws sso login --profile {{profile}} in a terminal, or aws login --profile {{profile}} for an AWS project.",
       "unavailable_title": "{{profile}} can't sign in to AWS right now. Check its credentials.",
       "default_chain": "No profile (use the gateway's AWS sign-in)",
       "none_short": "No profile",
@@ -3769,6 +3771,28 @@
       "zoom_in": "Zoom in",
       "zoom_out": "Zoom out",
       "zoom_percent": "{{percent}}%"
+    },
+    "computerUseLive": {
+      "live": "Live · read-only",
+      "last_screenshot": "Last screenshot",
+      "reason_secure_field": "Paused: password field",
+      "reason_walk_incomplete": "Paused: window too large",
+      "reason_window_unavailable": "Paused: window unavailable",
+      "reason_minimized": "Paused: window minimized",
+      "reason_blank": "Paused: window looks blank",
+      "reason_denied_app": "Paused: app not allowed",
+      "reason_observation_withheld": "Paused: screenshots denied",
+      "reason_no_desktop_session": "Paused: no desktop session",
+      "reason_screen_locked": "Paused: screen locked",
+      "reason_not_responding": "Paused: not responding",
+      "reason_not_driving": "Stopped: agent idle",
+      "reason_consent_pending": "Waiting for first screenshot",
+      "reason_stalled": "Stopped: capture too slow",
+      "reason_busy": "Stopped: other chat is live",
+      "reason_disabled": "Stopped: Computer Use off",
+      "reason_live_off": "Stopped: live view off",
+      "reason_unsupported": "Not available here",
+      "reason_other": "Paused"
     }
   },
   "connectedComputers": {
@@ -8245,7 +8269,9 @@
         "screenshot_width": "Screenshot width",
         "show_cursor_motion": "Show cursor motion",
         "keep_the_screen_awake_while_computer_use_runs": "Keep the screen awake while Computer Use runs",
-        "keeps_the_display_on_while_the_agent_drives_your_summary": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac."
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac.",
+        "live_view": "Live view of the agent's window",
+        "live_view_summary": "Teammates never see it."
       },
       "computerUseSetup": {
         "dialog_title": "Set up Computer Use",

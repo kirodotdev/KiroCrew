@@ -536,8 +536,8 @@ ACP_BACKEND_COPILOT = "copilot"
 # Strands interrupt, so Crew loads the project through its own gate module, which
 # raises one for every tool call -- see :data:`Routing.VERIFIED_GATE_EXTENSION`.
 #
-# VERIFIED RANGE: @strands-agents/cli 0.6.0 over strands-harness 0.6.0 /
-# strands-agents 1.67.0, the release the captures (``test/fixtures/acp_frames/strands/``)
+# VERIFIED RANGE: @strands-agents/cli 0.7.0 over strands-harness 0.7.0 /
+# strands-agents 1.69.0, the release the captures (``test/fixtures/acp_frames/strands/``)
 # were taken on.
 ACP_BACKEND_STRANDS = "strands"
 # MiMo Code: Xiaomi's fork of OpenCode, a single binary that serves ACP itself
@@ -1452,6 +1452,7 @@ from kiro_crew.agent_sdk.backends_launch import (  # noqa: E402,F401 - re-export
     CODEX_CLI_UNRESOLVED,
     COPILOT_VERIFIED_VERSION,
     NODE_ADAPTER_ENTRY_SEGMENTS,
+    STRANDS_AGENTS_REQUIREMENT,
     STRANDS_NODE_FLOOR,
     STRANDS_PYTHON_CRT_REQUIREMENT,
     STRANDS_PYTHON_REQUIREMENT,
