@@ -691,13 +691,18 @@ async def prewarm(
     model_name: str = models.DEFAULT_MODEL,
     language: str = "",
     threads: int | None = None,
+    idle_evict_secs: int | None = None,
+    timeout_secs: int | None = None,
 ) -> engine_mod.Availability:
     """Load and warm the recogniser ahead of a user actually speaking.
 
     *threads* is ``stt.threads``; ``None`` keeps the engine's current setting, so a
     caller without config cannot reset an operator's count.
+    *idle_evict_secs* and *timeout_secs* likewise; both must be given to change either.
     """
-    return await engine_mod.shared_engine(threads=threads).prewarm(model_name, language)
+    return await engine_mod.shared_engine(
+        idle_evict_secs=idle_evict_secs, timeout_secs=timeout_secs, threads=threads
+    ).prewarm(model_name, language)
 
 
 async def close() -> None:
