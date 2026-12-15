@@ -192,7 +192,9 @@ test("an idle commit answer with no cron count (every released gateway) is asked
   const state = olderHomeGateway({ idle: { commit: { state: "idle" } }, respond: () => 1 });
   assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
   assertOneTwoButtonDialog(state.dialogs);
-  assert.match(state.dialogs[0].detail, /could not tell/);
+  // The gateway said it runs no chats; only its cron runs are unknown.
+  assert.match(state.dialogs[0].detail, /No chats are running\. Scheduled jobs could not be checked\./);
+  assert.doesNotMatch(state.dialogs[0].detail, /could not tell/);
   assert.deepStrictEqual(state.stops(), []);
   assert.deepStrictEqual(state.idleAsks(), ["idle:plain", "idle:commit", "idle:release"], "Keep releases the hold");
 });
@@ -225,6 +227,7 @@ test("a commit whose answer never arrived is asked about, and released when the 
   const state = olderHomeGateway({ idle: { commit: { state: "down" } }, respond: () => 1 });
   assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
   assertOneTwoButtonDialog(state.dialogs);
+  assert.match(state.dialogs[0].detail, /could not tell/, "no answer: nothing is known");
   assert.deepStrictEqual(state.stops(), []);
   assert.deepStrictEqual(state.events, ["idle:plain", "idle:commit", "dialog", "idle:release"],
     "the gateway may have taken the hold, so it is told to take turns again");

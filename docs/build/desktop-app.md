@@ -994,7 +994,10 @@ counts the gateway gave (chats and background jobs) and two buttons: stop the
 work and update (the default), or keep using the old version (also Escape),
 which adopts it. A gateway that has no idle check, does not answer, or rejects
 `commit` (a build that knows only the one-step check) gets the same dialog,
-saying it could not tell; the shell never stops it without that choice. A kept
+saying it could not tell; the shell never stops it without that choice. A
+gateway that answers idle but does not count its cron runs (every release
+before this check) gets the same dialog, saying no chats are running and its
+scheduled jobs could not be checked. A kept
 gateway is not offered again while the app runs (the choice is held in memory
 only). The next launch decides again from the start: it asks only if the
 gateway is still running work or cannot say. A turn that the stop cut short

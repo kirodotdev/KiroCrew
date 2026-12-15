@@ -460,7 +460,8 @@ function createHolderDecision({
       return { state: "busy", turns: 0, background: answer.cronClaims };
     }
     glog("older gateway: its idle answer does not count cron runs, asking");
-    return { state: "unproven" };
+    // The gateway did answer idle, so only its cron runs are unknown.
+    return { state: "unproven", cronUncounted: true };
   }
 
   /**
@@ -476,12 +477,16 @@ function createHolderDecision({
       ? [counted(answer.turns, "chat"), counted(answer.background, "background job")].filter(Boolean).join(", ")
       : "";
     // A busy answer with no count to name reads as one that could not tell.
+    // An idle answer that counts no cron runs says what it does know.
+    const unknown = answer.cronUncounted
+      ? "No chats are running. Scheduled jobs could not be checked."
+      : "Kiro Crew could not tell whether work is running.";
     const { response } = await dialog.showMessageBox({
       type: "warning",
       message: running
         ? `Kiro Crew was updated to ${appVersion}, but work is still running on ${oldVersion}`
         : `Kiro Crew was updated to ${appVersion}, but the gateway is still running ${oldVersion}`,
-      detail: `${running ? `Still running: ${running}.` : "Kiro Crew could not tell whether work is running."}\n`
+      detail: `${running ? `Still running: ${running}.` : unknown}\n`
         + "Chats that are stopped keep their history and a Resume button.",
       buttons: ["Stop work and update", `Keep using ${oldVersion}`],
       defaultId: 0,
