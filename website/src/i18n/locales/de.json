@@ -18309,7 +18309,7 @@
         "third_party_apps_unavailable": "Diese Einstellung konnte nicht gelesen werden. War sie an, bleiben Drittanbieter-Apps erlaubt. Lade die Seite neu, um es erneut zu versuchen.",
         "tool_approval": "Werkzeuggenehmigung",
         "rules_read_the_command_line_not_the_program_body": "Diese Regeln lesen nur die Befehlszeile, nicht die Programme, die sie ausführt. Abgeschirmt wird die Aktion durch die Sandbox auf Betriebssystemebene.",
-        "yolo_skips_unlocked_deny_rules": "Unter YOLO werden deine nicht gesperrten Regeln (eingebaute Regeln, die du eingeschaltet hast, und deine eigenen) in Chats, die du führst, ohne Karte erlaubt. Gesperrte Regeln, Regeln für Zugangsdaten und Selbstschutz sowie Aufrufe von Subagenten werden weiterhin abgelehnt.",
+        "yolo_skips_unlocked_deny_rules": "Unter YOLO werden deine nicht gesperrten Regeln (eingebaute Regeln, die du eingeschaltet hast, und deine eigenen) in Chats, die du führst, ohne Karte erlaubt, auch für ihre Subagenten und Hintergrundrunden. Gesperrte Regeln sowie Regeln für Zugangsdaten und Selbstschutz werden weiterhin abgelehnt.",
         "turn_off_every_rule": "Schaltet alle eingebauten Regeln für verbotene Befehle auf einmal aus. Die Kontrollen für sensible Pfade, IMDS und git-publish bleiben an.",
         "turn_off_every_rule_governance_locked": "Schaltet alle eingebauten Regeln für verbotene Befehle auf einmal aus, außer Regeln, die die Richtlinie deiner Organisation festlegt. Die Kontrollen für sensible Pfade, IMDS und git-publish bleiben an.",
         "yolo_active_expires_at": "Die automatische Genehmigung ist bis {{time}} aktiv.",

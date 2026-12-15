@@ -10173,7 +10173,7 @@
         "sandbox_raised_note": "Raised above your setting by your organization's security policy.",
         "sandbox_guide_link": "Sandbox guide",
         "rules_read_the_command_line_not_the_program_body": "These rules read only the command line, not the programs it runs. The OS-level sandbox is what fences the action off.",
-        "yolo_skips_unlocked_deny_rules": "Under YOLO, your unlocked rules (built-in rules you turned on, and your own) are allowed with no card in chats you drive. Locked, credential and self-protection rules and sub-agent calls are still refused.",
+        "yolo_skips_unlocked_deny_rules": "Under YOLO, your unlocked rules (built-in rules you turned on, and your own) are allowed with no card in chats you drive, including their sub-agents and background turns. Locked, credential and self-protection rules are still refused.",
         "turn_off_every_rule": "Turns off every built-in denied-command rule at once. Sensitive-path, IMDS and git-publish controls stay on.",
         "turn_off_every_rule_governance_locked": "Turns off every built-in denied-command rule at once, except rules your organization's policy pins. Sensitive-path, IMDS and git-publish controls stay on.",
         "yolo_auto_approve": "YOLO (auto-approve)",
