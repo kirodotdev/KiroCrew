@@ -401,8 +401,9 @@ def _off_seen() -> None:
 
 
 def _sharing_supported() -> bool:
-    # Sharing is Linux-only for now.
-    return sys.platform == "linux"
+    from kiro_crew.connected_computers.confinement import sharing_supported
+
+    return sharing_supported()
 
 
 def _preview() -> int:

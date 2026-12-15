@@ -106,7 +106,7 @@ function createConnectedComputersHost({
   resolveBin,
   getEnv = () => ({}),
   getInstances = () => [],
-  // Sharing is Linux-only for now; macOS and Windows run no host.
+  // False on a system with no sharing plan (Linux, macOS and Windows have one).
   supported = true,
   enabled = () => false,
   // True for one share from the local gateway's dashboard: the hello says

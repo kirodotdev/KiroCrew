@@ -403,7 +403,7 @@ class TestRun:
         assert json.loads(captured.out) == {"enabled": False, "switch": False}
         assert "could not record the Off" in captured.err
 
-    def test_preview_off_linux_reads_nothing(self, monkeypatch, capsys):
+    def test_preview_on_a_system_with_no_plan_reads_nothing(self, monkeypatch, capsys):
         monkeypatch.setattr(cli, "_sharing_supported", lambda: False)
         monkeypatch.setattr(cli, "_store", lambda: pytest.fail("no store off Linux"))
         assert cli.run(argparse.Namespace(cc_command="preview")) == 0

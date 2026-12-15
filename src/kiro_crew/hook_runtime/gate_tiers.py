@@ -802,16 +802,22 @@ def _tier_deny_rules(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
                 exc_info=True,
             )
             waived = frozenset()
-    for target in facts.deny_targets:
-        reason = authority.is_denied(
-            target,
-            facts.config.auto_deny_tools,
-            denied_regexes=denied_regexes,
-            reason_notes=denied_notes,
-            waived=waived,
-        )
-        if reason:
-            return ToolHookResult.deny(reason)
+    from kiro_crew.platform.guest_paths import guest_windows_call
+    from kiro_crew.security.guest_platform import windows_reading
+
+    # A Windows connected computer's command is judged both ways (guest_platform).
+    for windows in dict.fromkeys((False, guest_windows_call(facts.call.raw_params))):
+        with windows_reading(windows):
+            for target in facts.deny_targets:
+                reason = authority.is_denied(
+                    target,
+                    facts.config.auto_deny_tools,
+                    denied_regexes=denied_regexes,
+                    reason_notes=denied_notes,
+                    waived=waived,
+                )
+                if reason:
+                    return ToolHookResult.deny(reason)
     # The title kiro-cli actually SENT, when ``judged_title`` rebuilt it. The
     # rebuild is for the shipped rules, whose shell-syntax reading (the
     # git-publish floor, an end-anchored built-in) takes the cut end for the

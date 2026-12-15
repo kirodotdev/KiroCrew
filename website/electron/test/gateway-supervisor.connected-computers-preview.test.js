@@ -76,8 +76,8 @@ test("an answer that is not JSON reads as unknown", async () => {
   assert.strictEqual(await supervisor.connectedComputersPreview(), null);
 });
 
-test("off Linux nothing runs and the switch reads off", async () => {
-  const { supervisor, calls } = previewHarness(() => ({ stdout: "{}" }), { platform: "darwin" });
+test("on a system with no sharing plan nothing runs and the switch reads off", async () => {
+  const { supervisor, calls } = previewHarness(() => ({ stdout: "{}" }), { platform: "freebsd" });
   assert.strictEqual(await supervisor.connectedComputersPreview(), false);
   assert.strictEqual(calls.length, 0);
 });

@@ -1081,11 +1081,11 @@ def _squeeze_plain_arithmetic(text_lower: str, raw_text: "str | None") -> "tuple
     ``$( )`` body as a command, so nothing changes on Windows, nor where *raw_text* is
     not *text_lower* in another case.
     """
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
     if (
         "$((" not in text_lower
-        or platform_compat.IS_WINDOWS
+        or _guest_platform.reads_windows()
         or (raw_text is not None and raw_text.lower() != text_lower)
         or (raw_text is not None and len(raw_text) != len(text_lower))
     ):

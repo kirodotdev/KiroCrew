@@ -50,7 +50,7 @@ from __future__ import annotations
 
 import shlex
 
-from kiro_crew import platform_compat
+from kiro_crew.security import guest_platform as _guest_platform
 
 from . import shell_commands as _commands
 from . import shell_normalizer as _shell
@@ -482,7 +482,7 @@ def _s3_download_only(command: str, raw: str = "") -> bool:
     The statements are read on *raw*, so a *raw* that is not *command* in another
     case (a caller that judges a rewritten view) reads nothing.
     """
-    if platform_compat.IS_WINDOWS:  # no POSIX shell reads it there (module docstring)
+    if _guest_platform.reads_windows():  # no POSIX shell reads it there (module docstring)
         return False
     if not (command.isascii() and raw.isascii()):
         return False

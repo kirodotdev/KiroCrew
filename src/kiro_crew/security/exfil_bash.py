@@ -15,7 +15,7 @@ from __future__ import annotations
 import fnmatch
 import re
 
-from kiro_crew import platform_compat
+from kiro_crew.security import guest_platform as _guest_platform
 
 from .denied_rules import (
     _INERT_SEARCH_VERBS,
@@ -289,7 +289,7 @@ def _nc_redirect_line_allows(command: str) -> bool:
     word must be one command with no input redirect (any redirect word with ``<``).
     False on Windows: a script hook runs there under cmd.exe, which does not split
     on ``;``, so the bash reading this relies on is not the one that runs."""
-    if platform_compat.IS_WINDOWS:
+    if _guest_platform.reads_windows():
         return False
     # shortcut: refuses any quoted or expanded line, upgrade only if a real line needs it.
     if any(ch in command for ch in "\\#'\"$`^(){}*?[") or "<<" in command:
