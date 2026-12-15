@@ -226,11 +226,9 @@ class TestEachChangeKeepsTheRow:
 
     @both_shapes
     def test_ignore_patterns_set_through_the_patch_routes_store_call(self, store, shape):
-        from kiro_crew.dashboard.handlers import knowledge_sources
-
         sid, item_id = _baseline(store, shape=shape)
-        with patch.object(knowledge_sources, "_sel_log", lambda *a, **kw: None):
-            assert knowledge_sources._set_ignore_patterns_row(store, sid, ["*.log"])
+        # The store call the PATCH route's _set_ignore_patterns_row makes.
+        assert store.merge_source_properties(sid, set_keys={"ignore_patterns": ["*.log"]})
         self._assert_kept(store, sid, item_id)
 
     @both_shapes
