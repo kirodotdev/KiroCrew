@@ -622,6 +622,75 @@ class TestUnapprovedRun:
         assert job.last_error is None
 
 
+class TestLostCallBesideAnApprovedCall:
+    """A call lost to a rejected or unanswered approval or a governance denial,
+    beside a call that ran, keeps the run ``ok``, and its delivered result still
+    names that call: the model's prose may report the lost step as done."""
+
+    @pytest.mark.parametrize(
+        ("gate", "named"),
+        [
+            ([APPROVED, UNAPPROVED], "Read README.md (not approved)"),
+            ([APPROVED, TIMED_OUT], "Read /vault/b.md (not approved)"),
+            (
+                [APPROVED, POLICY_DENIED],
+                "Write /vault/a.md (Denied by governance profile: no writes)",
+            ),
+        ],
+        ids=["unapproved", "timed-out", "policy-deny"],
+    )
+    def test_the_result_names_the_lost_call(self, gate: GateScript, named: str) -> None:
+        ds = _slotless_dashboard()
+        job = _run_cron_runs(gate, dashboard=ds)
+
+        line = (
+            "1 of 2 tool call(s) did not run, refused or not approved: "
+            f"{named} — that work did not happen."
+        )
+        body = ds.notify.call_args.args[2]
+        assert body.startswith(line + "\n\n"), body
+        assert "I was unable to complete" in body, "the model's own prose was dropped"
+        assert job.last_result is not None and job.last_result.startswith(line)
+
+    def test_its_status_and_counters_stay_those_of_a_success(self) -> None:
+        job = _run_cron_runs([APPROVED, TIMED_OUT], runs=_AUTO_PAUSE_THRESHOLD)
+
+        assert job.last_status != "error"
+        assert job.last_error is None
+        assert job.consecutive_failures == 0
+        assert job.auto_paused is False
+
+    def test_a_fully_approved_run_gets_no_line(self) -> None:
+        job = _run_cron_runs([APPROVED, APPROVED])
+
+        assert job.last_result is not None
+        assert "did not run" not in job.last_result
+
+    def test_a_lost_title_cannot_page_the_channel(self) -> None:
+        job = _run_cron_runs([APPROVED, ("<!channel> Read notes.md", False, False)])
+
+        assert job.last_result is not None
+        first = job.last_result.split("\n", 1)[0]
+        assert first.startswith("1 of 2 tool call(s) did not run"), first
+        assert "Read notes.md" in first
+        assert "<!channel>" not in first
+
+    def test_a_lost_title_is_never_an_attachment(self) -> None:
+        """A Slack delivery uploads the local images its text references, so
+        an image in a lost call's title must reach the line as literal text."""
+        from kiro_crew.messaging.outbound_files import iter_local_refs
+        from kiro_crew.slack.gateway import _annotate_partial_block, _GateTally
+
+        tally = _GateTally()
+        tally.note(*APPROVED)
+        tally.note("Read ![x](/abs/path/a.png)", False, False, "see ![y](/abs/path/b.png)")
+
+        text = _annotate_partial_block("prose", tally)
+        assert iter_local_refs(text) == []
+        named = "Read ![x](/abs/path/a.png) (see ![y](/abs/path/b.png))"
+        assert named in text.replace("\u200b", "")
+
+
 # A call blocked because a policy refused to run the spec hook that guards it,
 # with the reason the spec floor records for it.
 HOOK_NOT_RUN = (
