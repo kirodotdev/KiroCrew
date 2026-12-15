@@ -350,6 +350,8 @@ def _backlog_kwargs(fabric: bool) -> dict:
 
 @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
 def test_the_reservation_listens_with_main_s_128_off(monkeypatch, fabric) -> None:
+    # The facade binds the owner's names (``agent_ipc`` among them) when it loads.
+    from kiro_crew.dashboard import server  # noqa: F401
     from kiro_crew.dashboard.server_runtime import listener
 
     if fabric:
