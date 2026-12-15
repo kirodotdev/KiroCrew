@@ -290,7 +290,7 @@ stops waiting for that session and moves to the next. The reply is per target:
 📣 Queued for 2/6 session(s):
   ✅ `chat-7` — queued until its turn ends
   ✅ `chat-8` — started a turn on it
-  ❌ `chat-9` — no open session matches 'chat-9' (target_not_found)
+  ❌ `chat-9` — no open session matches 'chat-9'. If it is a closed session, find it with session_history_list and reopen it with session_revive; a closed session needs no session_close (target_not_found)
   ❌ `chat-10` — timed out; pending or queued, do not re-send (delivery_timeout)
   ❌ `chat-11` — timed out before hand-over, safe to re-send (delivery_timeout)
   ❌ `chat-12` — timed out and unavailable to inspect, outcome unknown (delivery_timeout)
@@ -1320,7 +1320,7 @@ gateway-issued key counts. Refusals you should expect, by code:
 
 | Code | Meaning |
 |---|---|
-| `target_not_found` | No open session matches that key or title. A closed tab is out of scope for every verb except session_revive, whose target is precisely an archived session |
+| `target_not_found` | No open session matches that key or title. A closed tab is out of scope for every verb except session_revive, whose target is precisely an archived session. The message names that way back (session_history_list, then session_revive) in the same words for every target, so it never says whether this one was closed |
 | `target_already_live` | session_revive only: the session is open already. The message carries its live key — address it directly |
 | `ambiguous_target` | The string matches more than one session across the three forms below. Address it by its session key |
 | `self_target` | A session cannot control itself. session_close and session_release are the exceptions: both accept the caller as the target |
