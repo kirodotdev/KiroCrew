@@ -1477,7 +1477,7 @@ Jobs receive random jitter by default (0-5min hourly, 0-59min daily) to spread l
 
 The jitter wait (`_sleep_out_jitter` in `cron.py`) is a spread on the **wall-clock** fire time, so it ends at whichever comes first: the wall-clock deadline or the monotonic one. It sleeps in slices of at most `_JITTER_WALL_SLICE_SECS` (30 s), rechecking both clocks after each slice. The wall-clock deadline is what counts host-suspend time. On macOS `time.monotonic()` is `mach_absolute_time` and stops while the machine sleeps, so a bare `asyncio.sleep(jitter)` let a daily job fired in a brief DarkWake wait out its jitter in awake seconds only. That held it as Running for hours, with no in-flight marker, no history row and `next_run` already moved past it. A resumed host starts the run within one slice. The monotonic deadline means a backward wall-clock step can never stretch the wait past `jitter`. The reaper's `jitter_allowance` is unchanged: the wait's monotonic length is at most `jitter`.
 
-A run in its jitter wait holds its claim, so `is_running` is true, and has executed nothing. `_run_job_isolated` stamps the claim's `waiting_until` (the wall-clock time the wait ends) before the wait, pushes a `crons` refresh, and clears the stamp when the wait ends. `CronService.run_waiting_until(job_id)` reads it (None for a job with no run, a run that is executing, and a run `cancel()` or the reaper took), and `GET /api/crons` carries it as `waiting_until` beside `is_running`. The Schedule page shows such a job as waiting instead of "Running" and keeps Cancel: a "Waiting" badge with "Starts by <time>" under it in the row, and "Waiting, starts by <time>" in the job panel's banner. `kirocrew cron list` and `cron_list` read the in-flight markers, which already leave a jitter-phase run out.
+A run in its jitter wait holds its claim, so `is_running` is true, and has executed nothing. `_run_job_isolated` stamps the claim's `waiting_until` (the wall-clock time the wait ends) before the wait, pushes a `crons` refresh, and clears the stamp when the wait ends. `CronService.run_waiting_until(job_id)` reads it (None for a job with no run, a run that is executing, and a run `cancel()` or the reaper took), and `GET /api/crons` carries it as `waiting_until` beside `is_running`. The Schedule page shows such a job as waiting instead of "Running" and keeps Cancel: "Waiting" in the row's Next Run cell with "Starts by <time>" under it, and "Waiting, starts by <time>" in the job panel's banner. `kirocrew cron list` and `cron_list` read the in-flight markers, which already leave a jitter-phase run out.
 
 When the wait ends the run looks its job up again in the live jobs (`_withdrawal`), as the timer tick does after its own await, and starts nothing for a job that was listed and enabled when the wait began and has since been removed or is no longer enabled: a pause or a delete during the wait withdraws the run. The lookup is the in-memory snapshot, so a change another process wrote (`kirocrew cron pause`) counts once a timer tick has reloaded the store, at most `_TIMER_POLL_SECS` later. A paused job's withdrawn run is closed like one `stop()` cancelled in its wait: a `cancelled` history row, whose error is `WITHDRAWN_PAUSED_NOTE`, the job's `last_status` / `last_error` left as its last completed run set them, and no interrupt alert, since the pause was the user's own act. A removed job's withdrawn run files no record and no history row, because the removal already deleted the job's history. A job resumed before the wait ends runs as scheduled.
 
@@ -2422,11 +2422,14 @@ raised, a batch-guard deferral, and a rejected or timed-out approval. A model
 that adapts around such a refusal has done its job (#2666). The reason does
 not use the Partial wording, so the Schedule page shows the run as **Error**.
 
-The Schedule page shows the some-blocked arm as its own state, **Partial** (amber),
-not **Error**: a run that did all but one call must not look like one that
-died. The label is one short word so it fits the Status column's
-default width in every locale; its hover text says the run finished but the
-security gate refused some of its tool calls, then gives the reason.
+The Schedule page shows the some-blocked arm as its own state, not as a
+failure: a run that did all but one call must not look like one that died.
+The list row's Next Run cell shows a **Partial** badge (amber) where a
+failed run shows **Failed** (red), each with the time of the run beside it,
+and a run record keeps the same short **Partial** badge. The row's hover text
+says the run finished but the security gate refused some of its tool calls;
+the reason itself is error text, so it shows in the job panel's
+`ErrorNotice`, not as hover text.
 `last_status` stays `error`, so
 every other reader (the history record, `cron_list`, health checks) is
 unchanged. The page has no status of its own to read, so `isPartlyBlocked`
@@ -2439,14 +2442,15 @@ An all-blocked reason (`all N ...`), a no-approved reason (`none of N ...`)
 and any script or command job keep **Error**.
 
 A run the user cancelled is shown the same way, as **Cancelled** (amber), not
-**Error**: `cancel()` records `last_status` `error` on purpose (the
+a failure: `cancel()` records `last_status` `error` on purpose (the
 delete-after-run consume, the one-shot park and auto-pause read it), and its
 reason is `Cancelled by user after Ns`. `isCancelledByUser`
 (`website/src/utils/cronCancelled.ts`) matches that whole reason, so a cancel
 whose kill failed (`…; kill failed: …`) keeps **Error**, a pattern kept in
 `backendPhrases.json` as `cronCancelledByUserPattern` and pinned against
-`cancel()` by `test_cron_cancel_status_phrase.py`. The Schedule page's badge
-carries the whole reason as its hover text, and the app rail
+`cancel()` by `test_cron_cancel_status_phrase.py`. The Schedule list row shows
+a **Cancelled** badge with the run's time (the reason shows in the job panel),
+and the app rail
 (`appRunState.ts`) and a crewmate's Schedules tab (`CrewScheduleList.tsx`) do
 not count the run as a failure. The backend status and every backend reader
 are unchanged. Nor does a cancel alert: when its kill makes the agent turn
@@ -2659,14 +2663,47 @@ group's jobs are left out, and folder collapse never hides a Bot job) and links 
 bot** to `/members?member=<name>`; with no roster row (still loading, or the Bot
 is gone) the header shows the raw id, unlinked. **Your schedules** and **Bot
 schedules** section headers show only when both kinds of job are listed, so a
-user with no Bot jobs sees the plain folder list. A Bot job's Type cell reads
-**Bot** alone. A failed roster read is reported by an inline
+user with no Bot jobs sees the plain folder list. A Bot job's row names no Bot:
+its group header does. A failed roster read is reported by an inline
 `ErrorNotice` with Retry above the list (hidden while the job dialog is open). A
 **by Bot** dropdown beside the search box, shown
 only when a listed job resolves to a Bot, narrows the list to one Bot's
 schedules; it applies only while its Bot still owns a listed job, so deleting that
 Bot's last job shows every job again. While it or the search is active, folder
 collapse is bypassed as for the search alone. `GET /api/crons` is unchanged.
+
+### Schedule list: the row
+
+The List view's table has six columns (#52665): a checkbox, **Name**,
+**Schedule**, **Message**, **Next Run** and **Actions**. A row shows what the
+job does and when it runs; everything else is the hover text or the job's
+detail panel.
+
+- **Name**: the job's name. Its hover text names who runs it (the agent and
+  model, the Bot, or script / command) and its owning session, or "No owning
+  session".
+- **Schedule**: the repeat first, then the clock (`fmtListSchedule` in
+  `website/src/cards/scheduleText.ts`): "Every hour", "Mon-Fri · 9:00 AM",
+  "Monthly on day 1 · 10:00 AM". An interval job is worded from `every_secs`.
+  A shape with no wording keeps the raw cron expression, and a one-shot keeps
+  the backend's string. A change card words the same schedule clock first
+  (`fmtCardCron`); both come from one `cronWords`.
+- **Message**: the prompt, collapsed to one line. A script or command job
+  shows its file or shell line in code after the kind's icon, the one kind the
+  row marks.
+- **Next Run** (`JobWhen`, `website/src/pages/ScheduleJobWhen.tsx`) is also
+  the job's status. Line 1 is the next run, or a `Badge` for the state that
+  replaces it: Waiting, Running, Paused (or paused after N failures), Never
+  runs. Line 2 is the last run: "Last run 2h ago" in plain text, or a
+  **Failed**, **Partial** or **Cancelled** `Badge` with the run's time beside
+  it. No `last_error` is hover text on the row: it is error text, and the job
+  panel shows it in an `ErrorNotice`. A healthy job takes no colour; only a
+  state the user may act on does.
+- **Actions**: Run (Cancel while a run is in flight) and the ⋯ menu, whose last
+  item is Delete, right-aligned so every row's ⋯ lines up with the folder
+  header's. Delete asks in a confirm dialog (`useConfirm`) before it calls
+  `DELETE /api/crons/<id>`; the menu hands focus to the dialog and back to its
+  trigger (`useMenuOpensDialog`).
 
 ### Schedule Page Templates (Featured Row + Gallery)
 
