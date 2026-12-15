@@ -4621,6 +4621,10 @@ read fails closed instead of reading as a desktop.
   is `KIND_SESSION0` and an unreadable id is `KIND_NONE`, both unsupported, so setup
   reads `temporarily_unavailable` / `no_desktop_session` for both drivers and the
   upstream backend's `_call` refuses with the same reason.
+- Outside computer use, `platform_compat_trust.desktop_launcher_available` (whether the
+  dashboard offers "Show in file manager") and `cli_open.open_url` (`kirocrew open`)
+  ask `refusal_reason()` too: a Session 0 gateway offers no file manager, and
+  `kirocrew open` exits 1 with the reason instead of calling `os.startfile`.
 - **A signed-in session can still take no input.** While the screen is locked, the
   session is disconnected, or a sign-in or elevation prompt holds the secure desktop,
   `OpenInputDesktop` was measured failing with error 5 and `SendInput` inserting none
