@@ -434,7 +434,15 @@ The pack's two app-event sounds, its notification sound and `message-received`,
 follow the Sound card's **Play sound on new notifications** switch as the
 built-in tone does: while it is off (`enabled === false`), neither listener in
 `ThemeExperienceLayer` plays anything, so the dashboard plays no sound of its
-own for a notification. `ThemeExperienceLayer.test.tsx` pins both listeners.
+own for a notification. They also follow the Sound card's volume as the
+built-in tone and the crew avatar cue do: at volume 0 neither listener plays,
+and above 0 the pack's sound plays at its own manifest volume. Volume 0 also
+keeps the pack's `activate` and `deactivate` cues and its ambient bed silent;
+the volume is read when the theme activates, so a later change takes effect at
+the next activation. A sound a pack's overlay frame requests (`theme:sound`)
+stays silent at volume 0 as well, with the volume read on each request.
+`ThemeExperienceLayer.test.tsx` pins both listeners, the activation sounds and
+the frame request.
 
 ### Sound events
 

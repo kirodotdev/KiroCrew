@@ -526,7 +526,13 @@ export default function ThemeExperienceLayer() {
   )
   useEffect(() => {
     const prev = prevAudioRef.current
-    if (prev && prev.slug && prev.slug !== slug && prev.canPlay) {
+    // At notification volume 0 the dashboard plays no sound, so the activate
+    // and deactivate cues and the ambient bed stay silent as well.
+    // shortcut: the volume is read once per activation, so a later change
+    // neither starts nor stops the ambient bed until the next activation;
+    // follow the setting live if users need it.
+    const silentAtVolumeZero = loadSoundSettings().volume <= 0
+    if (prev && prev.slug && prev.slug !== slug && prev.canPlay && !silentAtVolumeZero) {
       const d = prev.manifest?.triggers?.deactivate
       if (d && typeof d.src === 'string') {
         enqueueAudio(`${assetBase(prev.slug)}/${d.src}`, {
@@ -537,14 +543,16 @@ export default function ThemeExperienceLayer() {
       }
     }
     if (audioEnabled && slug && activatedForSlugRef.current !== slug) {
-      playTrigger('activate')
       const amb = assets?.audio?.ambient
-      if (amb && typeof amb.src === 'string') {
-        enqueueAudio(`${assetBase(slug)}/${amb.src}`, {
-          volume: amb.volume,
-          loop: amb.loop !== false,
-          fadeIn: amb.fadeIn,
-        })
+      if (!silentAtVolumeZero) {
+        playTrigger('activate')
+        if (amb && typeof amb.src === 'string') {
+          enqueueAudio(`${assetBase(slug)}/${amb.src}`, {
+            volume: amb.volume,
+            loop: amb.loop !== false,
+            fadeIn: amb.fadeIn,
+          })
+        }
       }
       // Mark this (slug, enabled) activation done so an unrelated theme-list
       // rebuild (fresh `assets` identity, same content) can't replay the cue or
@@ -577,19 +585,19 @@ export default function ThemeExperienceLayer() {
   // matching manifest entry, so an event with no matching trigger (or a muted
   // theme) is a silent no-op. Only attach while Sounds is on. Both listeners also
   // follow the notification sound settings the built-in tone follows: they stay
-  // silent while "Play sound on new notifications" is off, a timed mute runs or
-  // the time is outside the sound hours.
+  // silent while "Play sound on new notifications" is off, the notification
+  // volume is 0, a timed mute runs or the time is outside the sound hours.
   useEffect(() => {
     if (!soundsOn) return
     const onThemeSound = (e: Event) => {
       const settings = loadSoundSettings()
-      if (!settings.enabled || isSoundMuted(settings)) return
+      if (!settings.enabled || settings.volume <= 0 || isSoundMuted(settings)) return
       const trig = (e as CustomEvent<ThemeSoundDetail>).detail?.trigger
       if (typeof trig === 'string' && trig) playTrigger(trig)
     }
     const onNotification = (e: Event) => {
       const settings = loadSoundSettings()
-      if (!settings.enabled || isSoundMuted(settings)) return
+      if (!settings.enabled || settings.volume <= 0 || isSoundMuted(settings)) return
       const kind = (e as CustomEvent<McNotificationDetail>).detail?.kind
       const trig = themeTriggerForNotification(kind, settings, activeThemeSoundTriggers())
       if (trig) playTrigger(trig)
@@ -748,7 +756,9 @@ export default function ThemeExperienceLayer() {
         // Spec §3.3/§4.3: payload is a trigger NAME resolved via the manifest.
         // BACKWARD-COMPAT: if there's no manifest match but the payload carries a
         // legacy bare `name` filename (the shipped sample uses it), play that.
-        if (!audioEnabled || !slug) return
+        // At notification volume 0 a frame's sound request stays silent too,
+        // read on each request so it follows the Sound card live.
+        if (!audioEnabled || !slug || loadSoundSettings().volume <= 0) return
         const trig = data.trigger
         if (typeof trig === 'string' && assets?.audio?.triggers?.[trig]) {
           playTrigger(trig)
