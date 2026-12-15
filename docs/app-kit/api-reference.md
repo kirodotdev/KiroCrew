@@ -4701,7 +4701,8 @@ and level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
 for a git your backend runs outside the sandbox;
 and level 99 adds [`useComposerSpots`](#composer-spot), a startup component's own box
 beside the docked composer's send button;
-each level
+and each level from 91 up is one file, `src/kiro_crew/apps/sdk_levels/<N>.txt` in the
+Kiro Crew repository, whose second line says what that level adds; each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75, 89 and 98 by the backend SDK names of their batches, so an app that needs one
