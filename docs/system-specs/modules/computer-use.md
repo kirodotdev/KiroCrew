@@ -1458,10 +1458,14 @@ unobtainable answer as owned, so an unverifiable target refuses:
   so its answer comes from the descriptor and the token's groups alone: an enabled
   take-ownership, backup or restore privilege was measured to add no right to it, and
   Microsoft's `SeAccessCheck` reference checks no privilege unless `WRITE_OWNER` or
-  `ACCESS_SYSTEM_SECURITY` is asked for by name. A standard user's token holds none of those
-  privileges, and the allowed-apps check refuses an elevated gateway before it reads any
-  file. The launch path has no such refusal: there a right that an enabled privilege adds
-  goes uncounted, as it did with the write open this check replaced. It never uses
+  `ACCESS_SYSTEM_SECURITY` is asked for by name. So `installed_program_verdict` reads the
+  token's privileges (`windows_rights_by_open.held_privileges`) before any folder or file:
+  a token that holds take-ownership, relabel or restore, enabled or not (a process may
+  enable any privilege its token holds), can change every file and folder whatever its
+  DACL says, so every program inside a root is changeable and its own folder is named, and
+  an unreadable privilege list refuses the same way. Backup gives read rights only and
+  counts nothing. A standard user's token holds none of the three. The file's own answer,
+  which also decides how a hosted window is named, still counts its descriptor alone. It never uses
   `os.access(.., W_OK)`, which on Windows reports
   the read-only *attribute* and never consults the ACL, so it answers True for every
   `System32` binary and would refuse the whole catalog (measured from an unelevated shell:
@@ -6996,7 +7000,7 @@ runner's display.
 | `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode, with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen. A layered window is never captured |
 | `computer_use/capture_bound.py` | The capture deadline: `run_bounded` on its own pool (`capture_executor`, four `mc-capture` workers, left out of the exit join), the late-result dispose and its log line, and the capture's entry in the window gate |
 | `computer_use/stuck_windows.py` | The one gate per window, platform-free: an entry held by every call into a window until its native call returns, the refusal of a new call into a window whose earlier call was given up or has run `STUCK_AFTER_SECS`, and `ERR_NOT_RESPONDING` |
-| `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled |
+| `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled. Also which privileges the token holds |
 | `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn that asks for its window without activation; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -g -a` (pinned absolute, launched without coming forward) with no document and no arguments |
 | `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, the launched app's environment (`spawn_env`), the detached spawn, and the program file and Flatpak id a running pid is named by |
