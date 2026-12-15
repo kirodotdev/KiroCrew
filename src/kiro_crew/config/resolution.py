@@ -234,6 +234,28 @@ _RECORD_MAP_SECTIONS: frozenset = frozenset(
     {"agents", "workspaces", "memory_stores", "apps", "templates"}
 )
 
+#: A map of named records NESTED in a modelled section, captured like
+#: ``_RECORD_MAP_SECTIONS`` under its dotted path (``slack.channels`` is rebuilt
+#: from ``cfg.slack_channels`` with ``asdict``, so an unmodelled key inside a
+#: channel record was dropped on save). Value: the ``cfg`` attribute holding the
+#: records.
+_NESTED_RECORD_MAPS: dict[str, str] = {"slack.channels": "slack_channels"}
+
+
+def _is_record_map(section: str) -> bool:
+    return section in _RECORD_MAP_SECTIONS or section in _NESTED_RECORD_MAPS
+
+
+def _walk(document: dict, path: str) -> object:
+    """``document[a][b]`` for a dotted *path*, or None when a step is not a dict."""
+    node: object = document
+    for part in path.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
+
+
 #: Digests of the ``(section, key list)`` pairs :func:`capture_extra_section_keys` has
 #: logged in this process. The gateway rebuilds the config several times a second from
 #: an unchanged file, so each distinct set of unmodelled keys is named once, not on
@@ -265,6 +287,8 @@ def capture_extra_section_keys(data: dict, cfg: object) -> dict:
     ``{key: value}``. A map of named records (``_RECORD_MAP_SECTIONS``) yields
     ``{record_name: {key: value}}``, because each record is itself parsed
     field-by-field and would otherwise lose its unmodelled keys the same way.
+    A record map nested inside a section (``_NESTED_RECORD_MAPS``, today only
+    ``slack.channels``) takes the record shape under its dotted path.
     ``hooks`` is neither: it is emitted raw and round-trips whole.
 
     A key is recognized — and so NOT captured — when it is a field of the
@@ -286,7 +310,7 @@ def capture_extra_section_keys(data: dict, cfg: object) -> dict:
     if not logger.isEnabledFor(logging.DEBUG):
         return captured
     for section, unknown in captured.items():
-        record_map = section in _RECORD_MAP_SECTIONS
+        record_map = _is_record_map(section)
         names = (
             ", ".join(f"{n}.{k}" for n, ks in sorted(unknown.items()) for k in ks)
             if record_map
@@ -328,8 +352,8 @@ def warn_misspelled_section_keys(data: dict, cfg: object) -> None:
     """
     hints: list[str] = []
     for section, unknown in sorted(_collect_extra_section_keys(data, cfg).items()):
-        owner = getattr(cfg, section, None)
-        if section in _RECORD_MAP_SECTIONS:
+        owner = getattr(cfg, _NESTED_RECORD_MAPS.get(section, section), None)
+        if _is_record_map(section):
             for name, keys in sorted(unknown.items()):
                 record = owner.get(name) if isinstance(owner, dict) else None
                 hints.extend(_misspelling_hints(f"{section}.{name}", keys, record))
@@ -441,6 +465,23 @@ def _collect_extra_section_keys(data: dict, cfg: object) -> dict:
                 captured[section] = per_record
             continue
 
+        for dotted, attr in _NESTED_RECORD_MAPS.items():
+            head, _, sub = dotted.partition(".")
+            records = getattr(cfg, attr, None)
+            entries = raw.get(sub) if head == section else None
+            if not isinstance(entries, dict) or not isinstance(records, dict):
+                continue
+            per_record = {}
+            for name, entry in entries.items():
+                record = records.get(name)
+                if not isinstance(entry, dict) or record is None or not is_dataclass(record):
+                    continue
+                unknown = _unknown_keys_of(entry, record, frozenset())
+                if unknown:
+                    per_record[name] = unknown
+            if per_record:
+                captured[dotted] = per_record
+
         if section_obj is None or isinstance(section_obj, type) or not is_dataclass(section_obj):
             continue
         unknown = _unknown_keys_of(raw, section_obj, extra)
@@ -459,10 +500,10 @@ def restore_extra_section_keys(emitted: dict, extra_keys: dict) -> None:
     two shapes cannot drift apart.
     """
     for section, unknown in extra_keys.items():
-        node = emitted.get(section)
+        node = _walk(emitted, section)
         if not isinstance(node, dict):
             continue
-        if section in _RECORD_MAP_SECTIONS:
+        if _is_record_map(section):
             for name, record_unknown in unknown.items():
                 record = node.get(name)
                 if not isinstance(record, dict):
@@ -486,10 +527,10 @@ def drop_extra_section_keys(document: dict, extra_keys: dict) -> None:
     shape handling as :func:`restore_extra_section_keys`.
     """
     for section, unknown in extra_keys.items():
-        node = document.get(section)
+        node = _walk(document, section)
         if not isinstance(node, dict):
             continue
-        if section in _RECORD_MAP_SECTIONS:
+        if _is_record_map(section):
             for name, record_unknown in unknown.items():
                 record = node.get(name)
                 if isinstance(record, dict):
