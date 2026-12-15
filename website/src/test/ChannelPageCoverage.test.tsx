@@ -543,7 +543,9 @@ describe('ChannelPage — agents sidebar', () => {
     await userEvent.click(screen.getByTitle('Dismiss'))
     await waitFor(() => expect(vi.mocked(api).channelDismissAgent)
       .toHaveBeenCalledWith('ch1', 'a1'))
-    await waitFor(() => expect(screen.getByTitle('Dismiss')).toBeInTheDocument())
+    // The row stays, listed as done, without the controls of a live seat.
+    await waitFor(() => expect(screen.getByText('done')).toBeInTheDocument())
+    expect(screen.queryByTitle('Dismiss')).not.toBeInTheDocument()
     expect(screen.queryByTitle('Clear context')).not.toBeInTheDocument()
   })
 
@@ -1025,7 +1027,10 @@ describe('ChannelPage — socket events', () => {
       a2: member({ id: 'a2', role: 'Researcher', listen_mode: 'mention' }),
     } })])
     // The server hands the seat to a2 and switches it to listen to all messages.
-    const afterHandover = channelOf({ members: { a2: member({ id: 'a2', role: 'Researcher', is_orchestrator: true, listen_mode: 'all' }) } })
+    const afterHandover = channelOf({
+      members: { a2: member({ id: 'a2', role: 'Researcher', is_orchestrator: true, listen_mode: 'all' }) },
+      departed: [{ id: 'a1', role: 'Lead', agent_name: 'kirocrew' }],
+    })
     await renderPage()
     await openAgentsPanel('2 agents')
     expect(screen.getByText('mention')).toBeInTheDocument()
@@ -1033,7 +1038,9 @@ describe('ChannelPage — socket events', () => {
     wsEvent('channel_agent_left', { channel_id: 'ch1', agent_id: 'a1' })
     await waitFor(() => expect(api.channelGet).toHaveBeenCalledWith('ch1'))
     await waitFor(() => expect(screen.queryByText('mention')).not.toBeInTheDocument())
-    expect(screen.queryByText('Lead')).not.toBeInTheDocument()
+    // The departed orchestrator stays listed as done, as a departed member does.
+    expect(screen.getByText('Lead')).toBeInTheDocument()
+    expect(screen.getByText('done')).toBeInTheDocument()
   })
 
   it('keeps the whole live transcript when the orchestrator leaves', async () => {
