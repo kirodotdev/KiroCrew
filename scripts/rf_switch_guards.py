@@ -1251,8 +1251,10 @@ def copy_seams(root: Path, data: ModuleType) -> set[tuple[str, str]]:
 
 
 def guard4_seams(root: Path, data: ModuleType) -> set[tuple[str, str]]:
-    """What Guard 4 pins: the seams, the readers of a stored copy, the ruled plumbing."""
-    return set(data.SWITCH_SEAMS) | copy_seams(root, data) | set(getattr(data, "OFF_PINNED", ()))
+    """What Guard 4 pins: the seams, the readers of a stored copy, the ruled plumbing and
+    the main functions this branch edits without a switch read (``ungated`` rows)."""
+    ungated = {k for k, row in read_rows().items() if row.kind == "ungated"}
+    return set(data.SWITCH_SEAMS) | copy_seams(root, data) | set(data.OFF_PINNED) | ungated
 
 
 def check_projection(

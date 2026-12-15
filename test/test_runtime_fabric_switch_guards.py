@@ -919,3 +919,31 @@ def test_main_present_raises_when_a_full_clone_cannot_read_it(tmp_path: Path) ->
     repo, _, _ = _two_commits(tmp_path)
     with pytest.raises(RuntimeError, match="cannot be read here"):
         gs.main_present("0" * 40, repo)
+
+
+def _load_ungated() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "rf_switch_guards_ungated", REPO / "scripts" / "rf_switch_guards_ungated.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+gu = _load_ungated()
+
+
+def test_every_ungated_row_carries_a_reason() -> None:
+    rows = [r for r in g.read_rows().values() if r.kind == gu.UNGATED]
+    assert rows and all(r.reason for r in rows)
+
+
+def test_every_main_function_this_branch_edits_is_a_pinned_row() -> None:
+    """A function main owns at MAIN_BASE whose body this tree changed and that no seam,
+    OFF_PINNED entry or copy reader pins: exactly the ``ungated`` rows, so a new edit of a
+    main function goes red until a row (and its reason) names it."""
+    _need_main()
+    found = gu.edited_main_functions(g, DATA, REPO, DATA.MAIN_BASE)
+    rows = {k: r.digest for k, r in g.read_rows().items() if r.kind == gu.UNGATED}
+    assert sorted(set(found) - set(rows)) == [] and sorted(set(rows) - set(found)) == []
