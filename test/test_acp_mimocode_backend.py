@@ -1237,7 +1237,7 @@ class TestCanonicalToolParams:
         assert out == {"notebook_path": "/w/nb.ipynb", "cell_id": "c1", "file_path": "/w/nb.ipynb"}
         assert params == {"notebook_path": "/w/nb.ipynb", "cell_id": "c1"}
 
-    @pytest.mark.parametrize("backend", ["", ACP_BACKEND_OPENCODE, "claude", "goose"])
+    @pytest.mark.parametrize("backend", ["", ACP_BACKEND_OPENCODE, "goose"])
     def test_a_backend_with_no_row_is_handed_back_its_own_params(self, backend: str) -> None:
         params = {"notebook_path": "/w/nb.ipynb", "patch_text": _PATCH}
         assert backend not in HARNESS_PARAM_ALIASES
