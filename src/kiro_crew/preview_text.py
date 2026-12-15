@@ -21,6 +21,7 @@ from typing import Callable
 
 from kiro_crew.constants import OPTIONS_RE_LINE, md_link_destination, strip_control_comments
 from kiro_crew.messaging.steer_ack import strip_steering_acks
+from kiro_crew.preview_table import CELL_MARK, flatten_tables
 
 # Fenced code blocks — ```lang ... ``` or a line-anchored ~~~lang ... ~~~ (or
 # unterminated, running to the end of the message). Replaced with a short
@@ -262,7 +263,8 @@ def speech_preview(
 def strip_markdown_preview(text: str) -> str:
     """Best-effort plain text for a one-line preview of *text*.
 
-    Strips markdown syntax (fences → ``(code)``/``(diff)`` placeholders,
+    Strips markdown syntax (GFM tables → their cell text, see
+    :mod:`kiro_crew.preview_table`; fences → ``(code)``/``(diff)`` placeholders,
     emphasis markers, link/image syntax, headers, quote/bullet markers) and
     collapses all whitespace to single spaces. Unicode format characters
     (category Cf — the zero-width space and friends) are dropped first, so a
@@ -270,7 +272,7 @@ def strip_markdown_preview(text: str) -> str:
     empty-preview fallbacks fire. Truncation is the caller's job — this only
     cleans.
     """
-    t = drop_format_chars(text).replace("\x00", "")
+    t = drop_format_chars(flatten_tables(text.replace("\x00", "")))
     t = _CRON_ROW_MARKER_RE.sub(r"\1", t)
     t = _FENCE_RE.sub(_fence_placeholder, t)
     t = _MCWIDGET_RE.sub(" (widget) ", t)
@@ -297,4 +299,4 @@ def strip_markdown_preview(text: str) -> str:
     t = _ITALIC_STAR_RE.sub(r"\1", t)
     t = _STRIKE_RE.sub(r"\1", t)
     t = _CODE_TOKEN_RE.sub(lambda m: spans[int(m.group(1))], t)
-    return " ".join(t.split())
+    return " ".join(t.replace(CELL_MARK, "").split())
