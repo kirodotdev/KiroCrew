@@ -2761,8 +2761,14 @@ looked up by full path only in the absolute entries of the server env's `PATH`
 (`PATHEXT` still applies), because a bare-name `shutil.which` and
 `CreateProcess` both try the current directory first. A name found nowhere
 starts nothing: the launcher exits unstartable and the fallback raises
-`FileNotFoundError`. A command with a directory part is used as given, and
-POSIX keeps `os.execvpe`. Before starting the child, both put their own process
+`FileNotFoundError`. A command with a directory part starts its `PATHEXT` match
+when one exists (`shutil.which` on the path, as cmd.exe does: `CreateProcess`
+adds no extension to a path), else the path as given, and POSIX keeps
+`os.execvpe`. The pooled backend spawn (`backend.spawn_backend`, except for a
+managed control plane, which starts the binary the daemon attested) and the
+dashboard probe start an absolute command through the same helper on Windows,
+so a launcher `srv` with `srv.exe` beside it starts `srv.exe` on every launch
+path. Before starting the child, the two launchers put their own process
 in an anonymous Windows job with kill-on-close
 (`kas_env_shim.windows_bind_children_to_self`), so a launcher that is
 terminated without cleanup takes its server's whole tree with it instead of
