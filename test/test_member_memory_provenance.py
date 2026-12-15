@@ -425,7 +425,10 @@ def test_windows_real_gateway_inside_a_job_still_contains_every_agent(monkeypatc
         "    pc.resume_process_main_thread(child.pid)\n"
         "    child.wait(timeout=20)\n"
         "    results.append((joined, ceiling, member))\n"
+        # Detached streams: the sleeper outlives this stand-in, and an inherited
+        # pipe would keep the test's read of the stand-in's output open.
         "sleeper = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+        " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,"
         " creationflags=pc.CREATE_SUSPENDED)\n"
         "job.join(sleeper.pid)\n"
         "pc.resume_process_main_thread(sleeper.pid)\n"
@@ -711,14 +714,27 @@ def test_the_agent_job_is_inert_off_windows(monkeypatch):
     assert windows_agent_job.suspended_flag() == 0
 
 
-@pytest.mark.parametrize("sid", ["S-1-5-21-1", None])
-def test_the_agent_job_is_named_per_user(monkeypatch, sid):
-    """A restarted gateway opens the same job; no SID names no job, so nothing joins."""
+def test_the_agent_job_is_named_per_user_and_data_home(monkeypatch, tmp_path):
+    """A restarted gateway reopens its own job; another gateway's data home names another."""
+    from kiro_crew import windows_agent_job
+    from kiro_crew.config import loader
+
+    monkeypatch.setattr(pc, "current_user_sid", lambda: "S-1-5-21-1")
+    homes = {"home": tmp_path / "home", "pod": tmp_path / "pod"}
+    names = {}
+    for label, home in homes.items():
+        monkeypatch.setattr(loader, "config_dir", lambda home=home: home)
+        names[label] = windows_agent_job._job_name()
+        assert windows_agent_job._job_name() == names[label]
+    assert names["home"] != names["pod"]
+    assert names["home"].startswith(f"{windows_agent_job._JOB_NAME_PREFIX}S-1-5-21-1-")
+
+
+def test_no_user_sid_names_no_agent_job(monkeypatch):
     from kiro_crew import windows_agent_job
 
-    monkeypatch.setattr(pc, "current_user_sid", lambda: sid)
-    expected = f"{windows_agent_job._JOB_NAME_PREFIX}{sid}" if sid else None
-    assert windows_agent_job._job_name() == expected
+    monkeypatch.setattr(pc, "current_user_sid", lambda: None)
+    assert windows_agent_job._job_name() is None
 
 
 @pytest.mark.parametrize("different", [None, "user", "mnt"])

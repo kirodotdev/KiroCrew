@@ -7,8 +7,8 @@ exited first. Job membership does not: every process a member starts joins the
 job and stays in it after its parent exits, and the job sets no
 ``JOB_OBJECT_LIMIT_BREAKAWAY_OK``, so a member cannot start a child outside it.
 
-The job is named per user in this session's namespace (:func:`_job_name`), so a
-restarted gateway opens the same job by name and still finds every agent
+The job is named per user and data home in this session's namespace
+(:func:`_job_name`), so a restarted gateway opens the same job by name and still finds every agent
 process that outlived the gateway before it. The job is not kill-on-close: a
 gateway exit, restart or crash ends no agent process, and a detached server an
 agent started keeps running, as it does without this job. The gateway creates
@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
+import os
 import threading
 from typing import Any, Awaitable, Callable
 
@@ -128,9 +130,20 @@ _JOB_NAME_PREFIX = "Local\\KiroCrewAgentJob-"
 
 
 def _job_name() -> str | None:
-    """The job's name, one per user and session; ``None`` when the user SID is unreadable."""
+    """The job's name, one per user, session and data home; ``None`` without a user SID.
+
+    The data home tells gateways apart: a restart of the same gateway reopens
+    its own job, while another gateway of the same user (a pod's) never opens
+    it, so neither nests the other's agents under its own jobs.
+    """
     sid = platform_compat.current_user_sid()
-    return f"{_JOB_NAME_PREFIX}{sid}" if sid else None
+    if not sid:
+        return None
+    from kiro_crew.config.loader import config_dir
+
+    home = os.path.normcase(os.path.realpath(config_dir()))
+    digest = hashlib.sha256(home.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{_JOB_NAME_PREFIX}{sid}-{digest}"
 
 
 def _create_named(
