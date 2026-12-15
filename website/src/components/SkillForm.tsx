@@ -401,6 +401,42 @@ function hasDocumentEndMarker(block: string): boolean {
   return block.split('\n').some(line => /^\.\.\.(\s|$)/.test(line))
 }
 
+/** Whether clearing managed fields would change a field the user did not clear.
+ *
+ *  A cleared field loses its line and the bytes around it are copied through, so the
+ *  lines below it now follow the field above. Under keep chomping (`|+`) a block's
+ *  trailing blank lines are content, so a blank line below a removed `always: true`
+ *  joins the description above it. Rather than list such layouts, this runs the
+ *  writer: it clears every field the form can clear except one, in turn (an empty one
+ *  too, which the writer leaves in place), and compares the parsed value of every
+ *  top-level field it did not clear, nested ones included.
+ *  Clearing more lines only brings more of them up against a value, so that covers
+ *  every combination. Each block is read with the newline that ends its last line
+ *  before the closing fence, which under `|+` is content too. */
+function clearingChangesAnotherField(block: string, doc: Document.Parsed): boolean {
+  const reads = (text: string) => {
+    const parsed = parseDocument(`${text}\n`)
+    const items = isMap(parsed.contents) ? (parsed.contents.items as Pair<unknown, unknown>[]) : []
+    return Object.fromEntries(items.map(pair => [pairKey(pair), JSON.stringify(pair.value ?? null)]))
+  }
+  const before = reads(block)
+  const meta = metaOf(doc, block)
+  const original: SkillFormData = {
+    name: meta.name ?? '', category: '', body: '',
+    description: meta.description ?? '', triggers: meta.triggers ?? '', tags: meta.tags ?? '',
+    always: (meta.always ?? '').trim().toLowerCase() === 'true',
+  }
+  const clearable = ['description', 'triggers', 'tags', 'always'] as const
+  return [undefined, ...clearable].some(kept => {
+    const data = { ...original, description: '', triggers: '', tags: '', always: false }
+    if (kept === 'always') data.always = original.always
+    else if (kept) data[kept] = original[kept]
+    const after = reads(spliceManaged(block, doc, data))
+    return Object.keys(before).some(key =>
+      (key === kept || !(clearable as readonly string[]).includes(key)) && after[key] !== before[key])
+  })
+}
+
 /** Every reason a block cannot be spliced, in one place.
  *
  *  One list, two questions: `isRewritable` asks whether ANY rule refuses, and
@@ -419,6 +455,7 @@ const REFUSAL_RULES: { id: 'comment' | 'other'; refuses: (block: string, doc: Do
   { id: 'comment', refuses: (_b, doc) => managedFieldCarriesComment(doc) },
   { id: 'other', refuses: (_b, doc) => managedListUnrepresentable(doc) },
   { id: 'other', refuses: (block, doc) => !everyTopKeyAtColumnZero(block, doc) },
+  { id: 'other', refuses: (block, doc) => clearingChangesAnotherField(block, doc) },
 ]
 
 function isRewritable(block: string, doc: Document.Parsed | null): boolean {
@@ -748,7 +785,10 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
       // `always: true` would leave a blank line where the key used to be. A
       // comment cannot be on this line -- `isRewritable` refuses such a block --
       // and a comment on the line ABOVE is untouched, since only this line goes.
+      // The block's last line has no break after it, so the one before it goes
+      // instead, or the closing fence would gain a blank line.
       const newline = block.indexOf('\n', cursor)
+      if (newline === -1) out = out.replace(/\r?\n$/, '')
       cursor = newline === -1 ? block.length : newline + 1
       continue
     }
