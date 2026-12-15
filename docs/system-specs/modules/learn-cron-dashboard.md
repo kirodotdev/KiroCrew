@@ -1085,8 +1085,8 @@ runs on `cron:{id}`, none of the steps' keys. Its duplicate check keys on the ru
 missing-server note and leaves out the spec notices, as the single-agent one does.
 
 `job.last_posted_hash` / `consecutive_dupes` / `last_posted_at` are written by one
-helper, `_record_cron_delivery`, from rungs 2 and 3 — never from rung 1. That
-split is the contract:
+helper, `_record_cron_delivery`, from rungs 2 and 3 — never from rung 1 (a silent
+run writes the hash with no post time, below). That split is the contract:
 
 - **Any confirmed delivery advances the anchor.** The anchor is what the
   duplicate-suppression read compares against, so a surface that delivers
@@ -1100,6 +1100,13 @@ split is the contract:
 - **The dashboard-notification-only path does NOT advance it.** The bell is
   passive and the operator may never open it, so counting it as delivered would
   suppress a result nobody has seen.
+- **A silent run records the hash with no post time.** The hash is what a
+  Bot's changed-result check reads (Crew Mode's cron worker report), so an
+  unchanged silent result wakes the Bot's thread once, not every run. The
+  duplicate branch skips a silent job: it has nothing to hold back and no
+  reminder to send. The post time is cleared, so a job that stops being silent
+  posts a repeat of its last unposted result as the 24h reminder, never holds it
+  back as already seen.
 - **The hash is taken over the delivered text, except an empty reply's count.**
   `_result_hash` strips ISO timestamps, UUIDs and near-now epochs and nothing
   else -- small integers in model prose are the result, so "3 failures" and
