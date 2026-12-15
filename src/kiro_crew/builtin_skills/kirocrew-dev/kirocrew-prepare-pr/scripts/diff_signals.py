@@ -216,6 +216,11 @@ def run(args, env=None):
     if refused:
         return refused
     try:
+        if "-z" in args:
+            # Bytes, decoded here: text mode turns a CR inside a name into a newline.
+            raw = subprocess.run(argv, capture_output=True, env=env)
+            stderr = raw.stderr.decode("utf-8", "replace")
+            return raw.returncode, raw.stdout.decode("utf-8", "replace"), stderr
         p = subprocess.run(
             argv, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env
         )
