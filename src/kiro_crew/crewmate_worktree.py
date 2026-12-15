@@ -514,10 +514,11 @@ def ensure(
     handed), or in one the edition works in place (its build needs the checkout
     where it is). Raises :class:`WorktreeRefused` when the gateway will not make it (a
     checkout filter, an unlistable worktree table, something else at the place, a
-    registration still locked ``initializing`` by an add that did not finish, one
-    still locked as unprepared (:data:`_UNPREPARED_LOCK_REASONS`) that holds anything
-    (:func:`_unprepared_keep_reason`) or whose folder could not be removed to make it
-    again, or the edition's ``prepare_worktree`` raising).
+    registration still locked ``initializing`` by an add that did not finish and
+    that :func:`~kiro_crew.crewmate_worktree_disposable.remove_dead_add` did not
+    remove, one still locked as unprepared (:data:`_UNPREPARED_LOCK_REASONS`) that
+    holds anything (:func:`_unprepared_keep_reason`) or whose folder could not be
+    removed to make it again, or the edition's ``prepare_worktree`` raising).
     One git already registers at the place is used as it is, whatever branch the
     worker has checked out there: that is the worker's own work. Only a worktree
     made here takes *prefix* (:func:`branch_for`). With a *worker* (its session
@@ -555,9 +556,16 @@ def ensure(
         else:
             lock = wt._lock_reason(repo, dest)
             if lock == wt._GIT_ADD_LOCK_REASON:
-                # A killed add whose tree could not be removed (Windows keeps a
-                # folder with content): git's own lock says the tree is partial.
-                raise WorktreeRefused(f"{dest} is from a worktree add that did not finish")
+                from kiro_crew.crewmate_worktree_disposable import remove_dead_add
+
+                # A killed add: git's own lock says the tree is partial. Once that
+                # add cannot still be running, the tree is removed and made again,
+                # on the branch it was registered on.
+                if why := remove_dead_add(wt, repo, dest):
+                    raise WorktreeRefused(
+                        f"{dest} is from a worktree add that did not finish and is kept: {why}"
+                    )
+                _create(wt, repo, dest, registered, workspace_dir, parents)
             if lock in _UNPREPARED_LOCK_REASONS:
                 if why := _unprepared_keep_reason(wt, repo, dest):
                     raise WorktreeRefused(f"{dest} was never prepared and is kept: {why}")
