@@ -230,9 +230,9 @@ class ToolTable:
         """``args`` checked against ``name``'s registered schema, or as sent."""
         schema = self._validators.get(name)
         # A fabric tool's schema is not in main's registry: ``schema_of`` answers it,
-        # on only (None off). Only a name this table has no row for asks, so a helper's
-        # own calls never load ``fabric_fields`` (the helper budget).
-        if not schema and name not in self._by_name:
+        # on only. Off, and for a name this table has a row for, ``fabric_fields`` does
+        # not load (main's path; the helper budget).
+        if not schema and name not in self._by_name and runtime_fabric_on():
             from kiro_crew.fabric_fields import schema_of  # noqa: PLC0415 -- on only
 
             schema = schema_of(name)

@@ -58,12 +58,12 @@ from kiro_crew.config.loader import (  # noqa: F401
 )
 from kiro_crew.crewmate_prune_migration import prune_synced_crewmates  # noqa: F401
 from kiro_crew.dashboard import (  # noqa: F401
+    agent_ipc,
     cautious_boot,
     channel_slots,
     chat,
     crewmate_feed,
     handlers,
-    listen_backlog,
     members_roster_goals,
     slot_retention,
     tailnet,
@@ -1375,7 +1375,7 @@ async def start_dashboard(
         # and starting to ACCEPT here drains any callbacks that queued during the
         # pass. The origin evidence the backends were spawned with is this
         # socket's own kernel-assigned name.
-        site = web.SockSite(runner, _dashboard_sock, **listen_backlog.site_backlog_kwargs())
+        site = web.SockSite(runner, _dashboard_sock, **agent_ipc.fabric_backlog())
         await site.start()
         # The entry port, when the owner set one. Inside this guard: a port that
         # cannot be bound stops the start, and the cleanup below closes what was

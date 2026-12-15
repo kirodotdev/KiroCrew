@@ -153,13 +153,14 @@ async def test_the_live_note_names_the_error_as_the_start_report_does_in_the_sam
 
     err = syntax_error_in(cfg_file)
     assert err is not None
+    sentence = config_syntax_note._code_paths(err.summary(), (err.path,))
     (note,) = _notes(state)
-    assert err.summary() in note["body"]
+    assert sentence in note["body"]
 
     # The start report then rings the same slot: the live note is replaced, not joined.
     assert await config_syntax_note.publish(state) is True
     (start_note,) = _notes(state)
-    assert start_note["body"] != note["body"] and err.summary() in start_note["body"]
+    assert start_note["body"] != note["body"] and sentence in start_note["body"]
 
 
 @pytest.mark.asyncio

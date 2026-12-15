@@ -61,10 +61,10 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
-from kiro_crew.fabric_fields import resent
 from kiro_crew.messaging import session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
+from kiro_crew.messaging.dispatch_recovery import resent
 from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
 from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE,

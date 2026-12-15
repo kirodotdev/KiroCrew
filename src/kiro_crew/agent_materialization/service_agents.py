@@ -36,6 +36,7 @@ from kiro_crew.agent_materialization import (
     managed_mcp,
     skill_resources,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.user_json import strict_json_equal
 
 
@@ -734,11 +735,14 @@ def _mount_team_lead_dispatch(config: dict) -> None:
     config["tools"] = tools
     allowed = [t for t in config.get("allowedTools") or [] if isinstance(t, str)]
     loader = ("tool_search",) if {"tool_search", "*"} & set(tools) else ()
-    from kiro_crew.fabric_fields import granted  # noqa: PLC0415 -- off, not on a helper's path
+    dashboard = agent_mod._CONDUCTOR_DASHBOARD_GRANTS
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields import granted  # noqa: PLC0415 -- on only
 
+        dashboard = granted(dashboard)
     grants = (
         *loader,
-        *granted(agent_mod._CONDUCTOR_DASHBOARD_GRANTS),
+        *dashboard,
         *agent_mod._LEDGER_CONDUCTOR_WORK_GRANTS,
     )
     config["allowedTools"] = list(dict.fromkeys((*allowed, *grants)))
@@ -840,11 +844,13 @@ def _install_team_lead_agent() -> None:
     )
     # The shared conductor rules ride in the prompt, because the goal-conductor
     # skill points at "your prompt's" rules instead of restating them.
-    from kiro_crew import fabric_texts  # noqa: PLC0415 -- off, not on a helper's path
+    rules = agent_mod._SHARED_CONDUCTOR_RULES_BLOCK
+    if runtime_fabric_on():
+        from kiro_crew import fabric_texts  # noqa: PLC0415 -- on only
 
+        rules = fabric_texts.rules_block(rules, agent_mod._LEDGER_CONDUCTOR_RULES)
     config["prompt"] = conductor_agents.with_conductor_ask(
-        f"{agent_mod._TEAM_LEAD_SYSTEM_PROMPT.rstrip()}\n\n"
-        f"{fabric_texts.rules_block(agent_mod._SHARED_CONDUCTOR_RULES_BLOCK, agent_mod._LEDGER_CONDUCTOR_RULES)}"
+        f"{agent_mod._TEAM_LEAD_SYSTEM_PROMPT.rstrip()}\n\n{rules}"
     )
     # The skills this agent is told to read: ``team-lead`` ("read it before acting on
     # a goal"), ``goal-conductor`` for the patrol procedure the charter shares with

@@ -918,7 +918,7 @@ def to_client_custom_agent(
         # circular import: agent imports the config loader, which sits below
         # this module; resolved at call time like the other heavy seams here.
         from kiro_crew.agent import _MEMBER_DASHBOARD_GRANTS
-        from kiro_crew.fabric_fields import granted
+        from kiro_crew.edition_locks import runtime_fabric_on
         from kiro_crew.members import is_member_session_key
 
         # The member set is the thread's alone, picked by its key and never by the
@@ -928,7 +928,12 @@ def to_client_custom_agent(
         if is_member_session_key(session_key):
             base_allowed = allowed_tools_input if isinstance(allowed_tools_input, list) else []
             merged = list(base_allowed)
-            merged.extend(g for g in granted(_MEMBER_DASHBOARD_GRANTS) if g not in merged)
+            if runtime_fabric_on():
+                from kiro_crew.fabric_fields import granted  # noqa: PLC0415 -- on only
+
+                merged.extend(g for g in granted(_MEMBER_DASHBOARD_GRANTS) if g not in merged)
+            else:
+                merged.extend(g for g in _MEMBER_DASHBOARD_GRANTS if g not in merged)
             allowed_tools_input = merged
 
     if crew_panel:

@@ -80,6 +80,19 @@ def turn_still_due(
     return due
 
 
+def resent(driver: Any, gated: dict[str, Any], message: str) -> Any:
+    """*driver*'s pre-output re-send (``driver_fabric.resend_events``) while the fabric is
+    on and the driver opted in with ``still_due``; ``None`` off (loading nothing), so
+    ``TurnDriver._drive`` iterates main's ``continue_timed_out_calls``."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on() or getattr(driver, "still_due", None) is None:
+        return None
+    from kiro_crew.messaging.driver_fabric import resend_events
+
+    return resend_events(driver, gated, message)
+
+
 def conv_gen_at_claim(sessions: Any, session_key: str) -> int | None:
     """The conversation's generation read at the claim, for a re-send's due rule
     (:func:`turn_still_due`); ``None`` with the runtime fabric off, where main reads it

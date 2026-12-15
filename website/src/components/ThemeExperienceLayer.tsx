@@ -56,7 +56,12 @@ import {
   type ThemeSoundDetail,
 } from '../hooks/themeSound'
 import { MC_NOTIFICATION_EVENT, type McNotificationDetail } from '../hooks/notificationEvent'
-import { isSoundMuted, loadSoundSettings, themeTriggerForNotification } from '../hooks/useNotificationSound'
+import {
+  isSoundMuted,
+  loadSoundSettings,
+  themeTriggerForNotification,
+  type SoundSettings,
+} from '../hooks/useNotificationSound'
 import { useIsNarrowViewport } from '../hooks/useIsMobile'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
@@ -108,6 +113,13 @@ const topbarUrl = (slug: string, mode: string) =>
 const isSafeId = (s: string) => /^[a-z0-9-]{1,64}$/.test(s)
 /** A theme:sound name must be a bare audio filename (no path, allowed ext). */
 const isSafeAudioFile = (s: string) => /^[a-z0-9-]{1,64}\.(mp3|ogg|wav)$/.test(s)
+
+/** True while the Sound card keeps the dashboard silent: "Play sound on new
+ *  notifications" is off, the volume is 0, a timed mute runs or the time is
+ *  outside the sound hours. Every theme pack sound follows it. */
+function isSoundCardSilent(settings: SoundSettings): boolean {
+  return !settings.enabled || settings.volume <= 0 || isSoundMuted(settings)
+}
 
 /**
  * Normalize one raw `assets.overlays` entry into a `ThemeOverlayDecl`, tolerating
@@ -526,13 +538,13 @@ export default function ThemeExperienceLayer() {
   )
   useEffect(() => {
     const prev = prevAudioRef.current
-    // At notification volume 0 the dashboard plays no sound, so the activate
-    // and deactivate cues and the ambient bed stay silent as well.
-    // shortcut: the volume is read once per activation, so a later change
+    // While the Sound card keeps the dashboard silent, the activate and
+    // deactivate cues and the ambient bed stay silent as well.
+    // shortcut: the Sound card is read once per activation, so a later change
     // neither starts nor stops the ambient bed until the next activation;
     // follow the setting live if users need it.
-    const silentAtVolumeZero = loadSoundSettings().volume <= 0
-    if (prev && prev.slug && prev.slug !== slug && prev.canPlay && !silentAtVolumeZero) {
+    const soundCardSilent = isSoundCardSilent(loadSoundSettings())
+    if (prev && prev.slug && prev.slug !== slug && prev.canPlay && !soundCardSilent) {
       const d = prev.manifest?.triggers?.deactivate
       if (d && typeof d.src === 'string') {
         enqueueAudio(`${assetBase(prev.slug)}/${d.src}`, {
@@ -544,7 +556,7 @@ export default function ThemeExperienceLayer() {
     }
     if (audioEnabled && slug && activatedForSlugRef.current !== slug) {
       const amb = assets?.audio?.ambient
-      if (!silentAtVolumeZero) {
+      if (!soundCardSilent) {
         playTrigger('activate')
         if (amb && typeof amb.src === 'string') {
           enqueueAudio(`${assetBase(slug)}/${amb.src}`, {
@@ -591,13 +603,13 @@ export default function ThemeExperienceLayer() {
     if (!soundsOn) return
     const onThemeSound = (e: Event) => {
       const settings = loadSoundSettings()
-      if (!settings.enabled || settings.volume <= 0 || isSoundMuted(settings)) return
+      if (isSoundCardSilent(settings)) return
       const trig = (e as CustomEvent<ThemeSoundDetail>).detail?.trigger
       if (typeof trig === 'string' && trig) playTrigger(trig)
     }
     const onNotification = (e: Event) => {
       const settings = loadSoundSettings()
-      if (!settings.enabled || settings.volume <= 0 || isSoundMuted(settings)) return
+      if (isSoundCardSilent(settings)) return
       const kind = (e as CustomEvent<McNotificationDetail>).detail?.kind
       const trig = themeTriggerForNotification(kind, settings, activeThemeSoundTriggers())
       if (trig) playTrigger(trig)
@@ -756,9 +768,10 @@ export default function ThemeExperienceLayer() {
         // Spec §3.3/§4.3: payload is a trigger NAME resolved via the manifest.
         // BACKWARD-COMPAT: if there's no manifest match but the payload carries a
         // legacy bare `name` filename (the shipped sample uses it), play that.
-        // At notification volume 0 a frame's sound request stays silent too,
-        // read on each request so it follows the Sound card live.
-        if (!audioEnabled || !slug || loadSoundSettings().volume <= 0) return
+        // While the Sound card keeps the dashboard silent a frame's sound
+        // request stays silent too, read on each request so it follows the
+        // Sound card live.
+        if (!audioEnabled || !slug || isSoundCardSilent(loadSoundSettings())) return
         const trig = data.trigger
         if (typeof trig === 'string' && assets?.audio?.triggers?.[trig]) {
           playTrigger(trig)

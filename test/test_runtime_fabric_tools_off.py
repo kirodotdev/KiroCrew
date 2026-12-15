@@ -147,10 +147,10 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
 #: as a fresh process on a fresh home lists it (this suite's own floor changes a list).
 #: The person's home is a fresh one too: the core list names the agents under
 #: ``~/.kiro/agents``, so the real ``HOME`` would make the digest this host's.
-# main 87bda9c7aaf value: sha256(json.dumps(<module>._list_tools(), sort_keys=True)) with
+# main a0c32180523 value: sha256(json.dumps(<module>._list_tools(), sort_keys=True)) with
 # KIROCREW_HOME and HOME both empty folders and KIRO_HOME / XDG_* unset
 MAINS_LIST_SHAS = {
-    "mcp_core_tool_list": "6c46452cc108782a964313ea280d1d09fd1038a2952fff55d8f402cd2674f4a4",
+    "mcp_core_tool_list": "acb5b87f427c3bc8fcc5bfe01be853b1c048e5347d40b7f21e78f130a3a50a23",
     "mcp_dashboard_tool_list": "bd66b6c5da17c182a28bdc784457e36c35ec78652a0aa2a74ac4dda992b03032",
     "mcp_work_tool_list": "f197169ff5e4552836f363d2161a7cde7e311e901a61d4822c86622a454a45f3",
 }
