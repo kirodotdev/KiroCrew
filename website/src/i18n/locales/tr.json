@@ -9827,10 +9827,12 @@
       "approve": "Terminalde onayla veya yeniden onayla",
       "check_again": "Yeniden denetle",
       "denied": "Çalışmıyor",
+      "denied_hint": "Bu uygulamanın çalışmasını engelleyen sorunu giderin, ardından Yeniden denetle seçeneğini belirleyin.",
       "needs_approval": "Onay gerekiyor",
       "on": "Etkin",
       "terminal_hint": "Bunu, {{productName}} uygulamasını barındıran makinede, pano dışındaki bir terminalde çalıştırın. Ardından Yeniden denetle seçeneğini belirleyin.",
       "title": "Pano yüklenirken çalıştır",
+      "unsafe_name_hint": "Bu uygulama adı kopyalanabilir bir komutta gösterilemez; başlatmayı onaylamadan önce uygulamayı, {{productName}} uygulamasını barındıran makinede, pano dışındaki bir terminalde inceleyin.",
       "update_note": "Onay, yüklü uygulama dosyalarını kapsar. Bir güncelleme bu dosyaları değiştirdiğinde yeniden onaylayın.",
       "withdraw": "Onayı terminalde geri çek"
     },
