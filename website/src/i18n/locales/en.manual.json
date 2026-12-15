@@ -7032,6 +7032,7 @@
       "resume_all_reason_approval": "It is waiting for an approval.",
       "resume_all_reason_error": "An error stopped it. Open the session and press Resume.",
       "resume_all_reason_other": "It could not be resumed now. Open the session and press Resume.",
+      "resume_all_reason_slot_empty": "It has no message to continue from. Open the session and send a message.",
       "resume_all_skip_finished": "Not resumed. Its last turn had already ended.",
       "resume_all_skip_running": "Not resumed. It was already running.",
       "resume_all_skip_queued": "Not resumed. It has queued messages waiting.",

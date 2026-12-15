@@ -11687,6 +11687,7 @@
       "resume_all_reason_approval": "승인을 기다리고 있습니다.",
       "resume_all_reason_error": "오류로 중단되었습니다. 세션을 열고 재개를 누르세요.",
       "resume_all_reason_other": "지금은 재개할 수 없었습니다. 세션을 열고 재개를 누르세요.",
+      "resume_all_reason_slot_empty": "이어서 진행할 메시지가 없습니다. 세션을 열고 메시지를 보내세요.",
       "resume_all_skip_finished": "재개되지 않았습니다. 마지막 턴이 이미 끝났습니다.",
       "resume_all_skip_running": "재개되지 않았습니다. 이미 실행 중이었습니다.",
       "resume_all_skip_queued": "재개되지 않았습니다. 대기 중인 메시지가 있습니다.",

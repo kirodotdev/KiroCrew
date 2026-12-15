@@ -11687,6 +11687,7 @@
       "resume_all_reason_approval": "正在等待审批。",
       "resume_all_reason_error": "因错误而停止。请打开该会话并按“恢复”。",
       "resume_all_reason_other": "暂时无法恢复。请打开该会话并按“恢复”。",
+      "resume_all_reason_slot_empty": "没有可以继续的消息。请打开该会话并发送一条消息。",
       "resume_all_skip_finished": "未恢复。它的上一轮对话已经结束。",
       "resume_all_skip_running": "未恢复。它已在运行。",
       "resume_all_skip_queued": "未恢复。它有排队中的消息在等待。",

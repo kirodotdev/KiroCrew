@@ -11954,6 +11954,7 @@
       "resume_all_reason_approval": "Sie wartet auf eine Freigabe.",
       "resume_all_reason_error": "Ein Fehler hat sie gestoppt. Öffne die Sitzung und drück auf „Wieder aufnehmen“.",
       "resume_all_reason_other": "Sie konnte gerade nicht fortgesetzt werden. Öffne die Sitzung und drück auf „Wieder aufnehmen“.",
+      "resume_all_reason_slot_empty": "Sie hat keine Nachricht, an die sie anknüpfen kann. Öffne die Sitzung und sende eine Nachricht.",
       "resume_all_skip_finished": "Nicht fortgesetzt. Der letzte Durchlauf war schon beendet.",
       "resume_all_skip_running": "Nicht fortgesetzt. Sie lief bereits.",
       "resume_all_skip_queued": "Nicht fortgesetzt. Bei ihr warten eingereihte Nachrichten.",

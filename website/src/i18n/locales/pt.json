@@ -12221,6 +12221,7 @@
       "resume_all_reason_approval": "Está à espera de uma aprovação.",
       "resume_all_reason_error": "Um erro a interrompeu. Abra a sessão e pressione Retomar.",
       "resume_all_reason_other": "Não foi possível retomá-la agora. Abra a sessão e pressione Retomar.",
+      "resume_all_reason_slot_empty": "Não tem nenhuma mensagem a partir da qual continuar. Abra a sessão e envie uma mensagem.",
       "resume_all_skip_finished": "Não retomada. O último turno já tinha terminado.",
       "resume_all_skip_running": "Não retomada. Já estava em execução.",
       "resume_all_skip_queued": "Não retomada. Há mensagens na fila aguardando.",

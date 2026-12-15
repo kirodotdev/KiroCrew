@@ -12221,6 +12221,7 @@
       "resume_all_reason_approval": "Está esperando una aprobación.",
       "resume_all_reason_error": "Un error la detuvo. Abre la sesión y pulsa «Reanudar».",
       "resume_all_reason_other": "No se pudo reanudar ahora. Abre la sesión y pulsa «Reanudar».",
+      "resume_all_reason_slot_empty": "No tiene ningún mensaje desde el que continuar. Abre la sesión y envía un mensaje.",
       "resume_all_skip_finished": "Sin reanudar. Su último turno ya había terminado.",
       "resume_all_skip_running": "Sin reanudar. Ya estaba en curso.",
       "resume_all_skip_queued": "Sin reanudar. Tiene mensajes en cola esperando.",

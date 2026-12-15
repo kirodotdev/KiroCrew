@@ -905,7 +905,11 @@ was ended with Stop, is refused with `turn_not_failed`, so this tool cannot make
 another session produce a fresh answer on top of a good one. The other refusals
 are Resume's own: `slot_running`, `slot_stopping`,
 `slot_queue_pending`, `slot_approval_pending`, `slot_subagents_running` and
-`slot_empty`. After two failed session starts in a row the call is refused too. A third
+`slot_empty`. `slot_empty` means there is nothing to continue from: no message, reply
+or heartbeat prompt. A long turn whose own request is older than the rows the session
+keeps in memory still counts, by its tool calls. If the saved transcript does not show
+who sent that request, the continuation runs without a person's authority over session
+commands, as a Dashboard card's turn does. After two failed session starts in a row the call is refused too. A third
 identical start will not go differently, so the host needs attention first
 (the refusal says to restart the gateway). An old relay chat, which ran on a
 remote crew and is read-only now, is refused with `relay_archive_read_only`.

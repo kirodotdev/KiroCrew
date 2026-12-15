@@ -13069,6 +13069,7 @@
       "resume_all_reason_approval": "Bir onay bekliyor.",
       "resume_all_reason_error": "Bir hata nedeniyle durdu. Oturumu açıp Sürdür düğmesine basın.",
       "resume_all_reason_other": "Şu anda sürdürülemedi. Oturumu açıp Sürdür düğmesine basın.",
+      "resume_all_reason_slot_empty": "Devam edilecek bir mesajı yok. Oturumu açıp bir mesaj gönderin.",
       "resume_all_reason_start_repeat": "Ajan art arda iki kez başlatılamadı. Ağ geçidini yeniden başlatın (kirocrew restart), ardından mesajınızı tekrar gönderin.",
       "resume_all_resuming": "Sürdürülüyor…",
       "resume_all_sessions_one": "{{count}} oturumu sürdür",
