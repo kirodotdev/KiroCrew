@@ -816,7 +816,11 @@ async def _handle_teardown(request: web.Request) -> web.Response:
     performs the actual infrastructure deletion. Core issues no AWS calls itself.
     """
     if os.name == "nt":
-        return web.json_response({"error": _POSIX_REQUIRED}, status=400)
+        return web.json_response(
+            {"error": "Artifact Deploy requires a POSIX shell (bash) for deploy scripts. "
+             "Use WSL (Windows Subsystem for Linux) to run the Kiro Crew gateway on Windows."},
+            status=400,
+        )
     if not _HAS_ARTIFACTS:
         return web.json_response({"error": "artifacts module unavailable"}, status=500)
 
