@@ -106,8 +106,8 @@ url, scenarios).
 
 | Command | Description |
 |---------|-------------|
-| `kirocrew token` | Print a dashboard URL with auth token (TTL: 20h) |
-| `kirocrew token --ttl 1h` | Token with custom TTL (e.g. 1h, 30m) |
+| `kirocrew token` | Print a sign-in link; open it within 5 min |
+| `kirocrew token --ttl 1h` | Credential lifetime (default 20h), not sign-in time |
 | `kirocrew logout` | Revoke all active dashboard sessions |
 | `kirocrew desktop tunnel --host HOST` | Keep the desktop app's SSH forward to a remote crew alive (client-only mode); `--local-port` is the loopback port the app connects to, `--remote-port` the one the crew listens on over there |
 | `kirocrew manifest` | Generate Slack app manifest with your alias |

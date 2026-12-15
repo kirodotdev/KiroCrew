@@ -248,7 +248,8 @@ _STORE_MEMBERS = {
         memory_stats migrate_from_markdown promote_episodic_patterns
         propose_semantic_delete read_counters read_editable_history read_history_entries
         rebuild_memory_index recall reconcile_embedding_space reconfigure
-        recorded_embedding_space recorded_rebuild_generation replace_today_history
+        recorded_embedding_space recorded_rebuild_generation reopen_if_wal_unlinked
+        replace_today_history
         restore_episodic rotate_events save_faiss_index search_episodic search_memory
         search_semantic seed_item_if_absent set_embedding_dim set_semantic
         set_semantic_if_absent startup_lesson_query turn_lessons update_lesson_applies update_lesson_trigger
@@ -398,6 +399,7 @@ _STORE_SIGNATURES = {
     "reconfigure": "(self, cfg: 'object') -> 'None'",
     "recorded_embedding_space": "(self) -> 'str | None'",
     "recorded_rebuild_generation": "(self) -> 'str'",
+    "reopen_if_wal_unlinked": "(self) -> 'None'",
     "replace_today_history": "(self, content: 'str', *, expected_baseline: 'str', validate_current: 'Callable[[str], None]') -> 'bool'",
     "restore_episodic": "(self, mem_id: 'str', source: 'str' = 'user_explicit') -> 'bool'",
     "rotate_events": "(self, max_rows: 'int' = 10000) -> 'int'",

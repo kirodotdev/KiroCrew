@@ -219,8 +219,9 @@ class _Session:
     # without running the hooks a second time.
     agent_spawn_context: tuple[str, ...] = ()
     # Set when that first turn sent no prompt (a fresh session's first claim by a
-    # workflow's observe turn): the session's next prompt sends the kept output,
-    # and the mark stays until the provider keeps a prompt that sent it.
+    # workflow's observe turn), or when a retry's rewind dropped a prompt that sent
+    # it: the session's next prompt sends the kept output, and the mark stays
+    # until the provider keeps a prompt that sent it.
     agent_spawn_context_owed: bool = False
     # Set when this session's cold start consumed a replay suppression, so it
     # started with NO conversation. Cleared by the compaction coordinator once

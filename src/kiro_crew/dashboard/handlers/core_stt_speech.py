@@ -475,8 +475,8 @@ async def api_stt_transcribe(request: web.Request) -> web.Response:
 
     # Use uploaded filename extension (recording.webm / .mp4 / .ogg), stripped to
     # letters and digits: the client's text must not shape the temp path (a
-    # colon names an NTFS stream on Windows). An unknown suffix is kept, so the
-    # decoder still detects its container from the content.
+    # colon names an NTFS stream on Windows). An unknown suffix is kept, and the
+    # decoder refuses it rather than guess the container from the content.
     fname = getattr(field, "filename", None) or "recording.webm"
     ext = safe_suffix(os.path.splitext(fname)[1][1:], default="webm")
     # A fresh unpublished path: stream_part_to_file writes to a sibling temp

@@ -26,6 +26,7 @@ const { detectWsl2 } = require("./wsl-detection");
 const { crashNoticeSummary } = require("./crash-collector");
 const { PREFIX: PANE_ASSETS_PREFIX, purgeableOrigin } = require("./pane-asset-journal");
 const { safeFilename } = require("./download-handler");
+const { createFolderPicker } = require("./folder-pick");
 const { saveThemeSplash } = require("./theme-splash");
 const { createRelayCrewOpener, isEndpointId } = require("./relay-crew-open");
 const { requestRelayCrewToken } = require("./relay-crew-client");
@@ -81,6 +82,8 @@ function createIpcRegistrar({
   // the user armed an update (best effort; see runtime/update/gateway-arm.js).
   fetchGatewayAuth = null,
   cookieHeader = null,
+  // Whether the OS is ending the session (powerMonitor `shutdown`), for the updater.
+  isOsSessionEnding = () => false,
 } = {}) {
   if (!electron) throw new Error("createIpcRegistrar: electron is required");
   if (!store) throw new Error("createIpcRegistrar: store is required");
@@ -161,9 +164,11 @@ function createIpcRegistrar({
   // earlier continuation would overwrite the later verdict. Recording the
   // latest seq before awaiting and checking after guards this race condition.
   const senderSeq = new Map();
-  // True while a native folder chooser is on screen, so a second request
-  // answers "no choice" instead of stacking another dialog.
-  let folderPickOpen = false;
+  const pickFolder = createFolderPicker({
+    dialog,
+    windowForWebContents: (sender) => windows.windowForWebContents(sender),
+    log,
+  });
 
   // Rejection-log throttle. `glog` is an unrotated synchronous
   // `fs.appendFileSync` on the MAIN thread and the gate below writes one line
@@ -358,7 +363,6 @@ function createIpcRegistrar({
       get downloadExpectations() { return downloadExpectations; },
       get externalTerminal() { return externalTerminal; },
       get fetchFn() { return fetchFn; },
-      get folderPickOpen() { return folderPickOpen; }, set folderPickOpen(value) { folderPickOpen = value; },
       get gateway() { return gateway; },
       get ipcMain() { return ipcMain; },
       get isEndpointId() { return isEndpointId; },
@@ -369,6 +373,7 @@ function createIpcRegistrar({
       get nativeLoggingStatus() { return nativeLoggingStatus; },
       get normalizeBounds() { return normalizeBounds; },
       get parseRecordedHotkey() { return parseRecordedHotkey; },
+      get pickFolder() { return pickFolder; },
       get PANE_ASSETS_PREFIX() { return PANE_ASSETS_PREFIX; },
       get purgeableOrigin() { return purgeableOrigin; },
       get readInternalSecret() { return readInternalSecret; },
@@ -499,6 +504,7 @@ function createIpcRegistrar({
           reopenCrewCompanionAfterUpdate();
         },
         onUpdateState: broadcastUpdateState,
+        isOsSessionEnding,
         log: makeUpdaterLogger(log),
       });
     } catch (error) {

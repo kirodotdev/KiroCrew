@@ -6,7 +6,7 @@
  * with its own flags (`g` is implied), and an optional id the app uses to switch the
  * pattern off (`ctx.setTextPatternsOff`). The core wraps each match in a hoverable
  * `<span data-link-preview-text>` (never a link); on hover the provider gets the
- * matched `text`.
+ * matched `text`, and on a touch screen a tap does the same.
  *
  * Safe by construction rather than by inspection. No static check can prove an
  * arbitrary regex cheap, so the patterns never run on the dashboard's thread:
@@ -188,7 +188,7 @@ export function setLinkPreviewTextPatterns(
 /**
  * The app's own switch (`ctx.setTextPatternsOff`): which of its pattern ids are off
  * now. Remembered across page loads, so the first paint after a reload already
- * matches the app's settings although its module only loads on the first hover.
+ * matches the app's settings although its module only loads on the first hover or tap.
  */
 export function setTextPatternsOff(appName: string, ids: readonly string[]): void {
   const clean = [...new Set(ids.filter((x) => typeof x === 'string'))].sort()

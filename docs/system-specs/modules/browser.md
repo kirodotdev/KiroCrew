@@ -33,11 +33,11 @@ agent turn ──MCP browser(op, args)──▶ ops ──▶ supervisor.call(<h
 | Part | Where |
 |---|---|
 | Driver install, environment fence, browser discovery, relay, supervisor, helper worker, status and install routes | the `browser_harness` package: `env.py`, `install.py`, `build_deps.py`, `chromium.py`, `discover.py`, `relay.py`, `supervisor.py`, `chromium_stderr.py`, `helper_worker.py`; `dashboard/handlers/browser_harness_status.py` |
-| Screencast, adaptive ladder, takeover input, the live hub, the card's routes and the `browser_live` event | `screencast.py`, `takeover.py`, `live_hub.py` in that package; `dashboard/handlers/browser_live.py` |
+| Screencast, adaptive ladder, takeover input, the live hub, the card's routes and the `browser_live` event | `screencast.py`, `takeover.py`, `live_hub.py` in that package; `dashboard/handlers/browser_live.py`; the binary frame codec and common header every live view shares in the top-level `live_frames.py` |
 | The `browser` MCP tool's ops, the snapshot walker and the op route that also drives the card | `mcp_tools/browser.py`, `ops.py`, `snapshot_walker.js` in that package; `dashboard/handlers/browser_ops.py` |
 | An app page's media buttons on its own agent's tab | `media.py` in that package; `dashboard/handlers/browser_media.py` |
 | Quick asks, the Secrets-vault sign-in, turn replay, decision-model help and the fast loop | `quick_ask.py`, `vault_fill.py`, `recording.py`, `decide.py`, `reflex.py`, `reflex_space.py`, `reflex_realtime.py` in that package; `dashboard/handlers/browser_ask.py`, `dashboard/handlers/browser_recordings.py` |
-| The live card in the transcript | `BrowserLiveCard*.tsx` under the chat page, the `useBrowserLive*` hooks, and the binary-frame branch of `useWebSocket.ts` |
+| The live card in the transcript | `BrowserLiveCard*.tsx` under the chat page, the `useBrowserLive*` hooks, the binary-frame branch of `useWebSocket.ts`, and the shared frame decoder and paint pump in `website/src/live/` (`liveFrame.ts`, `livePaint.ts`) |
 | Settings → Browser and the Preview tab | `website/src/pages/settings/Browser*.tsx`, `config/sections_browser.py`, `website/src/components/WebPreviewPanel*.tsx` |
 | What goes into Kiro's Chromium before the first op: the edition credential seam | `credentials.py` and `credential_files.py` in that package; the `browser_credentials` platform slot |
 | Screenshot directory, retired keys, doctor row, Preview tab's native view | `browser_snapshots.py`, `config/resolution.py`, `doctor_checks/install.py`, `website/electron/browser-view.js` |
@@ -211,8 +211,8 @@ by one test:
 | `BH_TAB_MARKER` | `0` | no badge painted on the page |
 | `BH_UPDATE_CHECK` | `0` | the CLI's PyPI probe never runs |
 | `BROWSER_USE_OFFLINE`, `BROWSER_USE_ZDR` | `1` | the feedback and run-report events (`report.py`) post to their own PostHog host, which `BH_POSTHOG_HOST` does not move; offline sends neither, and ZDR withholds their texts |
-| `BH_OWNER` | `kirocrew` | every helper call is one tab owner: the gateway binds each chat to its tab and switches before each op, and the tabs the daemon reloads after a restart stay this owner's |
-| `BH_OWNER_IDLE`, `BH_OWNER_FORGET` | `inf` | the one owner's tabs are never given back for being idle |
+| `BH_OWNER` | `kirocrew` | the gateway's own worker (status reads, tab lists); each chat window's worker is started with its own owner instead (`windows.owner_for`: `kc-` plus a hash of the hub key), so the daemon keeps one current tab per window and refuses one window's helpers on another's tab (`tab-taken`) |
+| `BH_OWNER_IDLE`, `BH_OWNER_FORGET` | `inf` | an owner's tabs are never given back for being idle, so no other window's owner can take them; the gateway closes a window's tabs itself (Chat windows) |
 | `BH_IPC_TIMEOUT` | `5` | navigation and JS evaluation wait 5 s, like every other call, so a page an open dialog holds answers `dialog_open` in 5 s |
 | `BU_CDP_URL` | the relay's URL, `http://127.0.0.1:<port>/<secret>` | connects to the relay, not the browser; the per-start secret is the only credential that opens it |
 | `BU_NAME` | the gateway's daemon name | a named daemon creates its OWN tab instead of attaching the first page it finds (the person's) |
@@ -320,7 +320,7 @@ equal by a test):
 | `frame_owner_count`, `closed_secret_count` | -- | the worker's own count over `DOM.getDocument` with `pierce`: every `iframe`/`frame`/`object`/`embed`, and the secret-looking fields inside closed shadow roots |
 | `page_clock` | `state` (`hold`, `run`, `release`) | the worker's own event breakpoints on the page's timer and animation-frame callbacks (`reflex` `virtual_time`) |
 | `cdp` | `method, params=None` | the worker's own call of Harness `cdp(method, **params)` on the daemon's current tab, for the `cdp` op; a param named `session_id` or `_response_timeout` (the helper's own arguments) is refused |
-| `http_get` | `url, headers=None, timeout, addresses=None` | `_local_http_get` (Harness `http_get`'s plain `urllib` GET from the worker, a direct connection dialing only `addresses` when given, redirects not followed, body read at most 512 KiB, no browser; `BROWSER_USE_API_KEY` is scrubbed, so never Browser Use's fetch proxy), for the `http_get` op |
+| `http_get` | `url, headers=None, timeout, addresses=None` | `_local_http_get` (Harness `http_get`'s plain `urllib` GET from the worker, a direct connection dialing only `addresses` when given, or, given an empty list, only the worker's own answers for the name when none is inward, redirects not followed, body read at most 512 KiB, no browser; `BROWSER_USE_API_KEY` is scrubbed, so never Browser Use's fetch proxy), for the `http_get` op |
 | `set_files` | `expression, files` | the worker's own `DOM.setFileInputFiles`: `expression` (the walker's `fileInput(ref, true)`) is evaluated in the walker's isolated world and must give a node, and `files` is 1 to 100 paths, the gateway's staged copies (the `upload` op). For a `webkitdirectory` node (read on the node in that world) it first sends `Page.bringToFront`, since the full Chrome build lists a staged folder into a folder field only for the active tab and Harness opens its tabs in the background, and, before the set, through `Runtime.callFunctionOn` on the node in that world, sets a flag on the node's wrapper there to false and adds a capture-phase `input` listener to the node's root (its document or shadow root, ahead of the page's own listeners on the field) that sets it true on the browser's own event whose target is the node (`isTrusted`; one the page dispatches is ignored) and then removes itself (the page cannot read or write the flag itself, and the reset keeps a flag an earlier upload left in the reused world from counting); it then reads that flag for up to 3 s, not the node's `files`, which the page's own `change` handler may already have cleared: a flag still false is `folder_field_unsupported`, nothing reported set; a flag read that fails because a new document replaced the page after the set (the top frame's `loaderId`, read just before the set, changed: the page navigated, as one that submits on its own `change` does) counts as filled |
 | `chooser_files` | `x, y, files, folder=False` | the worker's own `upload via: chooser`: `Page.setInterceptFileChooserDialog` on for this call only, a click at `x, y`, then the first `Page.fileChooserOpened` within 3 s gets `DOM.setFileInputFiles` by its `backendNodeId`; `no_chooser`, `not_multiple` (2+ paths on `selectSingle`) and `not_folder_input` (`folder` on an input without `webkitdirectory`, read by `DOM.describeNode`) set nothing (the `upload` op itself never sends a folder this way: `_fits` refuses it first); a chooser opened in a frame that is not the tab's top frame or of its origin (`Page.getFrameTree`) is `frame_refused`; interception off in `finally` |
 | `drop_files` | `x, y, files` | the worker's own `upload via: drop`: no press; `Input.dispatchDragEvent` `dragEnter`, `dragOver`, `drop` at `x, y` carrying the staged paths; the browser's own hit test (`DOM.getNodeForLocation`, through every shadow root, closed ones too, honouring `pointer-events: none` as the drop does) must find a node in the tab's top frame that is not itself a frame element (`IFRAME`, `FRAME`, `OBJECT`, `EMBED`, `PORTAL`, `FENCEDFRAME`), checked again before each of the three events (the page's own drag handlers run in between; a failed check after `dragEnter` sends `dragCancel`), else `frame_refused` |
@@ -347,10 +347,12 @@ and stops all of it in `stop()`. `waiting_allow` has no deadline because the
 connection is what keeps Chrome's Allow sheet on screen. When the relay's last
 daemon websocket closes while the relay is open (a keepalive ping timeout after a
 long idle or a host sleep closes it with 1011, and the daemon's CDP client does not
-reconnect), the session reads `disconnected` with a detail saying so, and the next
-`ensure()` starts a fresh session once, as Disconnect then Test does; a daemon that
-connects again before then keeps its session. The gateway stops the
-supervisor on shutdown, before an in-place restart's exec, and before the hard
+reconnect), the session reads `disconnected` with a detail saying so, and the gateway
+logs one WARNING with the client's close code and reason (`no close frame` when it
+sent none), the time since the last successful helper call and how long the browser
+has been up. The next `ensure()` starts a fresh session once, as Disconnect then
+Test does; a daemon that connects again before then keeps its session. The gateway
+stops the supervisor on shutdown, before an in-place restart's exec, and before the hard
 exit of a graceful shutdown that ran out of time (`server_runtime/browser_lifecycle.py`,
 registered with `pre_exec_stops`; the cleanup hook unregisters it once its own
 stop has returned; a teardown cut before its last child sets that handle aside,
@@ -582,7 +584,7 @@ level before any tab exists is read by a tab created after it, as a session cook
 | Trigger | What happens |
 |---|---|
 | Every launch and relaunch | `_start` applies before the daemon starts |
-| An agent `navigate` or `tabs` op | the op route (`dashboard/handlers/browser_ops.py`, under the gateway-wide op lock) calls `refresh_credentials_if_source_changed()`: one `fingerprint()` call bounded at 2 s and a config read. When the fingerprint or the resolved `browser.credentials` settings differ from the last apply, or the earliest `expires` of a cookie the gateway set has passed (`PlacedCookies.next_expiry()`, a memory read), the provider is re-pulled before the page loads. A `None` fingerprint means "cannot tell" and is not a change. The re-pull is bounded at 8 s (`NAV_REFRESH_BUDGET_SECS`): past it the page loads with what the browser holds, `reason` reads `refresh_timeout` (while the settings are unchanged; after a settings change the block reads `pending`), and the old key is kept so the next navigation retries. The three bounds sum to `budgets.CREDENTIAL_WORST_S` (15 s), which the gateway's worst case and so the shim's HTTP timeout include. A failure never fails the op |
+| An agent `navigate` or `tabs` op | the op route (`dashboard/handlers/browser_ops.py`, under the chat window's lock) calls `refresh_credentials_if_source_changed()`: one `fingerprint()` call bounded at 2 s and a config read. When the fingerprint or the resolved `browser.credentials` settings differ from the last apply, or the earliest `expires` of a cookie the gateway set has passed (`PlacedCookies.next_expiry()`, a memory read), the provider is re-pulled before the page loads. A `None` fingerprint means "cannot tell" and is not a change. The re-pull is bounded at 8 s (`NAV_REFRESH_BUDGET_SECS`): past it the page loads with what the browser holds, `reason` reads `refresh_timeout` (while the settings are unchanged; after a settings change the block reads `pending`), and the old key is kept so the next navigation retries. The three bounds sum to `budgets.CREDENTIAL_WORST_S` (15 s), which the gateway's worst case and so the shim's HTTP timeout include. A failure never fails the op |
 | A sign-in bounce the background signer does not sign, or a main-frame `401` | the sign-in guard (Signing one origin in, below) calls the same `refresh_credentials_if_source_changed()` before the request goes on, bounded by `budgets.CREDENTIAL_WORST_S`, so a session the person renewed on this machine is in the browser before it signs in by itself. A failure only skips it |
 
 The navigation trigger is what both a person re-running their sign-in tool (the
@@ -965,13 +967,22 @@ it to be single-use.
 - **Private sessions.** The relay attaches its own flat sessions for screencast
   and input. Replies and events on those sessions stay in the relay and never
   reach the daemon's shared event buffer.
-- **Agent tabs stay live.** Every target the daemon creates gets focus emulation,
+- **The gateway opens every agent tab.** A daemon client's `Target.createTarget` is
+  answered with a CDP error (`relay.CREATE_REFUSED_TEXT`) and sent nowhere: the
+  daemon opens tabs on the relay's one connection, where nothing says which chat a
+  create is for. An agent tab is opened only by `CdpRelay.open_agent_tab(context)`
+  (`windows.open_tab`: a blank tab with `newWindow` and `background`, in the
+  chat's browser context, then `switch_tab` by the chat's own worker and a `goto`),
+  which records it in the ledger and returns once the relay's own session holds it,
+  so the sign-in guard's interception covers its first navigation. A raw `cdp`
+  `Target.createTarget` is refused the same way.
+- **Agent tabs stay live.** Every agent tab the relay opens gets focus emulation,
   so a tab behind another tab keeps painting and Harness's input calls on it do
   not hang. The user's own tabs are never attached. That one relay-owned session
   per agent tab (attached once, `_adopt_once`) also carries the `set_appearance`
   and `resize` overrides (`CdpRelay.emulate`, only `EMULATE_METHODS`, refused for
   a target outside the ledger).
-- **Tab ledger.** Each target the agent creates is recorded at the create reply,
+- **Tab ledger.** Each agent tab is recorded as the relay opens it,
   whether or not the page then loads; `tabs` lists only those and session end
   closes only those. A chat whose session ends -- its tab closed, archived as
   idle, or its open conversation deleted -- closes the ledgered tabs it owned, in
@@ -988,9 +999,9 @@ it to be single-use.
   relay's own connection, seeds it (`HarnessSupervisor.seed_context`, Credentials
   above; bounded by `NAV_REFRESH_BUDGET_SECS` like a re-pull, past which the
   context is kept unseeded rather than fail every first op on a hung provider) and
-  sets `CdpRelay.create_context`; the bind calls `ensure()` BEFORE reading the
+  the bind calls `ensure()` BEFORE reading the
   relay, since a helper call restarts a dead daemon onto a fresh relay that has no
-  context and no `create_context` (the tab would open in the default context with
+  context (the tab would open in the default context with
   isolation on), and records that relay on the session (`LiveHub.bind_context`,
   `bound_relay`) as the PIN every helper of the op passes to
   `HarnessSupervisor.call(relay=)` (`caller_checked_call`): a restart between any
@@ -1000,11 +1011,11 @@ it to be single-use.
   before its `current_tab`, so an op whose own steps read the restart as a failed
   step still answers `browser_restarted` instead of streaming the new browser's
   default-context tab on the chat's card; the chat's next op makes a new context;
-  the relay adds that `browserContextId` to every
-  daemon `Target.createTarget` naming none, so the chat's first tab and each
-  `tabs new` open in its context, and the ledger records each tab with the context
-  it opened in (`CdpRelay.context_of`). The op route clears `create_context` when
-  the op ends, so a tab the daemon opens on its own lands in the default context.
+  the chat's first tab and each `tabs new` open in its context
+  (`browser_windows.window_call` turns the `new_tab` helper into
+  `windows.open_tab` with `LiveHub.context_of`), and the ledger records each tab
+  with the context it opened in (`CdpRelay.context_of`). A tab the daemon would
+  open on its own is refused (above), so none lands in a context no chat asked for.
   A chat's tabs are the ledgered ones it owns IN THE CONTEXT ITS BIND PUT IT IN
   (`LiveHub.context_of`, recorded by `_bind_target`: its own under `per_session`,
   the default under `shared`; the setting is read once per op, at the bind, so a
@@ -1013,7 +1024,7 @@ it to be single-use.
   a new tab rather than carry one over, and a chat that chose isolation never
   slides back into the shared cookie jar through a tab it held before (the other
   side's tabs stay owned and are closed at session end). Under isolation
-  `_bind_target` never adopts the daemon's current tab. `KiroCrewConfig.load`
+  `_bind_target` never adopts its window's current tab. `KiroCrewConfig.load`
   answers a present but unparseable file with defaults (a missing file is a
   clean default, `shared`), so `per_session()` reads the load's
   `_base_unreadable` / `_overlay_unreadable` marks and answers such a read with
@@ -1046,6 +1057,126 @@ it to be single-use.
   from the other side is still claimed (session end closes it) but never switched
   to, streamed or described.
 - Late `screencastFrameAck` errors after a stop are swallowed; close is clean.
+
+### Chat windows
+
+Each chat browses in a browser window of its own, and chats run at the same time
+(`browser_harness/windows.py`, `dashboard/handlers/browser_windows.py`; the owner's
+decision `docs/decisions/2026-12-13-each-chat-browses-in-its-own-window-at-the-same-time.md`).
+A window is keyed by the chat's hub key: continuing the chat reuses it, a new chat
+(a sub-agent's `subagent:<id>` and a cron job's `cron:<id>` included) gets a new one.
+
+- **One owner and worker per window.** `windows.owner_for(key)` is the window's
+  daemon owner (`kc-` plus 20 hex characters of the key's SHA-256, so the daemon's
+  state file names no chat). `HarnessSupervisor.call(owner=)` runs the helper on
+  that owner's own worker (`HarnessHandle.workers`, started with `BH_OWNER` set to
+  it, each with its own lock), so a helper acts on that window's current tab and
+  calls of different windows run at the same time. The daemon keeps one current tab
+  per owner and refuses a switch, attach or close on a tab another owner holds
+  (`tab-taken`). `browser_windows.window_call` is the call every op context uses
+  (`build_context`, `follow_current_tab`, the media routes); `owner=""` is the
+  gateway's own worker (status reads, `supervisor.test`).
+- **One op at a time per window.** `windows.window_lock(key)` replaces the old
+  gateway-wide op lock: an op, a media request and a window close of one chat run
+  one at a time and in arrival order (FIFO); different chats never wait on each
+  other. A native sub-agent of the harness that posts under its parent's key shares
+  the parent's window and lock, so the two never act in it at once; a `spawn_run`
+  sub-agent posts under its own key and browses in its own window. Each lock is a
+  `retiring_lock.RetiringLock`: it counts the ops holding or awaiting it and leaves
+  its dict when that count reaches zero, so a queued op and the next arrival share
+  one lock and a key done browsing keeps nothing (stateless cron runs bring a fresh
+  key each time). The media gates (`browser_media._MEDIA_GATES`) and the window
+  workers' locks (`HarnessSupervisor._owner_locks`) are the same kind; a busy probe
+  (`windows.busy`, `browser_media.gate_busy`) reads the dict and adds no entry. The
+  media hold count lives on the window entry and goes when it closes.
+- **Tabs open through the relay.** `windows.open_tab` (the `new_tab` helper,
+  turned into it by `window_call`) asks `CdpRelay.open_agent_tab` for a blank tab
+  in a new window and the chat's context, then the chat's worker takes it
+  (`switch_tab`) and loads the URL (`goto`). The relay refuses every
+  `Target.createTarget` a daemon client sends (The relay), so no tab lands in a
+  context or window no chat asked for. Every agent tab opens in a window of its own:
+  CDP cannot add a tab to a chosen window, and a tab in the last-focused window
+  could land in another chat's or the person's.
+- **The cap.** `browser.windows.max_open` (default 4) windows may be open at once.
+  `browser_windows.enter` admits the chat's window (`windows.admit`) and takes its
+  lock, under one deadline from arrival, `LOCK_WAIT_S`; past it the op answers
+  `browser_busy` with `windows.FULL_TEXT` (the cap, and how a slot frees) or
+  `windows.BUSY_TEXT` (its own chat's earlier op still holds the window). A window
+  counts from its first admitted op until it closes; one on a relay that is not the
+  running browser's no longer counts, and one admitted before the browser was up is
+  recorded on the browser its op ran on (`windows.touch`, or the next
+  `windows.admit`); until then it keeps its slot, so chats that start before the
+  browser is up all count under the cap. `enter` passes `windows.admit` a reader of
+  the supervisor's relay (`current`), read again on every pass, so an op that waited
+  across a browser restart judges the windows against the new browser and never
+  drops the windows recorded on it. A window that closed while an op waited for its lock is admitted
+  again before the op runs. `browser.run.max_ops` stays per chat.
+- **Closing.** A window closes when its chat ends (`close_chat_tabs`) and after
+  `browser.windows.idle_minutes` with no op (`windows.arm_idle`, re-armed after each
+  op; `_close_idle` skips a window in use or held by the person and re-arms). A
+  successful media request from a player page counts as use (`windows.touch`); the
+  app media watch's own reads do not, and the idle close asks first whether any tab the chat owns
+  plays media a person can hear (`browser_windows._playing`, any chat, app or not:
+  `CdpRelay.media_playing` evaluates one fixed read on the relay's own session of
+  each tab, so the chat's current tab does not move; muted, volume 0, paused or
+  ended media does not count). Playback holds the window for at most
+  `MEDIA_HOLD_MAX` idle periods in a row, counted again from the next op, so a page
+  that plays on with nobody there cannot keep a slot for good. `close_window`
+  holds the takeover fence (`LiveHub.op_fence`) for the whole close, marking the
+  session `window_gone` (`LiveHub.window_closing`, cleared by the next
+  `bind_target`): a claim that waited on the fence is refused `turn_over` instead
+  of acknowledging a tab that is gone, and the idle close re-checks the person's
+  hold under the fence and keeps a held window. A quick ask still waiting for its
+  answer also keeps the window (`_asking`). An idle or ended-run close keeps the
+  chat's `browser.run` count; only the chat's end starts it again
+  (`browser_ops._close_tabs_of` calls `LiveHub.reset_run`). An op cancelled while it
+  waits to be admitted again lets its window lock go. A tab `tabs new` opens is the
+  chat's (`LiveHub.bind_target`, through the `on_open` that `windows.open_tab` hands
+  `CdpRelay.open_agent_tab`) the moment the browser names it, before its adoption
+  and its load, so a step that fails or is cancelled there leaves a tab its window
+  close still closes. The create and that naming run as one task the op's cancel
+  does not stop (`_name_agent_tab` under `asyncio.shield`), and a create whose reply
+  comes after its wait timed out is closed when the reply lands (`send(on_late=)`,
+  `_close_late_tab`; the late handler is set before the wait, so a reply that lands
+  as the wait times out reaches it), so no window the relay asked for is left
+  without an owner; a reply set in the same loop turn the wait times out is handed
+  to it too. The claim is `LiveHub.tab_claimer`: taken when the open begins, it
+  refuses a tab when the chat's window closed after that (`window_closes` moved, or
+  the session forgotten or replaced), and the relay then closes that tab. A close
+  before the open began is the window the open replaces, so an idle-closed chat
+  opens its next tab. The
+  window of a sub-agent or cron run that has ended closes at the next `enter` of
+  any chat (`browser_windows.reap_ended`), unless an op of it holds its lock, so a
+  finished run never holds a slot until it idles. A window an op holds or awaits is
+  skipped, read again with no await just before each close, so the caller never waits
+  on another chat's op. Once the reaper holds a window's
+  lock it judges it again (`_still_ended`): a window no longer open, used since the
+  reaper picked it (its op count `windows.uses` moved; a count, since two clock reads
+  can be equal), or whose run is in flight again (the run registry and the cron
+  markers read anew) is kept, so the next run of the same job that entered while the
+  reaper waited keeps its pages and cookies. A close that fails there, or in
+  the idle timer, is logged and its slot is still freed; the waiting chat's op runs. A run has ended when no run in
+  flight browses on its window key: a sub-agent by the session it runs on
+  (`SubagentManager.running`, `conversation_key` or `subagent:<id>`, so a
+  continuation keeps the window of the run it continues), a cron run by its job
+  (`cron_inflight.running_since_by_job`; `cron:<job>` and every `cron:<job>:...`
+  session under it). A key the slot fold shortened cannot be matched to its run and
+  is left to its idle timer, and with no sub-agent registry to read none is reaped.
+  `browser_windows.close_window` stops its stream, closes its ledgered tabs and
+  popups, disposes its `per_session` context, stops its worker
+  (`HarnessSupervisor.release_owner`) and frees its slot. A browser restart stops
+  every window worker with the handle.
+- **What a chat sees.** A chat's `tabs` list, switch and close cover only its own
+  tabs. A parent's `tabs list` also names its running sub-agents' tabs under
+  `reporting` (`browser_windows.reporting_tabs`: read from `Target.getTargets` for
+  tabs the ledger holds as theirs, each URL through the caller's gate), never
+  switched to or closed. No chat ever sees or drives another chat's window, a
+  cron job's included.
+- **Takeover is per window.** A person's claim holds only that chat's ops (the
+  hold, `HOLD_TIMEOUT_S`); other chats keep running in their own windows.
+- **Login.** `browser.isolation: shared` (the default) keeps one profile and
+  cookie jar for every window, so a site signed in once is signed in for every chat
+  and cron; `per_session` gives each window its own context, also in parallel.
 
 ### The stream
 
@@ -1150,7 +1281,8 @@ binds to its own turn's tool rows (the bind window compares the row's timestamp
 with them), however long ago the turn ran. A running card whose record already finished takes it only when its anchor row sits inside that window; otherwise
 it stays unbound until its own turn's record arrives. With the gateway's start the window
 opens only 10 s before it (`BIND_LEAD_MS`): the row is the call that opened the
-turn, so an earlier turn's row, mounted first after a reload, cannot claim it. Frames are BINARY messages: a
+turn, so an earlier turn's row, mounted first after a reload, cannot claim it. Frames are BINARY messages in the
+shared live-frame shape (`live_frames.py`, read by `website/src/live/liveFrame.ts`): a
 4-byte big-endian header length, a UTF-8 JSON header
 (`{"type":"browser_frame","session_key","stream","seq","w","h","mask":[[x,y,w,h],...]}`),
 then the JPEG bytes. `stream` names the screencast the frame came from and `seq`
@@ -1180,12 +1312,15 @@ so the card stays theirs and the hand-back itself folds it), every op is a step,
 after each op the card follows the daemon's current tab -- one cheap
 `current_tab` helper call; a new target (first op, `tabs new`, `tabs switch`)
 starts or restarts the screencast on it, the same target only refreshes the
-address pill. One daemon serves every chat, so every op runs under one
-gateway-wide lock and is preceded by a tab bind: the session keeps the agent tab
-it was bound to while the browser still has it (`switch_tab` back to it if the
-daemon moved), adopts the daemon's current tab when no other session owns it,
-and otherwise opens a tab of its own; a daemon whose current tab was closed (an
-ended chat's, or one the person closed) counts as having none. The ledger alone
+address pill. One daemon serves every chat, at the same time: each chat browses
+in a window of its own (Chat windows, below), every op runs under that window's
+lock and is preceded by a tab bind: the session keeps the agent tab it was bound
+to while the browser still has it (`switch_tab` back to it if its window moved),
+adopts its window's current tab when that is an agent tab no other session owns,
+and otherwise opens a tab of its own in a new window. A fresh window has no
+current tab (the relay refuses the blank tab the daemon would open for a new
+owner), so a new chat never lands on another chat's tab or the person's; a window
+whose current tab was closed (one the person closed) counts as having none. The ledger alone
 does not prove the browser still has the bound tab: when the `switch_tab` back
 to it fails, the bind asks the browser (`Target.getTargets` through the relay,
 `browser_ops._browser_has_target`), and a tab the browser no longer lists -- a
@@ -1321,9 +1456,10 @@ frames to ack.
 It is checked wherever the agent side asks who holds the browser
 (`in_control`, the hand-back poll, a new turn's first op), so the next op frees
 the chat. A claim inside its own running turn is bounded by the hold instead. A
-held claim never sits on the gateway-wide op lock, so other chats keep
-browsing; one waiting behind another chat's op answers `browser_busy` after
-`LOCK_WAIT_S`. Keystrokes typed into the
+held claim never sits on a window lock, so other chats keep browsing in their
+own windows; only the claimed chat's ops wait (the hold). One waiting behind its
+own chat's earlier op, or for a free window under the cap, answers
+`browser_busy` after `LOCK_WAIT_S`. Keystrokes typed into the
 frame stop at the canvas (`stopPropagation`): the dashboard's window-level
 shortcuts (Alt+digit switches session) never fire mid-takeover. A pointer
 release outside the drawn frame is clamped to its edge, never dropped, so the
@@ -1424,14 +1560,16 @@ folded. A browser row is recognised by the stamped `tool_name` when there is one
 otherwise by its pill text, which for the managed-MCP tool reads
 `Tool: @kirocrew-core/browser` (or the older wrench lead) -- the `@server/tool` form every MCP call arrives in; a new `turn_id` closes the previous record as done. Takeover grows the
 same element; it never swaps in another component. Frames are decoded from the
-binary message (the TS mirror of `decode_frame`, every field checked), acked ONCE
+binary message (`decodeBrowserFrame`: the shared `decodeLiveFrame` for `browser_frame`, then the
+mask; every field checked), acked ONCE
 per `(stream, seq)` even when no live turn shows them (so the relay never
 stalls), kept in a ring (1800 frames / 48 MB; only the newest two turns of a
 session keep theirs; an older finished card shows its turn's last recorded frame,
 found in the session's recordings list, which every such card shares with the big
 view as one cached read; the app SDK embed mounts no query client, so there each
 card reads the list itself) and painted to a `<canvas>` outside React's render
-cycle (`createImageBitmap`, newest frame wins, mask boxes after the image); the
+cycle (`createImageBitmap` through the shared newest-wins pump in `livePaint.ts`, mask boxes
+after the image); the
 first frame is the one React render, later frames none. While the person holds the
 takeover, the mask box under a click or tap whose reply names a focused password
 field also shows a ring, a still caret and one dot per character the card sent to it
@@ -1538,7 +1676,7 @@ supervisor's relay (read, never started: a browser that is not running has no su
 tab), under the session's op fence, and the SAME card goes `live` again under the
 SAME `turn_id`, with the fit-to-view of the live form, Take over and Hand back
 exactly as during a turn. It runs no op and moves no daemon tab, so it does not
-take the gateway-wide op lock; the url gate is untouched (the person's own input
+take the chat window's lock; the url gate is untouched (the person's own input
 was never behind it). Refused: a `turn_id` that is not the session's newest card
 (409 `stale_turn`; only the newest card shows Open live), a running turn (409
 `turn_running`, the agent's ops own the stream), `browser.live.enabled` off (409
@@ -1771,8 +1909,9 @@ in this order: the `capabilities.browse` check for that key; the navigate gate
 on the address the op asks to open (`navigate`, and `tabs new` with a URL), which
 answers `url_blocked` before the browser starts, so a refused address is never
 requested even by a caller inside the gateway that skips the shim; an app slot's
-approved `browserSites`; the takeover hold; the gateway-wide lock (an app's op queues
-behind the Bot's); the second browse check; the per-session
+approved `browserSites`; the takeover hold; the chat's window (a slot under
+`browser.windows.max_open`, then the window's lock: an app's op queues behind the
+Bot's of the same slot, never behind another chat's); the second browse check; the per-session
 fence; the tab binding; the chat's `browser.run` step limits (`run_budget.check`, refusal code `run_budget`); and the per-caller checks of every helper and frame send.
 
 An in-gateway caller is audited as a `GatewayCaller` (`app:<name>`, path
@@ -1825,11 +1964,15 @@ frame's committed URL must also pass the browse gate (`_frame_url_allowed`, the
 check snapshot applies before it reads a frame) before that frame is read, so a
 frame from a refused site keeps the refusal standing, before and after the
 capture. A same-site
-frame with no session of its own (one that navigates cross-site and gets its own session leaves that group), a count that cannot be taken, or more than
-`frames.FRAME_COVERAGE_CAP` (32) attached frames leave the refusal standing, and
+frame (cross-origin, but kept in the tab's process, so it never gets a session of its own) directly under the tab is read through the tab's
+session instead, in its own isolated world, under the same URL rule, when the top page's walker world cannot read its document (the walk's own
+test, not the frame tree's origin: an `about:blank` frame takes its creator's origin, and the top walk reads it): it counts as one of the frames the top walk cannot read, and so does each frame its own
+walk read inside it (the browser's frame-owner count holds that frame's whole document; an out-of-process frame inside it attaches to the tab's session).
+A frame inside it that neither its walk nor a session reads, a same-site frame nested deeper, a count that cannot be taken, or more than
+`frames.FRAME_COVERAGE_CAP` (32) frames to read leave the refusal standing, and
 it names what was not checked, by frame host only. Once covered, the inspector
-(`FrameOps.count`) adds every attached frame's counts, nested ones included, so a
-value in a nested frame still refuses the capture; the decision hooks read the
+(`FrameOps.count`) adds every attached frame's counts, nested ones included, and each same-site frame's, so a
+value in a nested or same-site frame still refuses the capture; the decision hooks read the
 same counts, so a covered page can also reach the decision model. The live view
 and the recorder mask a secret field in a nested frame by painting the whole
 top-level frame that holds it, since a nested viewport cannot be placed exactly in
@@ -1891,7 +2034,7 @@ the last navigate or snapshot.
 | `press_key`, `select_option`, `wait_for` (text / textGone / time / load), `console` | as named. `press_key`'s named keys (`browser_harness/keys.py`) include F1-F12, Insert and ContextMenu; Harness has no key code for them, so the page sees `key` and `code` with `keyCode` 0, and ContextMenu opens no menu (a right click does). Any other key, a DOM code name such as `BracketLeft` included, is refused `bad_key` by `press_key`, `dispatch_key` and `reflex` `keys`, and `bad_steps` by a `type` step, with one error text (`keys.unknown_key_error`) that lists the named keys and says a character is sent as itself (`[`) |
 | `dispatch_key` | `{selector, key, event?}` (`helper_ops.py`): a script-made `keydown`, `keypress` (default) or `keyup` on the first element a CSS selector of at most 500 characters matches. It types no text. `not_found` when nothing matches within 0.5 s (`wait_for_element` first) |
 | `wait_for_element`, `wait_for_network_idle` | `{selector, visible?, timeout?}` and `{timeout?, idle_ms?}` (`helper_ops.py`): Harness's waits of the same names, `timeout` in seconds as `wait_for` reads it (default 5, at most 30), `idle_ms` 50 to 10,000 (default 500); `wait_timeout` when the time runs out. Both are read-only |
-| `upload` | `{ref, path, via?}` (`browser_harness/upload.py`, reached from `ops.py` by a call-time import) gives a page local files. `via` is `input` (the default, described here), `chooser` or `drop`, below. The walker's `fileInput` first checks that `ref` is a visible, enabled `<input type=file>` (`not_file_input`, `disabled`, `not_visible`, `ref_stale`; a cross-origin frame ref is `bad_ref`); the snapshot marks such an input `[file]`. Then the gateway checks `path`: absolute (`bad_path`), and `lstat` must find one regular file, not a link (`path_symlink`), a folder or a device (`path_not_file`), that exists (`path_missing`), is readable (`path_unreadable`) and is at most `UPLOAD_MAX_BYTES` (25 MiB, `file_too_large`). It copies the file with `hooks.safe_copy_file_nolink`, which opens it once without following a final link, refuses it unless the descriptor holds a regular file with one link whose OPENED real path is outside every sensitive location (`path_refused`, so a folder swapped for a link between the check and the open is caught), and streams that descriptor into a fresh owner-only folder under the hidden IPC leaf (`OpContext.upload_dir`, `<ipc>/uploads/<random>/<name>`), so the page sees the original file name and the browser reads only the bytes that were checked; the newest `UPLOAD_KEEP` (20) copies are kept for a form that submits later; each upload first prunes copies past 24 hours, so copies wait for the next upload to be pruned. The `set_files` helper hands the copy to `DOM.setFileInputFiles`, which fires the page's own `input` and `change` events. One SEL `api_access` row per attempt that reaches the path check (`operation=browser.upload`, the path, the size, an outcome word), never the content. `path` may also be a list of 1 to `UPLOAD_MAX_FILES` (10) paths for an input the walker reports `multiple` (else `not_multiple`, before any file is read); it stays under `path` so the tool gate's path keystone judges every one. Each passes the same checks, all are copied into ONE staging folder, each in a numbered sub-folder of its own so two names the disk treats as one (case, Unicode normalization) never replace each other (`stage`; nothing is staged when any is refused), two with one name (compared without case) are `duplicate_name`, the shared path screen (`hooks.validate_file_path`) runs before any disk probe, so a network path is never touched, and together they are at most 25 MiB. One SEL row per file. A `path` entry may also be a folder or a glob (owner's decision `docs/decisions/2026-11-20-browser-upload-takes-folders-globs-pickers-and-drops.md`). A leading `~` is the user's home; the entry must then be absolute. Folders and globs share one expander (`upload._Walk`): it lists one folder at a time with `os.scandir`, screens each folder before listing it (so a refusal names that folder, never a child of it), and skips and counts in the answer's `skipped` every dot entry, link, Windows name-surrogate reparse point (`platform_compat.lstat_is_name_surrogate`) and anything not a regular file or folder, never following one; the entry budget is charged as each folder is read, so a huge folder stops at the cap. A folder expands to every regular file under it, keeps its layout under its own name (`<stage>/<n>/<folder>/<rel>`), and is handed to the browser as that one staged folder: onto a drop zone (`via: drop`), or, alone, into a field the walker reports `directory` (`webkitdirectory`), where the browser lists it and each file's `webkitRelativePath` is `<folder>/<path inside>` (`photos/a.png`, `photos/sub/b.png`); the answer's `files` lists the same paths. A folder field whose own `input` event the browser does not fire (the `set_files` read-back of a flag its armed listener sets, not of the field's `files`) is `folder_field_unsupported`: the staged copy is dropped and each file's SEL row carries that outcome. A folder for a plain field is `not_folder_input`; a chooser refuses a folder too, since its input is never read back. Each names `via: drop` or a glob such as `<folder>/*`. An entry that exists is always itself, so `photo [1].png` is that file; only an entry that does not exist is read as a glob (`*`, `?`, `[` in any part after a fixed folder, on Windows the path `normpath`ed first so forward slashes split, as Windows itself folds `..`; on POSIX the fixed folder is kept as written, so `link/..` is the link target's parent, as the kernel opens it; `**`, a `..` after a pattern part that does not exist as written (on Windows, any) and a pattern that folds to no part are `bad_path`; a `..` after literal parts only is a real folder) matches each part with `fnmatch` and gives the matching regular files, sorted; a matched folder in the last part is skipped and counted; none is `no_match`. Every file found is first asked of the governance ceiling's `filesystem.read` for the caller, and so is every folder before it is listed, so no later refusal names a file, folder or size under a denied path; it then passes the same `_check_path` and copy as a listed one. That check is `OpContext.read_allowed` (fail-closed, naming the caller as the tool gate does: session, the slot's agent and app; the gate judged only the entries as written), and one protected or denied file or folder refuses the whole call (`path_refused`, naming no file under a denied path). One call is at most `UPLOAD_MAX_TREE_FILES` (100) files (`too_many_files`) and 25 MiB together, summed by `lstat` before any copy (`file_too_large`), reads at most 10,000 entries across all its folders and globs and walks at most 64 folders deep (`too_deep`; the walk keeps its own stack), and delivered names, and every folder inside a folder, are unique without case or Unicode form (`duplicate_name`). An upload with no card (below) answers `needs_card` for any path in the strict sandbox's hidden folders (the platform seam's `strict_dirs()`: `~/.config/gh`, all of `~/.docker` and `~/.kube`, and the rest, plus the kernel's `/proc`, `/sys` and `/dev`, where `/proc/self/environ` reads as a regular file holding the gateway's environment; each root and each path taken both as spelled and resolved, so a home that is a link is covered), compared without case, and asks `hooks.safe_copy_file_nolink` to refuse them again on the real path of the descriptor it opened (`refuse=`), so a parent folder swapped for a link after the walk cannot carry the copy there. It also re-reads the tab's host after staging and right before the files go (`trust_scope_changed`), since a chooser or a drop acts on whatever page is then there. `via: chooser`: the ref is resolved like a click target and the `chooser_files` helper clicks it with file-chooser interception on, then answers the chooser it opens (a hidden input, or one the page made and never attached), so no native dialog shows; `no_chooser`, `not_multiple` and `not_folder_input` come from what the chooser reports, and a chooser that opens in a frame of another origin is `frame_refused` (a ref wrapping a cross-origin iframe would otherwise hand a third party the files). `via: chooser` and `via: drop` also take `x`, `y` (the pixels `click` takes, `ops._point`) instead of a ref, because a drop zone is often a plain element with listeners that the snapshot gives no ref; the answer then carries `at` instead of `ref`, and the card names the point ("the point (x, y) on the page"). `via: drop`: the `drop_files` helper drops the staged paths on the ref's centre (a staged folder arrives as a folder entry), and a point over a frame is `frame_refused`. The card names the `via` and marks an entry that is a folder ("folder: every file inside except hidden files and links") or a pattern ("pattern: every matching file"). Before it asks, the card expands the entries with the same walker and governance read check the op uses (`upload.card_preview`; a refusal there is answered at once, with no card) and ends with one line naming what goes: "Sends N files, X KB: " and the first `upload.CARD_NAMES` (5) names, the rest counted as "and M more" (`upload.card_summary`). The ask record keeps that list, and the Allow hands it down as `OpContext.upload_groups` (`browser_card_ask.approved_upload`, read before the answer is spent), so the op sends exactly the files the person saw and never expands the entries again: a file added to a folder after the card is not sent. Before staging, each listed file is asked of `read_allowed` again (`upload._still_allowed`), since the policy may change while the card waits; staging still checks each copy on its opened real path and the 25 MiB total. The 500-character cap is on the call as written; the summary line, bounded by its 5 names of at most 60 characters, is added after it. An approved upload whose card kept no list is `approval_mismatch`. `upload` is an acting op (`op_classes._ACT_OPS`): it is never in the shim's read-only set, and the `app-browser-sites` grant never approves it (`browser_sites.gate_grants` names it). It waits on the op route's own Allow / Deny card, which lists the field and every entry as given (`browser_card_ask`) and, on a person's slot where the Trust menu would offer one, a third choice, "Trust <host> for this chat: read, click, type, upload and run scripts" (`browser_card_ask.trust_label`, naming the `js` the `act` grant also lifts, `_trust_host`: never in a Dashboard card's turn, when an operator `hooks.confirm_tools` pattern names the `browser` tool, or on a strict-hidden re-card), which runs the call like Allow and, only once the step ran (`ok`, and not the popup recovery's `popup_closed` answer), past the tab's re-check on that host (any refusal or error, `trust_scope_changed` included, stores nothing), stores the Trust menu's own `act` grant for the session with a `browser_card:trust_site` SEL row (`browser_card_ask.grant_site`), so it asks on the default spec too, except on a person's slot that trusts all tools or that a live YOLO reaches (`browser_card_ask.trusts_all_tools`; the op then gets `OpContext.upload_strict`, so a strict-tier hidden path still answers `needs_card` and goes on the card) and where the caller's slot (never an app's slot) holds a live `act` site grant for the host the chat is on (`browser_card_ask.upload_grant_host`): that grant covers it, the route hands that host down to the op, which re-reads the bound tab's host before the files go (`trust_scope_changed`), and the op answers `needs_card` for a strict-tier hidden path (`OpContext.upload_strict`, the one flag the op reads for every upload with no card), which the route turns into the person's card, whose Allow says the file is in a folder the sandbox hides so it asks whatever the person trusted (`browser_card_ask.HIDDEN_NOTICE`), so the grant never covers those folders and never strands the call either. The route decides from the caller's session key and slot, not `browser_host_trust._eligible`: a subagent or a native child posting under the chat's own key acts on the chat's own tab, the page the grant names, and the host re-check holds it there |
+| `upload` | `{ref, path, via?}` (`browser_harness/upload.py`, reached from `ops.py` by a call-time import) gives a page local files. `via` is `input` (the default, described here), `chooser` or `drop`, below. The walker's `fileInput` first checks that `ref` is a visible, enabled `<input type=file>` (`not_file_input`, `disabled`, `not_visible`, `ref_stale`; a cross-origin frame ref is `bad_ref`); the snapshot marks such an input `[file]`. Then the gateway checks `path`: absolute (`bad_path`), and `lstat` must find one regular file, not a link (`path_symlink`), a folder or a device (`path_not_file`), that exists (`path_missing`), is readable (`path_unreadable`) and is at most `UPLOAD_MAX_BYTES` (25 MiB, `file_too_large`). It copies the file with `hooks.safe_copy_file_nolink`, which opens it once without following a final link, refuses it unless the descriptor holds a regular file with one link whose OPENED real path is outside every sensitive location (`path_refused`, so a folder swapped for a link between the check and the open is caught), and streams that descriptor into a fresh owner-only folder under the hidden IPC leaf (`OpContext.upload_dir`, `<ipc>/uploads/<random>/<name>`), so the page sees the original file name and the browser reads only the bytes that were checked; the newest `UPLOAD_KEEP` (20) copies are kept for a form that submits later; each upload first prunes copies past 24 hours, so copies wait for the next upload to be pruned. The `set_files` helper hands the copy to `DOM.setFileInputFiles`, which fires the page's own `input` and `change` events. One SEL `api_access` row per attempt that reaches the path check (`operation=browser.upload`, the path, the size, an outcome word), never the content. `path` may also be a list of 1 to `UPLOAD_MAX_FILES` (10) paths for an input the walker reports `multiple` (else `not_multiple`, before any file is read); it stays under `path` so the tool gate's path keystone judges every one. Each passes the same checks, all are copied into ONE staging folder, each in a numbered sub-folder of its own so two names the disk treats as one (case, Unicode normalization) never replace each other (`stage`; nothing is staged when any is refused), two with one name (compared without case) are `duplicate_name`, the shared path screen (`hooks.validate_file_path`) runs before any disk probe, so a network path is never touched, and together they are at most 25 MiB. One SEL row per file. A `path` entry may also be a folder or a glob (owner's decision `docs/decisions/2026-11-20-browser-upload-takes-folders-globs-pickers-and-drops.md`). A leading `~` is the user's home; the entry must then be absolute. Folders and globs share one expander (`upload._Walk`): it lists one folder at a time with `os.scandir`, screens each folder before listing it (so a refusal names that folder, never a child of it), and skips and counts in the answer's `skipped` every dot entry, link, Windows name-surrogate reparse point (`platform_compat.lstat_is_name_surrogate`) and anything not a regular file or folder, never following one; the entry budget is charged as each folder is read, so a huge folder stops at the cap. A folder expands to every regular file under it, keeps its layout under its own name (`<stage>/<n>/<folder>/<rel>`), and is handed to the browser as that one staged folder: onto a drop zone (`via: drop`), or, alone, into a field the walker reports `directory` (`webkitdirectory`), where the browser lists it and each file's `webkitRelativePath` is `<folder>/<path inside>` (`photos/a.png`, `photos/sub/b.png`); the answer's `files` lists the same paths. A folder field whose own `input` event the browser does not fire (the `set_files` read-back of a flag its armed listener sets, not of the field's `files`) is `folder_field_unsupported`: the staged copy is dropped and each file's SEL row carries that outcome. A folder for a plain field is `not_folder_input`; a chooser refuses a folder too, since its input is never read back. Each names `via: drop` or a glob such as `<folder>/*`. An entry that exists is always itself, so `photo [1].png` is that file; only an entry that does not exist is read as a glob (`*`, `?`, `[` in any part after a fixed folder, on Windows the path `normpath`ed first so forward slashes split, as Windows itself folds `..`; on POSIX the fixed folder is kept as written, so `link/..` is the link target's parent, as the kernel opens it; `**`, a `..` after a pattern part that does not exist as written (on Windows, any) and a pattern that folds to no part are `bad_path`; a `..` after literal parts only is a real folder) matches each part with `fnmatch` and gives the matching regular files, sorted; a matched folder in the last part is skipped and counted; none is `no_match`. Every file found is first asked of the governance ceiling's `filesystem.read` for the caller, and so is every folder before it is listed, so no later refusal names a file, folder or size under a denied path; it then passes the same `_check_path` and copy as a listed one. That check is `OpContext.read_allowed` (fail-closed, naming the caller as the tool gate does: session, the slot's agent and app; the gate judged only the entries as written), and one protected or denied file or folder refuses the whole call (`path_refused`, naming no file under a denied path). One call is at most `UPLOAD_MAX_TREE_FILES` (100) files (`too_many_files`) and 25 MiB together, summed by `lstat` before any copy (`file_too_large`), reads at most 10,000 entries across all its folders and globs and walks at most 64 folders deep (`too_deep`; the walk keeps its own stack), and delivered names, and every folder inside a folder, are unique without case or Unicode form (`duplicate_name`). An upload with no card (below) answers `needs_card` for any path in the strict sandbox's hidden folders (the platform seam's `strict_dirs()`: `~/.config/gh`, all of `~/.docker` and `~/.kube`, and the rest, plus gh's and gcloud's Windows folders `%APPDATA%\GitHub CLI` and `%APPDATA%\gcloud` when `APPDATA` is an absolute path, and the kernel's `/proc`, `/sys` and `/dev`, where `/proc/self/environ` reads as a regular file holding the gateway's environment; each root and each path taken both as spelled and resolved, so a home that is a link is covered), compared without case, and asks `hooks.safe_copy_file_nolink` to refuse them again on the real path of the descriptor it opened (`refuse=`), so a parent folder swapped for a link after the walk cannot carry the copy there. It also re-reads the tab's host after staging and right before the files go (`trust_scope_changed`), since a chooser or a drop acts on whatever page is then there. `via: chooser`: the ref is resolved like a click target and the `chooser_files` helper clicks it with file-chooser interception on, then answers the chooser it opens (a hidden input, or one the page made and never attached), so no native dialog shows; `no_chooser`, `not_multiple` and `not_folder_input` come from what the chooser reports, and a chooser that opens in a frame of another origin is `frame_refused` (a ref wrapping a cross-origin iframe would otherwise hand a third party the files). `via: chooser` and `via: drop` also take `x`, `y` (the pixels `click` takes, `ops._point`) instead of a ref, because a drop zone is often a plain element with listeners that the snapshot gives no ref; the answer then carries `at` instead of `ref`, and the card names the point ("the point (x, y) on the page"). `via: drop`: the `drop_files` helper drops the staged paths on the ref's centre (a staged folder arrives as a folder entry), and a point over a frame is `frame_refused`. The card names the `via` and marks an entry that is a folder ("folder: every file inside except hidden files and links") or a pattern ("pattern: every matching file"). Before it asks, the card expands the entries with the same walker and governance read check the op uses (`upload.card_preview`; a refusal there is answered at once, with no card) and ends with one line naming what goes: "Sends N files, X KB: " and the first `upload.CARD_NAMES` (5) names, the rest counted as "and M more" (`upload.card_summary`). The ask record keeps that list, and the Allow hands it down as `OpContext.upload_groups` (`browser_card_ask.approved_upload`, read before the answer is spent), so the op sends exactly the files the person saw and never expands the entries again: a file added to a folder after the card is not sent. Before staging, each listed file is asked of `read_allowed` again (`upload._still_allowed`), since the policy may change while the card waits; staging still checks each copy on its opened real path and the 25 MiB total. The 500-character cap is on the call as written; the summary line, bounded by its 5 names of at most 60 characters, is added after it. An approved upload whose card kept no list is `approval_mismatch`. `upload` is an acting op (`op_classes._ACT_OPS`): it is never in the shim's read-only set, and the `app-browser-sites` grant never approves it (`browser_sites.gate_grants` names it). It waits on the op route's own Allow / Deny card, which lists the field and every entry as given (`browser_card_ask`) and, on a person's slot where the Trust menu would offer one, a third choice, "Trust <host> for this chat: read, click, type, upload and run scripts" (`browser_card_ask.trust_label`, naming the `js` the `act` grant also lifts, `_trust_host`: never in a Dashboard card's turn, when an operator `hooks.confirm_tools` pattern names the `browser` tool, or on a strict-hidden re-card), which runs the call like Allow and, only once the step ran (`ok`, and not the popup recovery's `popup_closed` answer), past the tab's re-check on that host (any refusal or error, `trust_scope_changed` included, stores nothing), stores the Trust menu's own `act` grant for the session with a `browser_card:trust_site` SEL row (`browser_card_ask.grant_site`), so it asks on the default spec too, except on a person's slot that trusts all tools or that a live YOLO reaches (`browser_card_ask.trusts_all_tools`; the op then gets `OpContext.upload_strict`, so a strict-tier hidden path still answers `needs_card` and goes on the card) and where the caller's slot (never an app's slot) holds a live `act` site grant for the host the chat is on (`browser_card_ask.upload_grant_host`): that grant covers it, the route hands that host down to the op, which re-reads the bound tab's host before the files go (`trust_scope_changed`), and the op answers `needs_card` for a strict-tier hidden path (`OpContext.upload_strict`, the one flag the op reads for every upload with no card), which the route turns into the person's card, whose Allow says the file is in a folder the sandbox hides so it asks whatever the person trusted (`browser_card_ask.HIDDEN_NOTICE`), so the grant never covers those folders and never strands the call either. The route decides from the caller's session key and slot, not `browser_host_trust._eligible`: a subagent or a native child posting under the chat's own key acts on the chat's own tab, the page the grant names, and the host re-check holds it there |
 | `screenshot` | writes a PNG under the screenshot directory below and returns its absolute path. `inline: true` is the `browser` tool's own option, ignored by the gateway: after the op succeeds, `mcp_tools/browser.py` reads that file back with `hooks.safe_read_file_bytes_nolink`: only a regular file whose real path is inside the screenshot directory, the directory spelled literally (its parent resolved) so one replaced by a link fails the pin, because the agent's sandbox can write it while the shim runs outside it. It fits the image to the inline-image budget (`imaging.downscale_image_block`) and answers with a `validation.TextWithImage`, so one image block follows the path text, on the direct answer and after a hand-back alike; a file it cannot read or fit leaves the path text with a warning, and so does an `inline` other than true, false or null (null reads as absent). Without `inline` the answer is the path text alone |
 | `tabs` | lists, switches and closes `relay.agent_targets()` only, the popups the caller's tabs opened included (`browser_harness/tabs_op.py`). `close` runs the `close_tab` helper; when it closed the tab the daemon was on, the daemon moves to the newest other agent tab, or to a new blank one when none is left, and the answer names it as `current` |
 | `dialog` | reports the page's open JavaScript dialog (kind, text, default answer) and, with `action` `accept` or `dismiss`, answers it (`text` goes to a prompt on accept only) |
@@ -1910,8 +2053,10 @@ A refusal is a value (`{ok: false, code}`); a transport
 failure is the route's `browser_error`; `timeout` is the route's budget (20 s, 75 s
 for the slow ops, each plus the decision hooks' 12 s headroom, and a `navigate`
 also plus the 35 s a sign-in completion may take, `budgets.SIGN_IN_WORST_S`; see
-Credentials); `browser_busy` is the bounded wait for another chat's op on the
-gateway-wide lock (75 s plus the sign-in's 35 s plus the hooks' 12 s headroom); `not_installed` comes from `browsing_available(home)`.
+Credentials); `browser_busy` is the bounded wait, from arrival, for a free chat
+window under `browser.windows.max_open` (`windows.FULL_TEXT`) and then for this
+chat's own earlier op on its window lock (`windows.BUSY_TEXT`), together at most
+`LOCK_WAIT_S` (75 s plus the sign-in's 35 s plus the hooks' 12 s headroom); `not_installed` comes from `browsing_available(home)`.
 The budgets live in one module (`browser_harness/budgets.py`) that both the route
 and the tool shim import: the shim's HTTP timeout is DERIVED as the route's worst
 case (browser start + lock wait + credential re-pull + bind + op + the hooks' headroom) plus a margin, so the tool never
@@ -2187,7 +2332,7 @@ judged once it loads: the relay enables `Network` on its own session of each age
 tab and keeps, per host, the remote address of the tab's last document response
 (`CdpRelay.document_remote`, any frame); a landing on such a name whose document,
 read for the tab the daemon is on, came from an inward address (the same rule) on the URL's own
-port is blanked (`host_vet.landing_inward`). A failed lookup is reused for 30 s like
+port is blanked (`host_vet.landing_inward`); `http_get` has no page to judge, so its worker holds its own lookup of such a name to the same rule (`helper_worker._checked_answers`). A failed lookup is reused for 30 s like
 an answer (a host longer than 253 characters is never looked up or kept), and `tabs list` and frame reads look their hosts up at once. No proxy
 setting of this computer is consulted for the browser, since Chrome routes by its
 own. **Accepted residual:** a name whose answer changes between that lookup and
@@ -2199,7 +2344,12 @@ operator-written list of exact local origins: `localhost`, `127.0.0.1` or
 as `myapp.test`, `app.lvh.me` or `kubernetes.docker.internal`), plus a required
 port, e.g. `localhost:5173` or `myapp.test:80`. A name is dot-separated lowercase
 labels whose last one starts with a letter, so no IP in any spelling and no
-`*.localhost` name; there are no wildcards. The config coercer drops
+`*.localhost` name; there are no wildcards. An entry may also be a private-network
+IPv4 address in an RFC 1918 block (`10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`) in canonical dotted-quad, such as `10.0.0.1:80` for a router's
+admin page: an address, so it is never mapped to loopback and never looked up.
+Link-local (the metadata service), CGNAT, public addresses and alternate IPv4
+spellings (`010.0.0.1`, `0x0a000001`) are not listable. The config coercer drops
 every other shape; the tool admits a `navigate` whose own `host:port` equals an
 entry byte for byte, after the same refusals and with userinfo refused outright;
 a listed name is not resolved by `host_vet` (`browser_ops.check_listed_host`);
@@ -2398,7 +2548,9 @@ The config section is `browser`: `choice`, `isolation`, `report_changes`, `task_
 `recording.max_session_mb`, `recording.max_total_mb`, and `run.max_ops` /
 `run.max_repeats` / `run.max_minutes` (0, the default, sets no limit; past a limit the
 chat's next op is refused `run_budget`, and a takeover or a new chat counts again from
-zero; the minutes run from the run's first op on a monotonic clock).
+zero; the minutes run from the run's first op on a monotonic clock), and
+`windows.max_open` (default 4, 1 to 16) / `windows.idle_minutes` (default 15, 1 to
+1440), read fresh at each op (Chat windows).
 `dashboard.browser_local_origins` stays where it is.
 
 #### Retired keys
@@ -2488,7 +2640,7 @@ modifies it, and the row is silent when the directory is absent.
 |---|---|
 | The relay can reach the user's whole Chrome | the agent gets only the listed ops, on tabs it created; the relay never attaches the user's tabs. **Accepted residual:** CDP is browser-wide, so a bug in the tab filter would let the agent act on a tab the user opened; tests pin the filter and the card always shows which tab is live |
 | Agent runs its own script or CDP command | `js`, `cdp` and `http_get` (the owner's decision, 2026-11-19: "改成这三个每次都弹卡") ask a person on a card every call, except on a person's chat that trusts all tools or that YOLO reaches (the owner's decision, 2026-12-07: "remove any approval when session is in trust or yolo for browser use", `docs/decisions/2026-12-07-browser-steps-need-no-card-under-yolo-or-trust-all-tools.md`), and `js` (the owner's decision, 2026-11-25, `docs/decisions/2026-11-25-browser-js-runs-with-no-card-under-yolo-trust-or-site-trust.md`) also in the current tab of a site that chat holds an `act` grant for, and the card does not come from the host: the default spec auto-approves the whole `@kirocrew-core` server (`allowedTools`), so no permission request is raised for a `browser` call. Every call of the three reaches `run_browser_op`, whatever surface or approval let the tool call through, and the route opens its own Allow / Deny card there and runs the call only on an Allow for that session and call digest, once (`browser_card_ask`): for `cdp` and `http_get` no site grant, trust-reads, trusted pattern, hook auto-approve or app `browserSites` grant answers it, and only the exceptions above do, and a session with no dashboard slot or window to answer (the heartbeat, a channel, an unattended task, a Crew Mode worker) is refused. The card shows the whole call, redacted as every question card is, and refuses one too long to show (`too_long_for_card`), and says what the op can do (`cdp`: every site's cookies, every tab); `capabilities.browse` holds them at the route and every helper; a named tab must be the caller's (`js` `target_id`, `cdp` `params.targetId`), a `js` target's own URL passes the navigate gate, and `cdp` takes no session id, so neither attaches the user's tabs by name; the committed-URL check runs before and after; SEL records the op and the `cdp` method, never the script, params or result; the result is redacted and capped. **Accepted residual:** CDP is browser-wide. A `cdp` command that names no tab still reaches the whole browser: `Storage.getCookies` reads every site's cookies in the user's own Chrome, `Target.getTargets` lists the user's tabs, `Browser.close` closes it, `Target.setAutoAttach` can pause new tabs; a `js` expression reads what its page holds, a filled password field included. Redaction masks credential-shaped text, not every secret. **Accepted residual** (owner's decision): under "Trust all tools", YOLO or a site's `act` grant, a page that injects instructions can make the agent run any script in its own tab without asking, and under "Trust all tools" or YOLO also send any `cdp` command, fetch any public URL, or upload any file outside the strict-hidden folders without asking |
-| Agent fetches a URL outside the browser | `http_get` is plain HTTP from the helper worker with none of the browser's cookies; the navigate gate reads its URL in the shim, at the route and in the op, so loopback, private, link-local and non-http(s) URLs are refused, and an app slot's sites hold it; SEL records the URL without its query, never headers or body. A host name is resolved and vetted in the gateway (`host_vet`), and the worker's direct connection dials only the approved addresses (`helper_worker._PinnedOpen`), so the name cannot be re-pointed between the check and the socket. A name that did not resolve is fetched unpinned, as before the check. The worker itself drops the pin for a request its urllib sends to a proxy (its own proxy settings and bypass list), so the gateway never guesses the route. A redirect is not followed (`helper_worker._local_http_get`): the answer is its `status` and `location`, so the next hop is another `http_get`, gated and asked again. At most 512 KiB of the body is read |
+| Agent fetches a URL outside the browser | `http_get` is plain HTTP from the helper worker with none of the browser's cookies; the navigate gate reads its URL in the shim, at the route and in the op, so loopback, private, link-local and non-http(s) URLs are refused, and an app slot's sites hold it; SEL records the URL without its query, never headers or body. A host name is resolved and vetted in the gateway (`host_vet`), and the worker's direct connection dials only the approved addresses (`helper_worker._PinnedOpen`), so the name cannot be re-pointed between the check and the socket. A name that did not resolve there is looked up once by the worker itself, refused (`url_blocked`) when any answer is inward by the same rule (`helper_worker._checked_answers`), and otherwise dialed only at those checked answers. The worker itself drops the pin for a request its urllib sends to a proxy (its own proxy settings and bypass list), so the gateway never guesses the route. A redirect is not followed (`helper_worker._local_http_get`): the answer is its `status` and `location`, so the next hop is another `http_get`, gated and asked again. At most 512 KiB of the body is read |
 | Harness sends data out | five environment fences, a pinned version, a test on the fence; no CLI, MCP server or update check runs |
 | Agent claims input | `/api/browser/input/*` and `/api/browser/live/*` refuse the internal secret |
 | Agent types a password | `type`, `paste` and printable `press_key` refuse password fields, resolved through open shadow roots; the frame masks them (boxes clipped to the frame, shadow roots walked) |
@@ -2498,7 +2650,9 @@ modifies it, and the row is silent when the directory is absent.
 | Another local process uses the relay | loopback, ephemeral port, AND a per-start secret on every path (404 without it); the URL with the secret is given only to the daemon. The sandbox does not fence loopback, so the secret, not the port, is the control |
 | Another local process reaches the browser's own debugging endpoint | Kiro's Chromium on macOS/Linux has none: it speaks CDP over `--remote-debugging-pipe`. **Accepted residual, Windows:** Kiro's Chromium keeps `--remote-debugging-port=0` (Python cannot hand a Windows child fds 3 and 4), so any local process can drive it. **Accepted residual, the user's own Chrome/Edge:** its debugging port is the user's, enabled by them; Chrome 144+ raises a fresh "Allow remote debugging?" sheet for every new connection, so a second client needs a second click the person would see |
 | The daemon's socket leaves the hidden leaf | a data home too deep for the AF_UNIX path limit is refused, never relocated to system temp |
-| Another chat drives the tab a person has taken over | every op binds to the calling session's own tab under one gateway-wide lock; a takeover fences that session's tab, and a tab another session owns is never streamed to this session's card |
+| Another chat drives the tab a person has taken over | every op binds to the calling session's own tab in its own window, with its own daemon owner (the daemon refuses one owner's helpers on another's tab, `tab-taken`), under that window's lock; a takeover fences that session's tab, and a tab another session owns is never streamed to this session's card |
+| One chat drives or reads another chat's window, a cron job's included | a chat's ops see only its own tabs (`agent_targets`); `tabs switch`/`close`, `js target_id` and a `cdp` `targetId` refuse any other tab (`not_agent_tab`); each window's worker is its own daemon owner, so the daemon refuses a switch, attach or close on another owner's tab too; the one widening is read-only: a parent's `tabs list` names its running sub-agents' tabs under `reporting` |
+| Windows pile up and leak memory | at most `browser.windows.max_open` are open (an op past it waits `LOCK_WAIT_S`, then `browser_busy`); a window closes when its chat ends and after `browser.windows.idle_minutes` with no op (`browser_windows._close_idle`: stream, tabs, per-chat context, worker, slot); a window on a browser that went away no longer counts |
 | A takeover lands inside an agent op | the claim and the op route share a per-session fence: the claim cancels the op in flight and is confirmed only once the route has left it |
 | An agent-written `pip/` or `venv/` package in the gateway's cwd runs on Install or the startup auto-install | the venv and pip spawns run `python -I` with `PYTHON*`/`PIP_*` scrubbed (`PIP_CONFIG_FILE` the null device; the first pip attempt adds only whichever of the five index keys the user's pip settings set) and the prefix as cwd; the `pip config list` read that finds those keys runs `-I` with `PYTHON*` scrubbed, so a package in the cwd cannot shadow pip there either |
 | An agent writes a pip config file the owner's pip reads | **Accepted residual, both in-app installers (the browser harness and the Feishu SDK).** A sandboxed agent can write a pip config file (pip's user files `~/.config/pip/pip.conf`, `~/.pip/pip.conf`, macOS `~/Library/Application Support/pip/pip.conf`, Windows `%APPDATA%\pip\pip.ini`, and an unsealed site file `<interpreter prefix>/pip.conf`; pip also reads global files such as `/etc/pip.conf`) and so choose, for the first attempt of an install that runs as the owner outside the sandbox (the startup auto-install too), the index host, extra indexes, `trusted-host`, the CA bundle and the client-certificate path. It cannot change what is installed or run: every file is checked against the shipped hash lock, that attempt installs wheels only, and the fallback is the run with no settings. For the harness installer it can make the first attempt fail (one wasted attempt) or stall it until the 15-minute timeout (then the fallback: a delay, never a failure the run with no settings would not also have; on a network that reaches only the user's mirror, a config pointed elsewhere leaves only that run, which cannot reach pypi.org); point `cert`/`client-cert` at owner files, which the owner's pip loads without printing; with a `client-cert`, make the owner's pip authenticate as the owner (mutual TLS) to a host and URL path the agent picks, for the GET requests pip makes for index pages and files, which the hash lock does not limit (this matters where the agent cannot read that certificate itself, such as a folder the sandbox hides); and with a `file://` index whose link is named like a locked wheel, make the owner's pip hash a file the agent cannot read and print that sha256 in pip's hash-mismatch line ("Got <sha256>"), which reaches the gateway log for both installers (never the harness's install error). The OS sandbox does not fence network egress, so the index host is not a new egress path. The Feishu SDK installer differs in one way: `sdk_extras._lay_down` falls back only on a download failure and not after its 10-minute timeout, so the same settings can make its install fail outright (a hash mismatch, a stall); the harness installer reading the same settings does not change that. [Agents ask before changing gateway-trusted files](../../decisions/2026-11-20-agents-ask-before-changing-gateway-trusted-files.md) covers other files the gateway launches from or trusts; this residual does not supersede it, for the reasons [the decision](../../decisions/2026-11-24-the-browser-harness-installer-tries-the-users-pip-index-first.md) gives |

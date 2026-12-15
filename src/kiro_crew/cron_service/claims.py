@@ -16,6 +16,7 @@ import asyncio
 import logging
 import time
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -105,6 +106,11 @@ class _RunClaim:
     #: the job still holds the previous run's ``last_status`` / ``last_error``,
     #: so a run stopped before this point has no outcome of its own.
     outcome_reset: bool = False
+
+
+#: The job id and claim of the run whose callback this task is in (``_execute``): a
+#: turn in its own task can read its kill after ``finish_taken`` popped the stored one.
+RUN_CLAIM: ContextVar[tuple[str, _RunClaim] | None] = ContextVar("cron_run_claim", default=None)
 
 
 class RunClaims:

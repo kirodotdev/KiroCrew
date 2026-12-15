@@ -744,6 +744,8 @@ class McpToolingProvider(Protocol):
         like a configured ``skills.extra_paths`` entry, so an edition's SKILL.md
         catalog (e.g. a PromptFarm-synced tree, an internal recommendation-engine
         skill) is discoverable by trigger matching and the ``$skill`` picker. The
+        loader asks again before each catalog walk, so the answer may change while
+        it runs (a new version folder): a changed answer replaces the old roots. The
         public Default returns ``[]`` (no extra paths — discovery is unchanged).
         """
         ...
@@ -815,6 +817,18 @@ class McpToolingProvider(Protocol):
         keeping it in each chat until the person turns its Share switch on. List
         only servers that take full paths or call a service and never read the
         folder they start in. The public Default returns an empty set.
+        """
+        ...
+
+    def extra_mcp_body_fields(self) -> Tuple[Tuple[str, str, str], ...]:
+        """``(server, tool, field)`` message-body rows for MCP servers the edition ships.
+
+        WIRED: ``security.mcp_body_fields.reviewed_rows`` adds each row that
+        passes ``is_valid_row`` to the reviewed defaults, so the tool_input gate
+        reads that field as a document, not a command line, and the dashboard's
+        Message body fields section lists it with the defaults. Name only a field
+        that is the body of a message or document the server sends or stores.
+        The public Default returns ``()``.
         """
         ...
 

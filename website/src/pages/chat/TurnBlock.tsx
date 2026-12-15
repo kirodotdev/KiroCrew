@@ -136,9 +136,11 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * turn before its tool rows, and its Turn on / Turn off is the only way to change
  * whether the folder's hooks run (or, blocked, why every tool call is refused),
  * so it is never folded with the steps.
+ * section_marker: a boundary between units of work; folded away, it marks nothing.
  */
 const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.role === 'mcp_oauth' || it.msg.role === 'error' || it.msg.role === 'card' ||
+  it.msg.role === 'section_marker' ||
   it.msg.meta?.kind === 'crew_dispatch_notice' || it.msg.meta?.kind === 'crew_paused_notice' ||
   it.msg.meta?.kind === 'memory_change' ||
   it.msg.meta?.kind === 'agent_welcome' || it.msg.meta?.kind === 'agent_no_tools' ||

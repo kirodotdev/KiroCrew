@@ -94,6 +94,7 @@ from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches  # noqa: F401
 from kiro_crew.dashboard import part_stream, upload_destination  # noqa: F401
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
+from kiro_crew.dashboard.chat_folders_paths import _drive_spelling  # noqa: F401 - owner: path_probe
 from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     dashboard_slot_key,
@@ -224,6 +225,7 @@ from kiro_crew.dashboard.file_api.path_probe import (  # noqa: F401
     _PathProbeBusy,
     _probe_busy_response,
     _probe_request_path,
+    _refuse_if_unverified,
     _run_path_probe,
     _tracked_path_probe,
     _unc_path_refused,
@@ -398,6 +400,7 @@ from kiro_crew.git_no_index_diff import (  # noqa: F401 - owner: editor
     no_index_diff,
     patch_hunks,
 )
+from kiro_crew.git_output import git_output_args  # noqa: F401 - owner: editor
 from kiro_crew.git_worktree_scope import (  # noqa: F401
     git_path_output,
     worktree_probe_failure_is_empty_scope,
@@ -432,7 +435,6 @@ from kiro_crew.platform.context import (  # noqa: F401
 )
 from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     git_command_env,
-    git_output_args,
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401

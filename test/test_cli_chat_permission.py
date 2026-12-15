@@ -952,6 +952,23 @@ class TestChatPermissionRequestSpecRestrictions(_TestChatPermissionRequestHarnes
         assert reads["n"] == 0
 
     @pytest.mark.asyncio
+    async def test_a_claude_notebook_edit_the_spec_does_not_cover_is_refused_before_the_prompt(
+        self, monkeypatch
+    ):
+        target = "/w/elsewhere.ipynb"
+        event = self._event(
+            title="Edit Notebook",
+            tool_kind="other",
+            raw_params={"notebook_path": target, "file_path": target, "new_source": "x"},
+        )
+        event.harness_tool_id = "claude#NotebookEdit"
+        event.spec_write_allowlist = ("/w/out",)
+        event.spec_write_cwd = "/w"
+        provider, sels, reads = await self._drive(monkeypatch, event=event, answer="a")
+        assert provider.calls == [("reject", 7, False)]
+        assert reads["n"] == 0
+
+    @pytest.mark.asyncio
     async def test_a_command_the_spec_does_not_list_is_refused_before_the_prompt(self, monkeypatch):
         event = self._event(title="Run Command", command="mkfifo /tmp/x")
         event.spec_shell_allowlist = ("git status",)

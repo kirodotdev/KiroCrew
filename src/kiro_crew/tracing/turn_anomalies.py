@@ -5,6 +5,11 @@ event stream through :func:`watched`. It times the turn from Crew's side:
 
     start -> first event -> first model output -> ... -> end
 
+It skips a frame the shared runtime fanned out to every session on one process
+(``runtime_global``). Such a frame names no owner, so no recipient reads it as its
+own, not even the session it came from. An MCP registration frame
+(:data:`_MCP_REGISTRATION_KINDS`) is read whatever that flag says.
+
 A normal turn writes nothing. A turn logs one WARNING line, tagged
 :data:`TAG` and carrying a JSON object, when any of these holds:
 
@@ -66,6 +71,13 @@ _TOOL_TERMINAL = frozenset({"completed", "failed", "cancelled", "canceled", "ref
 _TOOL_EVENT_KINDS = frozenset({"tool_result", "tool_call_update"})
 _USER_ASK_KINDS = frozenset({"permission_request", "elicitation_request", "mcp_oauth_request"})
 _ASK_ENDING_KINDS = frozenset({"complete", "mcp_server_initialized", "mcp_server_init_failure"})
+#: MCP registration frames. Their ``runtime_global`` comes from a stricter owner test
+#: that a lone session's own sessionless frame also fails, so it does not mark them
+#: as another session's, and they open and end the sign-in wait. Spelled out like
+#: :data:`_TOOL_TERMINAL`; ``test_turn_anomalies`` pins them to the ACP names.
+_MCP_REGISTRATION_KINDS = frozenset(
+    {"mcp_oauth_request", "mcp_server_initialized", "mcp_server_init_failure"}
+)
 _BAD_STOPS = frozenset({"timeout", "stale_recover"})
 
 
@@ -168,12 +180,16 @@ class TurnTimer:
         self._last = now
 
     def observe(self, event: Any) -> None:
+        kind = getattr(event, "kind", "")
+        if getattr(event, "runtime_global", False) and kind not in _MCP_REGISTRATION_KINDS:
+            # Fanned out to every session on a shared runtime with no owner named,
+            # so it neither ends this turn's silence nor counts as its event.
+            return
         now = _now()
         self._note_gap(now)
         self.events += 1
         if self.first_event is None:
             self.first_event = now
-        kind = getattr(event, "kind", "")
         if kind in _USER_ASK_KINDS:
             self._user_ask = True
         elif kind in _OUTPUT_KINDS or kind in _TOOL_EVENT_KINDS or kind in _ASK_ENDING_KINDS:

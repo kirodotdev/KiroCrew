@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import time as _time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_NORMAL, bulk_pace_delay
@@ -37,6 +37,19 @@ _REBUILD_STALE_AFTER = timedelta(minutes=10)
 # rebuild every scan interval. Longer than _REBUILD_STALE_AFTER so a legit retry
 # isn't suppressed but a tight retrigger loop is.
 _REEMBED_RETRY_BACKOFF = timedelta(minutes=15)
+
+
+def _utc_instant(now: datetime | None = None) -> datetime:
+    """*now*, else the clock, as an offset-aware UTC instant (a naive *now* is local time).
+
+    The claim, the total, the progress write and every heartbeat stamp the job row with
+    this instant's ``isoformat()``, so the staleness window is ten real minutes: a stamp in
+    local wall time moves with a DST or zone change, which would stretch the window by an
+    hour or more or shrink it to nothing. (The writes that finish a row keep local time;
+    the window never reads a finished row.) The rebuild loop stamps each item it tries
+    with this instant as well, for the retry backoff ``count_stale_items`` judges.
+    """
+    return (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
 
 def _heartbeat_rebuild_job(store, job_id: str, now_iso: str) -> None:
@@ -91,7 +104,7 @@ def _init_rebuild_total(store, count_where: str, params_tail: tuple, job_id: str
     ).fetchone()["c"]
     store.db.execute(
         "UPDATE ingestion_jobs SET items_total = ?, updated_at = ? WHERE id = ?",
-        (total, datetime.now().isoformat(), job_id),
+        (total, _utc_instant().isoformat(), job_id),
     )
     store.db.commit()
 
@@ -111,7 +124,7 @@ def _commit_rebuild_progress(store, job_id: str | None, processed: int, failed: 
         store.db.execute(
             "UPDATE ingestion_jobs SET items_processed = ?, items_failed = ?, "
             "updated_at = ? WHERE id = ?",
-            (processed, failed, datetime.now().isoformat(), job_id),
+            (processed, failed, _utc_instant().isoformat(), job_id),
         )
     store.db.commit()
 
@@ -122,13 +135,24 @@ def _select_active_rebuild_job(store, *, now: datetime | None = None):
     A corpus-wide rebuild is identified by ``source_id IS NULL`` + ``status='processing'``.
     Rows older than the staleness window are crashed leftovers and are NOT returned
     (callers sweep them). Must be called inside an open transaction by the claimer.
+
+    Age is the instant ``updated_at`` names, compared here rather than as text in SQL:
+    a stamp with no offset, from an older build, reads as local time, and a stamp that
+    does not parse shows no heartbeat.
     """
-    fresh = ((now or datetime.now()) - _REBUILD_STALE_AFTER).isoformat()
-    return store.db.execute(
-        "SELECT id FROM ingestion_jobs WHERE source_id IS NULL AND status = 'processing' "
-        "AND updated_at > ? ORDER BY created_at DESC LIMIT 1",
-        (fresh,),
-    ).fetchone()
+    cutoff = _utc_instant(now) - _REBUILD_STALE_AFTER
+    rows = store.db.execute(
+        "SELECT id, updated_at FROM ingestion_jobs WHERE source_id IS NULL "
+        "AND status = 'processing' ORDER BY created_at DESC"
+    ).fetchall()
+    for row in rows:
+        try:
+            beat = datetime.fromisoformat(row["updated_at"]).astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        if beat > cutoff:
+            return row
+    return None
 
 
 def start_rebuild_job(store, *, now: datetime | None = None) -> str | None:
@@ -143,20 +167,20 @@ def start_rebuild_job(store, *, now: datetime | None = None) -> str | None:
     Returns the new ``job_id`` if this caller claimed the slot, or ``None`` if a
     fresh rebuild is already in flight (caller should not start one).
     """
-    now = now or datetime.now()
+    now = _utc_instant(now)
     ts = now.isoformat()
-    fresh = (now - _REBUILD_STALE_AFTER).isoformat()
     store.db.execute("BEGIN IMMEDIATE")
     try:
         if _select_active_rebuild_job(store, now=now) is not None:
             store.db.execute("COMMIT")
             return None
-        # Sweep crashed leftovers (stale 'processing' rows) so they don't linger.
+        # No 'processing' rebuild row heartbeated inside the window, so every one left
+        # is a crashed leftover: sweep them so they don't linger.
         store.db.execute(
             "UPDATE ingestion_jobs SET status = 'abandoned', "
             "error = 'abandoned: updated_at past staleness window', updated_at = ? "
-            "WHERE source_id IS NULL AND status = 'processing' AND updated_at <= ?",
-            (ts, fresh),
+            "WHERE source_id IS NULL AND status = 'processing'",
+            (ts,),
         )
         job_id = uuid4().hex[:12]
         store.db.execute(
@@ -177,12 +201,18 @@ def count_stale_items(store, sig: str, *, now: datetime | None = None) -> int:
     Excludes items re-attempted within ``_REEMBED_RETRY_BACKOFF`` (stale sig but a
     recent ``embedded_at``) so a perpetually-failing item can't make the watcher
     re-trigger every scan interval.
+
+    The backoff compares instants, in SQL so the count stays on its covering index: the
+    rebuild stamps an attempt as a UTC instant, and a stamp with no offset (an older
+    build's, or one the other embed writers leave) reads as local time through SQLite's
+    ``'utc'`` modifier.
     """
-    cutoff = ((now or datetime.now()) - _REEMBED_RETRY_BACKOFF).isoformat()
+    cutoff = (_utc_instant(now) - _REEMBED_RETRY_BACKOFF).isoformat()
     return store.db.execute(
         "SELECT COUNT(*) AS c FROM items WHERE status = 'active' "
         "AND (embedding_sig IS NULL OR embedding_sig != ?) "
-        "AND (embedded_at IS NULL OR embedded_at < ?)",
+        "AND (embedded_at IS NULL OR julianday(embedded_at, CASE WHEN "
+        "substr(embedded_at, 20) GLOB '*[-+Z]*' THEN '+0 days' ELSE 'utc' END) < julianday(?))",
         (sig, cutoff),
     ).fetchone()["c"]
 
@@ -300,7 +330,7 @@ async def rebuild_embeddings(
                 # loop and holds neither the DB connection nor the model, so an
                 # interactive embed arriving mid-pause is served at full speed.
                 await asyncio.sleep(delay)
-            now_iso = datetime.now().isoformat()
+            now_iso = _utc_instant().isoformat()
             # Per-item SQLite writes are OFFLOADED (asyncio.to_thread): a sync
             # write can block up to the busy_timeout under a concurrent writer,
             # and rebuild_embeddings is awaited on the gateway event loop — an
@@ -351,7 +381,9 @@ async def rebuild_embeddings(
                 # a per-thread connection (threading.local, WAL), so the worker
                 # thread safely uses its OWN connection to the same db; the loop
                 # awaits it serially, so there is no concurrent-connection use.
-                await asyncio.to_thread(_heartbeat_rebuild_job, store, job_id, now_iso)
+                await asyncio.to_thread(
+                    _heartbeat_rebuild_job, store, job_id, _utc_instant().isoformat()
+                )
         # OFFLOADED end-of-batch progress write + commit (same no-blocking rule).
         await asyncio.to_thread(_commit_rebuild_progress, store, job_id, processed, failed)
 

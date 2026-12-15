@@ -197,6 +197,13 @@ def _opens_wake_turn(row: dict) -> bool:
     return row.get("role") in ("nudge", "subagent") and not steered
 
 
+def opens_turn_without_person(row: object) -> bool:
+    """Whether *row* opened a turn without the person: a wake, a report or a turn ``inject``."""
+    return isinstance(row, dict) and (
+        _opens_wake_turn(row) or _turn_opening_inject_kind(row) is not None
+    )
+
+
 async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
     """POST /api/chat/slots/{slot}/regenerate — regenerate the last assistant reply.
 

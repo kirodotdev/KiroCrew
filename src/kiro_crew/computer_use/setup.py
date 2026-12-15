@@ -16,29 +16,42 @@ non-destructive: it lists windows, reads one accessibility tree, takes one
 capture inline and only measures it (no file is written), and confirms the
 runtime answers its health report. It never clicks or types.
 
-The built-in Linux driver runs a desktop check of its own (:mod:`desktop_check`):
-one permitted window's tree and one measured capture, recorded per desktop and
-Kiro Crew version in ``<data-home>/computer-use/desktop-check.json``
-(:mod:`check_record`). Its ``ready`` needs the keystone, a supported session and a
-passed record for the desktop the session names now. The built-in macOS and
-Windows drivers have no desktop check yet: their ``ready`` means only that the
-keystone is on and the desktop session is supported (the macOS grants show on the
-Settings card), and their ``verify`` step is ``not_applicable`` in every outcome.
-``driver.healthy`` is false on every native driver, and ``restart_driver``, like
-``verify`` outside native Linux, only returns the document there: neither ever
-builds the supervisor or runs a leftover upstream install.
+The built-in Linux and macOS drivers run a desktop check of their own
+(:mod:`desktop_check`): one permitted window's tree and one measured capture,
+recorded per desktop and Kiro Crew version in
+``<data-home>/computer-use/desktop-check.json`` (:mod:`check_record`). Their
+``ready`` needs the keystone, a supported session and a passed record for the
+desktop the session names now. On macOS that desktop is the install running the
+check and the app macOS holds responsible for it
+(``desktop_session.macos_check_identity``), the capture is measured in memory
+(``capture_macos.measure_snapshot_image``), and the check is bounded by
+:data:`MACOS_CHECK_TIMEOUT_SECS`, because a direct capture on macOS 15 and later can
+wait while macOS asks whether the responsible app may capture the screen. The
+built-in Windows driver has no desktop check yet: its ``ready`` means only that the
+keystone is on and the desktop session is supported, and its ``verify`` step is
+``not_applicable`` in every outcome. ``driver.healthy`` is false on every native
+driver, and ``restart_driver``, like ``verify`` on native Windows, only returns the
+document there: neither ever builds the supervisor or runs a leftover upstream
+install. The check runs only on the owner's ``verify`` action, never on a status read.
 
 Progress (the last step, the last upstream check's outcome) persists in
 ``<data-home>/computer-use/setup-state.json``; an install's failure or block is
 kept in memory for the gateway's life. Closing the dialog loses nothing.
 
 The upstream driver (Linux and Windows) walks ``install``, ``session``,
-``verify``, ``ready``; native Linux walks ``verify``, ``ready``; the other native
-drivers walk ``ready`` alone, and a native session failure marks ``ready``
+``verify``, ``ready``; native Linux and macOS walk ``verify``, ``ready``; native
+Windows walks ``ready`` alone, and a native session failure marks ``ready``
 failed. The upstream driver is not offered on macOS:
 choosing it there reports ``unsupported``. The document carries no macOS
-grant readings: Settings shows the config route's out-of-process probe, so
-nothing here loads a macOS framework in the gateway.
+grant readings: Settings shows the config route's out-of-process probe. A status
+read never captures and never prompts: on macOS its one framework call reads the
+session dictionary, and two libproc reads name the app macOS holds responsible for
+this process; only the owner's check captures.
+The dialog's permission steps, and its one restart after a Screen Recording grant,
+show only where this document stands at the native macOS ``verify`` step (current
+or failed, so no check runs and none passed). A plain ``ready`` is a passed check
+for this install under the app that holds its grants now, which no advisory grant
+reading overrides.
 """
 
 from __future__ import annotations
@@ -48,6 +61,7 @@ import logging
 import os
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -123,6 +137,10 @@ PROBLEM_LAUNCH_BLOCKED = "launch_blocked"
 PROBLEM_CRASH_LOOP = "crash_loop"
 PROBLEM_DRIVER_CHECK_FAILED = "driver_check_failed"
 PROBLEM_VERIFY_FAILED = "verify_failed"
+#: Native macOS: the last check had not ended, so it may still wait on a question
+#: macOS shows (its bound passed, or a click found it running). Not a failure of the
+#: grants: the way on is to answer macOS, then run the check.
+PROBLEM_VERIFY_WAITING = "verify_waiting"
 #: Native Linux: a supported desktop no check record can name, so none is kept for it.
 PROBLEM_UNNAMED_DESKTOP = "unnamed_desktop"
 PROBLEM_STATUS_UNREADABLE = "status_unreadable"
@@ -141,6 +159,7 @@ PROBLEM_CODES: tuple[str, ...] = (
     PROBLEM_CRASH_LOOP,
     PROBLEM_DRIVER_CHECK_FAILED,
     PROBLEM_VERIFY_FAILED,
+    PROBLEM_VERIFY_WAITING,
     PROBLEM_UNNAMED_DESKTOP,
     PROBLEM_STATUS_UNREADABLE,
     PROBLEM_KEYSTONE_UNREADABLE,
@@ -167,9 +186,40 @@ STEP_NA = "not_applicable"
 
 PROGRESS_FILE = "setup-state.json"
 
+#: Platforms whose built-in driver runs a desktop check before it reads ready.
+DESKTOP_CHECK_PLATFORMS = (PLATFORM_LINUX, PLATFORM_MACOS)
+#: Longest the macOS desktop check holds the ``verify`` action. A capture can wait
+#: while macOS shows its question about direct screen capture; past this the check
+#: is recorded as timed out, and an answer that comes later is still recorded.
+MACOS_CHECK_TIMEOUT_SECS = 20.0
+ERR_MACOS_CHECK_TIMED_OUT = (
+    "the check did not finish within {secs:g} seconds; if macOS asked whether this "
+    "app may capture the screen, answer it, then check again"
+)
+ERR_MACOS_CHECK_STILL_WAITING = (
+    "the last check is still waiting for macOS; answer any question macOS shows, "
+    "then check again"
+)
+
 _lock = threading.Lock()
 _verify_running = threading.Event()
 _install_thread: "threading.Thread | None" = None
+
+
+@dataclass(frozen=True)
+class _MacosCheck:
+    """The last macOS desktop check a click started.
+
+    Its worker records the outcome under *settle*, then sets *finished*. A later
+    click reads *finished* under the same lock, so a check that has recorded is
+    never taken for one still waiting, though its thread has not ended yet.
+    """
+
+    finished: threading.Event
+    settle: threading.Lock
+
+
+_macos_check: "_MacosCheck | None" = None
 
 
 # ── context ──
@@ -300,8 +350,8 @@ def build_status(
 ) -> dict[str, Any]:
     """The setup document from already-read inputs. Pure; every branch is unit-tested.
 
-    *check* is native Linux's recorded desktop check for the desktop *session*
-    names, on this version, or ``None`` when it never ran there.
+    *check* is the native driver's recorded desktop check (Linux, macOS) for the
+    desktop *session* names, on this version, or ``None`` when it never ran there.
     """
     sup_blocked = str((supervisor_status or {}).get("blocked") or "")
     install_blocked = (
@@ -401,10 +451,10 @@ def build_status(
         return doc
 
     # The native driver has no install or driver-owned permission step here, and a
-    # failed session is the ready step's. Only native Linux runs a desktop check;
-    # on macOS and Windows the verify step does not apply in any outcome.
+    # failed session is the ready step's. Native Linux and macOS run a desktop
+    # check; on Windows the verify step does not apply in any outcome.
     if kind == DRIVER_NATIVE:
-        checks = platform == PLATFORM_LINUX
+        checks = platform in DESKTOP_CHECK_PLATFORMS
         order = ["verify", "ready"]
         status_of = {"verify": STEP_PENDING if checks else STEP_NA, "ready": STEP_PENDING}
         if checks and not (check is not None and check.passed):
@@ -448,11 +498,12 @@ def build_status(
                 failed="ready",
                 problem=PROBLEM_NO_DESKTOP_SESSION if unavailable else PROBLEM_UNSUPPORTED_SESSION,
             )
-        if checks and not session.check_identity:
+        if platform == PLATFORM_LINUX and not session.check_identity:
             from kiro_crew.computer_use import linux_session
 
-            # No record can name this desktop, so a check here would never be found
-            # again: setup asks for none and never says Ready. Check again re-reads.
+            # No record can name this Linux desktop, so a check here would never be
+            # found again: setup asks for none and never says Ready. Check again
+            # re-reads. A supported macOS session always names its install.
             return finish(
                 ERROR,
                 linux_session.LIMIT_UNNAMED_DESKTOP,
@@ -466,11 +517,16 @@ def build_status(
             if check is None:
                 return finish(NOT_CONFIGURED, "Run the desktop check.", current="verify")
             if not check.passed:
+                # A check that had not ended says nothing about the grants yet.
                 return finish(
                     ERROR,
-                    "Fix the reason above, then check again.",
+                    (
+                        "Answer any question macOS shows, then check again."
+                        if check.waiting
+                        else "Fix the reason above, then check again."
+                    ),
                     failed="verify",
-                    problem=PROBLEM_VERIFY_FAILED,
+                    problem=PROBLEM_VERIFY_WAITING if check.waiting else PROBLEM_VERIFY_FAILED,
                     detail=check.detail,
                 )
         if not keystone_enabled:
@@ -623,8 +679,12 @@ def _check_dir(root: Path) -> Path:
 def _native_check(
     root: Path, platform: str, kind: str, session: desktop_session.SessionInfo
 ) -> "check_record.CheckEntry | None":
-    """Native Linux's recorded check for the desktop *session* names, on this version."""
-    if kind != DRIVER_NATIVE or platform != PLATFORM_LINUX or not session.check_identity:
+    """The native driver's recorded check for the desktop *session* names, on this version."""
+    if (
+        kind != DRIVER_NATIVE
+        or platform not in DESKTOP_CHECK_PLATFORMS
+        or not session.check_identity
+    ):
         return None
     return check_record.lookup(_check_dir(root), session.check_identity, _product_version())
 
@@ -669,7 +729,7 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
             "state": ERROR,
             "platform": _platform(),
             "driver": {"kind": "", "version": DRIVER_VERSION, "installed": False, "healthy": False},
-            "session": {"kind": desktop_session.KIND_NONE, "detail": ""},
+            "session": {"kind": desktop_session.KIND_NONE, "detail": "", "cause": ""},
             "capabilities": dict(desktop_session.NO_CAPS),
             "limitations": [],
             "steps": [],
@@ -816,8 +876,8 @@ def _verify(root: Path) -> dict[str, Any]:
     return verify
 
 
-def _native_verify(root: Path) -> None:
-    """Run the built-in Linux driver's desktop check and record what came of it.
+def _native_verify(root: Path, platform: str) -> None:
+    """Run the built-in driver's desktop check and record what came of it.
 
     The record is the only file written. A session the driver cannot use, or one
     that names no desktop, records nothing: the document already says why.
@@ -825,6 +885,9 @@ def _native_verify(root: Path) -> None:
     from kiro_crew.computer_use import backend as backend_mod
     from kiro_crew.computer_use import desktop_check, enable_state
 
+    if platform == PLATFORM_MACOS:
+        _macos_verify(root)
+        return
     session = _native_linux_session()
     if not session.supported or not session.check_identity:
         return
@@ -834,14 +897,99 @@ def _native_verify(root: Path) -> None:
         # A session that claims no capture route (Wayland) is checked on its tree.
         capture=session.capabilities.get("screenshot") is True,
     )
+    _record_check(root, session, outcome.passed, outcome.detail)
+
+
+def _record_check(
+    root: Path,
+    session: desktop_session.SessionInfo,
+    passed: bool,
+    detail: str,
+    *,
+    waiting: bool = False,
+) -> None:
     check_record.record(
         _check_dir(root),
         session.check_identity,
         _product_version(),
-        passed=outcome.passed,
-        detail=outcome.detail,
+        passed=passed,
+        detail=detail,
         at=time.time(),
+        waiting=waiting,
     )
+
+
+def _wait_for_check(finished: threading.Event, secs: float) -> bool:
+    """Whether the macOS check finished within *secs*."""
+    return finished.wait(secs)
+
+
+def _macos_verify(root: Path) -> None:
+    """The macOS desktop check, bounded by :data:`MACOS_CHECK_TIMEOUT_SECS`.
+
+    The check runs on a worker of its own and records its own outcome when it
+    ends, however late. Past the bound this records a timeout, unless the worker
+    has recorded first, so the card leaves Validating while a capture still waits
+    on a question macOS shows. A check still waiting from an earlier click starts
+    no second one.
+    """
+    global _macos_check
+    from kiro_crew.computer_use import backend as backend_mod
+    from kiro_crew.computer_use import capture_macos, desktop_check, enable_state
+
+    session = desktop_session.detect_macos()
+    if not session.supported or not session.check_identity:
+        return
+    earlier = _macos_check
+    if earlier is not None:
+        with earlier.settle:
+            if not earlier.finished.is_set():
+                # Under its lock: the earlier check's own outcome, recorded later,
+                # replaces this one.
+                _record_check(root, session, False, ERR_MACOS_CHECK_STILL_WAITING, waiting=True)
+                return
+    settle = threading.Lock()
+    finished = threading.Event()
+    #: A record the worker could not write, raised here when it finished in time.
+    unrecorded: list[Exception] = []
+
+    def work() -> None:
+        try:
+            outcome = desktop_check.run(
+                backend_mod.get_shared_backend(),
+                enable_state.load_policy_config(),
+                measure=capture_macos.measure_snapshot_image,
+            )
+            passed, detail = outcome.passed, outcome.detail
+        except Exception as exc:  # noqa: BLE001 - a worker must record, never raise
+            logger.debug("the macOS desktop check failed", exc_info=True)
+            passed, detail = False, f"the check failed ({type(exc).__name__})"
+        with settle:
+            # Recorded before it is marked finished, so the action that stops
+            # waiting reads this outcome, never the record from before it.
+            try:
+                _record_check(root, session, passed, detail)
+            except Exception as exc:  # noqa: BLE001 - raised by the action that waits
+                unrecorded.append(exc)
+            finally:
+                finished.set()
+
+    worker = threading.Thread(target=work, name="cu-macos-desktop-check", daemon=True)
+    worker.start()
+    _macos_check = _MacosCheck(finished=finished, settle=settle)
+    if _wait_for_check(finished, MACOS_CHECK_TIMEOUT_SECS):
+        if unrecorded:
+            raise unrecorded[0]
+        return
+    with settle:
+        if not finished.is_set():
+            _record_check(
+                root,
+                session,
+                False,
+                ERR_MACOS_CHECK_TIMED_OUT.format(secs=MACOS_CHECK_TIMEOUT_SECS),
+                waiting=True,
+            )
 
 
 def run_setup_action(action: str, home: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
@@ -915,15 +1063,15 @@ def run_setup_action(action: str, home: "str | os.PathLike[str] | None" = None) 
                     return doc
         elif action in ("verify", "restart_driver"):
             # Both act on the upstream driver, except ``verify`` on the built-in
-            # Linux driver, which runs that driver's own desktop check. On the
-            # native driver a leftover upstream install must never be started by
-            # a direct POST.
+            # Linux and macOS drivers, which runs that driver's own desktop check.
+            # On the native driver a leftover upstream install must never be
+            # started by a direct POST.
             platform = _platform()
             native = effective_driver(enable_state.driver_choice(_keystone())) == DRIVER_NATIVE
-            if native and action == "verify" and platform == PLATFORM_LINUX:
+            if native and action == "verify" and platform in DESKTOP_CHECK_PLATFORMS:
                 _verify_running.set()
                 try:
-                    _native_verify(root)
+                    _native_verify(root, platform)
                 finally:
                     _verify_running.clear()
                 return get_setup_status(root)

@@ -2,21 +2,27 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, type MemberRosterRow } from '../../api/client'
+import { gatewayStrip } from '../../app-sdk/protocol/gatewayText'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import { fmtList } from '../../i18n/format'
 import { RowGroup } from './profileRow'
 
 /** The gateway's bounds (`member_starters.py`); it enforces them, this only words the hint. */
 const STARTER_MAX_COUNT = 4
 const STARTER_MAX_CHARS = 120
 
-/** One line the gateway left out: its 1-based place in the list sent, and why. */
-type LeftOutPlace = { place: number; reason: string }
+/**
+ * One line the gateway left out or cut: its 1-based place in the list sent, why, and for
+ * `dropped_characters` each control, joiner or bidi control it took out, as a code point
+ * (`U+202E`).
+ */
+type LeftOutPlace = { place: number; reason: string; characters?: unknown }
 /** The save's answer: the starters kept, and each line left out. */
 type StartersSaved = { warnings?: string[]; starters?: string[]; starters_left_out?: LeftOutPlace[] }
-/** A line the last save left out, as typed, with the gateway's reason code. */
-type LeftOutLine = { line: string; reason: string }
+/** A line the last save left out or cut, as typed, with the gateway's reason code. */
+type LeftOutLine = { line: string; reason: string; characters: string[] }
 
 /** The reasons the editor words; a line left out for any other one is listed without a reason. */
 const REASON_KEYS: Record<string, string> = {
@@ -24,10 +30,34 @@ const REASON_KEYS: Record<string, string> = {
   repeated: 'pages.membersPage.profile_starters_reason_repeated',
   over_limit: 'pages.membersPage.profile_starters_reason_over_limit',
   credential: 'pages.membersPage.profile_starters_reason_credential',
+  dropped_characters: 'pages.membersPage.profile_starters_reason_dropped_characters',
 }
 
-/** The lines the box holds as the gateway will receive them: trimmed, none blank. */
-const draftLines = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean)
+/** The code points a left-out entry names; anything else the answer holds there is ignored. */
+const codePoints = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+
+/** The base a combining mark is shown on by itself: U+25CC DOTTED CIRCLE. */
+const DOTTED_CIRCLE = String.fromCodePoint(0x25cc)
+
+/**
+ * A typed line, or a code point as the answer spells it, as the note quotes it: without
+ * format characters (a bidi override, a zero-width joiner) or lone surrogates, which the
+ * save took out too and which would reorder, hide or garble the note's own text, and with
+ * a combining mark it starts with on a dotted circle, so the mark does not join the text
+ * before it. The code points the save names still say they were there.
+ */
+const quoted = (line: string) => {
+  const text = line.replace(/[\p{Cf}\p{Cs}]/gu, '')
+  return /^\p{M}/u.test(text) ? DOTTED_CIRCLE + text : text
+}
+
+/**
+ * The lines the box holds as the gateway will receive them: trimmed as the gateway trims
+ * (`trim()` would keep U+001C and U+0085, which it reads as blank), without the byte-order
+ * marks it would take out without a word, and none blank.
+ */
+const draftLines = (text: string) => text.split('\n').map((line) => gatewayStrip(line.replace(/\uFEFF/g, ''))).filter(Boolean)
 const joinedLines = (text: string) => draftLines(text).join('\n')
 
 /**
@@ -35,7 +65,7 @@ const joinedLines = (text: string) => draftLines(text).join('\n')
  * buttons. The gateway keeps what passes its bounds and names the place of each line it
  * left out and why, so a line that is too long or repeated never blocks the rest from
  * saving; the box then shows what was kept, and the note under Save says how many were
- * saved and gives each line that went its own reason.
+ * saved and gives each line that went, or lost characters, its own reason.
  */
 export default function CrewStartersGroup({ member, name, onDraftChange }: {
   member: MemberRosterRow
@@ -80,9 +110,9 @@ export default function CrewStartersGroup({ member, name, onDraftChange }: {
         setAcknowledged(kept.join('\n'))
       }
       setChangedElsewhere(false)
-      const lines = (result?.starters_left_out ?? []).flatMap(({ place, reason }) => {
+      const lines = (result?.starters_left_out ?? []).flatMap(({ place, reason, characters }) => {
         const line = sent[place - 1]
-        return typeof line === 'string' ? [{ line, reason }] : []
+        return typeof line === 'string' ? [{ line, reason, characters: codePoints(characters) }] : []
       })
       setLeftOut(lines.length > 0 ? { saved: kept?.length ?? 0, lines } : null)
     },
@@ -135,11 +165,11 @@ export default function CrewStartersGroup({ member, name, onDraftChange }: {
             <div className="text-[12.5px] leading-snug text-warn-text" role="status" data-testid="crew-profile-starters-left-out">
               <p>{t('pages.membersPage.profile_starters_left_out', { count: leftOut.saved })}</p>
               <ul className="mt-1 list-disc pl-5">
-                {leftOut.lines.map(({ line, reason }, index) => (
+                {leftOut.lines.map(({ line, reason, characters }, index) => (
                   <li key={index} className="break-words" data-testid="crew-profile-starters-left-out-line">
                     {REASON_KEYS[reason]
-                      ? t(REASON_KEYS[reason], { max: STARTER_MAX_COUNT, chars: STARTER_MAX_CHARS, line })
-                      : line}
+                      ? t(REASON_KEYS[reason], { max: STARTER_MAX_COUNT, chars: STARTER_MAX_CHARS, line: quoted(line), dropped: fmtList(characters.map((code) => t('pages.membersPage.profile_starters_dropped_invisible', { code: quoted(code) }))) })
+                      : quoted(line)}
                   </li>
                 ))}
               </ul>

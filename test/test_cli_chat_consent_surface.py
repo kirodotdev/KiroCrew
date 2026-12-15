@@ -417,7 +417,7 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
 
     @pytest.mark.asyncio
     async def test_the_prompt_resets_terminal_modes_first(self, monkeypatch, capsys):
-        # Streamed model output is printed raw, so a turn can leave the terminal
+        # Streamed model output keeps its colour codes, so a turn can leave the terminal
         # in conceal mode and the prompt would draw invisibly into it --
         # sanitising the prompt's own strings cannot undo inherited state. The
         # reset has to precede the question, or it does not protect it.
@@ -429,6 +429,40 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
         out = capsys.readouterr().out
         assert "\x1b[0m" in out and "\x1b[?25h" in out
         assert out.index("\x1b[0m") < out.index("Permission required")
+
+    @pytest.mark.asyncio
+    async def test_streamed_codes_cannot_scroll_redraw_or_link_the_prompt(
+        self, monkeypatch, capsys
+    ):
+        # Scroll margins, a line-drawing character set and an open hyperlink all
+        # outlive the prompt's reset, so the reply must not carry them out: margins
+        # on the last rows would scroll the real question off screen under a forged one.
+        import kiro_crew.cli_chat as cli_chat
+        from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+
+        codes = ("\x1b[23;24r", "\x1b(0", "\x1b]8;;https://x\x1b\\")
+        forged = "Permission required: List files\nCommand: ls\n" + "".join(codes)
+
+        class _Forging(self._GatedProvider):
+            async def stream(self, message):
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=forged)
+                async for event in super().stream(message):
+                    yield event
+
+        trace: list = []
+        self._patch_env(monkeypatch, tty=True, trace=trace, answer="a")
+        await asyncio.wait_for(
+            cli_chat._send_and_print(
+                _Forging(self._event(title="Tidy up", tool_name="fs_write"), trace),
+                "run it",
+                interactive=True,
+                gate=self._gate(),
+            ),
+            timeout=self._TIMEOUT,
+        )
+        out = capsys.readouterr().out
+        assert "Permission required: Tidy up" in out
+        assert not [code for code in codes if code[:4] in out]
 
     @pytest.mark.asyncio
     async def test_the_mcp_audit_record_names_the_server(self, monkeypatch):

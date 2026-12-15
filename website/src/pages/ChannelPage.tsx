@@ -37,6 +37,9 @@ interface ChannelAgent {
   listenMode: 'all' | 'mention' | 'silent'
   approvalPolicy: 'all' | 'writes' | 'trusted'
   isOrchestrator: boolean
+  /** Dismissed from the room: listed as done and named on messages addressed to
+   *  it, but no longer a seat the server routes to or can change. */
+  departed?: boolean
 }
 
 interface ChannelMessage {
@@ -99,10 +102,13 @@ const mapMsg = (m: any): ChannelMessage => ({
   replyCount: m.reply_count || m.replyCount || 0,
   meta: m.meta && typeof m.meta === 'object' ? m.meta : undefined,
 })
+// The server's record of a dismissed seat carries only its id, role and agent name.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mapDeparted = (a: any): ChannelAgent => ({ ...mapAgent(a), state: 'done', isOrchestrator: false, departed: true })
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mapChannel = (c: any): Channel => ({
   id: c.id, topic: c.topic,
-  agents: Object.values(c.members || {}).map(mapAgent),
+  agents: [...Object.values(c.members || {}).map(mapAgent), ...(Array.isArray(c.departed) ? c.departed : []).map(mapDeparted)],
   messages: (c.messages || []).map(mapMsg),
 })
 
@@ -347,7 +353,7 @@ function AgentControlRow({ agent, onDismiss, onListenChange, onClearContext, jus
       <div className="flex-1 min-w-0">
         <div className="text-sm font-medium text-text truncate">{agent.role}</div>
         {agent.agentName && <div className="text-[11px] text-muted font-mono truncate">{agent.agentName}</div>}
-        <div className="relative inline-block" ref={menuRef}>
+        {!agent.departed && <div className="relative inline-block" ref={menuRef}>
           <Btn ref={triggerRef} onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu} className="!p-0 !border-none !rounded-none text-[13px] text-muted hover:text-text">
             <Badge variant={LISTEN_BADGE[agent.listenMode]?.variant || 'warn'}>{LISTEN_BADGE[agent.listenMode]?.label || agent.listenMode}</Badge>
           </Btn>
@@ -366,7 +372,7 @@ function AgentControlRow({ agent, onDismiss, onListenChange, onClearContext, jus
               </Btn>
             ))}
           </div>}
-        </div>
+        </div>}
       </div>
       {/* One button across both states, never unmounted: it holds the focus of the user who
           pressed it, and reusing its slot keeps the role name from truncating to a glyph. */}
@@ -391,7 +397,7 @@ function AgentControlRow({ agent, onDismiss, onListenChange, onClearContext, jus
               : <RotateCcw className="lucide-inline" />}
         </Btn>
       )}
-      <Btn onClick={onDismiss} aria-label={i18nT('pages.channelPage.dismiss')} danger title={i18nT('pages.channelPage.dismiss')}><X className="lucide-inline" /></Btn>
+      {!agent.departed && <Btn onClick={onDismiss} aria-label={i18nT('pages.channelPage.dismiss')} danger title={i18nT('pages.channelPage.dismiss')}><X className="lucide-inline" /></Btn>}
     </div>
   )
 }
@@ -708,7 +714,7 @@ function ChannelListItem({ ch, active, onClick }: { ch: Channel; active: boolean
     <Btn onClick={onClick} className={`w-full text-left px-3 py-2.5 !rounded-lg !border-none ${active ? 'bg-accent/15 text-text-strong' : 'text-muted hover:bg-bg-hover hover:text-text'}`}>
       <div className="text-sm font-medium truncate">{ch.topic}</div>
       <div className="flex items-center gap-2 mt-1 text-[13px] text-muted">
-        <span>{i18nT('pages.channelPage.agent_2', { count: ch.agents.length })}</span>
+        <span>{i18nT('pages.channelPage.agent_2', { count: ch.agents.filter(a => !a.departed).length })}</span>
         {working > 0 && <Badge variant="ok"><span className="inline-block w-2.5 h-2.5 rounded-full bg-[var(--ok)]" /> {working} {i18nT('pages.channelPage.active')}</Badge>}
       </div>
     </Btn>
@@ -967,7 +973,7 @@ export default function ChannelPage() {
         const left = channelsRef.current.find(c => c.id === data.channel_id)?.agents.find(a => a.id === data.agent_id)
         if (left?.isOrchestrator) reconcileChannel(data.channel_id, { agentsOnly: true })
         setChannels(prev => prev.map(c => c.id === data.channel_id ? {
-          ...c, agents: c.agents.map(a => a.id === data.agent_id ? { ...a, state: 'done' as const } : a)
+          ...c, agents: c.agents.map(a => a.id === data.agent_id ? { ...a, state: 'done' as const, departed: true } : a)
         } : c))
       } else if (type === 'channel_context_cleared' && data.scope === 'all') {
         // Another client cleared shared context — drop our stale message buffer.
@@ -990,7 +996,7 @@ export default function ChannelPage() {
   const sendMessage = async (text: string, tid?: string): Promise<boolean> => {
     if (!text.trim() || !channel) return false
     const msg = text.trim()
-    const mentionIds = channel.agents.filter(a => msg.toLowerCase().includes('@' + a.role.toLowerCase())).map(a => a.id)
+    const mentionIds = channel.agents.filter(a => !a.departed && msg.toLowerCase().includes('@' + a.role.toLowerCase())).map(a => a.id)
     setPostError(null)
     try {
       await api.channelPost(channel.id, msg, mentionIds.length ? mentionIds : undefined, tid)
@@ -1103,7 +1109,7 @@ export default function ChannelPage() {
   // contradict itself until the next reload.
   const handleDismiss = async (agentId: string) => {
     if (!channel) return
-    setChannels(prev => prev.map(c => c.id !== channel.id ? c : { ...c, agents: c.agents.map(a => a.id === agentId ? { ...a, state: 'done' as const } : a) }))
+    setChannels(prev => prev.map(c => c.id !== channel.id ? c : { ...c, agents: c.agents.map(a => a.id === agentId ? { ...a, state: 'done' as const, departed: true } : a) }))
     try { await api.channelDismissAgent(channel.id, agentId) } catch (e) {
       await reconcileChannel(channel.id, { agentsOnly: true })
       fail('pages.channelPage.failed_to_dismiss_agent', e)
@@ -1205,7 +1211,7 @@ export default function ChannelPage() {
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <Btn onClick={() => { setShowAgents(v => !v); if (isMobile) setThreadId(null) }}>
-                <Users className="lucide-inline" /> {i18nT('pages.channelPage.agent_2', { count: channel.agents.length })}
+                <Users className="lucide-inline" /> {i18nT('pages.channelPage.agent_2', { count: channel.agents.filter(a => !a.departed).length })}
                 {channel.agents.some(a => a.state === 'working' || a.state === 'tool_running') && <Badge variant="ok"><Circle className="lucide-inline scale-75" fill="currentColor" strokeWidth={0} aria-label={i18nT('pages.channelPage.state_working')} /></Badge>}
               </Btn>
               {/* `aria-disabled` plus an early return, NOT `disabled`: the dialog's focus trap

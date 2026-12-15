@@ -877,8 +877,8 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Sweep foreign agent backups",
-      "help": "When true, the agents-directory janitor also deletes aged backup files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro agents directory. OFF by default: Kiro Crew does not author those backups, so every one it would delete belongs to another tool whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep (24h) always runs and reclaims most of the growth at near-zero risk; enable this only if you also want foreign backups in that directory reaped.",
+      "label": "Sweep agent backups",
+      "help": "When true, the agents-directory janitor also deletes aged backup files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro agents directory, including a JSON template's recovery copy (<name>.json.bak.<epoch>, not a symlink) aged from the delete, or from its last edit if the delete could not reset its timestamp. OFF by default: every other such backup belongs to another tool whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep (24h) always runs and reclaims most of the growth at near-zero risk; enable this only if you also want the backups in that directory reaped.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2659,7 +2659,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Conductor Context Cap",
-      "help": "Trim a goal conductor's chat on the KAS backend at the start of a dashboard turn, only once its prompt cache has expired: a chat over 200K tokens whose previous turn ended 5 minutes or more ago starts that turn on a new session seeded with its session-ledger snapshot, a list of its tool results and the newest messages as text. A chat whose cache is still warm is never trimmed, at any size. Older messages and tool output stay in the chat's transcript. Read at each turn start, so a change needs no restart.",
+      "help": "Trim a goal conductor's or a Bot's own chat on the KAS backend at the start of a dashboard turn, only once its prompt cache has expired: a chat over 200K tokens whose previous turn ended 5 minutes or more ago starts that turn on a new session seeded with its session-ledger snapshot, a list of its tool results and the newest messages as text. A chat whose cache is still warm is never trimmed, at any size. Older messages and tool output stay in the chat's transcript. Read at each turn start, so a change needs no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -2673,7 +2673,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Worker Context Cap",
-      "help": "Trim a dispatched worker's chat (kirocrew-worker) on the KAS backend the same way as the Conductor Context Cap, over 300K tokens and only once its prompt cache has expired (previous turn ended 5 minutes or more ago). A warm cache is never trimmed. Off by default. Read at each turn start, so a change needs no restart.",
+      "help": "Trim a dispatched worker's or a Bot's worker's chat on the KAS backend the same way as the Conductor Context Cap, over 300K tokens and only once its prompt cache has expired (previous turn ended 5 minutes or more ago). A warm cache is never trimmed. Off by default. Read at each turn start, so a change needs no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -3300,14 +3300,14 @@
         "pref_kind_routing": "off",
         "extraction_instructions": "",
         "lesson_origin_gate": "enforce",
-        "fact_origin_gate": "off",
+        "fact_origin_gate": "enforce",
         "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
         "pinned_memory": "off",
         "lesson_topic_index": "off",
         "rule_authority_order": "enforce",
-        "member_lesson_dedup": "off",
+        "member_lesson_dedup": "enforce",
         "relevance_rule": "enforce",
         "dream": "off",
         "inject_memory": true,
@@ -4039,14 +4039,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Fact Origin Gate",
-      "help": "Whether facts about you (pref.* and user.* keys, and the preferences file) may be learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run). 'off' (default) keeps today's prompt and writes. 'shadow' writes every fact as before and only counts, within fixed size caps, what the gate would hold back. 'enforce' does not write or delete those facts, or change the preferences file, from such turns. Project facts, episodes and stored facts are never changed.",
+      "help": "Whether facts about you (pref.* and user.* keys, and the preferences file) may be learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run). 'enforce' (default) does not write or delete those facts, or change the preferences file, from such turns. 'off' writes them as before. A stored 'shadow' reads as 'enforce'. Project facts, episodes and stored facts are never changed.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.defer_unattended_consolidation",
@@ -4057,7 +4056,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Wait for Your Message to Consolidate",
-      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (memory.lesson_origin_gate's default, so set it to off to use this).",
+      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (the default of both, so set both to off to use this).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -4158,14 +4157,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Private Lesson Dedup",
-      "help": "Whether a private memory store folds a consolidation lesson into a stored copy of the same rule (same scope and tier, the same text, or stored vectors at cosine 0.95 or more). 'off' (default) keeps today's writes. 'shadow' writes every lesson as before and only counts, within fixed size caps, what the fold would do. 'enforce' skips a textual copy and retires a new near-copy with a saved revision before a dashboard turn has been given it; turning the flag off restores those rows. Lessons you taught are never folded.",
+      "help": "Whether a private memory store folds a consolidation lesson into a stored copy of the same rule (same scope and tier, the same text, or stored vectors at cosine 0.95 or more). 'enforce' (default) skips a textual copy and retires a new near-copy with a saved revision before a dashboard turn has been given it. 'off' writes every lesson as before, and turning the flag off restores the rows it retired. A stored 'shadow' reads as 'enforce'. Lessons you taught are never folded.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.relevance_rule",
@@ -6122,7 +6120,11 @@
         "screenshot_max_px": 1280,
         "screenshot_jpeg_quality": 55,
         "cursor_motion": false,
-        "refresh_diff": false
+        "refresh_diff": false,
+        "live": {
+          "enabled": false,
+          "max_fps": 5
+        }
       }
     },
     {
@@ -6236,6 +6238,55 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "computer_use.live",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Live view",
+      "help": "The owner's live view of the window the agent drives.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "enabled": false,
+        "max_fps": 5
+      }
+    },
+    {
+      "path": "computer_use.live.enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Stream the driven window",
+      "help": "While a session drives a window and you watch its Computer Use panel, the panel shows that window live instead of only the agent's screenshots. Each frame passes the same checks as the agent's own screenshot. Off shows only the agent's screenshots.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "computer_use.live.max_fps",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Max frame rate",
+      "help": "Frames per second the live view never exceeds: 1, 2 or 5. A large window streams slower, because each frame reads the window first.",
+      "hasChildren": false,
+      "enumValues": [
+        1,
+        2,
+        5
+      ],
+      "defaultValue": 5
     },
     {
       "path": "aws",
@@ -7500,6 +7551,10 @@
           "max_ops": 0,
           "max_repeats": 0,
           "max_minutes": 0
+        },
+        "windows": {
+          "max_open": 4,
+          "idle_minutes": 15
         }
       }
     },
@@ -7844,6 +7899,51 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
+    },
+    {
+      "path": "browser.windows",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Chat windows",
+      "help": "Each chat browses in a window of its own, at the same time as other chats: how many such windows may be open, and when an idle one closes.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "max_open": 4,
+        "idle_minutes": 15
+      }
+    },
+    {
+      "path": "browser.windows.max_open",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Most chat windows at once",
+      "help": "Each chat browses in a browser window of its own, and chats in different windows browse at the same time. This is how many such windows may be open at once. A chat that needs one more waits up to about two minutes for another chat's window to close, then is told the browser is busy. Each window costs memory, about as much as one open tab.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4
+    },
+    {
+      "path": "browser.windows.idle_minutes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Close an idle chat window after (minutes)",
+      "help": "A chat's browser window closes on its own after this many minutes without a browser step, and when the chat ends. The chat's next step opens a new one; shared sign-ins stay, a separate chat's own cookies do not.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 15
     },
     {
       "path": "decisions",
@@ -9748,7 +9848,7 @@
         "telegram"
       ],
       "label": "Allowed User IDs",
-      "help": "Numeric Telegram user IDs permitted to DM the bot. Empty = deny all (fail closed): a Telegram bot is globally reachable by @username.",
+      "help": "Numeric Telegram user IDs allowed to use this Crew (they run your tools). Empty = deny all (fail closed): a Telegram bot is globally reachable by @username.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -9950,7 +10050,7 @@
         "telegram"
       ],
       "label": "Allowed User IDs",
-      "help": "Numeric Telegram user IDs permitted to DM this bot account.",
+      "help": "Numeric Telegram user IDs allowed to use this Crew through this bot account (they run your tools).",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -12430,6 +12530,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.usage_limit_windows",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: usage_limit_windows",
+      "help": "Turn on the 'usage_limit_windows' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.visual_refresh",
       "kind": "core",
       "type": "boolean",
@@ -13191,7 +13305,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Default shell",
-      "help": "Shell the built-in terminal launches — an absolute path or a command on PATH. Empty = the system default ($SHELL).",
+      "help": "Shell the built-in terminal launches — an absolute path or a command on PATH. Empty = $SHELL on macOS and Linux, Windows PowerShell on Windows.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -13233,7 +13347,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Default working directory",
-      "help": "Directory a terminal opens in when the chat passes no project directory of its own. Empty = $HOME.",
+      "help": "Directory a terminal opens in when the chat passes no project directory of its own. Empty = your home folder.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -14638,6 +14752,20 @@
       "tags": [],
       "label": "Webhook answer return",
       "help": "Off by default. When true, a POST /api/hooks/agent call that sends wait (seconds, at most 300) is held until its run ends or the wait runs out, and a run that finished its turn answers with its outcome and the redacted text delivery sends (a timeout or error run, with its outcome alone). Without it, wait is ignored with a warning and the call returns the accept receipt.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "hooks.fail_closed_unattended",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Fail closed on unattended workflow and report turns",
+      "help": "Off by default. When true, a workflow step and a sub-agent report delivered to a parent no open dashboard tab shows are judged as unattended turns, as cron and heartbeat turns are: when the governance check itself fails, their tool call is refused instead of allowed. A call governance can judge is unchanged. Read on each turn; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

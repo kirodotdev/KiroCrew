@@ -56,6 +56,7 @@ DNS rebinding, unauthenticated remote access, and the rest) is in
 | Agent output ↔ any human or external service | nothing | all agent-derived text | `redact_credentials` / `redact_exfiltration_urls` / `StreamRedactor` |
 | Browser ↔ dashboard | authenticated session | any other origin or host | token auth, CSRF Origin check, Host allowlist |
 | Slack workspace ↔ gateway | owner, plus `slack.shared_access` users when the owner turns it on (off by default; they act as the owner) | every other Slack sender | owner lock, `is_allowed_user` / `is_shared_user`, Enterprise Grid check |
+| Telegram, Teams, Webex and Discord ↔ gateway | every identity on the channel's allow-list, for their own turns, which run the operator's tools under `agent.approval_mode`; `/yolo`, tool approvals, Trust and the owner's own sessions stay with the channel's owner | every other sender | the channel's allow-list (`allowed_user_ids` / `allowed_emails`), owner check `messaging/commands.py:is_channel_owner` |
 | Remote gateway ↔ a connected computer (preview `connected_computers`) | the local user's native consent and the one folder it picked | every request the remote gateway sends | local grant store + OS fence per command (`bwrap` + seccomp on Linux; none, so unavailable, on macOS and Windows), scoped credential proof-of-possession (bearer never sent) plus nonce-bound, directional sequenced MACs on every frame after `hello` on its own connect route (exempt from the dashboard gate only while the preview is on; off, that path meets the gate and then 404s like any unserved path), and authenticated heartbeats so a relay dropping the tail cannot hold a connection open (a missed deadline interrupts, never refuses); only an authenticated `admitted` resets back-off and only an authenticated `refusal` naming an explicit end (revoked, removed, replaced, another computer) ends a grant (close codes and upgrade statuses are relay-forgeable and never read); sharing renews automatically over SSH, before or after expiry, presenting the old credential, accepted iff the device record is still active at that credential's `cgen`; Disconnect, Remove and a local Off's queued forget write the revocation on the record at once, and a dashboard logout neither accepts, revokes nor ends a connector credential (every dashboard sink refuses its audience); terminal states persist on the grant, a failed write retried while it stays stopped ([providers](../system-specs/modules/providers.md#connected-computers-handshake-and-confinement)) |
 
 The single most important structural property: **the PreToolUse gate is
@@ -304,6 +305,13 @@ read these could forge tokens or impersonate internal callers; one that could
 write them could set `disable_all: true` and neuter the deny gate after a
 restart. Every legitimate reader and writer opens these paths directly rather
 than through the shared gate, so real functionality is unaffected.
+
+**On Windows, an unconfined harness meets this block at the tool gate alone.**
+Windows has no Kiro Crew OS sandbox, and a shell command is not path-matched
+(Layer 2), so the shell of a harness that runs unconfined there (KAS, the
+default, among them) can open these files as the owner can. The Windows harness
+mask covers Codex, OpenCode and Copilot CLI. The opt-ins that narrow this are in
+[windows-install](../guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in).
 
 Each leaf is registered under every known data-home prefix, so a not-yet-migrated
 legacy home is fenced identically to the current `~/.kiro/crew`.
@@ -696,7 +704,10 @@ The duration is the one limit on a live grant's reach. On an owner-sent dashboar
 turn, YOLO and an owner-set "Trust all tools" answer deny-rule override cards and
 confirm-only MCP asks with no card and no count limit, except that Trust leaves
 the maintainer's held set to a person (a live YOLO answers it too,
-[2026-12-12](../decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md));
+[2026-12-12](../decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md)).
+A live YOLO also answers the override card for the chat's sub-agents and its
+background turns, while Trust leaves those cards to a person
+([2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md));
 a new limit beyond what the decisions name (a held rule id, held under Trust
 only, in a category they already hold, or a scope check that closes a leak to a
 caller they do not name, is within them) needs a decision entry that supersedes
@@ -797,6 +808,22 @@ abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
 signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
 covered by this control.
 
+**Windows interop stays on inside the sandbox under WSL 2.** WSL 2 lets a Linux
+program start a Windows program (`explorer.exe`, `clip.exe`, `code`, any `.exe`
+under `/mnt/c`), and a Linux install of Kiro Crew inside WSL 2 does not turn
+that off in any `agent.sandbox` tier: the launcher's env scrub keeps
+`WSL_INTEROP` and `WSL_DISTRO_NAME`, and it neither masks `/run/WSL` nor touches
+the binfmt handler WSL registers for Windows binaries. A Windows program started
+from an agent shell runs as the Windows user, outside the Linux sandbox, so the
+sandbox's hidden and read-only paths do not bind it. This is untested on a WSL 2
+host: what has been checked is that the launcher leaves those variables and
+`/run/WSL` in place. Removing interop in the sandbox would also take Windows
+programs, a Windows Git credential manager included, away from every agent in a
+WSL install, so it is an open decision, not an oversight. Until then an operator
+turns interop off for the whole distro, as
+[Windows interop in the WSL install](../guides/windows-install.md#windows-interop-in-the-wsl-install)
+describes.
+
 **No audit dashboard.** SEL events are queryable over the API
 (`/api/sel/events`, `/api/sel/verify`) but there is no UI to browse, filter or
 alert on them, so tamper detection and anomaly spotting are manual.
@@ -818,12 +845,25 @@ know reaches the output; see
 [the redaction tier decision](../decisions/2026-10-20-redaction-classifies-by-what-a-value-can-do.md).
 
 **Write protection covers Kiro Crew's own trust root, not the user's shell
-startup files.** Credential directories and the keystone are read+write blocked,
-and `config.json` plus the migration marker are write-blocked, but ordinary
+startup files.** The agent's file tools refuse both reads and writes of the
+credential directories and the keystone. For a command the agent spawns, the OS
+sandbox hides the credential directories its tier masks from reads (the default
+`standard` tier leaves `~/.aws`, `~/.ssh` and `~/.kube` readable; `strict` hides
+those too), and the keystone's governance trust root (`security_policy.json`,
+`profiles/`, `admission_policy.json`) is `READONLY`; each tier's masks and how
+each backend enforces them are in
+[`security.md` § OS-Level Sandbox](../system-specs/modules/security.md).
+`config.json` plus the migration marker are write-blocked, but ordinary
 persistence targets such as `~/.bashrc` or `~/.zshrc` are not: they are not
 credential stores, and blocking the whole home directory would make the agent
 useless for its normal work. An agent write there is therefore a real persistence
 vector, mitigated only by the approval gate and the destructive-command rules.
+On Linux the namespace sandbox narrows this: the folders whose files a program
+outside the sandbox runs later (user units, session-bus services, autostart, user
+tmpfiles rules) and the existing files their links reach are read-only at every tier, and existing shell start files and global git files are
+read-only at `cc` and `strict`. A start file that does not exist yet can still be
+created there, and at `standard` they stay writable
+(`docs/system-specs/modules/security.md`, `sandbox_run_later`).
 
 **Resource ceilings depend on the platform.** Linux uses cgroup v2 for
 subtree process and memory ceilings when delegation is available. Windows ACP
@@ -927,16 +967,26 @@ launcher unshares only the user and mount namespaces. It deliberately adds no
 PID namespace: an earlier PID-namespace version broke session identity, which is
 keyed on host pids, and seccomp denies the host-wide `kill(-1)` broadcast
 instead. A process that detaches from a sandboxed command, such as a build
-daemon (the Gradle or Kotlin daemon, `mvnd`, the Bazel server), keeps running
+daemon (the Gradle or Kotlin daemon, `mvnd`, the Bazel server) or a terminal
+multiplexer server (`tmux`, GNU `screen`), keeps running
 after the command and can outlive its agent runtime's teardown, under the
 confinement it was spawned with (on Linux, inside the sandbox's mount
 namespace). A later `agent.sandbox` change does not re-confine it. On Linux
 with systemd, the agent-scope reaper keeps an intentional detached server left
 after its agent runtime exits
 ([session.md § Reaping abandoned agent scopes](../system-specs/modules/session.md#reaping-abandoned-agent-scopes)).
-A later build that connects to it runs under that confinement, not its own.
+A later build that connects to it, or a window or command that a later `tmux`
+or `screen` call opens in it, runs under that confinement, not its own.
 Only Gradle has a guard, on Linux: the launcher adds
 `-Dorg.gradle.daemon=false` to `GRADLE_OPTS`. No other tool has one and the
 macOS path has none, because each guard covers one tool and the class is
-open-ended. Stopping the daemon (`gradle --stop`, `mvnd --stop`,
-`bazel shutdown`) ends it. **Status: ACCEPTED.**
+open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
+`mvnd --stop`, `bazel shutdown`, `tmux -L <socket-name> kill-server`,
+`screen -S <session> -X quit`) ends it, with no reboot. To find a multiplexer
+server, `tmux -L <socket-name> display -p '#{pid}'` prints a tmux server's pid
+(the socket names are the files in tmux's socket directory, `/tmp/tmux-<uid>/`
+by default) and `screen -ls` lists screen's sessions. On Linux with systemd,
+the `kept scopes:` row of `kirocrew doctor` names each runtime scope the reaper
+keeps, with the `systemctl --user stop <unit>` command that ends everything
+left in it ([cli.md](../system-specs/modules/cli.md) doctor item 24).
+**Status: ACCEPTED.**

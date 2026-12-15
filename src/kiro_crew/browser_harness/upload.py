@@ -149,23 +149,30 @@ def _folded(path: str) -> str:
 #: the gateway's environment. Never sent without a card.
 _PSEUDO_FS: tuple[str, ...] = () if os.name == "nt" else ("/proc", "/sys", "/dev")
 
+#: gh's and gcloud's Windows folders, under ``%APPDATA%`` when it is an absolute path.
+_APPDATA_HIDDEN: tuple[str, ...] = ("GitHub CLI", "gcloud")
+
 
 def _strict_hidden(path: str) -> bool:
-    """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), or in
-    a kernel pseudo file system (:data:`_PSEUDO_FS`).
+    """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), in
+    gh's or gcloud's Windows folder (:data:`_APPDATA_HIDDEN`), or in a kernel pseudo
+    file system (:data:`_PSEUDO_FS`).
 
     The floor's own sensitive list fences only some files of those folders (a
     ``~/.config/gh`` token, a ``~/.docker`` or ``~/.kube`` file beside the config),
     and the card is the person's check on the rest; an upload with no card has none.
     Both sides are taken as spelled and as resolved (a home that is itself a link,
-    a link on the way), and compared without case, as the floor compares. The list
-    is the platform seam's, so an edition that hides more refuses more.
+    a link on the way), and compared without case, as the floor compares. The
+    strict list is the platform seam's, so an edition that hides more refuses more.
     """
     from kiro_crew.sandbox_tiers import _sandbox_policy
 
     home = os.path.expanduser("~")
     seen = {_folded(os.path.abspath(path)), _folded(os.path.realpath(path))}
     roots = [os.path.join(home, rel) for rel in _sandbox_policy().strict_dirs()]
+    appdata = os.environ.get("APPDATA", "")
+    if os.path.isabs(appdata):
+        roots += [os.path.join(appdata, leaf) for leaf in _APPDATA_HIDDEN]
     for root in [*roots, *_PSEUDO_FS]:
         for base in {_folded(os.path.abspath(root)), _folded(os.path.realpath(root))}:
             if any(c == base or c.startswith(base + os.sep) for c in seen):

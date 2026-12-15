@@ -442,8 +442,15 @@ function parseGrepLike(words: string[]): ToolAction {
   return { type: 'search', query, ...(path ? { path: shortDisplayPath(path) } : {}) }
 }
 
+/** fd options that take the next word as their value. A value is not the pattern
+ *  or a folder. `--hyperlink` and `--strip-cwd-prefix` are not here: they take a
+ *  value only when attached with `=`, so the word after them is the pattern or a
+ *  path. */
+const FD_VALUE_FLAGS = ['-t', '--type', '-e', '--extension', '-E', '--exclude', '--search-path', '-d', '--max-depth', '--maxdepth', '--min-depth', '--mindepth', '--exact-depth', '-S', '--size', '--changed-within', '--change-newer-than', '--newer', '--changed-after', '--changed-before', '--change-older-than', '--older', '-o', '--owner', '--format', '--batch-size', '--ignore-file', '-c', '--color', '--ignore-contain', '-j', '--threads', '--max-results', '-C', '--base-directory', '--path-separator', '--and', '--max-buffer-time']
+
 function parseFdQueryAndPath(tail: string[]): { query?: string; path?: string } {
-  const nonFlags = skipFlagValues(tail, ['-t', '--type', '-e', '--extension', '-E', '--exclude', '--search-path']).filter(a => !a.startsWith('-'))
+  const words = splitValueBundles(tail, FD_VALUE_FLAGS)
+  const nonFlags = skipFlagValues(words, FD_VALUE_FLAGS).filter(a => !a.startsWith('-'))
   if (nonFlags.length === 1) {
     return isPathish(nonFlags[0]) ? { path: shortDisplayPath(nonFlags[0]) } : { query: nonFlags[0] }
   }
@@ -639,6 +646,30 @@ const GIT_PATHSPEC_AFTER_DD_SUBS = new Set(['checkout', 'reset'])
 const GIT_GLOBAL_FLAGS_WITH_VALS = ['-C', '--git-dir', '--work-tree']
 const GIT_GLOBAL_FLAGS_BARE = new Set(['--no-pager', '-P', '--no-replace-objects', '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs'])
 const GIT_SUB_FLAGS_WITH_VALS = ['-m', '--message', '-C', '-c', '--author', '--date', '-b', '-B', '-u', '--set-upstream', '-M', '-S', '-G', '--since', '--until', '--grep', '-L', '--format', '--pretty', '-n', '--max-count', '--depth', '-o', '--origin']
+/** `git ls-files` options whose value is the next word; a value is not the folder
+ *  listed. `--abbrev` is not here: git takes its value only when attached. */
+const GIT_LS_FILES_VALUE_FLAGS = ['-x', '--exclude', '-X', '--exclude-from', '--exclude-per-directory', '--with-tree', '--format', '--pathspec-from-file']
+/** The same for the other list commands. An option that takes its value only when
+ *  attached is not here (`ls --hyperlink`, `ls --classify`, `du --time`): the word
+ *  after it is a path. Nor is `eza --icons`, whose value is optional: the eza
+ *  releases that take the next word as that value only when it is `always`, `auto`
+ *  or `never` list `src` for `eza --icons src`. Nor is `ls -T`, which takes a tab
+ *  size on GNU and no value on BSD and macOS (`ls -lT src`), nor `tree -o FILE`:
+ *  skipping its value would hide the file it writes. */
+const LS_VALUE_FLAGS = ['-I', '--ignore', '--hide', '-w', '--width', '--tabsize', '--block-size', '--format', '--sort', '--time', '--time-style', '--indicator-style', '--color', '--quoting-style']
+const EZA_VALUE_FLAGS = ['-I', '--ignore-glob', '-L', '--level', '-s', '--sort', '-t', '--time', '--time-style', '-w', '--width', '--color', '--color-scale-mode', '--colour-scale-mode']
+const TREE_VALUE_FLAGS = ['-L', '-P', '-I', '-H', '-T', '--charset', '--filelimit', '--sort', '--timefmt', '--gitfile', '--infofile', '--hintro', '--houtro', '--scheme', '--authority', '--compress']
+const DU_VALUE_FLAGS = ['-d', '--max-depth', '-B', '--block-size', '-t', '--threshold', '--exclude', '-X', '--exclude-from', '--files0-from', '--time-style', '-I']
+/** Options of `ag`, `ack` and `pt` that take the next word as their value. `ag` and `ack` take
+ *  the next word of `-A`, `-B` and `-C` (and `ack -p`) only when it is a number, so a table of
+ *  options that always take the next word cannot hold them: `ag -C TODO src` searches `TODO`.
+ *  `ack --match` takes the pattern itself as its value, and `ag --filename-pattern` the
+ *  file-name pattern searched for. The value of `--pager` on `ag` and `ack` is a command, not
+ *  a search word. */
+const AG_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore', '--ackmate-dir-filter', '--color-line-number', '--color-match', '--color-path', '--depth', '--ignore', '-m', '--max-count', '-p', '-W', '--width', '--workers']
+const ACK_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore', '--type-add', '--type-set', '--type-del', '--and', '--or', '--not', '--color-match', '--color-filename', '--color-colno', '--color-lineno', '--files-from', '--ignore-directory', '--noignore-directory', '--noignore-dir', '-m', '--max-count', '--output', '--range-start', '--range-end', '-t', '--type', '-T', '--ackrc']
+const PT_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore', '--color-line-number', '--color-path', '--color-match', '-A', '--after', '-B', '--before', '-C', '--context', '-o', '--output-encode', '--ignore', '--vcs-ignore', '--file-search-regexp', '--depth']
+const SEARCH_TOOL_VALUE_FLAGS: Record<string, string[]> = { ag: AG_VALUE_FLAGS, ack: ACK_VALUE_FLAGS, pt: PT_VALUE_FLAGS }
 const NODE_PMS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
 const LINTERS = new Set(['eslint', 'flake8', 'ruff', 'mypy', 'black', 'prettier', 'isort', 'pylint', 'stylelint'])
 const TEST_RUNNERS = new Set(['pytest', 'vitest', 'jest', 'mocha'])
@@ -724,7 +755,7 @@ function classifyGit(tokens: string[]): ToolAction {
     return a.type === 'unknown' ? unknown(tokens) : a
   }
   if (sub === 'ls-files') {
-    const p = firstNonFlagOperand(subTail, ['--exclude', '--exclude-from', '--pathspec-from-file'])
+    const p = firstNonFlagOperand(subTail, GIT_LS_FILES_VALUE_FLAGS)
     return listAction(p ? shortDisplayPath(p) : undefined)
   }
   if (!GIT_SUBCOMMANDS.has(sub)) return unknown(tokens)
@@ -898,18 +929,15 @@ export function summarizeSegment(segment: string[], single: boolean): ToolAction
     case 'ls':
     case 'eza':
     case 'exa': {
-      const flags = head === 'ls'
-        ? ['-I', '-w', '--block-size', '--format', '--time-style', '--color', '--quoting-style']
-        : ['-I', '--ignore-glob', '--color', '--sort', '--time-style', '--time']
-      const p = firstNonFlagOperand(tail, flags)
+      const p = firstNonFlagOperand(tail, head === 'ls' ? LS_VALUE_FLAGS : EZA_VALUE_FLAGS)
       return listAction(p ? shortDisplayPath(p) : undefined)
     }
     case 'tree': {
-      const p = firstNonFlagOperand(tail, ['-L', '-P', '-I', '--charset', '--filelimit', '--sort'])
+      const p = firstNonFlagOperand(tail, TREE_VALUE_FLAGS)
       return listAction(p ? shortDisplayPath(p) : undefined)
     }
     case 'du': {
-      const p = firstNonFlagOperand(tail, ['-d', '--max-depth', '-B', '--block-size', '--exclude', '--time-style'])
+      const p = firstNonFlagOperand(tail, DU_VALUE_FLAGS)
       return listAction(p ? shortDisplayPath(p) : undefined)
     }
     case 'rg':
@@ -955,7 +983,11 @@ export function summarizeSegment(segment: string[], single: boolean): ToolAction
     case 'ag':
     case 'ack':
     case 'pt': {
-      const nonFlags = skipFlagValues(tail, ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore']).filter(a => !a.startsWith('-'))
+      const flags = SEARCH_TOOL_VALUE_FLAGS[head]
+      // `-g` searches file names for its value, so a bundle that ends in `g` stays whole and the
+      // word after it is read as what is searched for (`ag -ig readme src`).
+      const bundled = flags.filter(f => f !== '-g')
+      const nonFlags = skipFlagValues(splitValueBundles(tail, bundled), flags).filter(a => !a.startsWith('-'))
       return searchAction(nonFlags[0], nonFlags[1] ? shortDisplayPath(nonFlags[1]) : undefined, tokens)
     }
     case 'cat': {

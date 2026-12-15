@@ -246,15 +246,17 @@ class TestSectionMarkerTool:
         assert "changes only the transcript" in human.lower()
 
     def test_the_tool_text_does_not_promise_a_visible_break(self):
-        """No renderer draws the row yet, so an agent told it "appears" would
-        report a break the user cannot see."""
+        """The row draws only behind the off-by-default setting, so the text must
+        name that condition rather than claim the row is always shown or never."""
         human = session_directive.strip_marker(
             mcp_core._call_tool_inner("section_marker", {"label": "a"})
         )
         assert "appears at" not in human
-        assert "does not show section ends yet" in human
+        assert "only when the user turns on Show section markers" in human
+        assert "do not tell the user one appeared" not in human
         descriptor = next(t for t in mcp_core._list_tools() if t["name"] == "section_marker")
-        assert "does not show these rows yet" in descriptor["description"]
+        assert "only when the user turns on Show section markers" in descriptor["description"]
+        assert "never tell the user" not in descriptor["description"]
         assert "can see where" not in descriptor["description"]
 
     def test_is_a_recognized_directive_tool(self):
@@ -335,7 +337,8 @@ class TestSectionMarkerApplier:
         assert slot.messages == []
         assert len(slot._deferred_notes) == 1
         assert "queued" in result
-        assert "not shown in the transcript yet" in result
+        assert "only when the user turns on Show section markers" in result
+        assert "not shown in the transcript yet" not in result
         assert "will appear" not in result
 
         # …and it lands once the turn's seam drains the hold.
@@ -526,7 +529,8 @@ class TestSectionMarkerApplier:
         assert slot._deferred_notes == []
         assert [m["role"] for m in slot.messages] == [SECTION_MARKER_ROLE]
         assert "recorded" in result
-        assert "not shown in the transcript yet" in result
+        assert "only when the user turns on Show section markers" in result
+        assert "not shown in the transcript yet" not in result
         assert "drawn" not in result
 
     @pytest.mark.asyncio

@@ -488,6 +488,14 @@ def test_a_pod_task_runs_at_normal_priority_not_the_task_default(cfg):
     assert _element(xml, "Priority") == "5"
 
 
+def test_a_pod_task_starts_and_keeps_running_on_battery_power(cfg):
+    """Task Scheduler's defaults refuse to start a task on battery power and end
+    it when the laptop is unplugged; a systemd or launchd pod does neither."""
+    xml = win.render_task_xml(win.task_script_path(cfg, "smoke"))
+    assert _element(xml, "DisallowStartIfOnBatteries") == "false"
+    assert _element(xml, "StopIfGoingOnBatteries") == "false"
+
+
 def test_the_task_definition_escapes_the_wrapper_path(tmp_path):
     script = tmp_path / "a&b<c>" / "kirocrew-pod.smoke.cmd"
     xml = win.render_task_xml(script)

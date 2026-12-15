@@ -15,7 +15,7 @@ export function setupDoc(state: ComputerUseSetupState, overrides: Overrides = {}
     state,
     platform: 'windows',
     driver: { kind: 'upstream', version: '0.47.8', installed: true, healthy: true, ...driver },
-    session: { kind: 'windows_interactive', detail: '', ...session },
+    session: { kind: 'windows_interactive', detail: '', cause: '', ...session },
     capabilities: {
       observe_tree: true,
       screenshot: true,
@@ -35,5 +35,5 @@ export function setupDoc(state: ComputerUseSetupState, overrides: Overrides = {}
 /** The config payload's grant block (`GET /api/computer-use/config`
  *  `permissions`): both granted unless the overrides say otherwise. */
 export function grants(overrides: Partial<ComputerUsePermissions> = {}): ComputerUsePermissions {
-  return { accessibility: 'granted', screen_recording: 'granted', responsible_hint: '', ...overrides }
+  return { accessibility: 'granted', screen_recording: 'granted', responsible: { kind: 'unknown', name: '' }, ...overrides }
 }

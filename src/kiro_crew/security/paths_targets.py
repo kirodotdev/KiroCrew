@@ -29,6 +29,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Generic, NamedTuple, TypeVar
 
+from kiro_crew import identity_stores
 from kiro_crew.agent_sdk import host_auth, native_allow_stores
 
 from .paths_lists import (
@@ -192,7 +193,8 @@ class _BuiltTargets(set[str]):
     ``_KIRO_CLI_WRITE_TIER_LEAVES`` -- the agents dir, the MCP registry leaf, the
     permission rule files, the crewmate folder and its state files -- and KAS's
     key store (``_KAS_KEYS_DIR``), re-anchored under ``KIRO_HOME``, and each
-    harness credential leaf re-anchored under its own home override. Every other member of the set -- the
+    harness credential leaf or POSIX identity-store directory re-anchored under
+    its own home override. Every other member of the set -- the
     copies re-anchored under the logical home, the home's realpath and
     ``KIROCREW_OS_HOME`` -- comes from ``_anchor`` or ``_anchor_both_separators``,
     neither of which touches the filesystem, so those copies cannot report a
@@ -1001,20 +1003,26 @@ class _ResolvedRoots(NamedTuple):
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
 #: spelling it takes under each of them.
 #:
-#: PROJECTED from the harness declarations, not enumerated: the pairing has to
-#: name the same leaf the list above fences and the same variable the resolver
-#: below reads, and it was a third hand-maintained copy of both. A leaf absent
-#: from the *home_dirs* list being built is skipped, so a write-tier build never
-#: leaks a read-tier target.
+#: PROJECTED from the harness declarations and the POSIX identity-store rows, not
+#: enumerated: the pairing has to name the same leaf the list above fences and the
+#: same variable the resolver below reads, and it was a third hand-maintained copy
+#: of both. A leaf absent from the *home_dirs* list being built is skipped, so a
+#: write-tier build never leaks a read-tier target.
 #:
 #: Read once at import, like the leaf list itself: the declarations are static
 #: data, and re-projecting per gate call would put a table walk on the hot path.
 _OVERRIDE_ANCHORED_LEAVES: tuple[tuple[str, tuple[str, ...], str], ...] = (
-    host_auth.override_anchored_leaves() + native_allow_stores.override_anchored_leaves()
+    host_auth.override_anchored_leaves()
+    + native_allow_stores.override_anchored_leaves()
+    + identity_stores.override_anchored_leaves()
 )
 #: Every variable an anchored leaf names; each root is resolved and keys the cache.
 _ADAPTER_ROOT_ENVS: tuple[str, ...] = tuple(
-    dict.fromkeys(host_auth.home_override_env_vars() + native_allow_stores.override_env_vars())
+    dict.fromkeys(
+        host_auth.home_override_env_vars()
+        + native_allow_stores.override_env_vars()
+        + tuple(env for _l, envs, _u in identity_stores.override_anchored_leaves() for env in envs)
+    )
 )
 
 

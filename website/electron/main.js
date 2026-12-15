@@ -120,6 +120,7 @@ const {
 const { createWindowLifecycle } = require("./window-lifecycle");
 const { createIpcRegistrar } = require("./ipc-registrar");
 const { registerSignInAgain } = require("./sign-in-again");
+const { registerComputerUseGrant } = require("./computer-use-grant");
 const { createDownloadExpectations } = require("./download-expectations");
 const { installEarlyBootGuard } = require("./early-boot-guard");
 
@@ -326,7 +327,8 @@ let isQuitting = false;
 // and chat trust it keeps across every other exit. An update's quit and the OS
 // ending the session are not one. On macOS and Linux powerMonitor's `shutdown` says
 // the OS is ending it (watched once the app is ready); on Windows `before-quit` is
-// not emitted for a shutdown, restart or log off at all.
+// not emitted for a shutdown, restart or log off at all. The managed update lane
+// reads `osSessionEnding` too: a session end's quit runs no update command.
 let quittingForUpdate = false;
 let osSessionEnding = false;
 // A relaunch (GPU fallback, update Restart now, the dashboard relaunch, a managed
@@ -705,6 +707,7 @@ const ipcRegistrar = createIpcRegistrar({
   readInternalSecret,
   fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
   cookieHeader: sessionCookieHeader,
+  isOsSessionEnding: () => osSessionEnding,
 });
 
 /**
@@ -916,6 +919,18 @@ app.whenReady().then(async () => {
     backendUrl: BACKEND_URL,
     mintLocalToken: (url) => gateway.mintLocalToken(url),
   });
+  // Behind the same gate, and before the first dashboard window so its first
+  // click is seen; see computer-use-grant.js.
+  registerComputerUseGrant({
+    ipcMain: electron.ipcMain,
+    app,
+    assertLocalDashboard: ipcRegistrar.assertLocalDashboard,
+    getGatewayOwnership: () => gateway.getGatewayOwnership(),
+    ownsLocalListener: () => gateway.ownsLocalListener(),
+    systemPreferences: electron.systemPreferences,
+    platform: process.platform,
+    log: glog,
+  });
   windows.syncTray();
   const mainWindow = windows.createMainWindow();
   // Only now: destroying the hidden install window while it is the last one
@@ -1042,6 +1057,9 @@ app.whenReady().then(async () => {
     hostStores: { gatewayStore: store, prefsStore: appWindowPrefsStore },
   });
   const appWindowDisplays = path.join(app.getPath("userData"), "app-window-displays.json");
+  // Both app-list pollers keep every 5 s tick while a shell window is focused, so an
+  // app turned on from the dashboard shows at once, and slow down otherwise.
+  const shellWindowFocused = () => electron.BaseWindow.getFocusedWindow() !== null;
   try {
     initCrewCompanion({
       backendUrl: BACKEND_URL,
@@ -1055,6 +1073,7 @@ app.whenReady().then(async () => {
       surfaceApp: SURFACE_APP,
       userDataDir: app.getPath("userData"),
       displayMemoryPath: appWindowDisplays,
+      userActive: shellWindowFocused,
     });
   } catch (error) {
     glog("crew-companion: init failed — " + (error && error.message));
@@ -1075,6 +1094,7 @@ app.whenReady().then(async () => {
       // Which crew each app's windows show is this computer's choice, kept by the shell.
       gatewayStore: store,
       prefsStore: appWindowPrefsStore,
+      userActive: shellWindowFocused,
     });
     appWindowHost.start();
   } catch (error) {

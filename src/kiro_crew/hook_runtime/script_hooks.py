@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         _script_hooks_capability_denied,
         current_context,
         effective_denied_regexes_from_config,
+        is_unc_shape,
         logger,
         platform_compat,
         redact_via_context,
@@ -494,6 +495,13 @@ async def run_script_hook(
         # branch under the spawn).
         if platform_compat.IS_WINDOWS:
             argv = ["cmd", "/c", command]
+            # cmd.exe refuses a network-share working directory and starts in
+            # C:\Windows. The drive letter mapped to that folder names the same folder.
+            if cwd and is_unc_shape(cwd):
+                # Imported here: chat_folders_paths imports kiro_crew.hooks at module scope.
+                from kiro_crew.dashboard.chat_folders_paths import _drive_spelling
+
+                cwd = await timing.hop("hook_cwd", _drive_spelling, cwd) or cwd
         else:
             argv = ["/bin/sh", "-c", command]
         # Route argv and the strict hook allowlist through the shared spawn

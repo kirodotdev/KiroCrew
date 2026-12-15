@@ -138,13 +138,13 @@ def schemas() -> list[dict[str, Any]]:
                         "maxLength": _scope_max,
                         "description": (
                             "Optional. Restrict this correction to ONE repository, "
-                            "given as a path fragment that repository contains "
-                            "(e.g. 'src/kiro_crew'). The correction then applies "
-                            "only in sessions whose project is inside that tree, "
-                            "and is withheld everywhere else. Use it for a rule "
-                            "that is only true of one codebase; omit it for a "
-                            "durable preference that should always apply. Omitted "
-                            "means it applies everywhere."
+                            "given as a path inside it (e.g. 'src/kiro_crew'), not "
+                            "the repository's own folder name. It applies only in "
+                            "sessions whose project folder, or a folder above it up "
+                            "to the repository root, holds that path, and is "
+                            "withheld everywhere else. Use it for a rule that is "
+                            "only true of one codebase; omit it for a durable "
+                            "preference that should always apply."
                         ),
                     },
                     "applies": {

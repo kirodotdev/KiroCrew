@@ -31,7 +31,8 @@ product decisions rather than implementation gaps:
 
 Two optional, human-facing views ride alongside, neither of which grants the agent
 anything: the [live view (PiP)](#the-live-view-pip) mirrors screenshots the model
-already read, and [Cursor Motion](#cursor-motion-a-real-desktop-overlay-cosmetic-only)
+already read (or, with `computer_use.live` on, streams the driven window to its
+owner), and [Cursor Motion](#cursor-motion-a-real-desktop-overlay-cosmetic-only)
 draws a fake cursor on the real desktop so a watching human can see where a `global`
 click or drag is about to land. Cursor Motion is **not** the pointer and is
 deliberately invisible to `screencapture`.
@@ -961,7 +962,10 @@ inject arbitrary frames into every owner window's live view. See
 max_tree_nodes, max_tree_depth, text_limit, attach_screenshot, screenshot_max_px,
 screenshot_jpeg_quality, cursor_motion, cursor_motion_supported, keep_screen_awake,
 keep_screen_awake_locked_by_policy, allowed_apps, extra_denied_apps, policy_error, permissions{accessibility,
-screen_recording, responsible_hint}, limits{field: [min, max]}}`.
+screen_recording, responsible{kind, name}, responsible_hint}, limits{field: [min, max]}}`.
+`responsible_hint` is always the empty string: the responsible app is
+`responsible` (see
+[Permission probes are ADVISORY](#permission-probes-are-advisory-never-a-gate)).
 
 - `permissions` comes from a short-lived child,
   `<gateway interpreter> [-s] -P -m kiro_crew.computer_use.permission_probe`
@@ -1082,6 +1086,7 @@ and gives a downstream edition one place to reintroduce a decision.
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
 | A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
 | A macOS Cmd chord that is a menu shortcut of a background native app | `menu_bar_macos.background_chord_refusal`, in `macos_driver.press_key` | macOS hands a Cmd shortcut to the frontmost app, so one posted to a background app can do nothing while the result says it was sent. Before the post, a Cmd chord to an app that does not read as frontmost, is not a browser and is not an Electron app is matched against the app's menu shortcuts; a match refuses, naming the item and whether it is enabled, and no key is sent. The rule and what keeps the key route are under [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_menu_chords_macos.py`. |
+| A macOS character key the current keyboard layout does not type | `macos_keyboard_layout.parse_key`, in `macos_driver.press_key` | A macOS key code is a key position on a US keyboard, so on a French layout `cmd+a` sent on the US code arrives as Cmd+Q, and on a German one `cmd+z` arrives as Cmd+Y. A character key goes on the key that types it on the current layout; a character no key of it types with or without Shift, or a layout that cannot be read, refuses with nothing sent and no menu or focus read, because the US code would press a different key. Named keys are not asked. See [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_macos_keyboard_layout.py`. |
 | Launch query that is not a name | `floors.check_launch_query`, in `service.launch_app` | A path, a flag or a URL would make `computer_launch_app` run an arbitrary program. Checked before any driver is called, so it holds for every driver, not only for the ones whose catalog happens to match no path. Shell syntax is refused only on the downloaded driver's backend, whose driver accepts a command line: a native driver compares the query with its catalog's names, and an installed app's name can hold `&`. |
 | A real-pointer gesture while another session's holds the pointer for longer than the lane's bound | `service._pointer_lane`, in `service.click` and `service.drag` | Two sessions' posted events interleaved on the one cursor, and a click could land in the other session's window. A pointer-moving gesture on a driver that sets `serializes_real_pointer` (macOS, Windows) holds one process-wide lane; a second one waits up to `POINTER_LANE_WAIT_SECS` and then refuses with nothing sent (`ERR_POINTER_LANE_BUSY`). See [Threading](#one-real-pointer-gesture-at-a-time-the-pointer-lane). |
 | A coordinate gesture on a window that moved since it was read, or was never read | `service.check_point_frame` + `floors.check_window_unmoved`, in `tools._run` before the agent cursor is drawn and again in `service._aimed` once the call holds the pointer lane, right before the driver call | A screen point names a control only while the window stays where the snapshot recorded it, so a stale screenshot would click whatever is there now. On the native macOS and Windows drivers (`binds_points_to_snapshot`) a click at x/y, an `auto` point resolved to a control, or a drag needs this session's unexpired snapshot of the window and a live rect within 1 point of the one it recorded; nothing is drawn or sent otherwise. A live rect the backend cannot report refuses with the backend's own reason when it gives one (`window_bounds_refusal`: on macOS, an app-modal dialog, reached by `element_index`). A window that moved or a snapshot that expired while the gesture waited for another session's is refused too, with nothing sent, though the agent cursor may already have drawn its glide to the point. See [Image pixels to screen points](#image-pixels-to-screen-points). |
@@ -1947,12 +1952,14 @@ a Zoom annotation overlay: every public method refused or silently did nothing.
   changes a byte offset or drops a symbol has one review boundary. The SkyLight
   framework and its recipe live in `macos_skylight.py`, the only module that loads a
   private framework. `macos_ffi.py` and its owners load none, which keeps them
-  reviewable against Apple's documentation. Their one private-but-stable lookup,
-  `_AXUIElementGetWindow`, is an optional row of `_OPTIONAL_FN_SPECS` in
-  `macos_ffi_bind.py` with a documented fallback, and `macos_ffi_ax.py` reads the
-  bound function through that file's `ax_get_window_function()`. Their one private
-  dictionary key, the session dictionary's `CGSSessionScreenIsLocked`, is held and
-  read in `macos_ffi_window.py` alone, and its absence reads as unlocked.
+  reviewable against Apple's documentation. Their two private-but-stable lookups,
+  `_AXUIElementGetWindow` and libproc's `responsibility_get_pid_responsible_for_pid`,
+  are optional rows of `_OPTIONAL_FN_SPECS` in `macos_ffi_bind.py`, each with a
+  documented fallback, and their callers read the bound function through that file's
+  `ax_get_window_function()` (`macos_ffi_ax.py`) and `responsible_pid_function()`
+  (`macos_ffi_window.py`). Their one private dictionary key, the session dictionary's
+  `CGSSessionScreenIsLocked`, is held and read in `macos_ffi_window.py` alone, and its
+  absence reads as unlocked.
   `test_computer_use_skylight.py` pins each private symbol to its one file. It reads
   the code of every module in the computer-use package. Comments, docstrings and
   `if TYPE_CHECKING:` blocks are skipped, because they never run. A second file fails
@@ -3107,6 +3114,66 @@ the up still sets its flags explicitly (an explicit zero for a Command-only chor
 `test_post_key_sends_the_mask_on_the_down_and_drops_command_on_the_up` pins both
 halves.
 
+**A macOS key code names a key position, not a character.** A `kVK_*` code is
+the key in that place on a US keyboard, and the character it types is whatever the
+current keyboard layout puts there. Read from the installed layout data with Command
+held, the French layout types `q` on code 0 and `a` on code 12, so `cmd+a` sent on the
+US code arrives as Cmd+Q; on the German layout `cmd+z` arrives as Cmd+Y. So
+`macos_keyboard_layout.parse_key` sends a character key (a letter, a digit, one of the
+punctuation keys `keymap.KEY_CHARACTERS` names, or a shifted glyph) on the key that
+types that character on the current layout. The layout is read with
+`TISCopyCurrentKeyboardLayoutInputSource`, falling back to
+`TISCopyCurrentASCIICapableKeyboardLayoutInputSource` for an input method with no
+layout data of its own, then `TISGetInputSourceProperty` with
+`kTISPropertyUnicodeKeyLayoutData` and `UCKeyTranslate` under `LMGetKbdType()`, as
+Apple's Text Input Sources and `UCKeyTranslate` references describe.
+
+- **With Command or Control a character is looked up in the layout's Command map
+  first**: what each key types with Command held, unshifted. Then come what the key
+  types plain and with Shift. AppKit matches a key equivalent against the event's
+  characters with Command held, or against its characters without modifiers, so a
+  layout whose Command map is QWERTY (Dvorak - QWERTY Command) sends `cmd+c` on the
+  QWERTY C key, and a layout with no Latin letters (Russian) gets its shortcuts from
+  its Command map. Without Command or Control the plain map comes first, then Shift.
+  Control takes the Command map because the layout data does: read from all 249
+  layouts installed on a Mac, the Command map and the plain map put a letter on
+  different keys only on Dvorak - QWERTY Command (24 letters), Lao (1) and Anjal
+  (1), and on each of those `UCKeyTranslate` with Control held types the letter's
+  control character on the Command map's key (U+0003 on the QWERTY C key for
+  `ctrl+c`) and not on the plain map's (U+0009 on the Dvorak C key).
+- **A capital letter in a chord is Shift and its letter's Command key**, so `cmd+Z`
+  goes as `cmd+shift+z` does, as `keymap.parse_spec` already makes them one spec.
+  The Command map is read without Shift and holds no capital, so the capital is not
+  looked up in the plain map, where Dvorak - QWERTY Command puts `Z` on the key that
+  types `/` with Command and a layout with no Latin letters (Russian) has no `Z` at
+  all. Without Command or Control a capital is what the layout types with Shift.
+- **A glyph's implied Shift is dropped before the lookup** (`@` is `shift+2` only on
+  a US layout), and Shift is added only when the layout's key needs it. A `shift+`
+  the caller wrote stays.
+- **A named key keeps its fixed code.** Return, Tab, Space, Escape, the arrows and
+  the function keys sit in the same place on every layout, so no layout is read for
+  them.
+- **It fails closed.** A character no key of the layout types with or without Shift
+  (it may need Option, which is not added), or a layout that cannot be read, refuses
+  with nothing sent and points at `computer_type_text` and the element routes:
+  guessing the US code is the bug itself. A key with no modifier refuses on the same
+  rule.
+- **One table per input source.** The table is built once per input source id and
+  kept (at most `TABLE_CACHE_LIMIT`), so a layout switch is read on the next key
+  press that names a character. `TextInputSources.h` says the API is not thread safe
+  and that a process with no user interface must not call it from more than one
+  thread at once; the gateway has no AppKit main loop, so every call runs under one
+  module lock. Whether a process with no run loop sees a switch made after its first
+  read is not yet measured.
+- **The layout bytes are checked before `UCKeyTranslate` reads them**: format
+  `0x1002`, every offset inside the data, and at most 1 MiB. Any fault while
+  binding, reading or translating gives no table, which refuses.
+- `computer_type_text` is unchanged: `post_text` sends the text as Unicode, not as
+  key codes. `menu_bar_macos.item_chord` turns a menu item's character into a chord
+  through the same table, so the menu-shortcut check below compares like with like.
+
+Pinned by `test_computer_use_macos_keyboard_layout.py`.
+
 Two smaller findings encoded the same way: **the advertised action list lies** —
 an `AXScrollArea` advertising `AXScrollDownByPage` returned
 `-25205 (kAXErrorActionUnsupported)`, so `scroll` attempts the AX action and
@@ -3316,8 +3383,9 @@ frontmost it asks `menu_bar_macos.background_chord_refusal`:
 - **Otherwise the app's menu bar is read**, skipping its first item, the Apple menu,
   which belongs to the system. An item's shortcut is its `AXMenuItemCmdChar` with
   `AXMenuItemCmdModifiers`, turned by `menu_bar_macos.item_chord` into the
-  `(keycode, flags)` pair `keymap.parse_key` gives a chord, so `cmd+shift+s` and an
-  item drawn as Shift-Cmd-S compare equal, and a letter's case never adds Shift. The
+  `(keycode, flags)` pair `macos_keyboard_layout.parse_key` gives a chord on the same
+  table of the current keyboard layout, so `cmd+shift+s` and an item drawn as
+  Shift-Cmd-S compare equal, and a letter's case never adds Shift. The
   chord's Fn and Caps Lock bits are left out of the comparison. The first item that
   matches, in menu order, refuses the chord, naming the item's path from the bar and
   whether it is enabled. No key is sent and no item is pressed in its place: the
@@ -3326,8 +3394,8 @@ frontmost it asks `menu_bar_macos.background_chord_refusal`:
   app's own focus does not move either.
 - **A walk names nothing past its bounds**: `MAX_MENU_ITEMS` items, `MAX_MENU_DEPTH`
   menu levels below a bar item, or `MENU_READ_BUDGET_SECS` of reading. An item whose
-  character the US keymap does not type (an arrow, a function key, Delete) is never
-  matched. A menu bar that cannot be read names nothing too. In each of these cases
+  character no key of the current layout types (an arrow, a function key, Delete) is
+  never matched. A menu bar that cannot be read names nothing too. In each of these cases
   the key is sent as below.
 
 A chord that is not refused is posted, and when the app is not frontmost the result
@@ -3596,8 +3664,10 @@ call sends anything, so the refusal they share can say nothing was sent.
   process, where UIPI filters window messages, has not been measured. The probe is a
   check before a call only: a reply says the thread read one message, not that an
   earlier call did anything, so it never produces an Effect and is never evidence that
-  an action landed. `_answering` and `capture_windows._capture_in_scope` are its only
-  callers, which `test_computer_use_windows_responsive.py` pins by a source scan.
+  an action landed. `_answering`, `capture_windows._capture_in_scope` and the live
+  stream's check before a frame (`live_capture_windows.live_frame`, which passes
+  `timeout_ms=LIVE_RESPONSE_TIMEOUT_MS`, 250 ms; the other two keep the default) are its
+  only callers, which `test_computer_use_windows_responsive.py` pins by a source scan.
 * **One gate per window.** `stuck_windows` is keyed by the root HWND
   (`AppRef.window_id`, the `GA_ROOT` of the listed window), never by pid, backend,
   process or session. Every walk, every lookup with the pattern call it yields to, and
@@ -3728,6 +3798,18 @@ through `platform_compat.restrict_to_owner`, ring-trimmed to
 `SCREENSHOT_KEEP = 200`. Only the **path** is ever relayed; the bytes never enter
 a result.
 
+On Linux that folder is used only when `os.lstat` shows a real directory this account owns
+(`service._own_spool`, through `platform_compat.stat_owned_by_current_user`), and the
+mode is re-asserted only on such a folder. The name is fixed and the Linux temp folder
+is shared, so another account (an attacker, or a second Kiro Crew user) can hold it
+first. The spool then moves to `$XDG_RUNTIME_DIR/kirocrew-computer-shots` when the
+runtime folder is a directory this account owns that no other account can write into;
+otherwise the capture degrades to the tree-only `capture_failed` result. Known limits
+of that fallback: the ring sits in the RAM-backed runtime tmpfs; with linger off, a
+sandboxed runtime started before logind remade `/run/user/<uid>` may not see the
+folder; and a filesystem that reports another owner for this account's folders
+(vfat, exFAT, a squashed share) always takes it.
+
 **The window is re-read around the capture** (`capture_identity.py`, platform-free, with
 the macOS read in `macos_ffi_window.window_identity`). The capture reads one window's
 pixels by id after the walk, and in that time a drag in progress moves the window, an
@@ -3792,13 +3874,15 @@ agent's browser follows the same shape in its own module: the live card's
 frames are binary `browser_frame` messages to OWNER websockets from the
 gateway's CDP relay ([browser module spec](browser.md)).
 
-**It is a RELAY, not a capture.** `capture_snapshot_image` hands the JPEG it just
-encoded for the model to `emit_snapshot_frame`. There is no timer, no second
-`CGWindowListCreateImage`, no full-screen grab, and no way for the panel to ask
+**It is a RELAY, not a capture.** `service.snapshot` hands the JPEG the driver just
+encoded and spooled for the model to `emit_snapshot_frame`, through
+`floors.emit_live_frame`, from one place for every backend. There is no timer, no
+second `CGWindowListCreateImage`, no full-screen grab, and no way for the panel to ask
 for a frame — so opening it cannot make the agent screenshot anything, and it can
 never show a window the model did not already read. Frames are therefore sparse
 (one per `computer_get_state` with `attach_screenshot`) and are always the
-already-downscaled 1280px/q55 bytes.
+already-downscaled 1280px/q55 bytes. The owner's live stream below is the one
+exception, and only while `computer_use.live` is on.
 
 **Three suppressions, all evaluated before anything leaves the process** (the
 ingress handler is NOT the boundary and is not relied on as one):
@@ -3842,8 +3926,8 @@ audit log does not itself become a record of what was on screen.
 
 The POST runs on a daemon thread (the capture runs in a worker thread, and
 `broadcast`/`deliver` are event-loop objects — `ensure_future` off-loop raises) and
-swallows every failure; `capture_snapshot_image` additionally wraps the call so
-its own "never raises" contract cannot be broken by a decorative mirror.
+swallows every failure; `floors.emit_live_frame` additionally wraps the call so
+`service.snapshot` cannot be failed by a decorative mirror.
 
 **Panel.** `hidden → (first frame) open ⇄ chip`, docked bottom-LEFT so it never
 stacks with the browse mirror's bottom-right. Draggable, eight resize grips, two
@@ -3852,6 +3936,294 @@ the viewport. Close remembers the dismissed session so its later frames do not
 re-open the panel; a different driving session still surfaces. Read-only — no
 click-through, no input relay, no control channel. The empty state states both
 reasons a frame may be absent, so "nothing here" never reads as a fault.
+
+### The owner's live stream (`computer_use.live`)
+
+The relay above is a slideshow of the model's screenshots. With
+`computer_use.live.enabled` on (off by default, [config spec](config.md)), the owner's
+panel shows the driven window live instead, under the accepted
+[live-stream RFC](../../request-for-change/rfc-computer-use-live-stream.md). That
+reverses "it is a relay, not a capture" for the stream only: the relay is unchanged,
+stays the fallback whenever the stream does not run, and is what teammates get.
+
+**The rules** live in `computer_use/live_source.py`, platform-free: an injected clock,
+an injected sink and the facts its caller reads; no I/O, no thread, no dashboard
+import, and no public method raises.
+
+- **Who drives what.** `DrivingRegistry` is fed from the dispatch path:
+  `screencast.frame_scope` marks a dispatch in flight on entry and done on exit;
+  `service.snapshot` publishes the target `AppRef`, the walk budget it used and whether
+  the model's own capture returned an image (`live_source.publish_target`, beside
+  `emit_live_frame`, keyed by the active scope; a walk with no scope publishes
+  nothing); `service.end_turn` (`computer_end_turn`) ends the session's turn. A session
+  drives while a dispatch runs, or for `LIVE_IDLE_STOP_SECS` (10 s) after the last one
+  returned, until its turn ends: `computer_end_turn`, or the chat turn's own end
+  (`chat_turn/queue_cycle._end_computer_use_live_turn`, beside the browser card's).
+  The registry keeps at most `MAX_TRACKED_SESSIONS` sessions and drops the oldest idle
+  one first, and remembers a model image for at most as many windows, the oldest first. It keeps each session under a folded key (`set_key_fold`; the hub installs
+  the slot directory's `_normalize_slot_key`), so a dispatch that names
+  `dashboard:<slot>` and the panel that names `<slot>` meet, and each tick still
+  carries the key the dispatch named (`Tick.scope_key`), which governs the frame.
+- **One stream per gateway.** `LiveSource` starts a stream for the first watched
+  session that drives a target, and tells every other watched, driving session
+  `busy`. A stream ENDS on a condition that needs no capture: `disabled` (Computer Use
+  off), `live_off`, `unsupported` (the backend has no `live_frame` of its own: no stream
+  starts, and each watching panel is told so once), `not_watched` (every panel that
+  watched the session posted `visible: false`, or 25 s passed without a heartbeat from
+  any), `not_driving`, `consent_pending`, `stalled` or `busy`. Each panel watches under
+  its own client id (a browser tab's `TAB_ID`), so one closing leaves another watching,
+  and a panel that joins, or comes back after it hid, is told the session's current state
+  again and gets the next frame that passes the floors even when the window has not
+  changed (the unchanged-frame skip below starts over for it). `stalled` holds
+  until a model capture of that window returns an image, also when the stream ended
+  while the tick was held. A tick that answers `disabled` (Computer Use turned off
+  under it) or `unsupported` ends the stream until the session's next dispatch. A frame held by the floor or
+  the desktop PAUSES the stream instead (`secure_field`, `walk_incomplete`,
+  `window_unavailable`, `minimized`, `blank`, `denied_app`, `observation_withheld`,
+  `no_desktop_session`, `screen_locked`, `not_responding`): no frame leaves, ticks drop
+  to the idle rate,
+  and the first passing frame resumes it. Only the Windows source names `minimized` and
+  `not_responding`; on macOS a minimized or hidden window is not on screen, so its frame
+  is held `window_unavailable`. A reason outside `LIVE_REASONS` is never
+  sent; the source reads it as `window_unavailable`.
+- **Rate and flow.** A tick starts no sooner than `(walk + capture) / LIVE_TARGET_DUTY`
+  (0.25) after the previous one started, and never sooner than `1 / max_fps` after it;
+  the previous tick is the gateway's last one, so a stream that starts again right after
+  another ended keeps both. A stalled tick leaves at most the gap of one that did not
+  stall (`LIVE_SLOW_CALL_SECS / LIVE_TARGET_DUTY`, 6 s), because the stall holds the
+  stream until the window answers a model capture. After
+  `LIVE_IDLE_STEP_DOWN_SECS` (2 s) with an unchanged walk fingerprint
+  (`walk_fingerprint`), or while paused, it runs at `LIVE_IDLE_FPS` (1); a changed
+  fingerprint, a dispatch starting or ending, or the panel opening returns it to the
+  full rate. The end of a dispatch brings the next tick to the full rate also while
+  paused or idle, still within both limits.
+  A tick is skipped, never queued, while a dispatch for the session is in flight. One
+  frame is in flight per stream: the card acks `(stream, seq)` after it paints, and
+  an ack later than `LIVE_ACK_TIMEOUT_SECS` (the card bound every live view shares,
+  `live_frames.CARD_ACK_TIMEOUT_S`, 2 s), or none, steps the picture down one rung of
+  `LIVE_RUNGS` (1280 at quality 55, 960 at 45, 800 at 40, 640 at 30). A frame whose
+  JPEG digest equals the last one sent is not sent. A tick held longer than
+  `LIVE_SLOW_CALL_SECS` (1.5 s), counted from the step that handed it out, ends the
+  stream `stalled`, and while a tick is held that long every watching panel's beat is
+  answered `stalled`, the streaming panel's included.
+- **Audit and states.** The sink gets one audit record at a stream's start and one at
+  its stop (stream id, frames sent, duration, stop reason; never pixels, app or
+  title), and one state event per change for each session (`live`, `paused` or
+  `ended`, with its reason).
+
+**The seam.** `ComputerUseBackend.live_frame(app, req)` is one in-memory capture of
+the target window at the rung's size and quality between two walks of it at the
+session's budget (`floors.capture_between_walks`). The capture is refused before
+encoding when the walk before it holds a secure element, was truncated or names an
+unknown window. Whenever it attached a JPEG, a fresh walk follows and the frame leaves
+on that walk: a secure element, a truncated walk or another window in it holds the
+frame with that walk's reason, so a password field that appeared before the capture
+never leaves in a frame. The walk after one frame's capture is kept
+(`floors.LiveWalks`, one per backend, used once) and serves as the walk before the next
+frame's when it read the same window at the same budget (the picture rung aside) less
+than `floors.LIVE_WALK_REUSE_SECS` ago and permits a screenshot. That bound is
+`LIVE_SLOW_CALL_SECS / LIVE_TARGET_DUTY`, 6 s, the longest gap the duty cap leaves
+between two ticks of a stream that has not stalled, so a running stream walks once per
+frame. A fresh walk comes before the capture when the kept walk withheld the window or
+read another one, the last capture attached no image, the window or budget changed, or
+the kept walk is older than that bound. A pause decided before the walk pair (a locked
+screen, a window that does not answer, the service's checks, the hub's own) leaves the
+kept walk in place, and so does a frame the service holds after the pair (a denied
+title, a frame that is not a JPEG): the next capture within the bound runs on it, and
+the walk after that capture still decides whether its frame leaves.
+Its refusal text is a reason code, never prose,
+because it never reaches the model. The base class answers `unsupported`, so
+`UnsupportedBackend`, the upstream driver's `CuaBackend`, `LinuxBackend` and any remote
+executor refuse by inheritance; `select_default_backend` stays the only platform
+branch. `ComputerUseService.live_frame` asks, in order, the keystone
+(`enable_state.is_enabled`, read on every frame: Computer Use off, or kept off by a
+policy, holds it `disabled`), the screenshot channel
+(`gate.permitted_observation_channels`), the backend's `session_refusal`, and the
+target policy on the published target; then calls the backend once, applies
+`floors.harden_snapshot`, maps the screenshot floor and the omitted-image code through
+`floors.live_hold_reason` (which also refuses a frame that is not a JPEG), and checks
+the target policy again on the title that walk read. It never writes the index, never
+spools and never relays; any failure holds the frame as `window_unavailable`.
+
+**The macOS source** (`computer_use/live_capture_macos.py`: `MacOSLiveFrame.live_frame`,
+which `MacOSBackend` inherits, under `run_guarded`). Each tick reads the screen lock first
+(`session_macos.screen_locked`, fresh, a definite yes only) and refuses
+`screen_locked` before any read of the window; a process outside the desktop session
+was already held `no_desktop_session` by the service. It then walks the window again
+with `snapshot_macos.build_snapshot` at the session's budget, so the floor judges what
+the window holds now rather than at the model's last read, and captures it through
+`capture_macos.capture_window_frame`: the half of `capture_snapshot_image` before the
+spool. That is the screenshot floor (a secure element, a truncated or depth-truncated
+walk or an unknown window: nothing is encoded), then the window's owner, layer and
+bounds read before and after the capture (`capture_identity.capture_unchanged`), so a
+window that moved, resized, closed or changed owner in between drops the frame
+(`window_unavailable`), and a NULL image is `window_unavailable` too. A frame the capture
+attached leaves on the walk after it (`floors.capture_between_walks`), so a password
+field that appeared before the capture pauses the stream `secure_field` with that frame
+unsent, and that walk is kept as the walk before the next frame's capture. The JPEG stays in memory: no file, no index entry, no relay. Nothing on the path sends input or moves the
+pointer, and a fault in the walk or the read is a held frame, not an exception.
+`MacOSBackend.live_capture_needs_consent` (from `MacOSLiveFrame`) is true, because a window capture can be the
+first one that raises the system's screen-capture question; the hub waits
+(`consent_pending`) until a model capture in this gateway run returned an image.
+
+**The Windows source** (`computer_use/live_capture_windows.py`, `WindowsBackend.live_frame`
+under `run_guarded`). Each tick asks `windows_desktop.input_desktop_reachable` first: a
+definite no, the measured answer while the session is locked or disconnected, refuses
+`screen_locked` before any read of the window, because UI Automation and `PrintWindow`
+keep working behind the lock screen; an unreadable answer refuses nothing. Session 0 was
+already held `no_desktop_session` by the service. It then asks
+`windows_ffi.window_responds`, the probe the walk and the capture also ask (see "The
+window must answer one `WM_NULL`"), with the stream's own bound,
+`timeout_ms=LIVE_RESPONSE_TIMEOUT_MS` (250 ms) rather than the 2 s default: a send that
+waits out the bound, or one `SMTO_ABORTIFHUNG` returns at once for a thread Windows
+already counts as hung, refuses `not_responding` before any walk, from the first tick of
+the hang to its end. The walk's own check would wait 2 s, past `LIVE_SLOW_CALL_SECS`,
+and its refusal names no stream reason. A send that fails any other way (UIPI, a handle
+that died) refuses nothing. It then walks the window again with
+`snapshot_windows.build_snapshot` at the session's budget (or uses the walk kept from
+the last frame, as on macOS) and, when the screenshot floor
+permits, captures it through `capture_windows.capture_window_frame`, the half of the
+model's `capture_snapshot_image` before the spool: `PrintWindow` into a DIB, never
+`BitBlt`, DXGI or the display, with a minimized window (`minimized`) and a uniform frame
+(`blank`) named. That capture runs between two reads of the window's owner pid and bounds
+(`window_is_live`, `window_bounds`, `window_pid`, through
+`capture_identity.capture_unchanged`), so a window that moved, resized, closed or
+changed owner in between drops the frame (`window_unavailable`), and a frame the capture
+attached leaves on the walk after it (`floors.capture_between_walks`), as on macOS. The
+JPEG stays in memory, nothing sends input, and a fault is a held frame. The walk runs on the hub's
+thread, which enters the MTA and builds its own UI Automation client as dispatch
+threads do; `live_capture_needs_consent` stays false, since Windows asks no capture
+question. Each tick encodes, an unchanged window included: the source's JPEG digest
+check keeps an unchanged frame off the wire, and the encode cost is what the proof
+measures. A target that stops answering after the response check holds the tick until
+the call under way gives up: the capture's own probe refuses it, `PrintWindow` holds its
+capture worker for at most the capture deadline (`capture_bound.CAPTURE_DEADLINE_SECS`,
+5 s), and a walk waits as long as its UI Automation calls do (see
+[A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)).
+The frame is held, and a tick that took longer than `LIVE_SLOW_CALL_SECS` ends the stream
+`stalled`, which holds until a model capture of the window returns an image. So a hang
+that begins inside a tick stops the stream rather than pausing it `not_responding`
+(measured on a Windows host: a 12 s hang that began inside a tick held that tick for the
+whole hang).
+
+**The hub.** `dashboard/computer_use_live_hub.py` runs the rules on one daemon thread,
+`computer-use-live`, never the subprocess pool or the dispatch pool, so a capture that
+does not return holds only that thread. The thread starts when a panel first posts
+`visible: true` and ends itself once nobody watches and no stream runs; as it ends, on
+any path, it calls the backend's `live_thread_done`, which frees what the ticks built on
+it (the Windows driver releases the UI Automation clients through
+`windows_ffi.release_all_clients`, the release that is safe from any thread, so each
+dispatch thread builds a fresh client on its next call). Each tick calls
+`ComputerUseService.live_frame` under the tick's `scope_key`. The hub holds the one
+cache of the facts, read again once a second; the source asks it on every step and the
+routes share it, so no fact is older than a second: `enable_state.is_enabled`,
+`computer_use.live` from the live config snapshot (unreadable reads as off), whether the
+backend streams (its class has its own `live_frame`), and the capture consent, which is
+ready unless the backend sets `live_capture_needs_consent` (the macOS driver does) and no
+model capture in this gateway run has returned an image. Each frame reads the keystone
+again in the service, so no frame is captured once Computer Use is off. Frames and state events reach the
+event loop through `loop.call_soon_threadsafe`.
+
+- **Frames** go as one binary message through the shared `live_frames` codec, header
+  `{type: "computer_use_live_frame", session_key, stream, seq, w, h, app}`, where `app`
+  is the display name bounded by the relay's charset (`screencast.app_label`) and
+  never the window title.
+- **State** goes as the `computer_use_live` event, `{session_key, stream, state,
+  reason}`.
+- **Audience.** Both go through `deliver_ws_host_owners_bytes` and
+  `deliver_ws_host_owners` (`websocket_hub`), which send to the owner sockets that
+  `redaction_audience.socket_reads_as_owner` passes: never a socket a Shared Crew
+  teammate opened, and never an app token's. The relay's `deliver_ws_owners` reaches
+  teammates as before.
+- **Audit.** The SEL gets `computer_use_live_start` (`stream=<id>`) and
+  `computer_use_live_stop` (`duration_s`, `frames`, `reason`, `stream`), caller
+  `dashboard`. Never pixels, the app, a title or the session.
+
+**The routes** (`dashboard/handlers/computer_use_live.py`, registered in
+`routes/system.py`, labels `computer_use.live.visibility` and `computer_use.live.ack`,
+tier `UNSTABLE`, deny-other for the pane relay): `POST /api/computer-use/live/visibility
+{session_key, visible, client}`, where `client` is the tab's own id (at most 64
+characters, empty when absent), answered with `heartbeat_s` (`LIVE_HEARTBEAT_SECS`,
+10 s), and
+`POST /api/computer-use/live/ack {session_key, stream, seq}`. Each checks, in order: the
+internal secret, 403 `internal_secret_required`; `require_owner_dashboard_request`, 403
+`owner_only` for an app token, an anonymous caller or a non-owner session; a teammate,
+403 `owner_only` by the path row `teammate_access.COMPUTER_USE_LIVE_PATH_PREFIXES`
+([shared-crew spec](shared-crew.md#what-a-teammate-may-do)); a 4 KiB body cap; a slot
+this dashboard owns, else 404 `unknown_session`; well-formed fields, else 400
+`invalid_visible`, `invalid_client`, `invalid_seq` or `invalid_stream`; Computer Use
+on, else 403 `computer_use_disabled`; the setting on, else 403 `live_off`. A
+`visible: false` post skips the last two: it only drops that tab's watch, which starts
+nothing, and a watch the gateway kept because the view was off would start a capture
+for a panel that is gone if the view were turned on again inside
+`LIVE_WATCH_TIMEOUT_SECS` (25 s). A `visible: true` post and an ack keep both. No
+listener is added: remote viewing goes through an SSH or SSM port forward to the
+loopback dashboard.
+
+**The card** (`website/src/hooks/useComputerUseLive.ts`, used by `ComputerUseLiveView`).
+The open panel in a visible tab posts `visible: true` for the session its relayed frames
+name, under the tab's `TAB_ID`, again every `heartbeat_s` the answer carries, and
+`visible: false` when it collapses to the chip, closes or the tab is hidden, also while
+its beats are refused, so the gateway drops its watch with the view off. A session's
+posts go one at a time, in the order they were made, so a `false` never reaches the
+gateway before a `true` sent earlier. A socket that opens after the first counts as the
+panel coming back: the store drops what the earlier socket said (`opened`, which also
+covers a replaced socket whose close the page never saw), and a watching panel posts
+`false` and then `true`, so the gateway tells it the state again. A refused post (403
+or 404) comes back with its code, is not journaled as an error, and the panel keeps
+showing the relay; it keeps beating, so turning the view on needs no reload, except
+after `owner_only` or `internal_secret_required`, which no beat can change.
+`useWebSocket` hands each binary message to `computerUseLiveStore` first, which takes
+only `computer_use_live_frame` headers (the shared `live/liveFrame.ts` decoder) and lets
+any other frame through to the browser card's store; the `computer_use_live` event goes
+to the same store. Frames for the session key the visibility answer named paint on one
+canvas through `live/livePaint.ts` (one bitmap, newest wins, no ring), and each painted
+frame is acked. The gateway may send a frame as soon as a `visible: true` post reaches
+it, and sends a frame of an unchanged window only once, so a frame that arrives before
+the panel listens (it opens, opens from its chip, shows again in a tab that was hidden,
+follows another session, or joins again after another socket opened, and the moment
+between the answer and the listener) waits in the store: the newest one for each session
+key, handed to the first listener of that key and to no later one. The store keeps one
+only while a panel of the page watches, and drops it when its stream ends or another
+stream of that session is named, and when the socket closes or another opens. The page
+keeps it rather than the gateway holding the frame back, because only the page knows
+when it listens: it reads the answer, renders and only then listens, all after the
+gateway has answered. A frame still decoding when the panel stops watching or follows another
+session is dropped unpainted and unacked. The hook keeps no copy of a painted frame: it
+records whose frame is on the canvas (its session, stream, `app` and paint time), and a
+painted frame never shows under another session. A panel that collapses or closes drops
+that record with its canvas, so the panel opened again shows the relayed screenshot and
+names it until the next live frame paints; no frame is painted or acked twice. A frame
+reads as its stream being live even when the state event was lost, and a closed socket
+clears the store, so a stale `live` does not outlive it.
+
+The view's JSX reads the picture and every caption (the header's app, the footer's time
+and line, the dot) from one pure function, `panelCaption`, over which picture is shown
+and the live frame painted, so no caption names a picture the panel does not show. The
+canvas shows the painted live frame until a relayed frame newer than it arrives, and
+while its stream is live it stays over any relayed one; when the stream pauses or ends,
+or the socket closes, that frame stays with the time it was painted, also while the tab
+is hidden. While the canvas shows it, the header names its `app`, so a stream that
+follows another app the agent read without a screenshot never sits under the app of the
+last screenshot; the footer says "Live · read-only" with no time while its stream is
+live, else the reason from the catalog (`components.computerUseLive.*`, text nodes
+only) or "Last screenshot", and the dot pulses only while live. Otherwise the header and
+the time are the relayed frame's. With no stream at all the panel reads exactly as it
+does with the live view off: the relay's own line
+(`components.computerUseLiveView.read_only_relayed_from_the_agent_s_own_screensho`)
+wider than 420 px, else "Read-only", and a dot that pulses once a relayed frame came.
+While a stream exists but has painted nothing the dot stays still, and the footer says
+the reason, else "Last screenshot" over a relayed frame, or "Read-only" before any. A
+reason outside the closed set reads as a generic "Paused", and a raw code never renders.
+Every stream line fits the panel's default 300 px width beside its time in each shipped
+language. A live frame's `app` counts only as a string, whose charset and length the
+gateway bounds (`screencast.app_label`); any other names no app, and the frame still
+paints and is acked, since an unacked frame would lower the picture.
+
+**Settings.** The More section of `ComputerUsePanel` holds the switch
+(`computer_use.live.enabled`) and, while it is on, the frame-rate select over
+`max_fps_choices`. The optimistic save merges `live` key by key, as the PUT does
+(`optimisticConfig`).
 
 ---
 
@@ -4121,9 +4493,13 @@ install` again while signed in at the Mac, for the login service). Two readers:
   out of `ready` is kept and a process outside the window server is `KIND_NONE` too.
   Nobody signed in comes first, then a window server that answers no session, then
   another user at the console; setup reads `temporarily_unavailable` /
-  `no_desktop_session` with the cause's sentence. It reads the session of the process
-  that asks, so `kirocrew computer setup` answers for its own shell (its usage text
-  says so).
+  `no_desktop_session` with the cause's sentence. The code itself travels as the setup
+  document's `session.cause` (`SessionInfo.cause`, empty for every session that was not
+  refused and on every other platform); the handler keeps it only from its own copy of
+  the set (`_SESSION_CAUSES`, pinned equal to the keys of `CAUSE_TEXT`) and sends `""`
+  for anything else, and the dialog picks its body from it (see Setup). It reads the
+  session of the process that asks, so `kirocrew computer setup` answers for its own
+  shell (its usage text says so).
 - **The dispatch chokepoint**, through `MacOSBackend.session_refusal()`
   (`REFUSAL_UNSUPPORTED` with the cause's sentence). It refuses only when the window
   server answers no session (`dispatch_cause`): with no session nothing lists, walks,
@@ -4253,8 +4629,8 @@ behind the same seam. No upstream code ships in the wheel.
 - **Install dir protection**: `<data-home>/computer-use/` is a READONLY crew-home
   leaf and a protected path, like the keystone and the Browser Harness prefix, so a
   sandboxed process cannot replace the driver, rewrite its record, edit setup
-  progress or write a pass into the built-in Linux driver's desktop check record
-  (`desktop-check.json`).
+  progress or write a pass into the built-in Linux and macOS drivers' desktop check
+  record (`desktop-check.json`).
 - **Selection** (`backend.select_default_backend`): the keystone's `driver` key
   (`auto` / `native` / `upstream`). Linux and Windows `auto` and `native` are the
   native driver, and only `upstream` (set in the owner-only `computer_use.json`)
@@ -4396,9 +4772,9 @@ press goes to the operator's keyboard focus, taken first for an addressed elemen
 (`WindowsBackend._focus`). The other four capabilities keep the session's values. The
 session's one limitation, `desktop_session.LIMIT_WINDOWS_BACKGROUND_SURFACES` (background
 clicks some surfaces refuse), describes the upstream driver only, so it is dropped,
-and no native line replaces it: `limitations` is backend English the Settings card
-and the setup dialog render as-is, so the localized capability row in the card's
-Diagnostics list (`cap_background_input`, No) carries the fact. The keystone-off and
+and no native line replaces it: `limitations` is backend English the Settings card's
+Diagnostics list renders as-is, so the localized capability row beside it
+(`cap_background_input`, No) carries the fact. The keystone-off and
 policy-locked documents make the same claim; the Session 0 and unreadable-id
 documents are unchanged (no capabilities, the reason in `problem`), and so are the
 upstream driver's Windows document and the native macOS and Linux documents.
@@ -4648,8 +5024,8 @@ incidental. Each was measured on Windows 11:
   a bare `c`. An implied shift (`$`, `A`) is folded into `modifiers`, so
   `parse_spec("A") == parse_spec("shift+a")`. The folded key of a glyph is its US
   base key, the keystroke only on a US layout, so a driver that reads the live
-  layout takes the glyph from `keymap.shifted_glyph` (the native Linux driver
-  does). What `win` MEANS stays a per-platform
+  layout takes the glyph from `keymap.shifted_glyph` (the native Linux and macOS
+  drivers do; macOS reads every character key through `keymap.key_character`). What `win` MEANS stays a per-platform
   decision — it is canonical rather than folded onto `cmd`, since macOS's shared
   `FLAG_COMMAND` is that platform's answer and not a cross-platform fact.
 - **Frames are window-local or absent, never unlabelled.** `_local_frame` returns
@@ -6191,7 +6567,8 @@ things:
 - **What leaves.** `shape_document` keeps only the documented keys, maps every
   enumeration outside its vocabulary to a neutral value (an invented `state`
   becomes `error`), whitespace-collapses and caps every string, and keeps a step
-  as its `id` and `status` only. A raised exception, including a missing setup module, becomes a
+  as its `id` and `status` only. The session leaves as `kind`, `detail` and
+  `cause` (a key of `session_macos.CAUSE_TEXT`, else `""`). A raised exception, including a missing setup module, becomes a
   shaped `error` document whose sentence is the handler's own, never the
   exception text.
 
@@ -6211,16 +6588,17 @@ limit that blocks it) or, without one, the state's sentence, and `recoverable`
 is false only where no action here can help (no native driver, no desktop
 driver for this OS, a session the driver cannot use). `user_action` stays the
 next step. `limitations` holds standing platform limits only (no uinput), and a
-session limit that is itself the failure is moved out of it so it is shown once. The card and the dialog render the problem, with
-the next step appended, through `ErrorNotice`; a plain `user_action` line is
-shown only when there is no problem. A launch the system blocked
+session limit that is itself the failure is moved out of it so it is shown once. The card and the dialog render the problem's own
+reason through `ErrorNotice` (`problemText`); neither renders `user_action`, the
+next step `kirocrew computer setup` and the agent read, because each view's
+heading and buttons already say it. A launch the system blocked
 (`install_blocked`, `launch_blocked`) shows the localized blocked reason (in the
-dialog under its own heading, "Something on this computer stopped the driver",
-never "The driver is not answering") and a **Use the built-in driver** button,
-and the reason ends "or keep using the built-in driver" (`install.blocked_message`,
-`blockedKey`). Only the upstream driver is ever blocked, and it runs only on Linux
-and Windows, which both have a built-in driver, so neither the text nor the button
-has a second form; macOS `driver: upstream`
+dialog under its own heading, "Allow the open-source driver", never "Restart the
+driver") and a **Use the built-in driver** button. The backend's reason ends "or
+keep using the built-in driver" (`install.blocked_message`); the dialog's
+(`blockedKey`) asks only to allow it, beside that button. Only the upstream driver
+is ever blocked, and it runs only on Linux and Windows, which both have a built-in
+driver, so neither the text nor the button has a second form; macOS `driver: upstream`
 (`unsupported_platform`) shows the same button. The `use_builtin_driver` action
 sets the keystone's `driver` back to `auto` (the built-in driver on Linux, macOS
 and Windows) and uninstalls nothing; on an OS with no built-in driver it does nothing.
@@ -6242,16 +6620,17 @@ false, a missing
 `linux_session.capabilities` as they are.
 
 The setup document carries no grant readings at all: the native macOS driver's
-walk is `ready` alone (see below), and nothing in the setup read calls
+walk is `verify`, `ready` (see below), and nothing in the setup read calls
 `permissions.probe()` in the gateway, where a ctypes fault cannot be caught. The
-Settings card's two advisory grant rows, the `responsible_hint` line and the two
-**Open … Settings** buttons read the config payload's `permissions` (the out-of-process probe of
-`GET /api/computer-use/config`), and so does the card's Needs permission badge;
+Settings card's two advisory grant rows, the responsible-app line and the
+**Open System Settings** button read the config payload's `permissions` (the out-of-process probe of
+`GET /api/computer-use/config`), and so do the card's Needs permission badge and the
+dialog's permission steps (below);
 on macOS the panel's config query re-polls that probe every 5 s, never starting a
 poll read while one is in flight, while either grant reads anything but `granted` or
 `unsupported`, so a grant made in System Settings shows on its row without a
 reload. `unknown` (a probe that timed out or could not run) is retried, not
-final. The poll stops after 3 minutes, and each **Open … Settings** click starts
+final. The poll stops after 3 minutes, and each **Open System Settings** click starts
 those 3 minutes again without a read of its own. Windows and Linux never poll:
 the Windows probe answers `granted`, `unsupported`, or `unknown` after a
 timeout, and a retried `unknown` would spawn a probe child every 5 s for
@@ -6268,12 +6647,14 @@ and the real cursor moves only for a click or drag the agent names as a
 real-cursor one. On Linux one short line says the agent's key presses take the
 keyboard focus; the guide explains the rest (`ComputerUsePanel.test.tsx`).
 Check again in the dialog re-reads the document (every read re-detects the
-session and the driver), or posts `verify` after a failed desktop check.
+session and the driver). After a desktop check that did not pass (`verify_failed`
+or `verify_waiting`, `retriesCheck`) the same button posts `verify` and is named
+Run check, so one action keeps one name.
 
 None of the actions turns the feature on. The intro's Turn on Computer Use is the existing
 keystone PUT (`{"enabled": true}`), and `ready` is the setup module's verdict.
-On the upstream driver and on the built-in Linux driver it requires both the
-keystone and a passed desktop check.
+On the upstream driver and on the built-in Linux and macOS drivers it requires
+both the keystone and a passed desktop check.
 
 **On the built-in Linux driver `ready` means a passed desktop check for this
 desktop on this version of Kiro Crew.** There `verify` runs
@@ -6308,8 +6689,8 @@ desktop on this version of Kiro Crew.** There `verify` runs
   with `no_capture_route` counts the same. A listing that failed, no permitted
   window, no readable tree among the windows read, and every other capture that
   brought no image on the window that decided fail it, with a detail naming which (`CAPTURE_REASONS` names each
-  `OMITTED_*` code `x11_capture` stamps and each floor that withheld the image; a code
-  only another platform's capture stamps never reaches the check). On route `x` the
+  `OMITTED_*` code `x11_capture` and `capture_macos` stamp and each floor that withheld
+  the image; a code only the Windows capture stamps never reaches the check). On route `x` the
   listing runs from the top of the stack, and a window another one covers, Kiro
   Crew's own included, fails as `OMITTED_OBSCURED`. The app's name and the driver's own
   sentence pass `policy.redact_result` (the sentence is also capped at
@@ -6324,12 +6705,16 @@ desktop on this version of Kiro Crew.** There `verify` runs
   pass. It is a bounded map (`MAX_ENTRIES`, 8; past it the oldest entry is
   dropped), each entry keyed by the platform's identity and Kiro Crew's version
   (`kiro_crew.__version__`) and holding `passed`, the time and a short `detail`
-  (`MAX_DETAIL_CHARS`; a longer one is cut and ends in `CUT_MARK`). The identity is
+  (`MAX_DETAIL_CHARS`; a longer one is cut and ends in `CUT_MARK`). An entry
+  recorded before its check ended also holds `"waiting": true` (stored only then;
+  a non-boolean value makes the entry malformed). The identity is
   `SessionInfo.check_identity`, which `linux_session.setup_session_info` fills for a
   supported session (`_check_identity`) with the route, the X server's vendor, the
   display, the uid, `WAYLAND_DISPLAY`, the program name of the compositor listening
   on that socket and `XDG_CURRENT_DESKTOP`, each `""` where the session has none and
-  each cut to `MAX_FIELD_CHARS` by `check_record`; macOS and Windows supply none.
+  each cut to `MAX_FIELD_CHARS` by `check_record`; `desktop_session.detect_macos`
+  fills it for a supported session with `macos_check_identity()` (see the macOS
+  check below); Windows supplies none.
   Each field names which desktop, never which run of it (no pid, socket inode,
   cookie or path that changes per login), so the same desktop after a new login or a
   compositor restart keeps its check. The compositor's name is the kernel's name for
@@ -6352,7 +6737,7 @@ desktop on this version of Kiro Crew.** There `verify` runs
   cannot be placed or whose name cannot be read) the identity is `()`, which no
   record matches: the session's limitations end with
   `linux_session.LIMIT_UNNAMED_DESKTOP`, and `verify` runs no check and records
-  nothing. `build_status` reports such a supported session as `error`, with `verify`
+  nothing. `build_status` reports such a supported Linux session as `error`, with `verify`
   failed and the problem `unnamed_desktop` (recoverable) whose message and
   `user_action` are that limitation, ahead of the keystone, a check in flight and any
   record it is handed. So setup never says `ready` there, never asks for the check,
@@ -6368,7 +6753,8 @@ desktop on this version of Kiro Crew.** There `verify` runs
   A supported session with no identity is `error` (`unnamed_desktop`, above). With
   no record the state is `not_configured` with `verify` current ("Run the desktop
   check."); while the check runs it is `validating`; a failed one is `error` with
-  `verify` failed and the problem `verify_failed` carrying the detail; a passed one
+  `verify` failed and the problem `verify_failed` carrying the detail (or
+  `verify_waiting` for an entry recorded `waiting`, below); a passed one
   goes on to the keystone, as on the upstream driver (`disabled` with `ready`
   current while it is off, otherwise `ready`). A record for another desktop or
   another version does not count, so a new display, X server, route, user, Wayland
@@ -6377,14 +6763,90 @@ desktop on this version of Kiro Crew.** There `verify` runs
   and uid matches no desktop.
 - `reset` leaves the record in place: it removes the open-source driver's
   install, which the built-in driver has none of, so the dialog's error view offers
-  no Reset on the built-in driver, only Check again, which posts `verify`.
+  no Reset on the built-in driver, only Run check, which posts `verify`.
 
-**The built-in macOS and Windows drivers run no desktop check yet, and setup never
-claims one.** There `ready` means only that the keystone is on and the desktop
-session is supported; the macOS grants show on the card, from the config route's
-probe. So:
+**On the built-in macOS driver `ready` means a passed desktop check for this
+install on this version of Kiro Crew.** `verify` runs the same `desktop_check.run`,
+with three differences, all in `setup._macos_verify`:
 
-- their walk keeps the `verify` id with the status `not_applicable` in
+- **The capture is measured in memory.** The macOS backend's `snapshot` spools its
+  frame to a file (`persist_jpeg`), so the check passes
+  `measure=capture_macos.measure_snapshot_image`: `desktop_check` asks the driver
+  for the tree alone (`TREE_REQUEST`), runs `floors.harden_snapshot`, and only then
+  hands the snapshot to the callable, which applies `floors.screenshot_permitted`
+  and encodes the one window at `MIN_SCREENSHOT_MAX_PX` through
+  `capture_window_frame`, the same re-checked in-memory capture an agent's screenshot
+  and the owner's live stream take (`capture_identity`, then
+  `_encode_window` with the blank-frame check). So a blank frame fails the check
+  as `OMITTED_BLANK_FRAME` and a window that changed across the capture as
+  `OMITTED_WINDOW_CHANGED`, each named in the detail (`CAPTURE_REASONS`).
+  The frame stays in memory and is only measured; nothing is spooled. A callable
+  that raises counts as `OMITTED_CAPTURE_FAILED`, and with no capture route
+  (`capture=False`) it is never called.
+- **The identity is the install and its holder.** macOS grants belong to the app it
+  holds responsible, so `desktop_session.macos_check_identity()` keys the record by
+  whether the desktop app hosts the gateway (`hosted_by_desktop()`, the
+  `KIROCREW_DESKTOP_GATEWAY` flag), the interpreter's real path
+  (`realpath(sys.executable)`), the macOS major version, and the holder:
+  `permissions.holder_identity(os.getpid())` as `holder` and `holder_path`. That is
+  the record and the first rules `responsible_app` reads, without the reads that only
+  choose its words (the parent, the process-table pass), so a status read pays two
+  libproc reads for it: `self` with no path, `app` with the bundle's path, `program`
+  with the executable's path, or `unknown` with no path when macOS names no holder
+  (no record, an unreadable holder, any failure). A gateway started from a terminal,
+  the same install under another terminal, an editor's terminal or as a service macOS
+  holds responsible for itself (`self`), another app copy or a macOS upgrade asks for
+  the check again, so a pass recorded while Terminal held the grants never makes setup
+  Ready under iTerm. `unknown` is its own value: it never matches a pass recorded under
+  a named holder or `self`, and a pass recorded under it counts only while macOS still
+  names none (a macOS without the lookup reads `unknown` every time). An entry
+  recorded before the holder was part of the identity has three fields, so it never
+  matches and the check is asked for again. Every writer and reader builds it the same
+  way: `_macos_verify` records under the session `detect_macos()` reads at the click,
+  and `_native_check` looks up under the session the status read detects, both through
+  `macos_check_identity()`; `kirocrew computer doctor` reads no record. Only a
+  supported session carries it; a refused one (`session_macos.refusal_cause`) records
+  nothing.
+- **The check is bounded.** On macOS 15 and later a direct capture can make macOS
+  ask whether the responsible app may capture the screen, and the capture waits
+  for the answer. The check runs on its own daemon worker
+  (`cu-macos-desktop-check`), and the action waits `MACOS_CHECK_TIMEOUT_SECS` (20 s,
+  under the handler's 25 s `verify` deadline). Past it the action records
+  `ERR_MACOS_CHECK_TIMED_OUT` with `waiting`, so the card leaves Validating with the
+  problem `verify_waiting`, not `verify_failed`: the grants may be on, and the way
+  on is to answer macOS, then run the check. The worker records its own outcome
+  when it ends, however late, so a late answer replaces the timeout and its
+  `waiting`; both writes run under one lock, and
+  the timeout is written only when the worker has not finished, so it never
+  overwrites the worker's outcome. A click while the earlier worker still waits
+  starts no second check and records `ERR_MACOS_CHECK_STILL_WAITING`, also with
+  `waiting` (so `verify_waiting`), under that
+  worker's lock and only while it has not finished, so a click after its outcome
+  is in starts a new check, even while its thread is still ending. A record the
+  worker could not write, when it finished in time, is the action's failure
+  (`action_failed`).
+
+The check runs only on the owner's `verify` POST; a status read never captures,
+so a macOS question appears only after that click. On the built-in macOS driver
+the verify view adds one line (`verify_allow_macos`): stay at the Mac and choose
+Allow if macOS asks. A check on the built-in macOS driver that did not pass reads
+as one step (`checkFailedKey`). A failed one (`verify_failed`) is
+`verify_failed_macos`, which names what the check needs: open a window in another
+app for the check to read, then run the check. A grant that still reads missing
+shows as its own step, so the line names no grant. It names no app: the check reads whichever permitted app has a window,
+and an operator's allowed apps can leave out any one app. One that had not ended
+(`verify_waiting`) is `verify_waiting_macos`: answer the question macOS shows, then
+run the check. A waiting check is no grant step, whatever the probe reads (see the
+permission steps below). That line replaces the check's own
+reason in the dialog's `ErrorNotice` and in the card's notice; the reason itself,
+which names the app and what the check found, stays in the card's folded
+Diagnostics list (`diag_problem`), and the agent and the CLI read it unchanged.
+
+**The built-in Windows driver runs no desktop check yet, and setup never claims
+one.** There `ready` means only that the keystone is on and the desktop session is
+supported. So:
+
+- its walk keeps the `verify` id with the status `not_applicable` in
   every outcome (`ready` and `disabled` included), and the `ready` pass in
   `build_status` never marks a `not_applicable` step done;
 - a native failure (no built-in driver on this OS, no desktop session, a session
@@ -6393,50 +6855,179 @@ probe. So:
   only, so it is false on every native driver, even beside a leftover upstream
   install;
 - the `restart_driver` action acts on the upstream driver only, and so does
-  `verify` outside native Linux. On the effective native driver they return the
+  `verify` on native Windows. On the effective native driver they return the
   document and never build the supervisor, so a direct POST cannot start a
-  leftover upstream install. The card offers neither on macOS and Windows, and the
-  dialog's rail hides a `not_applicable` step, so their rail shows Ready alone.
+  leftover upstream install. The card offers no Restart driver on a native driver
+  and no Run check on Windows, and the dialog's rail hides a `not_applicable` step,
+  so the Windows rail shows Ready alone.
 
 The UI is three pieces under `website/src/pages/settings/`:
 
-- `computerUseSetup.ts`, pure: `viewFor(doc)` maps every contract state to one
+- `computerUseSetup.ts`, pure: `grantStep(doc, permissions, screenRecordingTurnedOn)`
+  is the one readiness derivation for the macOS grants. On the built-in macOS
+  driver at its desktop check (`not_configured` with `verify` current, or a
+  `verify_failed` error: no check runs and none passed), a grant that reads
+  `missing` is the step, Accessibility before Screen Recording. A plain Ready is
+  never a step: a passed check proves the grants for this install, and the probe's
+  reading is advisory (a grant can read `missing` and still work), so after a pass
+  the badge reads Ready and the dialog shows Ready whatever the reading. At the
+  check only, a Screen Recording grant the dialog saw turn from `missing` to
+  `granted` gives the `restart` step, because macOS applies that grant only to an
+  app started after it. `watchScreenRecording` keeps that observation for one
+  gateway: a new start time after a known one clears it and records the config
+  query's `dataUpdatedAt` at that moment, and only a reading that arrived later can
+  read `missing` for it again, so a reading from before the restart, cached or
+  handed out again, never asks for a second one (`sawScreenRecordingTurnOn` is the
+  cue `grantStep` takes). `unknown` and `unsupported` are never a step. `viewFor(doc,
+  permissions, screenRecordingTurnedOn)` shows the `permission` view for any step
+  and `readinessFor(doc, permissions)` reads Needs permission for the same call
+  without the dialog's observation, so the badge and the view cannot disagree
+  (`computerUseSetup.test.ts` pins it over every state and reading); the restart
+  step is the dialog's alone, and the badge reads Needs setup there.
+  `viewFor` otherwise maps every contract state to one
   view (Session 0 and a missing desktop on macOS, Windows or Linux, both reported
-  as `temporarily_unavailable`, get their own views rather than "The driver is not
-  answering"; on macOS the no-desktop view has no body of its own and the problem
-  notice carries the backend's reason; `unsupported` always reads as unsupported),
+  as `temporarily_unavailable`, get their own views rather than "Restart the
+  driver"; the no-desktop view's body replaces the backend's sentence in the
+  problem notice on macOS, by `session.cause` (`MAC_NO_DESKTOP_BODY`, one catalog
+  body per cause; with no cause the notice carries the sentence), and on Windows,
+  and for the downloaded Linux driver, whose one reason names no cause, with one
+  catalog body; for the built-in Linux driver the notice is the body, because its
+  sentence names the cause (no `DISPLAY`, the accessibility bus off). The Session 0 view's heading is the
+  fix, so its notice is not shown; one line names the session kind;
+  `unsupported` always reads as unsupported),
   `readinessFor(doc, permissions)` derives the card's badge, `runsDesktopCheck(doc)`
   says whether the driver has a desktop check to run (the open-source driver and
-  the built-in Linux driver), `stepsFor` falls back to the driver's
+  the built-in Linux and macOS drivers), `stepsFor` falls back to the driver's
   walk when the document carries no steps (the open-source driver: install,
   session, verify, ready; the built-in driver, which is also the walk for an early
-  error document that names no driver: verify, ready on Linux, and ready alone on
-  macOS and Windows, where it has no install step and no desktop check yet; never
-  a permission step),
-  `setupPollInterval` / `waitExpired` bound every wait, and
-  `openSystemSettings` is the only opener of the two panes (used by the card).
+  error document that names no driver: verify, ready on Linux and macOS, and ready
+  alone on Windows, where it has no desktop check yet; the built-in driver has no
+  install step anywhere, and no walk has a permission step),
+  `setupPollInterval` / `waitExpired` bound every wait, `grantPollInterval` bounds
+  the dialog's grant re-read (`GRANT_POLL_MS` and `GRANT_POLL_MAX_MS`, pinned equal
+  to the card's poll), and `openSystemSettings` is the only opener of the two panes
+  (used by the card and the dialog).
 - `ComputerUseSetupDialog.tsx`: the progressive dialog. Progress is the server's
-  document, so closing it loses nothing and reopening lands on the same step.
+  document, so closing it loses nothing and reopening lands on the same step,
+  except the restart step below, which only the open dialog knows of: reopened,
+  it shows the check.
   Rules, each pinned in `ComputerUseSetupDialog.test.tsx`: a moving state
   (`installing`, `validating`) polls every 2 s for at most 2 minutes (5 for
   install), then shows "taking longer than expected" with Check again, so no
   spinner runs forever; the Ready view renders only for `state == "ready"`.
+  The permission view renders one table, `permissionStep(step, responsible,
+  askOffered)` in `computerUseSetup.ts`, which the card renders too: the step's
+  heading (`title`), the one line under it (`line`), the InfoTip beside the heading
+  (`hint`) and its buttons (`primary` on the right, `secondary`), each labelled
+  from `STEP_ACTION_LABEL`, so Run check is the only label that runs the check. Its
+  `need` is `start_again` on every step of a `self` answer, named or not (no app
+  takes the grant then, and a name there would be a program such as Python, which
+  nobody quits), `reopen` on the restart step for any other answer, and `grant`
+  otherwise. A `grant` step
+  names its grant and, where macOS named a holder (`holderName`: a `this_app`,
+  `terminal`, `other_app` or `program` answer with a name), that app, with the hint
+  that macOS gives the permission to the app that started Kiro Crew
+  (`holder_hint`), which the desktop app itself, being Kiro Crew's own, does not
+  get; with no holder named it names the grant alone and its hint adds that the app
+  may be Terminal or the desktop app (`holder_hint_unknown`). Its two buttons: on
+  the Accessibility step with a named holder, where a click can have macOS ask,
+  **Open System Settings**, which opens the step's pane, and **Ask macOS for
+  Accessibility**, until the app answers a click with anything but `no_click`
+  (`offered` from `useAccessibilityAsk`, which the card reads too), since no later
+  click can have macOS ask then; else Run check and **Open System Settings**. A
+  `reopen` step's heading says to quit and reopen the holder, else the app that
+  started Kiro Crew, with `holder_hint`; a `start_again` step's says to start Kiro
+  Crew from the desktop app or a terminal you keep open. For a `self` answer, where
+  no app can take the grant, that fix is the heading of every step. Either kind offers **Close** alone, under a line on
+  what the restart does: open chats restart and messages stay (`restart_cost`).
+  Only the person can quit that app, so the step offers no grant button and no Run
+  check, which would run before the restart, polls nothing, and shows no failed
+  check's notice, since its heading is that check's fix. A click can
+  ask only where the desktop app's bridge exists and the app started the gateway
+  this window shows (`canAskForGrant`: `window.gatewayRestartAPI.available`, the
+  check About's Restart gateway uses, read once per window
+  through one query the card shares). On a gateway the app adopted (one started
+  from a terminal) the app answers every click `not_owner`, so no Ask button is
+  offered there, before or after the read, and no error shows; the `not_owner`
+  answer still covers a gateway that changed hands after the read. Run check
+  stays on every `grant` step without the ask because a reading can be wrong: it runs the check and
+  re-reads the grants beside it, the verify view with its Allow line shows while
+  the check runs, and the outcome picks the view again (a pass shows Ready; a
+  failure while a grant still reads missing returns to the step under
+  `verify_failed_macos`; a check that had not ended shows the error view under
+  `verify_waiting_macos`, with Run check, since a grant reading says nothing about
+  a question macOS still shows). The dialog re-reads the config query (seeded
+  from the panel's payload, never fetched on open) every 5 s while a grant is
+  missing, for at most 3 minutes from its last click or step change; both
+  observers read one query, so their reads land together. That query never goes
+  stale, so a window that regains focus reads nothing, and Run check stays
+  reachable after the 3 minutes. The restart step ends when the status
+  push reports a new gateway start time (`start_time`, the one the uptime reads;
+  the first one the dialog learns of is the gateway already running, and the
+  reading it opened with counts as that gateway's), that is once Kiro Crew
+  started again: the verify view and its Run check follow. A reading that arrived
+  before that push starts no new restart step, however often the cache hands it
+  out; a later one from the gateway that started again that reads Screen
+  Recording missing does, so turning it on then asks for the restart again.
   Focus moves to the new
-  view's heading on every view change, and the step rail marks the current step
-  with `aria-current="step"`. A Wayland session gets one note chosen by
-  `driver.kind`: the downloaded driver's says the desktop may ask to approve
-  screen sharing, and the built-in driver's says it never captures a window or
-  sends keystrokes or clicks at a point there, so no such prompt appears. The
-  verify view's body is also chosen by `driver.kind`: the built-in Linux driver's
-  (`verify_body_native`) says it reads only a window it may use, that its picture
-  is measured and never kept, and that on Wayland it takes none.
+  view's heading on every view change, a permission step change included, and
+  to the heading when the dialog opens on a step with a hint, so the InfoTip's
+  glyph never takes the first focus and opens its tip; the step rail marks the current step
+  with `aria-current="step"`. The verify view adds one line where the check's
+  picture can raise a question: the built-in macOS driver's (`verify_allow_macos`)
+  and, on a Wayland session with the downloaded driver, `wayland_note` (choose
+  Allow if the desktop asks to share the screen); the built-in Linux driver
+  captures no window on Wayland, so it gets none. The dialog shows no session
+  detail and no `limitations` list: those are reference, in the card's folded
+  diagnostics.
+  Every view is a short heading that says what to do, followed by its buttons,
+  with no paragraph explaining a button or saying the dialog moves on by itself;
+  one short line more appears only where the person cannot act without it (the
+  intro's one line, its line that turning the feature on restarts open chats
+  (`intro_body_restart`, a consequence to know before the click) and its policy
+  lock, the line on what a restart does to open chats under every heading that
+  asks for one, on the card too (`restart_cost`), the install failure's hosts to
+  allow, a no-desktop body or the Session 0 kind, the check's Allow line, a
+  click's answer, a problem's reason). A description a step needs once, why macOS
+  wants the grant on that app, sits in the InfoTip beside its heading
+  (`holder_hint`, `holder_hint_unknown`), not in the body. A click's
+  answer names the button it means (`grant_no_click` takes the surface's own
+  label; `grant_not_owner`, which says the product was started outside the desktop
+  app, and `grant_unsupported` name Open System Settings). The why lives in the guide
+  ([decision](../../decisions/2026-12-13-computer-use-setup-says-only-what-to-do.md)).
+  The backend's own texts (`user_action`, `problem.message`, `limitations`) keep
+  their detail, since `kirocrew computer setup` and the agent read them too; the
+  dialog renders `problem.message` only as a reason no catalog line replaces, and
+  never `user_action` or `limitations`.
 - `ComputerUseSetupStatus.tsx`: the Settings card. Readiness, OS support, driver,
-  the two permissions (macOS, from the config payload's `permissions` prop), the
-  desktop session (Windows, Linux), the backend's limitations, one primary action
-  (Set up / Continue setup, none while the page is locked by policy, where every
-  setup step is refused), Restart driver, Run check (once ready or after a failed
-  check, where `runsDesktopCheck` holds), and a folded diagnostics list of wire
-  values.
+  the two permissions (macOS, from the config payload's `permissions` prop, until
+  the check passed), the
+  desktop session (Windows, Linux), and, under the row of the first grant that
+  reads missing on the built-in driver, Accessibility before Screen Recording, that
+  grant's `permissionStep` (one element with a Framer `layoutId`, so it moves from
+  one row to the other instead of being replaced): the dialog's heading for the
+  step, with its hint and, where the heading asks for a restart, its restart line,
+  and of its buttons only the grant ones, two at most in one group: **Open System
+  Settings** for its pane and, for Accessibility in the macOS desktop app with a
+  named holder, on a gateway that app started (`canAskForGrant`), **Ask macOS for
+  Accessibility** until the app answers a click with anything but `no_click`. A
+  step that asks for a restart gets no button there. The card also shows
+  the problem's reason (`verify_failed_macos` for a failed check on the built-in
+  macOS driver, `verify_waiting_macos` for one that had not ended), one primary action
+  (Set up / Continue setup, the latter for Needs permission too, which opens the
+  dialog on its permission step; none while the page is locked by policy, where every
+  setup step is refused), Restart driver, Run check (once ready or after a check
+  that did not pass, where `runsDesktopCheck` holds, read from the document alone,
+  so no grant reading hides it), and a folded diagnostics list of wire values: the
+  state, the platform, the problem's code and message (`diag_problem`) and the
+  backend's `limitations`.
+  No line explains a button
+  or a reading: the card has no advisory note under the grant rows, no hint
+  beside Restart driver, and no `user_action` line. Once the built-in macOS
+  driver's check passed (`macosCheckPassed`: its Ready) the card shows no grant
+  row: no reading badge, no step line and no grant button, so a `missing` the
+  probe child reads never sits beside Ready, which is the card's one status. Run
+  check stays the plain re-run every Ready card with a check has.
 
 The chat entry point is `pages/chat/ComputerUseSetupLink.tsx`: a finished
 `computer_*` row (identified by the trusted `mcp_server` / `tool_name` fields,
@@ -6449,22 +7040,105 @@ clear therefore has to name that page, as `REFUSAL_DISABLED` does.
 ### Permission probes are ADVISORY, never a gate
 
 `AXIsProcessTrusted()` + `CGPreflightScreenCaptureAccess()` only. Never
-`CGRequestScreenCaptureAccess` — it pops a system dialog from a background
-process. macOS attributes a TCC grant to the **responsible parent** of the
-process tree, so both probes read `missing` while a full-fidelity capture
-succeeds; that was observed live. The probe returns a `responsible_hint` naming
-the process a user should actually grant (the packaged app, or the terminal that
-launched a dev gateway), the Settings copy says "Not detected does not always
-mean unavailable", and the feature is **never** gated on the result. Ad-hoc
+`CGRequestScreenCaptureAccess` or `AXIsProcessTrustedWithOptions`: each pops a
+system dialog from a background process. `test_computer_use_ffi_argtypes.py`
+refuses both in the binding table and as a call in any Computer Use module.
+
+Only the macOS desktop app asks, and only for Accessibility
+(`website/electron/computer-use-grant.js`). The one other place macOS may show a
+question is its own reaction to a capture: the owner's Run check on the built-in
+macOS driver takes one direct capture (see Setup), and macOS may then ask for
+Screen Recording or whether the app may capture the screen. That capture runs only
+from the owner's `verify` POST (the handler refuses an app token and every other
+user), never from a status read or a probe. The card's **Ask macOS for
+Accessibility** button calls `window.computerUseGrantAPI.ask("accessibility")`
+from its click handler (`requestGrant` in `computerUseSetup.ts`), and the one
+IPC channel `computer-use:ask-grant` answers the first check that fails, in
+order:
+
+1. The sender is the local dashboard's top document: `assertLocalDashboard`, then
+   the main-frame check. Either refusal throws.
+2. A press (`mouseDown`, `mouseUp`, `rawKeyDown`, `keyDown`, `keyUp`) reached
+   that WebContents in the 2 s before the call arrived, read from its
+   `input-event`, which page script cannot produce, and timed on the monotonic
+   clock (`performance.now()`), so a wall-clock step cannot widen it: else
+   `no_click`.
+3. `getGatewayOwnership()` is `spawned` and `ownsLocalListener()` names this
+   app's child as the launch port's listener: else `not_owner`. Only then does
+   the gateway run under this app's grant.
+4. macOS and the word `accessibility`: else `unsupported` (Screen Recording
+   included).
+5. `isTrustedAccessibilityClient(false)` true: `already_granted`; asked once
+   this run: `already_asked`; else `isTrustedAccessibilityClient(true)` raises
+   macOS's prompt: `asked`.
+
+The answer set is closed on both sides; the card maps each word to a catalog
+line, and anything else, a refusal included, reads as `unsupported`. The card
+and the dialog render the line with one component (`GrantAnswerLine`). An ask
+the app refused or could not make (`not_owner`, `no_click`, `unsupported`:
+`grantAnswerFailed`) shows through `ErrorNotice`, with the agent hand-off in the
+dialog, which holds no draft, and without it on the card, whose More holds the
+limit drafts. `asked`, `already_granted` and `already_asked` are status lines. The bridge
+exists only in the macOS app on a local gateway, so a plain browser, a remote
+window, a terminal or service launch and an adopted gateway keep the pane button
+alone (**Open System Settings** on the card and in the dialog), which
+stays beside the ask in every mode.
+The reading before the ask is the asker's own, never the probe child's, so a
+wrong "missing" reading there cannot prompt for a grant already held. Pinned
+by `website/electron/test/computer-use-grant.test.js` and
+`ComputerUseSetupStatus.grant.test.tsx`.
+
+macOS attributes a TCC grant to the process it holds **responsible**
+for the tree, so both probes read `missing` while a full-fidelity capture
+succeeds; that was observed live. The feature is **never** gated on the result,
+and the guide says the readings are advisory.
+
+The app a user should actually grant is `permissions.responsible_app(pid)`, sent
+as `responsible: {kind, name}`. It reads macOS's own responsibility record
+(`responsibility_get_pid_responsible_for_pid`, an optional libproc row) rather
+than walking the process tree. The walk it replaced named `python3` under every
+terminal: a non-root caller cannot read the full BSD info of the root `login` a
+terminal tab runs under, so it stopped there. The subject is the gateway: the
+probe child passes its parent, and `kirocrew computer doctor` passes the running
+gateway's pid from `gateway.lock`, or its own when none runs (`subject` in its
+JSON). The kinds, in rule order, over the record, executable paths and a
+process's parent and flags (no file is read):
+
+| Kind | When | Name |
+|---|---|---|
+| `unknown` | No record (the lookup is missing, the pid is unreadable, or this is not a Mac) | empty |
+| `self` | The record names the subject itself: a launchd child, or a tree whose starting app quit. macOS answers the same for both, so no holder is named | empty: no app holds the grants, and a live parent there is a program such as the Python that started the gateway, which nobody quits |
+| `program` | The holder is not an app's main executable (`Foo.app/Contents/MacOS/<file>`) | its file name |
+| `this_app` | The holder is the subject's parent and the subject's program lies inside the holder's app | the app |
+| `terminal` | A process the holder is responsible for has a controlling terminal (`PROC_FLAG_CONTROLT`, from one pass over the process table with `PROC_PIDT_SHORTBSDINFO`, which also answers for the root `login`) | the app |
+| `other_app` | Anything else | the app |
+
+An app's name is its bundle's file name without `.app`, with control and format
+characters dropped and capped at 64 characters; no path, bundle id or icon crosses
+HTTP. The config route re-checks the probe child's `responsible` against the
+closed kind set (`responsible.py`). The CLI renders English from the kind; the
+HTTP and `doctor --json` `responsible_hint` field stays, always empty, for one
+release, and the page never reads it. The Settings card renders the dialog's
+heading for the first missing grant's step under the native driver's grant rows
+while a grant reads missing, and none while neither does, with a glyph per kind
+(`holderIcon` in `ComputerUseSetupStatus.tsx`; the words come from `permissionStep`
+over `holderName` in `computerUseSetup.ts`): a named holder's says to turn the grant
+on for that app, with the hint that macOS gives it to the app that started Kiro
+Crew except for `this_app`; `self`, named or not, gives the start-from-the-desktop-app
+remedy (`kirocrew computer doctor` says the same), with the line that open chats restart
+and messages stay (`restart_cost`) and no grant button; a kind outside the set, a
+missing block, or a holder kind with no name reads as `unknown`, which names the
+grant alone, with the hint that the app that started Kiro Crew may be Terminal or
+the desktop app. Ad-hoc
 re-signing anything in the chain can void a grant — the same mechanism that
 permanently broke the reference bundle's Accessibility 3/3 times — so
 `packaging/resign-macos-libs.sh` is a known hazard for this feature.
 
 ### The grant shortcuts MUST use `window.open`, not `location.href`
 
-Each missing macOS grant row on the Settings card offers an **Open … Settings** button that
-targets a macOS System Settings deep link (`SETTINGS_URL_*` in `permissions.py`;
-the frontend mirrors the two constants). It must be handed off with
+The first missing macOS grant on the Settings card offers an **Open System Settings** button that
+targets a macOS System Settings deep link (`PANE_URL` in
+`pages/settings/computerUseSetup.ts`; the backend publishes none). It must be handed off with
 `window.open(pane, '_blank', 'noopener,noreferrer')`, through
 `openSystemSettings()` in `pages/settings/computerUseSetup.ts`, never by
 assigning `window.location.href`.
@@ -6490,8 +7164,8 @@ everything else — so the deep link died there too.
 (cross-origin web + an **allowlisted** non-web URL → `shell.openExternal`), or
 `block`.
 
-The non-web allowlist (`EXTERNAL_URLS`) matches **whole URLs, exactly** — the two
-`SETTINGS_URL_*` panes — not the `x-apple.systempreferences:` scheme. A
+The non-web allowlist (`EXTERNAL_URLS`) matches **whole URLs, exactly** (the two
+`PANE_URL` panes), not the `x-apple.systempreferences:` scheme. A
 scheme-granular rule would admit unbounded attacker-chosen payloads into
 LaunchServices, and that is reachable rather than theoretical: LLM-authored widget
 and artifact content renders in `sandbox="allow-scripts"` iframes whose links the
@@ -6505,8 +7179,8 @@ class: the verdict is computed from `new URL(...)` (WHATWG lowercases the scheme
 strips tabs/newlines inside it, resolves `..`) while the **raw** string is what
 `shell.openExternal` re-parses with NSURL/CFURL; requiring raw equality means the
 validated and forwarded values cannot diverge. Because it is exact-match, the
-constant must stay byte-identical to `permissions.py` and the `PANE_URL`
-mirror in `computerUseSetup.ts` — `external-scheme.test.js` reads both real files and asserts agreement,
+constant must stay byte-identical to `PANE_URL` in `computerUseSetup.ts`, the
+only sender: `external-scheme.test.js` reads that real file and asserts agreement,
 since a drift is a silent dead button.
 
 `file:` is excluded by construction (handing an arbitrary local path to the OS is
@@ -6717,7 +7391,8 @@ Deliberately narrow, so a restart is never gratuitous:
   the old behaviour (the new tool surface appears on the next cold session).
 
 The response carries `sessions_reset` so the panel can EXPLAIN the restart — an
-unexplained session reset reads as a crash. Pinned by
+unexplained session reset reads as a crash. The setup dialog's intro says it before
+the click too (`intro_body_restart`: open chats restart, messages stay). Pinned by
 `test_computer_use_api_keystone.py::TestEnableRestartsSessions`.
 Applying a pending `computer_use.json` edit in Settings > Security that changes whether
 computer use is on runs the same rebuild and reset (`apply_enable_change`, shared with the PUT).
@@ -6839,12 +7514,15 @@ computer use.
   does not cover it, or any call into a provider that never answers on a client without
   the timeouts, still keeps its worker until it returns.
 
-- **The live mirror is SPARSE, not a video feed.** [The live view (PiP)](#the-live-view-pip)
-  is a relay over the screenshots the model already read, so the panel updates once
-  per `computer_get_state` with `attach_screenshot` and shows nothing at all during a
-  run of pure actions. That is deliberate — the alternative is a second capture the
-  agent did not ask for — but it means the panel is not a substitute for watching the
-  screen, and the Settings copy must not imply otherwise.
+- **The live mirror is SPARSE unless the owner turns the stream on.**
+  [The live view (PiP)](#the-live-view-pip) is a relay over the screenshots the model
+  already read, so by default the panel updates once per `computer_get_state` with
+  `attach_screenshot` and shows nothing at all during a run of pure actions. With
+  `computer_use.live` on, the owner's panel streams the driven window instead
+  ([the owner's live stream](#the-owners-live-stream-computer_uselive)), on a backend
+  that implements `live_frame` (the macOS and Windows drivers); every other backend, and
+  every teammate, keeps the relay. The stream is still not a recording of the screen: it
+  shows one window, only while the agent drives it, and pauses on every floor.
 - **Coordinate clicking has no pixel→element verification.** Unlike element
   addressing — where the fingerprint check turns an index into a real assertion —
   a coordinate names a point the OS delivers to whatever is there *now*. There is
@@ -6963,7 +7641,7 @@ runner's display.
 | `computer_use/types.py` | The import path for every constant + frozen dataclass, re-exporting the two owners below; dependency-free and platform-free |
 | `computer_use/types_tools.py` | The tool names and their read and mutate classes, and the vocabulary and bounds of a call's arguments: click methods, Windows named actions, mouse buttons, coordinate and click-count bounds, drag shapes and steps, tree budgets and length caps, scroll directions and pages |
 | `computer_use/types_cursor_motion.py` | The cosmetic cursor's path, settle-spring and sampling numbers `cursor_motion` reads |
-| `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` for a live-layout driver) over macOS's Carbon keycodes + CG flag masks (`parse_key()`) |
+| `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` and `key_character()` for a live-layout driver) over macOS's Carbon keycodes, which are US key positions, + CG flag masks (`parse_key()`) |
 | `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
@@ -6971,12 +7649,12 @@ runner's display.
 | `computer_use/window_change.py` | Whether a mutating action closed the window it acted on or opened another one of its app, and the dialog that holds a window's input: `read`, `compare`, `with_opened`, `blocker`, `blocked_line`, `with_blocker`, the two calls `tools._run` makes (`held_notes`, `with_named`, which apply `policy.check_app`) and the words (`WINDOW_CLOSED`, `NEW_WINDOW`, `NOT_READ`, `BLOCKED_BY`), platform-free |
 | `computer_use/lookup_drift.py` | The drift a backend's own element lookup found (`DriftFact`, `DriftResult`, `refused`) and `Drifted`, which `service.drift_refusal` maps to the drift refusal |
 | `computer_use/enable_state.py` | The keystone primary enable + the operator's app allow/deny lists (read fail-soft to off) |
-| `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`) and the one exception-to-refusal seam of the native drivers (`run_guarded`) |
+| `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`), the one exception-to-refusal seam of the native drivers (`run_guarded`) and the live stream's `live_frame` seam (`unsupported` unless a driver answers it) |
 | `computer_use/gate.py` | The SEL audit of every call, every real-pointer gesture and every keyboard focus take, plus the pass-through shims (`apply_observation_ceiling`, `permitted_observation_channels`) the renderers still route through |
 | `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, audit, target/freshness/input checks, driver dispatch and response shaping; the import path and patch surface (a `_facade_mirror` facade) of `tools_args` |
 | `computer_use/tools_args.py` | The tools' argument vocabulary (the `ARG_*` wire names) and the readers that turn a validated payload into values: the optional int, bool and coordinate arguments, and the click and drag requests with `auto` resolved to a concrete method |
 | `computer_use/dispatch_pool.py` | The bounded pool every dispatch runs on (`dispatch_executor`, four `mc-computer` workers), apart from the gateway's teardown pool and left out of the exit join; `run_dispatch`, the one entry, refuses a call the gateway's stop finds not yet started |
-| `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, the one place that adds the Effect line, the process-wide pointer lane a pointer-moving gesture holds (`_pointer_lane`), and the point checks a coordinate gesture gets inside it right before the driver call (`_aimed`); no policy decisions |
+| `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, the one place that adds the Effect line, the process-wide pointer lane a pointer-moving gesture holds (`_pointer_lane`), the point checks a coordinate gesture gets inside it right before the driver call (`_aimed`), and `live_frame`, one live-stream frame under the model's screenshot floors; no policy decisions |
 | `computer_use/effect.py` | The Effect line's one owner, platform-free: the closed values and reasons, the downgrade rule (`resolve`), the line, the write-did-not-apply refusal and the bounded reread |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |
 | `computer_use/point_click.py` | A coordinate `auto` click resolved to the indexed control the backend's live hit test finds on top at the point, platform-free: the cached snapshot, the moved-window check, `PointHit`, the containment check, the match by role, title and frame, each refusal, and the `accessibility` request with `resolved_from` set |
@@ -6993,7 +7671,7 @@ runner's display.
 | `computer_use/app_identity.py` | The platform-free half of the allowed-apps identity check: the anchor kinds and reasons, the names an anchored ref is matched by, and the per-call verifier that memoizes the driver's answer and turns any failure into a refusal |
 | `computer_use/windows_program_identity.py` | Whether a window's program file may satisfy `allowed_apps` on Windows: the reported path naming itself, the installed-program verdict, the elevated and 32-bit gateway facts, the system window host test, and the refusal texts |
 | `computer_use/snapshot_windows.py` | Iterative bounded UIA walk of the one window it names (`_WalkReads`), UIA role vocabulary, window-local frames, truncation flags, the index lookup (`addressed`, and `addressed_chain` with the path to the window), and the checks a walk or lookup runs first (`_answering`: the gate, liveness, the probe, a timed-out read refused) |
-| `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode, with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen. A layered window is never captured |
+| `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode (`capture_window_frame`, in memory), with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen. A layered window is never captured |
 | `computer_use/capture_bound.py` | The capture deadline: `run_bounded` on its own pool (`capture_executor`, four `mc-capture` workers, left out of the exit join), the late-result dispose and its log line, and the capture's entry in the window gate |
 | `computer_use/stuck_windows.py` | The one gate per window, platform-free: an entry held by every call into a window until its native call returns, the refusal of a new call into a window whose earlier call was given up or has run `STUCK_AFTER_SECS`, and `ERR_NOT_RESPONDING` |
 | `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled |
@@ -7024,7 +7702,7 @@ runner's display.
 | `dbus_wire.py` | D-Bus message marshalling and unmarshalling. The encoder checks every signature, object path, name (grammar and 255 characters), integer range, string, required header field and size limit it writes; the decoder enforces the size, depth and alignment limits, header-field types and required fields, signatures, object paths and UTF-8, and returns interface, member, error and bus names unvalidated |
 | `dbus_client.py` | The unix-socket D-Bus client: address discovery, SASL EXTERNAL, bounded calls, no auto-start, no re-send |
 | `computer_use/focus_guard.py` | Whether the target came to the front during a call: the positive-identity rule, the launch settle watch, the note and the audit's cause and outcome words; no I/O |
-| `computer_use/floors.py` | The always-on floors, platform-free, applied by `service.py` to every backend (the moved-window compare `check_window_unmoved` only where a backend binds points to its snapshot), and the self-window rule the drivers apply per process |
+| `computer_use/floors.py` | The always-on floors, platform-free, applied by `service.py` to every backend (the moved-window compare `check_window_unmoved` only where a backend binds points to its snapshot), the self-window rule the drivers apply per process, and the live stream's walk pair (`capture_between_walks`, `LiveWalks`) and hold reasons (`live_hold_reason`) |
 | `computer_use/setup.py` | The setup state machine: `get_setup_status()` / `run_setup_action()` over install, session and the non-destructive check |
 | `computer_use/desktop_check.py` | The built-in driver's desktop check, platform-free over the backend seam: one permitted window's tree and one measure-only capture |
 | `computer_use/check_record.py` | The desktop check's record, platform-free: a bounded map per platform identity and Kiro Crew version in `desktop-check.json`, written atomically, read bounded |
@@ -7038,24 +7716,31 @@ runner's display.
 | `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
 | `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`) and the held-button read |
-| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` (the only home of an optional private-but-stable lookup, `_AXUIElementGetWindow`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
+| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
 | `computer_use/macos_ffi_ax.py` | Accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
-| `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
+| `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
 | `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
+| `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; fails closed with `ComputerUseError` |
 | `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), and the refusal for a background native app's menu shortcut (`background_chord_refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
 | `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its single look past the identified Dock backing window and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
-| `computer_use/capture_macos.py` | In-process capture between two reads of its window + ImageIO encode + `0o700` persistence + ring trim |
+| `computer_use/capture_macos.py` | In-process capture between two reads of its window + ImageIO encode (`capture_window_frame`, in memory) + `0o700` persistence + ring trim |
+| `computer_use/live_capture_macos.py` | The macOS source of the owner's live stream: the lock read, one in-memory capture through `capture_window_frame` between two walks (`floors.capture_between_walks`, the walk before kept from the last frame by `floors.LiveWalks` when it still serves), and `MacOSLiveFrame`, the `live_frame` verb and `live_capture_needs_consent` flag `MacOSBackend` inherits |
+| `computer_use/live_capture_windows.py` | The Windows source of the owner's live stream: the input-desktop read, the `windows_ffi.window_responds` check at 250 ms (`not_responding`), one in-memory `PrintWindow` capture through `capture_window_frame` between two reads of the window and between two walks (`floors.capture_between_walks`); frees the hub thread's UI Automation clients |
 | `computer_use/capture_identity.py` | The window re-check around a capture, platform-free: `WindowIdentity` (owner pid, layer, bounds), the compare and the one retry |
 | `computer_use/blank_frame.py` | The one blank-frame check, platform-free: `PixelLayout`, `has_content` (whole pixels, colour bytes only, alpha-0 pixels skipped, samples across every row) and `BlankFrame` |
-| `computer_use/screencast.py` | Live-view (PiP) relay: `frame_scope`, the three suppressions, `build_frame_payload`, the loopback POST |
+| `computer_use/screencast.py` | Live-view (PiP) relay: `frame_scope`, the three suppressions, `build_frame_payload`, the loopback POST; `frame_scope` also marks a dispatch in flight for the live stream, and `app_label` bounds the app name both surfaces show |
+| `computer_use/live_source.py` | The owner's live stream rules, platform-free: the closed reason set, `DrivingRegistry` (who drives which window), `LiveSource` (start, stop, pause, rate, flow, busy, stalled), the picture rungs and the walk fingerprint |
+| `dashboard/computer_use_live_hub.py` | The live stream's thread (`computer-use-live`), its facts, the hop to the event loop, the host-owner sinks and the start and stop audit |
+| `dashboard/handlers/computer_use_live.py` | The live stream's two owner-only routes, visibility and ack, and the hub's binding to the dashboard |
 | `computer_use/cursor_motion.py` | Cursor Motion PATH MODEL — pure geometry (Bezier + arc + progress spring), plus `drag_points` for a multi-point drag. No ctypes, no AppKit, no config |
 | `computer_use/overlay.py` | Gateway-side overlay SUPERVISOR: the `cursor_motion` opt-in (macOS and Windows), the platform's child (`OVERLAY_WIN_MODULE` on Windows) and its lifecycle, motion commands naming the target window, and the live child's own window number or handle (`overlay_window`). Never raises, never blocks the loop |
 | `computer_use/overlay_proc.py` | The AppKit overlay CHILD (`python -m …overlay_proc`). Its OWN ctypes surface, out of process on purpose; `NSWindowSharingNone` keeps it out of screenshots; draws at the normal level directly above the target window and hides while that window is not on screen. Also the children's shared half: `GlideWindow` (glide, pulse, re-pin) and `serve` (stdin, ready line, exit) |
 | `computer_use/overlay_win_proc.py` | The Win32 overlay CHILD (`python -m …overlay_win_proc`). Its OWN ctypes surface (`_SPECS`); a layered, click-through, no-activate, never-topmost tool window placed with `SWP_NOACTIVATE` directly above the target, hidden while the target is gone, hidden, minimized, cloaked or topmost; `WDA_EXCLUDEFROMCAPTURE` or no window |
-| `computer_use/permissions.py` | Advisory TCC probe + `responsible_hint` |
+| `computer_use/permissions.py` | Advisory TCC probe + `responsible_app()`, the app macOS holds responsible for the grants |
+| `computer_use/responsible.py` | The responsible app's wire vocabulary: the closed kind set, the name cleaning and cap, the tolerant parse the config route applies to the probe child's answer. No native import |
 | `computer_use/permission_probe.py` | The Settings panel's permission-probe CHILD (`python -m …permission_probe`): the driver's `probe_permissions()` as one JSON line, without the CLI's start-up |
 | `computer_use/macos_driver.py` | `MacOSBackend` glue, and the order in which `click` and `drag` ask a coordinate gesture's refusals: `point_refusals_macos`, and `pointer_toolkit_macos` for a toolkit that cannot take a point posted in the background |
 | `computer_use/point_refusals_macos.py` | The refusals a macOS coordinate gesture gets with nothing sent: an `app_post` or `sky_click` point outside the target window (`outside_target_window`), a point on an app-modal dialog (`modal_dialog`, also the driver's `window_bounds_refusal`), a window rect that changed across the driver's reads (`window_moved`), an `app_post` point another window of the app covers (`under_own_window`), and the wording of a `global` gesture the real-pointer guard refused, built from its verdict (`point_not_owned`) |
@@ -7075,6 +7760,7 @@ runner's display.
 | `website/src/pages/settings/computerUseSetup.ts` | state → view, step walk, bounded poll, the System Settings opener |
 | `website/src/pages/chat/ComputerUseSetupLink.tsx` | the chat's Set up Computer Use button under a refused call |
 | `website/src/components/ComputerUseLiveView.tsx` | The floating live view (PiP) panel |
+| `website/src/hooks/useComputerUseLive.ts` | The panel's live stream: visibility posts and heartbeats, the socket store and the frame that waits for a joining panel, painting and acks |
 | `website/src/hooks/useComputerUseFrame.ts` | Frame-stream subscription + session-title lookup |
 | `src/kiro_crew/builtin_skills/computer-use/SKILL.md` | The agent-facing workflow. **Bundled**, not in the top-level `skills/` dir: `kirocrew-computer`'s MCP instructions (`mcp_instructions.COMPUTER`) and the agent prompt's closed-gate pointer (`context_assembly/sections.py::computer_use_block`) tell the model to read it by name, so per AGENTS.md it is load-bearing and must reach every pip/DMG install. The core stays under `test_builtin_skill_cores.py`'s size bound: the refusal table, the Effect-line table, the Windows, open-source driver and Linux notes and the drawing and canvas detail sit verbatim under its `references/` (`refusals.md`, `effect-line.md`, `drivers.md`, `linux.md`, `canvas.md`), each named from the section it left, and a test that pins their wording reads them back with `skill_script_helpers.skill_text` |
 

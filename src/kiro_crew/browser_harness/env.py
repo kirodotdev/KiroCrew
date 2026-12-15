@@ -53,14 +53,16 @@ FORCED_ENV: Mapping[str, str] = {
     "BROWSER_USE_OFFLINE": "1",
     # Withholds the texts of those reports if anything ever sends one.
     "BROWSER_USE_ZDR": "1",
-    # One owner for every helper call: the gateway runs one worker, binds each chat
-    # to its tab itself, and switches tabs before each op. A fixed name keeps the
-    # tabs the daemon reloads after a restart (``bu-<name>.owners.json``) this
-    # owner's; an inherited host-agent session id would change between gateway
-    # lives and leave them held by an owner that never comes back.
+    # The gateway's own worker's owner (status reads, tab lists). Each chat window's
+    # worker overrides it with that window's own name (``windows.owner_for``), so the
+    # daemon keeps one current tab per window and refuses one window's helpers on
+    # another's tab. A fixed name, never an inherited host-agent session id, which
+    # would change between gateway lives and leave tabs the daemon reloads after a
+    # restart (``bu-<name>.owners.json``) held by an owner that never comes back.
     "BH_OWNER": "kirocrew",
-    # Never give the owner's tabs back for being idle: with one owner there is no
-    # one to give them to, and a released current tab fails the next call.
+    # Never give an owner's tabs back for being idle: a released tab could be taken
+    # by another chat window's owner, and a released current tab fails the next call.
+    # A window's tabs are closed by the gateway instead (``windows``).
     "BH_OWNER_IDLE": "inf",
     "BH_OWNER_FORGET": "inf",
     # How long ``Page.navigate``/``Page.reload`` and JS evaluation wait for the

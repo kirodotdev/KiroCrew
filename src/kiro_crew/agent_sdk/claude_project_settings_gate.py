@@ -243,8 +243,6 @@ def _too_deep(raw: bytes) -> bool:
 
 def _readable(path: Path) -> bool:
     """Whether this user can open *path* for reading, as Claude Code (same user) would."""
-    import os
-
     return os.access(path, os.R_OK)
 
 
@@ -307,8 +305,6 @@ def local_rules_apply_untrusted(folder: Path) -> bool:
     session never shows (Claude Code's permissions docs, "When your local settings file
     needs trust").
     """
-    import os
-
     try:
         claude = folder / ".claude"
         # ``realpath`` also sees a Windows junction, which ``is_symlink`` does not
@@ -460,8 +456,6 @@ def _link_loop(path: Path) -> bool:
     except RuntimeError:
         return True
     except OSError as exc:
-        import errno
-
         return exc.errno == errno.ELOOP
     return False
 
@@ -474,7 +468,6 @@ def _read_large(path: Path) -> bytes | None:
     :data:`APPROVABLE_MAX_BYTES`. None for any other file, or when the read fails or
     the file grows past the bound mid-read.
     """
-    import os
     import stat
 
     from kiro_crew.acp.claude_settings_sources import CLAUDE_SETTINGS_MAX_BYTES

@@ -332,6 +332,7 @@ async def handle_message_transport(
     spool_attachments: int = 0,
     spool_attachment_names: tuple[str, ...] = (),
     had_voice_input: bool = False,
+    team_id: str = "",
 ) -> None:
     """Drive a Slack message through the new transport path end-to-end.
 
@@ -547,7 +548,14 @@ async def handle_message_transport(
         await slack.post_message(channel, SHARED_OWNER_ONLY_TEXT, reply_ts)
         return
     if await maybe_route_linked_thread(
-        text, session_key, user_id, channel, slack, reply_ts, had_voice_input=had_voice_input
+        text,
+        session_key,
+        user_id,
+        channel,
+        slack,
+        reply_ts,
+        had_voice_input=had_voice_input,
+        team_id=team_id,
     ):
         return
 
@@ -963,6 +971,19 @@ async def handle_message_transport(
         from kiro_crew.slack.turn_requester import note_slack_turn
 
         note_slack_turn(session_key, user_id)
+        # The same opening, for the ``permissions`` tool: it answers a card request
+        # only while this task runs a turn the owner's own message opened.
+        from kiro_crew.slack.permission_cards import note_slack_opener
+
+        note_slack_opener(
+            session_key,
+            user_id,
+            typed=True,
+            channel=channel,
+            reply_ts=reply_ts,
+            post_thread_ts=post_thread_ts,
+            sessions=sessions,
+        )
 
         # ── Thread parent, for a Slack-born session opened inside a thread ──
         # A reply in a thread this conversation did not start -- the owner

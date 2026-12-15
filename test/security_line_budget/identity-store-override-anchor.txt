@@ -1,0 +1,2 @@
++9
+The POSIX identity-store rows join the override-anchored leaf projection in paths_targets, with their root variable among the resolved roots, so a store kiro-cli keeps under XDG_DATA_HOME is fenced like the home-anchored default. The facade names the newly served identity_stores module for type checkers.

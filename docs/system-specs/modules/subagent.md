@@ -1135,7 +1135,7 @@ The level never rewrites the figure and never moves the posture, which stays
 figure-based. It is reported beside them: `summary_lines` (the
 `resource_status` tool, whose guidance then names the pressure instead of
 "ample headroom right now"), the `[RESOURCES]` context line, and the diagnostics
-bundle. The eager-spawn admission (`chat_turn.eager_spawn._pressure_hold_blocks_prewarm`)
+bundle. The eager-spawn admission (`chat_turn.prewarm_allowance._pressure_hold_blocks_prewarm`)
 admits no new speculative pre-warm while the hold applies, and leaves the idle
 ones already live to the host bands; the re-probe after a
 pre-warm registered does not read it. The cron, runner and adaptive-controller
@@ -2257,6 +2257,105 @@ callback's own auto-approve shortcuts do not answer it; the run it starts is not
 marked. `spawn_async` and the queue pump read that answer off the loop and hand it
 to the gate as `_parent_held_spawn`; a synchronous caller's gate reads it itself.
 
+**A backend that runs without the agent's own guards.** The guards are the agent
+file's enabled `preToolUse` hooks, read from the file's own declaration
+(`kiro_hooks.declares_pre_tool_use_hook`) whatever Kiro Crew's conversion keeps, and its
+`toolsSettings` limits; keys that only grant (`allowedCommands` without
+`denyByDefault`, a boolean `autoAllowReadonly`, read, write, `grep` and `glob`
+`allowedPaths`, a read tool's boolean `allowReadOnly`, `web_fetch.trusted`,
+`subagent.trustedAgents`, and the AWS tool's `allowedServices` list and boolean
+`autoAllowReadonly`) and keys set to `false`,
+`[]` or `{}` are not limits, and on KAS a limit is lost only when neither KAS's
+translation nor Kiro Crew's gate refuses what it covers. Every start is judged through
+one function, `subagent_backend_guards.start_guards`. It names the agent the start
+runs (KAS's projection, else the agent asked for, else the agent the process was
+launched as, else the run's template, where a bot selection runs as its worker) and
+takes that name from `requested_start_agent.requested_start_agent`, the function the
+run's own start (`run_turn`) and a dashboard chat's turns (`eager_spawn`,
+`turn_admission`) take theirs from, so a start that names or records an agent is judged
+as the agent it asks for. Known limits, not handled: an agent file that gains a hook
+in the middle of a turn; a person switching the agent of an existing chat (only its
+creation is judged); a new chat whose inherited record names no template, which comes
+only from a direct call, an old record or a copy of one, and is judged as the slot's
+agent; the session allocation starting another agent than the one asked for (a member
+enrolled in capabilities runs its bound template); hooks on events other than
+`preToolUse`; and a narrowed `tools` or `mcpServers` list. A backend Kiro Crew falls
+back to by itself counts as a configured one. It
+reads that agent's file through the reader the session uses: the project scope under
+its own trust decision, and a bot's own worker as its merged worker spec, by member id
+before the session exists and by session key once it does. So a spawn to a bot's
+worker is held at admission on the same spec its start runs. The off-loop reading uses
+`validate_cwd` for an explicit folder, so equivalent path spellings share the reading
+for the starting agent and backend. A run-time failover hop
+still reads a bot's worker as its stock file. Kiro CLI reads its own file, so nothing
+is lost there. Configuration gives a chat a backend through the configured default,
+the member route or a bot's own harness pin (`subagent_backend_guards._configured_for`);
+a backend named when the chat was created (its pick, `members.session_backend_pick`)
+is not one. A start that loses a guard on a backend configuration gives (what it gives
+the origin chat, with a workflow step's key resolved to its run's origin, and
+`subagent_start_backend` with no backend named) starts with no prompt; the first time for an (agent, backend, lost guards) set one line says so: a
+notice row in the origin chat when it has a tab, else the run's `guard_note`, which
+its completion event, fallback notification, `spawn_status`, `spawn_list`, blocking
+`spawn_sub_agents` records, and CLI `spawn list` and `spawn run` (stderr) carry.
+That line and the prompt's sentence below
+open with what does not run, the agent's guards as the subject (`guard_sentence`: a
+`preToolUse` hook is named as the agent's check before each tool call), then name one
+installed harness that runs it, or for a lost hook say none does (`harness_that_runs`:
+of the selectable harnesses that can start here, never the one that loses it, the
+install's default first, then Kiro Agent, then the first by its picker label; for a
+lost limit only Kiro CLI is checked, and without it no harness is named). The prompt
+(`guard_prompt`) then says what approving does (`_approving`: `Approving lets only
+this sub-agent run go ahead without the check; the next one asks again.`, or `without them`
+when more than the hook is lost or the file is unreadable) and ends there. The line
+(`guard_notice`)
+also says where to switch when it names a harness: in a chat tab the row's `meta`
+(`kind: backend_guards`, `place: agent_harness`, `copy`) draws the copy with a link
+to Settings > Agent Harness, and every other place (the run's `guard_note`, a
+workflow log, a new chat's first row, a host with no router, channel mirrors) reads
+`Switch in Settings > Agent Harness.`, or the bot's own Profile > Agent harness when
+the origin's harness is a bot's (no link: no route opens that control). The name is
+read with the guard reading, off the loop (`spawn_holds`, `say_once`'s worker
+thread), and rides the hold as `BackendGuardHold.other`; an admission that reads
+inline does not probe, so its hold names no harness. The gateway records each set said, with
+where it was said, in a `guard-lines.json` file of the data home's sub-agents folder
+(bounded, marked only after the line was written, under one lock per event loop): a
+row in a chat ends it, a note on a result ends only more notes. On
+any other backend the planned placement (the parent's process on the shared arm,
+else `subagent_start_backend`) adds a `BackendGuardHold` to the held reasons: its
+sentence goes ahead of rung 5's `spawn_run(...)` prompt. The dashboard decides such a
+prompt one at a time on the Subagents panel's row, the card above the chat input (its
+one-line form or that prompt's own row), the tool approval bar, the command-center
+card, and the notification detail panel and feed row; each draws the whole sentence as
+plain wrapping text beside its Approve control
+(`website/src/utils/spawnApprovalText.ts` `spawnHoldReason`). Each surface
+says it once: its label, heading or title names the task only (`spawnPromptLabel`),
+and while the tool approval bar is up the card above the chat input leaves the
+sentence to the bar. No bulk
+approve covers it (the chat-input card draws no "Approve all" while a pending prompt
+holds one, and an app embed's batch approve is not offered over a group that holds
+one). The dashboard
+record is `person_only`. On Telegram and on the Slack owner card such a prompt offers
+approve or reject only, and a Trust press on it approves that one start and makes no
+standing grant; every other held prompt keeps its Trust control. With nobody to ask,
+or a host decision made with nobody asked, the spawn is
+refused with the security-log reason `backend_guards_unapplied` (a new chat opened by `session_create` or
+`work_dispatch` is judged by the same reader and has no card: [session-control](session-control.md)).
+A prompt shown to a person whose window closed (`cause: approval_timeout`) ends as
+any timed-out spawn prompt does. An approval records `(agent, backend,
+guards)` as the run's `guard_consent` in its `state.json`; a continuation and a retry
+carry it (`_guard_consent`; a durable queue row does not), and it covers a start on the
+same agent and backend that loses nothing else. `acquire_session` judges each arm's
+planned backend before the session is asked for, and `run_turn` judges the backend
+of the session that came back before the first prompt (`turn_session.session_started`,
+after the session's cleanup identity is recorded; the planned one when the
+session names none); a start that needs a person
+and has no consent fails with the refusal and its session is closed by the run's
+teardown. A workflow step has nobody to ask: it is judged on the session it obtained,
+before its first prompt, and a refused step's session is closed
+(`judge_step_session`; see `workflows.md`). A configuration, run registry or dashboard state that cannot be read never
+holds, refuses or fails a start that loses nothing, and for one that loses a guard it
+gives no configured backend.
+
 **Channel-side approval delivery.** The single host-wide
 `on_spawn_approval` callback (built in `slack/gateway_runtime/subagent_wiring.py`) consults a
 channel-neutral delivery seam (`messaging/spawn_approval_delivery.py`) FIRST,
@@ -2678,7 +2777,8 @@ way the discard lands (the deferred discard of `/clear`, Fresh start and
 `reset_conversation`; a native clear the session confirms; the `reset-conversation`
 route without replay). A rewind takes the reports of the suffix it cuts, queued or held
 when it began, wherever they are by its commit. An app's `discard_queued` drops them
-with its queue. A tab bound to another session since the Stop (a channel, cron or
+with its queue and settles their delivery, and a queued report's, the same way (with no running loop or manager
+the next start announces those runs). A tab bound to another session since the Stop (a channel, cron or
 workflow binding) ends its hold at the next drain, report or turn there
 (`end_if_rebound`): what was held is dropped, settled, since it was the dashboard
 session's, and the bound session's own reports run as they would without a Stop. A
@@ -2688,8 +2788,8 @@ discard does not take them: they stay held for the next turn. They live in memor
 `quiescence` counts them, and a synthesis the hold keeps armed, as queued messages, as
 it counts a paused crew's send, until their delivery is settled (on a tab bound since
 the Stop too), and the idle sweep does not archive a tab that holds them. Past
-`MAX_LIVE_QUEUE_ENTRIES` held reports, or `MAX_DURABLE_QUEUE_BYTES` of them (each whole
-entry, measured as the saved queue measures one), the hold ends and they queue as
+`MAX_LIVE_QUEUE_ENTRIES` held reports, or `HELD_REPORTS_MAX_BYTES` of them
+(each whole entry, measured as the saved queue measures one), the hold ends and they queue as
 before. The
 children keep running. A tab bound to another session (`linked_session_key`: a channel
 thread, a cron or workflow run) is not held, because that session's turns can start on
@@ -3388,7 +3488,7 @@ The MECHANISM that delivers that invariant is the write channel, not luck. `ensu
 
 A run parked on any `_await_lane_resume` wait (this dependency wait, the infra retry, the stop recovery) whose own runtime handle is an `AcpSessionProvider` (its parent's shared runtime, or its own on an `ACP_BACKENDS_ACP_RUNTIME` backend) that reads dead is released by the next reaper sweep (`_release_dead_runtime_waits`, within `_REAPER_INTERVAL`, 60 s) and ends `failed` with the error that provider's `ensure_ready()` raises for a dead runtime (`AcpAuthRequired` when it died signed out, else `AcpProcessDied`), the same translation a turn on that provider gets, instead of at its wake or timeout: nothing restarts that runtime under the run. The mark (`SubagentInfo._runtime_gone`) is the (resume event, handle) pair the sweep set, so only the wait it interrupted honours it. A direct `AcpClient` run is left to its wake, which respawns its process, and a run with a prompt in flight to its stream.
 
-The in-turn ladder below handles what no adapter classifies (and every transient when the durable queue is off — `agent.task_queue_enabled=false` — or when the run has no task row and the error is not a provider throttle. The park reports a provider throttle (`rate_limited`, `concurrency_exceeded`, outside `mcp_gateway:*`) with `hold_rowless`, so for a run whose memory mode keeps none (incognito, temporary) `coordinator.report`, which re-reads the row after both wait writes are refused, holds it on the scope's schedule in memory and it waits like a persistent run. Any other `no_row` (another dependency kind, the L1 rung's gateway scope, a coordinator without a `wake_through` seam) makes `_yield_for_dependency` return None, so the error is handled as with no coordinator. A row held by a newer owner or already ended, or a store that cannot say, answers `unpersisted`, which, like a give-up, returns False and fails the run): errors are retried with exponential backoff on the same live session; each retry fires a `subagent_retrying` WS event (chip shows `⟳ retrying`) and a SEL audit record. **Replay-safety**: if ANY activity was observed (text chunk, approved tool turn, or auto-allowed tool call), the retry sends `_TRANSIENT_CONTINUE_MSG` instead of the original prompt — a mutating tool may have executed before the first text chunk, and replaying the full prompt would re-run it. **Budget**: `TRANSIENT_RETRIES` applies only while ZERO activity was observed (replaying the bare prompt is side-effect-free); after any activity, recovery is ONE-SHOT per model — exactly one continuation turn on each, matching the main path's `_posttoken_retry_used` rule, since each post-activity continuation is an independent opportunity to repeat a side effect. When that continue also fails with a capacity or throttle error (`llm_helpers.advance_fallback_after_activity`), the live session moves to the next `agent.fallback_model` candidate, whose own continue takes the in-turn retry with its event and audit record, never the dependency coordinator (the error's scope is the primary's, which the session has just left); any other error, or a spent or empty chain, propagates. The exception is a continue that a throttle or capacity error (`acp_error_is_throttle`, Kiro's per-user rate limit included, or `AcpError.model_unavailable`) refused before its stream sent any event of this session (counted ahead of `drop_echo`, which can hold a chunk and lose it on the error). When no candidate takes the error and no `agent.fallback_model` candidate was applied in this run, the run parks on the error's scope through the coordinator and sends the same `_TRANSIENT_CONTINUE_MSG` again after the wake instead of ending, at most `TRANSIENT_RETRIES` times; the count lives in `_stream_with_transient_retry`, as the one-shot allowance does. The dashboard also sends such a continue again: there each continue is a turn of its own, and one refused before its first token takes the zero-activity ladder ([model-fallback.md](model-fallback.md)). This path is a deliberate divergence from that ladder: only a throttle or capacity error qualifies, a fallback candidate that takes the error goes first, a run that applied a candidate keeps the one-shot rule, any event of this session counts (not only output), and the wait is a park on the scope, not the dashboard's in-turn delay and history rewind. Only those errors qualify: they say the provider declined the request, while a 5xx or a dropped connection does not say the request went unprocessed, so those keep the one-shot rule. The evidence is the one this ladder's zero-activity replay of the original prompt rests on, the events the stream delivered, so it shares that replay's blind spots: a frame that a concurrent command call holds back (`_wait_for_response`), and one that arrives after the dedicated client's stale cut-off. A continue that streamed anything first keeps the one-shot rule, and when the coordinator cannot hold the run or the count is spent, the error propagates. The two ladders (this one and the dashboard's: the `except AcpError` chain in `dashboard/chat_runner.py` and its arms in `dashboard/chat_turn/acp_recovery.py`) are intentionally-identical copies cross-referenced in both sources; a change to either's predicate or budget must be mirrored. Non-transient errors and exhausted budgets propagate to the generic error arm, with one more deliberate divergence besides the refused continue above: the sub-agent ladder has a terminal keep-output branch that `chat_runner`'s ladder does not. When the one post-activity continue is spent, the streamed output is non-empty and the transient error says "failed to generate a response", the stream ends and the run is kept: the warning "_Warning: the backend failed to generate a final response; this is the output streamed before that._" is added to the delivered result after the `completion_keep` cap and to `result.txt`, `partial` is set, and `result_complete` stays false (no complete event). The kept run still counts as a success for `record_success` and `inc_subagent_completed`; that is intended, because the parent got the output. The sibling "failed to process the request" is scoped out and still fails. The interactive chat has its own recovery for this error, so it does not mirror the branch.
+The in-turn ladder below handles what no adapter classifies (and every transient when the durable queue is off — `agent.task_queue_enabled=false` — or when the run has no task row and the error is not a provider throttle. The park reports a provider throttle (`rate_limited`, `concurrency_exceeded`, outside `mcp_gateway:*`) with `hold_rowless`, so for a run whose memory mode keeps none (incognito, temporary) `coordinator.report`, which re-reads the row after both wait writes are refused, holds it on the scope's schedule in memory and it waits like a persistent run. Any other `no_row` (another dependency kind, the L1 rung's gateway scope, a coordinator without a `wake_through` seam) makes `_yield_for_dependency` return None, so the error is handled as with no coordinator. A row held by a newer owner or already ended, or a store that cannot say, answers `unpersisted`, which, like a give-up, returns False and fails the run): errors are retried with exponential backoff on the same live session; each retry fires a `subagent_retrying` WS event (chip shows `⟳ retrying`) and a SEL audit record. **Replay-safety**: if ANY activity was observed (text chunk, approved tool turn, or auto-allowed tool call), the retry sends `_TRANSIENT_CONTINUE_MSG` instead of the original prompt — a mutating tool may have executed before the first text chunk, and replaying the full prompt would re-run it. **Budget**: `TRANSIENT_RETRIES` applies only while ZERO activity was observed (replaying the bare prompt is side-effect-free); after any activity, recovery is ONE-SHOT per model — exactly one continuation turn on each, matching the main path's `_posttoken_retry_used` rule, since each post-activity continuation is an independent opportunity to repeat a side effect. When that continue also fails with a capacity or throttle error (`llm_helpers.advance_fallback_after_activity`), the live session moves to the next `agent.fallback_model` candidate, whose own continue takes the in-turn retry with its event and audit record, never the dependency coordinator (the error's scope is the primary's, which the session has just left); any other error, or a spent or empty chain, propagates. The exception is a continue that a throttle or capacity error (`acp_error_is_throttle`, Kiro's per-user rate limit included, or `AcpError.model_unavailable`) refused before its stream sent any event of this session (counted ahead of `drop_echo`, which can hold a chunk and lose it on the error). When no candidate takes the error and no `agent.fallback_model` candidate was applied in this run, the run parks on the error's scope through the coordinator and sends the same `_TRANSIENT_CONTINUE_MSG` again after the wake instead of ending, at most `TRANSIENT_RETRIES` times; the count lives in `_stream_with_transient_retry`, as the one-shot allowance does. The dashboard also sends such a continue again: there each continue is a turn of its own, and one refused before its first token takes the zero-activity ladder ([model-fallback.md](model-fallback.md)). This path is a deliberate divergence from that ladder: only a throttle or capacity error qualifies, a fallback candidate that takes the error goes first, a run that applied a candidate keeps the one-shot rule, any event of this session counts (not only output), and the wait is a park on the scope, not the dashboard's in-turn delay and history rewind. Only those errors qualify: they say the provider declined the request, while a 5xx or a dropped connection does not say the request went unprocessed, so those keep the one-shot rule. The evidence is the one this ladder's zero-activity replay of the original prompt rests on, the events the stream delivered, so it shares that replay's blind spots: a frame that a concurrent command call holds back (`_wait_for_response`), and one that arrives after the dedicated client's stale cut-off. A continue that streamed first and then meets such an error, under the same conditions, starts a new episode: the run parks on the scope the same way and sends `_TRANSIENT_CONTINUE_MSG` after the wake, at most `TRANSIENT_RETRIES` times in the run, counted apart from the refused continue's re-sends. The one-shot rule mirrors the dashboard's per-turn allowance, which each user message renews; a sub-agent's whole run is one turn, so its allowance never renews, and under Kiro's per-user rate limit, which every model shares, no fallback takes the error. A throttle or capacity error refuses the model request, so that request started no tool, and each extra continue follows real progress and carries the same instruction not to repeat finished work. After a continue that streamed, a 5xx, a dropped connection and an unclassified transient keep the one-shot rule. When the coordinator cannot hold the run or a count is spent, the error propagates. Wherever the post-activity continue rule ends the run, a WARNING names the rule and both counts, since the run's error carries only the provider's text. A scope that gives up on the wait ends the run with its own WARNING (`dependency <scope> <outcome>`), not this one. The two ladders (this one and the dashboard's: the `except AcpError` chain in `dashboard/chat_runner.py` and its arms in `dashboard/chat_turn/acp_recovery.py`) are intentionally-identical copies cross-referenced in both sources; a change to either's predicate or budget must be mirrored. Non-transient errors and exhausted budgets propagate to the generic error arm, with one more deliberate divergence besides the continues above: the sub-agent ladder has a terminal keep-output branch that `chat_runner`'s ladder does not. When the one post-activity continue is spent, the streamed output is non-empty and the transient error says "failed to generate a response", the stream ends and the run is kept: the warning "_Warning: the backend failed to generate a final response; this is the output streamed before that._" is added to the delivered result after the `completion_keep` cap and to `result.txt`, `partial` is set, and `result_complete` stays false (no complete event). The kept run still counts as a success for `record_success` and `inc_subagent_completed`; that is intended, because the parent got the output. The sibling "failed to process the request" is scoped out and still fails. The interactive chat has its own recovery for this error, so it does not mirror the branch.
 
 ## First-Turn Context Overflow Recovery
 
@@ -4919,7 +5019,7 @@ their explicitly selected coordination role; this policy does not convert them
 into implementation workers.
 
 Parameters:
-- `task` (str): single task description. A brief (`task`, each `tasks[].task`, `spawn_continue`'s `task`, `spawn_steer`'s `message`) is held to `MAX_LONG_STRING`, the task-spec bound, and the tool list advertises it as that field's `maxLength` and names it in the description, so the model knows the limit before it writes.
+- `task` (str): single task description. A brief (`task`, each `tasks[].task`, `spawn_continue`'s `task`, `spawn_steer`'s `message`, each `spawn_sub_agents` `agents[].prompt`) is held to `MAX_LONG_STRING`, the task-spec bound, and the tool list advertises it as that field's `maxLength` and names it in the description, so the model knows the limit before it writes.
 - `tasks` (list[str | dict]): multiple tasks for parallel execution, dispatched as one wave (one `batch_id`, one completion digest). An entry is a prompt string, or an object `{task: str, model?: str, reasoning_effort?: str, backend?: str, label?: str, light?: bool}` validated by `SPAWN_RUN_TASK_ITEM_SCHEMA` (unknown keys refused, each field under the same rule as its top-level counterpart; errors name the path, e.g. `tasks[0].cwd`). An object's non-empty field overrides the call's batch-wide value for that task only, so the same prompt can run on two models and be reviewed together. A per-task template stays in `agents`. Every other parameter (`max_turns`, `cwd`, `keep`, `crew`, `target_member`, `include_*`) stays batch-wide; it can join the object form later without another shape change. Effort verdict lines name each task's own level.
 - `cwd` (str, optional): absolute path to launch subagent in. Must be under a configured `subagent_cwd_allowed_roots` entry (default: `~/workspace`, `~/workspaces`, `~/workplace`, `~/workplaces`). Validated via realpath + prefix match. Pool skipped when cwd is set. These roots are a least-privilege allowlist and are never widened automatically: a persisted list whose roots all fail to exist on the host rejects every cwd, and the operator must edit `agent.subagent_cwd_allowed_roots` (or delete the key to take the shipped default). Neither the loader nor the guard stats the configured roots.
 - `isolate` (str, optional): `"worktree"` gives each task of the call its own git worktree of the repository `cwd` is in, batch-wide like `cwd`; needs `cwd`. Not on `spawn_sub_agents` and not in the `tasks[]` object form. A task without it runs exactly as before. See *Isolated runs: a worktree of their own* below.
@@ -4972,9 +5072,9 @@ the run side is `subagent_worktree.py`.
 |---|---|
 | Shape | One optional top-level `isolate` on `spawn_run` (advertised schema `enum: ["worktree"]`; `SPAWN_RUN_SCHEMA` checks the shape only). `mcp_tools/spawn.py` sends it in each `/api/spawn` body next to `cwd`; `messaging_api/spawn.py` passes it to admission only when set, so a spawn without it is unchanged. |
 | Admission | The synchronous gate (`spawn_impl`) runs no git. It refuses, as a counted rejection like a bad `cwd` (SEL `rejected_invalid_isolate`), only `isolate` with any value but `"worktree"` and `isolate` without a `cwd`; the `cwd` gate then runs as for any `cwd`. `isolate` rides `queue_params`, so a queued row drained later still gets its worktree. |
-| Run start | `run_turn._run_inner_impl` makes the worktree once, off the loop (`asyncio.to_thread`), after the run is claimed and before its session, and swaps `info.cwd` for it (the same subfolder the `cwd` named, `_mapped_cwd`). The provider, the session record's `cwd` and so every `spawn_continue` therefore run there, and it passes `validate_cwd` as any `cwd` does, at the start and on each continuation, with no allowlist exception. A recovery attempt of the same run reuses the worktree git registers at that exact place and keeps its recorded base. A refusal here fails that already admitted run with the plain reason, leaving nothing half-made (a failed `worktree add` is unwound with no folder, registration or ref left). |
+| Run start | `run_turn._run_inner_impl` makes the worktree once, off the loop (`asyncio.to_thread`), after the run is claimed and before its session, and swaps `info.cwd` for it (the same subfolder the `cwd` named, `_mapped_cwd`). The provider, the session record's `cwd` and so every `spawn_continue` therefore run there, and it passes `validate_cwd` as any `cwd` does, at the start and on each continuation, with no allowlist exception. A recovery attempt of the same run reuses the worktree git registers at that exact place and keeps its recorded base, except one git still locks with its own `initializing` reason: an add killed partway through the checkout (a SIGKILL of the gateway's process group, a power loss) leaves that lock on a partial tree, so the attempt fails as "from a worktree add that did not finish", as a Bot's `ensure` refuses it, and never hands the worker that tree. A lock with any other reason is someone's own and the tree is reused. A refusal here fails that already admitted run with the plain reason, leaving nothing half-made (a failed `worktree add` is unwound with no folder, registration or ref left). |
 | Where | Detached at the HEAD commit of the checkout `cwd` is in, resolved to a sha; no branch. Uncommitted changes there are not carried over. At `<parent of the repository's main checkout>/<repo name>-wt-<run id>` (the dashboard follow-up worktree's `<repo>-wt-<slug>` shape), allowed only when that folder is under an allowed root of `agent.subagent_cwd_allowed_roots`: the longest root that equals or contains the repository's parent, by `validate_cwd`'s own test (`path_within` on realpaths with the Windows extended-length prefix stripped, never case-folded). The folder is made by a no-follow descriptor walk anchored at that root (`_claim_folder`). |
-| Refusals | No `cwd`; a value but `"worktree"`; a `cwd` in no git repository (or a bare one); a repository the edition works in place (`AgentRuntime.works_in_place`; unlike a Bot's `ensure`, which silently gives no worktree, an asked-for isolation is refused rather than dropped); a repository the edition lays out per worker (`AgentRuntime.worker_worktree_subpath` answers a layout: its build needs that layout, which a folder beside the checkout lacks); a repository that configures a checkout filter; a repository with no parent folder; no allowed root beside it ("the folder beside <repo> is not under subagent_cwd_allowed_roots"; an empty allowlist is refused earlier by the `cwd` gate); the place taken by anything that is not this run's registered worktree; no HEAD; a folder on the way that cannot be opened ("cannot open <folder> to make the worktree": an ancestor one can enter but not list passes `validate_cwd` and is refused here, an accepted residual). At run start the run also fails, with its reason, when git cannot list the repository's worktrees, the folder cannot be made, `git worktree add` fails (unwound as above), the made folder fails `validate_cwd`, or the record cannot be written (in the last two a worktree this attempt made is removed again, while clean). The spawn `cwd` gate's own rules apply unchanged. |
+| Refusals | No `cwd`; a value but `"worktree"`; a `cwd` in no git repository (or a bare one); a repository the edition works in place (`AgentRuntime.works_in_place`; unlike a Bot's `ensure`, which silently gives no worktree, an asked-for isolation is refused rather than dropped); a repository the edition lays out per worker (`AgentRuntime.worker_worktree_subpath` answers a layout: its build needs that layout, which a folder beside the checkout lacks); a repository that configures a checkout filter; a repository with no parent folder; no allowed root beside it ("the folder beside <repo> is not under subagent_cwd_allowed_roots"; an empty allowlist is refused earlier by the `cwd` gate); the place taken by anything that is not this run's registered worktree; no HEAD; a folder on the way that cannot be opened ("cannot open <folder> to make the worktree": an ancestor one can enter but not list passes `validate_cwd` and is refused here, an accepted residual). At run start the run also fails, with its reason, when git cannot list the repository's worktrees, the worktree registered at the place is one git still locks `initializing` (see Run start), the folder cannot be made, `git worktree add` fails (unwound as above), the made folder fails `validate_cwd`, or the record cannot be written (in the last two a worktree this attempt made is removed again, while clean). The spawn `cwd` gate's own rules apply unchanged. |
 | Retry | `POST /api/spawn/{id}/retry` of a failed isolated run asks for `isolate` again, from the cwd the original run was admitted with (`RunWorktree.source_cwd`), never from the failed run's worktree, so the replacement gets a worktree of its own and a linked worktree source keeps its own HEAD. A recovery attempt of the same run also makes its worktree from that cwd. |
 | Record | Right after it is made, off the loop, a small owner-only `run-worktree.json` (`path`, `base`) goes in the run folder `subagents/<id>/` (`subagent_persistence_layout.write_run_worktree_record`), which the sandbox seals read-only (`subagents` is a `READONLY` leaf; `trust` is a read-write one, so the record is not kept there), and it is deleted with that folder. It is the one record of the worktree: `spawn_status` shows the live run's `worktree` and, once the run is off the registry, this record, redacted like the task text because with the sandbox off the run can write it (`run_views._worktree_field`). |
 | Completion | When the run ends, off the loop (bounded, never raising), the event's NOTE line names the worktree's path and the commits `base..HEAD` (at most 20 short shas plus the count) or says it made none (`SubagentInfo.worktree_note`, carried by a single completion and by both the ok and the fail lines of the wave digest, whatever the outcome). A report that a Stop, a parent end or a reap publishes (`_force_reap`) does not wait for the run's own `finally`, so the report reads the line first when the record has none (`delivery.read_worktree_note`). |
@@ -5320,7 +5420,7 @@ spawn_sub_agents(agents=[
 ```
 
 Parameters:
-- `agents` (list[dict], required): at most `SPAWN_BATCH_MEMBERS_MAX` (128) members, the one bound `spawn_run.tasks`/`agents` share, checked before any deferred state is built because the parked step retains the list until submission finishes; each deferred step posts one member; each item is `{prompt: str, agent_or_mode?: str}`; `prompt` is clamped to `MAX_MEDIUM_STRING`, the bound its schema serves as `maxLength` and names in its description, `agent_or_mode` to `MAX_SHORT_STRING`, and the handler copies only those two fields into the parked step (a batch retains its members until each is submitted, and drops them once the last is posted), so any other key a caller sends is dropped, not retained and not refused. Entries with an empty prompt are skipped. Each retained spawn-refusal line is bounded to `_SA_ERROR_MAX_CHARS` (800).
+- `agents` (list[dict], required): at most `SPAWN_BATCH_MEMBERS_MAX` (128) members, the one bound `spawn_run.tasks`/`agents` share, checked before any deferred state is built because the parked step retains the list until submission finishes; each deferred step posts one member; each item is `{prompt: str, agent_or_mode?: str}`; `prompt` is held to `MAX_LONG_STRING`, the brief bound above, which its schema serves as `maxLength` and names in its description; a longer prompt is never cut: that member alone is refused with the validator's `agents[<i>].prompt: exceeds max length` error, listed in the reply's `spawn_errors` while the other members spawn, and a call with no member left to spawn returns that error; `agent_or_mode` is clamped to `MAX_SHORT_STRING`, and the handler copies only those two fields into the parked step (a batch retains its members until each is submitted, and drops them once the last is posted), so any other key a caller sends is dropped, not retained and not refused. Entries with an empty prompt are skipped. Each retained spawn-refusal line is bounded to `_SA_ERROR_MAX_CHARS` (800).
 - `cwd` (str, optional): absolute path to launch all sub-agents in. Must be under a configured `subagent_cwd_allowed_roots` entry (default: `~/workspace`, `~/workspaces`, `~/workplace`, `~/workplaces`), same validation as `spawn_run`.
 - `include_memory` / `include_lessons` / `include_project` (bool, optional, default `true`): the same batch-wide context switches as `spawn_run`.
 - `silent` (bool, optional): the same batch-wide completion-notification switch as `spawn_run`.
@@ -5742,17 +5842,27 @@ its session reports that failure instead of the notice. Pinned by
   treating the record as non-retained. Provider cleanup runs before lock release;
   folder and protected-record removal follow only when every trusted generation
   reports success or is left to another run folder. Every run of a continued conversation records
-  one session, which a continue of any run whose folder is left resumes, so a KAS session another
-  folder's protected record names as KAS is left to that folder, and the last folder recording it
-  cleans it; folders are listed afresh per decision and count only if still there once read. An
-  ended run also counts by a session only its `state.json` names, which its own cleanup cannot
-  delete. Inside its retry window a folder whose record names all its sessions stays whole while
+  one session, which a continue of any run whose folder is left resumes, so a session another
+  folder's protected record (or this process's publication) names in the same store is left to
+  that folder, and the last folder recording it cleans it; folders are listed afresh per decision
+  and count only if still there once read. The store is where the provider keeps the session:
+  kiro-cli and KAS each have one, so the provider names it; Claude Code files a session per
+  project directory, spelled from the run's cwd (`claude_project_dir_name`); Codex under the
+  run's recorded `codex_home`, matched by the directory it resolves to, so a link to the same home
+  is the same store. One id in another store is another session and holds nothing. An
+  ended run also counts, in any store, by a session only its `state.json` names, which its own
+  cleanup cannot delete. Inside its retry window a folder whose record names all its sessions stays whole while
   one is held only by such runs, or by a holder whose record cannot be read or lacks a session
-  its run published. kiro-cli, Claude Code and Codex are the supported providers; a Claude
+  its run published. `spawn_release`, and the idle conversation sweep, which releases through it,
+  ask the same question of every folder but the released run's own: while any holds the session
+  by any of those holders, which is so for a conversation continued at least once, the release
+  deletes nothing and answers `not_disposed`, a continue of a run whose folder records it still
+  resumes it, and the delete moves to the prune of the last folder recording it. kiro-cli, Claude Code and Codex
+  are the supported providers; a Claude
   run's cleanup deletes Claude Code's own store at the generation's recorded cwd
   (`agent_sdk/claude_transcripts.py`), and a missing cwd counts as not done. The same
   route answers `spawn_release`, whose disk half reads that cwd from the trusted
-  cleanup record, so a Claude release answers `released` rather than
+  cleanup record, so a Claude release no other folder holds answers `released` rather than
   `not_disposed`. A Codex run's cleanup deletes every rollout file for the thread
   under the `CODEX_HOME` its child ran with (`agent_sdk/codex_transcripts.py`). A
   run on the shared runtime takes its parent's `extra_env`, which can set that

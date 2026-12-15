@@ -288,6 +288,18 @@ Filtered by the caller's permissions; a delegated credential sees only the agent
 | `display_name` | string or null | yes | A name the owner knows the Kiro Crew by. Not served yet; always null. |
 | `state` | string | yes | An open set: ok (read), unreachable, not_connected, peer_too_old. Only ok is sent yet. |
 
+## ChatItemList
+
+One page of a chat's message items. Amendment, 2026-12-15, proposed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [MessageItem](schemas.md#messageitem) | yes |  |
+| `first_id` | string or null | no |  |
+| `last_id` | string or null | no |  |
+| `has_more` | boolean | yes |  |
+
 ## ChatList
 
 The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
@@ -307,7 +319,7 @@ One of the user's chats, metadata only: never a message, a preview, an option, a
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat, and no route outside the chat list accepts it. |
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it. |
 | `object` | `chat` | yes |  |
 | `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
 | `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet. |
@@ -453,6 +465,17 @@ Create a helper Bot. The prompt and tools come from a template in the manifest t
 | `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
 | `items` | array of any | no | Initial items are not accepted (they would put a conversation that never happened into history). |
 
+## CreateEntryGrantRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `entry` | yes |  |
+| `client_name` | string | yes | The app's name as the owner wants to read it in the grant list. |
+| `scopes` | array of string | yes | Scopes that need no entitlement, except bots:chat and bots:wake. An entry grant cannot hold either yet; a body that asks for one is 400 invalid_request and makes nothing. |
+| `bots` | array of string | no | Bots of this Kiro Crew the app may use. Left out, none. |
+| `chat_titles` | boolean | no | Whether a grant that holds the chat list scope lists titles. Left out, it does. |
+| `expires_in_days` | integer (1 to 365) | no | Left out, 90 (proposal). |
+
 ## CreateFileRequest
 
 | Field | Type | Required | Description |
@@ -540,6 +563,35 @@ What Kiro allows an app to ask for. It is a second gate beside scope: an entitle
 
 Type: `memory.read`, `memory.global`, `knowledge.read`, `workflows.run`, `schedules.manage`, `notifications.send`, `quota.elevated`, `bots.create`.
 
+## EntryGrantCreated
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `grant` | [Grant](schemas.md#grant) | yes |  |
+| `client_id` | string | yes |  |
+| `client_secret` | string | yes | Shown in this answer alone. |
+
+## EntryToken
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `access_token` | string | yes |  |
+| `token_type` | `Bearer` | yes |  |
+| `expires_in` | integer | yes |  |
+| `scope` | string | yes |  |
+| `crew_endpoint` | string | no |  |
+| `grant_id` | string | yes |  |
+
+## EntryTokenRequest
+
+Other form fields are ignored, as an OAuth token endpoint ignores unrecognized request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `grant_type` | `client_credentials` | yes |  |
+| `client_id` | string | yes |  |
+| `client_secret` | string | yes |  |
+
 ## Error
 
 Unified error body. Shape follows OpenAI. Clients treat an unknown code by its HTTP status.
@@ -562,13 +614,13 @@ Type: string.
 
 ## Event
 
-In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor.
+In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor. After a gateway restart, an app may receive chat.created for a chat it already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only from the first complete list after the restore for saved chats that never returned.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `seq` | integer | yes | Strictly increasing within this stream. A conversation stream has one numbering per conversation; the instance stream is numbered separately for each grant, so an app cannot read activity elsewhere from the numbers. Gaps can still occur within one stream, and a client must not treat a gap as a loss. |
 | `event_id` | string | yes | Globally unique; deduplicate across streams, push and replay by it. |
-| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed` | yes | Open enum. |
+| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed`, `chat.created`, `chat.updated`, `chat.closed`, `chat.turn.started` | yes | Open enum. |
 | `conversation` | string or null | no |  |
 | `response` | string or null | no |  |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
@@ -660,7 +712,7 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
-| `kind` | `remote`, `local`, `installed` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. |
+| `kind` | `remote`, `local`, `installed`, `entry` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. |
 | `namespace` | string | no | Stored on every record of local authorization; one fixed value, `default`, today. |
 | `expires_at` | integer or null | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10). |
 
@@ -746,7 +798,7 @@ The app's view of its own grant: which scopes it has, which Bots it may use, its
 | `id` | string | yes |  |
 | `object` | `grant` | yes |  |
 | `client_id` | string | yes |  |
-| `kind` | `remote`, `local`, `installed` | yes | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. |
+| `kind` | `remote`, `local`, `installed`, `entry` | yes | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. |
 | `scopes` | array of string | yes |  |
 | `entitlements` | array of [Entitlement](schemas.md#entitlement) | no |  |
 | `bots` | object | no |  |

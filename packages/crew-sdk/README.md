@@ -86,7 +86,7 @@ The live tests call a real gateway with the owner's Bearer credential and are sk
 
 ## Version
 
-`1.0.0-preview.0` (TypeScript) and `1.0.0a0` (Python). The first two numbers follow the Crew API
+`1.0.0-preview.0` (TypeScript) and `1.0.0a1` (Python). The first two numbers follow the Crew API
 version; the third is the client's own fixes.
 
 `@aws/kiro-crew` is released to npm by `.github/workflows/publish-crew-sdk-ts.yml`
@@ -96,5 +96,5 @@ or to use changes that are not released, build it from `typescript/`.
 
 `kirocrew-client` is released to PyPI by `.github/workflows/publish-client-py.yml`
 when a maintainer pushes a `kirocrew-client-v<version>` tag that matches `pyproject.toml`;
-install it with `pip install --pre kirocrew-client`. Until its first release is on PyPI,
-or to use changes that are not released, install it from `../kirocrew-client-py/`.
+install it with `pip install kirocrew-client==1.0.0a1`. To use changes that are not
+released, install it from `../kirocrew-client-py/`.

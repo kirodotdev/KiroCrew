@@ -508,15 +508,8 @@ def host(headless, monkeypatch):
         dest.write_bytes(DATA)
 
     def prepare(running="0.13.0", **kw):
-        return asyncio.run(
-            desktop.prepare(
-                running,
-                download=download,
-                signature_reader=lambda _p: dict(SIGNATURE),
-                is_admin=lambda: True,
-                **kw,
-            )
-        )
+        kw.setdefault("signature_reader", lambda _p: dict(SIGNATURE))
+        return asyncio.run(desktop.prepare(running, download=download, is_admin=lambda: True, **kw))
 
     return types.SimpleNamespace(root=root, feed=feed, registry=registry, prepare=prepare)
 
@@ -634,6 +627,21 @@ class TestPrepare:
             host.prepare()
         assert err.value.code == desktop.ERR_INSTALL_DIR
         assert not desktop.staging_dir().exists() or not any(desktop.staging_dir().iterdir())
+
+    def test_a_constrained_powershell_is_named_and_nothing_is_prepared(self, host, monkeypatch):
+        probe = json.dumps({"language_mode": "ConstrainedLanguage"})
+        monkeypatch.setattr(desktop, "_powershell", lambda: "powershell.exe")
+        monkeypatch.setattr(
+            desktop.subprocess,
+            "run",
+            lambda argv, **_kw: subprocess.CompletedProcess(argv, 0, stdout=probe, stderr=""),
+        )
+        with pytest.raises(desktop.DesktopUpdateError) as err:
+            host.prepare(signature_reader=desktop.read_signature)
+        assert err.value.code == desktop.ERR_SIGNATURE
+        assert "ConstrainedLanguage mode" in str(err.value)
+        assert "nothing was installed" in str(err.value)
+        assert not any(desktop.staging_dir().iterdir())
 
 
 class TestHandOff:

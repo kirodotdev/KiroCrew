@@ -9,8 +9,19 @@ import logging
 import pytest
 
 from kiro_crew.acp.types import (
+    EVENT_AGENT_SWITCHED,
+    EVENT_CLEAR_STATUS,
+    EVENT_COMPACTION_STATUS,
     EVENT_COMPLETE,
+    EVENT_MCP_OAUTH_REQUEST,
+    EVENT_MCP_SERVER_INIT_FAILURE,
+    EVENT_MCP_SERVER_INITIALIZED,
     EVENT_PERMISSION_REQUEST,
+    EVENT_STEER_CLEARED,
+    EVENT_STEER_CONSUMED,
+    EVENT_STEER_DROPPED,
+    EVENT_STEER_QUEUED,
+    EVENT_SUBAGENT_LIST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
@@ -212,6 +223,87 @@ def test_an_mcp_server_start_ends_the_sign_in_wait(log):
     _run(_Source(), clock, [(1, _text()), (1, ask), (300, started), (180, _text()), (1, _done())])
     (line,) = _lines(path)
     assert line["reasons"] == ["slow_model_gap"]
+
+
+#: Each kind the session handle marks ``runtime_global`` when the runtime fanned an
+#: ownerless frame out to every session on one process.
+_FANNED_OUT = {
+    "roster": {"kind": EVENT_SUBAGENT_LIST, "subagents": []},
+    "compaction": {"kind": EVENT_COMPACTION_STATUS, "text": "started"},
+    "clear": {"kind": EVENT_CLEAR_STATUS},
+    "agent_switch": {"kind": EVENT_AGENT_SWITCHED, "text": "reviewer"},
+    "steer_queued": {"kind": EVENT_STEER_QUEUED},
+    "steer_consumed": {"kind": EVENT_STEER_CONSUMED},
+    "steer_cleared": {"kind": EVENT_STEER_CLEARED},
+    "steer_dropped": {"kind": EVENT_STEER_DROPPED},
+}
+
+
+def _frames_every_20s(seconds, frame, *, cotenant):
+    fields = _FANNED_OUT[frame]
+    return [(20, AcpEvent(**fields, runtime_global=cotenant)) for _ in range(seconds // 20)]
+
+
+@pytest.mark.parametrize("frame", sorted(_FANNED_OUT))
+@pytest.mark.parametrize("silence", [120, 600])
+def test_a_cotenant_frame_does_not_end_the_model_silence(log, frame, silence):
+    path, clock = log
+    stall = _frames_every_20s(silence, frame, cotenant=True)
+    _run(_Source(), clock, [(1, _text()), *stall, (0, _text()), (1, _done())])
+    lines = _lines(path)
+    assert len(lines) == 1, f"{len(lines)} lines for a {silence} s model stall"
+    assert lines[0]["reasons"] == ["slow_model_gap"]
+    assert lines[0]["max_model_gap_s"] == float(silence)
+    assert lines[0]["events"] == 3
+
+
+@pytest.mark.parametrize("frame", sorted(_FANNED_OUT))
+def test_this_sessions_own_frame_still_ends_the_silence(log, frame):
+    path, clock = log
+    own = _frames_every_20s(240, frame, cotenant=False)
+    _run(_Source(), clock, [(1, _text()), *own, (0, _text()), (1, _done())])
+    assert not path.exists()
+
+
+def test_a_cotenant_frame_is_not_the_turns_first_event(log):
+    path, clock = log
+    roster = AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=[], runtime_global=True)
+    _run(_Source(), clock, [(2, roster), (43, _text()), (1, _done())])
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_first_output"]
+    assert line["first_event_s"] == 45.0
+    assert line["events"] == 2
+
+
+def test_a_flagged_mcp_registration_frame_still_moves_the_sign_in_wait(log):
+    # Their flag also marks a lone session's own sessionless frame.
+    path, clock = log
+    ask = AcpEvent(kind=EVENT_MCP_OAUTH_REQUEST, runtime_global=True)
+    started = AcpEvent(kind=EVENT_MCP_SERVER_INITIALIZED, runtime_global=True)
+    _run(_Source(), clock, [(1, _text()), (1, ask), (300, started), (180, _text()), (1, _done())])
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_model_gap"]
+    assert line["max_model_gap_s"] == 180.0
+
+
+def test_a_flagged_mcp_start_failure_still_ends_the_wait_and_counts(log):
+    path, clock = log
+    ask = AcpEvent(kind=EVENT_MCP_OAUTH_REQUEST, runtime_global=True)
+    failed = AcpEvent(kind=EVENT_MCP_SERVER_INIT_FAILURE, runtime_global=True)
+    _run(_Source(), clock, [(1, _text()), (1, ask), (300, failed), (180, _text()), (1, _done())])
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_model_gap", "notices"]
+    assert line["max_model_gap_s"] == 180.0
+    assert line["notices"] == {"mcp_server_init_failure": 1}
+    assert line["events"] == 5
+
+
+def test_the_mcp_registration_kinds_match_the_acp_names():
+    assert turn_anomalies._MCP_REGISTRATION_KINDS == {
+        EVENT_MCP_OAUTH_REQUEST,
+        EVENT_MCP_SERVER_INITIALIZED,
+        EVENT_MCP_SERVER_INIT_FAILURE,
+    }
 
 
 def test_an_oversized_tool_call_id_is_not_tracked(log):

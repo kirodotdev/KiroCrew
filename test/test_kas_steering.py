@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +15,14 @@ from kiro_crew.testing.links import make_dir_link
 
 GLOB = "file://.kiro/steering/**/*.md"
 STEERING = "file://.kiro/steering"
+_INHERIT_OFF = "chat.disableInheritingDefaultResources"
+#: A ``cli.json`` carrying Crew's overlay for a workspace with no value of its own.
+_FOLLOWS_GLOBAL = {
+    "kirocrew.skillDiscovery.previousInheritance": {"present": False, "value": None},
+    "kirocrew.skillDiscovery.inheritFiles": False,
+    "kirocrew.skillDiscovery.inheritSource": "global",
+    _INHERIT_OFF: True,
+}
 
 
 def _write(root, name, front=None):
@@ -164,17 +174,50 @@ class TestSteeringResources:
 
 
 class TestNotices:
-    def test_inheritance_off_names_what_still_loads(self, monkeypatch):
-        from kiro_crew.agent_sdk.drivers import acp
+    @pytest.mark.parametrize(
+        ("workspace", "global_", "named"),
+        [
+            ({_INHERIT_OFF: True}, None, "~/w/.kiro/settings/cli.json"),
+            (None, {_INHERIT_OFF: True}, "~/kiro/settings/cli.json"),
+            # The global file a home-folder session overlaid, and a workspace that
+            # follows it: Crew's own true, which the user never set.
+            (_FOLLOWS_GLOBAL, _FOLLOWS_GLOBAL, None),
+            (None, {_INHERIT_OFF: False}, None),
+        ],
+    )
+    def test_inheritance_off_names_the_file_the_user_set_it_in(
+        self, monkeypatch, tmp_path, workspace, global_, named
+    ):
+        from kiro_crew.acp import skill_projection
 
-        monkeypatch.setattr(acp, "inherits_default_resources", lambda work_dir: False)
-        notice = kas_steering.inheritance_off_notice("/w")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        monkeypatch.setattr(skill_projection, "kiro_home", lambda: tmp_path / "kiro")
+        for folder, settings in ((tmp_path / "w/.kiro", workspace), (tmp_path / "kiro", global_)):
+            (folder / "settings").mkdir(parents=True)
+            if settings is not None:
+                (folder / "settings" / "cli.json").write_text(json.dumps(settings))
+        notice = kas_steering.inheritance_off_notice(tmp_path / "w")
+        if named is None:
+            assert notice == ""
+            return
+        assert f" is on in {named}, " in notice
         assert "AGENTS.md and .kiro/steering" in notice
         # Whether skills are held back depends on the session's scope; a
         # whole-catalog agent keeps them, so the line must not claim either way.
         assert "skill" not in notice
-        monkeypatch.setattr(acp, "inherits_default_resources", lambda work_dir: True)
-        assert kas_steering.inheritance_off_notice("/w") == ""
+
+    def test_inheritance_off_names_a_file_outside_the_home_folder_in_full(
+        self, monkeypatch, tmp_path
+    ):
+        from kiro_crew.acp import skill_projection
+
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "elsewhere"))
+        monkeypatch.setattr(skill_projection, "kiro_home", lambda: tmp_path / "kiro")
+        (tmp_path / "w").mkdir()
+        (tmp_path / "kiro/settings").mkdir(parents=True)
+        (tmp_path / "kiro/settings/cli.json").write_text(json.dumps({_INHERIT_OFF: True}))
+        notice = kas_steering.inheritance_off_notice(tmp_path / "w")
+        assert f" is on in {tmp_path / 'kiro' / 'settings' / 'cli.json'}, " in notice
 
     @pytest.mark.parametrize("key", ["tools", "allowedTools"])
     @pytest.mark.parametrize("name", ["use_aws", "aws", "@builtin/use_aws"])

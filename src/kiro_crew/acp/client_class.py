@@ -848,6 +848,8 @@ class AcpClient:
         # tool_call_id — the RESULT event carries no title. See
         # _maybe_fire_post_tool_hooks.
         self._observed_tool_calls: dict[str, tuple[str, str]] = {}
+        # And the ``tool_input`` each one's PreToolUse fire got, for its PostToolUse.
+        self._observed_tool_inputs: dict[str, dict | None] = {}
         # This turn's tool-call ids whose SEL record is settled: the call asked the
         # host (its consumer writes the record) or the unasked-call audit wrote it.
         # See _maybe_audit_unasked_tool_call.

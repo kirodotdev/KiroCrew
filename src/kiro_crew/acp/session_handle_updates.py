@@ -7,7 +7,7 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_input_wait_emitted``,
+Instance fields written: ``_counted_tool_call_ids``, ``_input_wait_emitted``,
 ``_native_child_tool_call_ids``, ``_prompt_or_tool_seen``, ``_stale_eligible``,
 ``_status_rejected``, ``_tool_dispatched``, ``_tool_output_seen``, ``last_infra_error``.
 
@@ -25,6 +25,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard, kas_approve_for_me
 from kiro_crew.acp._dispatch import (
     MAX_ACTIVE_TOOL_CALLS,
@@ -44,6 +45,7 @@ from kiro_crew.acp.liveness import (
     classify_interactive_command,
     steady_now,
 )
+from kiro_crew.acp.native_child_stamp import parent_tool_use
 from kiro_crew.acp.session_handle_native_children import closed_child_sid
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
@@ -289,6 +291,21 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     ):
         # A call KAS approved on its own reached no Crew gate: record it.
         kas_approve_for_me.audit_classifier_approved(self, update)
+    frame_sid = str(params.get("sessionId") or "")
+    # A claude child's tool frame, on its own session or stamped with its Agent
+    # call, is no call of this turn's batch (``client_tool_events``'s rule).
+    child_frame = (
+        update.get("sessionUpdate") in ("tool_call", "tool_call_update")
+        and bool(
+            (frame_sid and self._session_id and frame_sid != self._session_id)
+            or parent_tool_use(update)
+        )
+        and self._claude_children_declared()
+    )
+    if child_frame and update.get("sessionUpdate") == "tool_call_update":
+        # A call the adapter first sent here with no stamp is a native child's from
+        # the frame that names it so (``client_native_children._late_child_mark``).
+        batch_guard.note_child_call(getattr(self, "_batch_window", None), update.get("toolCallId"))
 
     # A frame the runtime routed here for a backend-internal subagent
     # carries the CHILD's sessionId. Its tool_call/refinement updates are
@@ -300,7 +317,6 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     # re-tagged as subagent activity (crew monitor), NOT emitted as this
     # session's own transcript events — a child's text chunks and tool
     # cards must not render as parent output.
-    frame_sid = str(params.get("sessionId") or "")
     if (
         self._runtime.acp_backend == ACP_BACKEND_CODEX
         and isinstance(update.get("sessionUpdate"), str)
@@ -581,6 +597,17 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
             self._stale_eligible = False
             self._tool_dispatched = True
             self._prompt_or_tool_seen = True
+            # The turn's own calls, once each, for its usage row and "Turn complete"
+            # line: a repeated tool_call id is the same call, and an ownerless fan-out
+            # copy may be a co-tenant's. A child's call, or a spawn shown as its card,
+            # never gets here (the child-routed branch, ``frame_sid != self._session_id``,
+            # and the sub-agent branches above return first). Title and kind are the
+            # parser's redacted values.
+            _call_id = ev.tool_call_id
+            if not msg.fanout_no_owner and _call_id not in self._counted_tool_call_ids:
+                if _call_id:
+                    self._counted_tool_call_ids.add(_call_id)
+                self.last_prompt_stats.tool_calls.append((ev.tool_kind or "", ev.title or ""))
             # The L1 verdict describes the LAST tool result, so a newly
             # dispatched call retires the previous one's. Clearing here and
             # not only on the next result is what covers a call that
@@ -639,7 +666,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 interactive_risk=(interactive.risk if interactive else INTERACTIVE_NONE),
                 silence_class=_silence_class,
                 silence_server=_silence_server,
-                last_activity_ts=_dispatch_ts,
+                last_activity_ts=platform_compat.awake_now(),
                 activity_parked=self._park_baseline(_dispatch_ts),
             )
             # The shared hand-off rule stores the call by id and makes it the
@@ -653,7 +680,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 liveness_key(ev.tool_call_id or ""), inflight_tool, interactive
             )
             self._retire_liveness_state()
-            batch_guard.note_dispatched(getattr(self, "_batch_window", None), ev)
+            if not child_frame:
+                batch_guard.note_dispatched(getattr(self, "_batch_window", None), ev)
         elif ev.kind == EVENT_TOOL_CALL_UPDATE and ev.is_shell:
             # A refinement may be the first frame to carry the shell command
             # (an empty first ``rawInput``), so the batch window classifies the

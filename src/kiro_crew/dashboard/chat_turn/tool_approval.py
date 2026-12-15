@@ -24,6 +24,7 @@ from kiro_crew.dashboard.deny_override import (
 from kiro_crew.dashboard.grant_answers import note_grant_approved_call, override_answered_by
 from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
 from kiro_crew.executors import run_in_tool_gate_pool
+from kiro_crew.hook_output import keep_post_tool_input
 from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
     TOOL_ALLOW,
@@ -94,23 +95,24 @@ if TYPE_CHECKING:
     from kiro_crew.trust_patterns import GrantDeadline
 
 
-def _audit_approve_refused(
-    client: Any, sel: Any, *, session_key: str, agent: str, event: Any
-) -> None:
+def _audit_approve_refused(turn: _ChatTurn, sel: Any, event: Any) -> None:
     """Record the SEL row for an auto-approve that ``approve_tool`` answered ``False``.
 
     The transport floor and the batch write guard both answer a refusal with
     ``False``; ``client.take_batch_refusal`` tells the two apart (it is taken once),
     so the row says batch guard when the guard refused and transport floor otherwise.
+    A guard refusal on a backend with no refusal steer (claude, codex) reached its
+    model as a user's refusal, so it is taken over as a host refusal is
+    (:func:`_take_over_refusal`) and the refusal recovery carries its reason. A
+    sub-agent's call is not the lead's to send again, so it is not taken over.
     """
     from kiro_crew import agent_sdk
 
-    outcome, metadata = agent_sdk.batch_guard_refusal_outcome(
-        agent_sdk.take_batch_guard_refusal(client, event.request_id)
-    )
+    reason = agent_sdk.take_batch_guard_refusal(turn.client, event.request_id)
+    outcome, metadata = agent_sdk.batch_guard_refusal_outcome(reason)
     sel().log_tool_invocation(
-        session_key=session_key,
-        agent=agent or "kirocrew",
+        session_key=turn.session_key,
+        agent=turn.slot.agent or "kirocrew",
         source="dashboard",
         tool_name=_redact_display_text(event.title),
         tool_kind=event.tool_kind,
@@ -118,6 +120,12 @@ def _audit_approve_refused(
         request_id=event.request_id,
         **({"metadata": metadata} if metadata else {}),
     )
+    if reason is None or not metadata or getattr(turn.client, "supports_refusal_steer", False):
+        return
+    if event.sub_session_id or getattr(event, "native_child_call", False):
+        return
+    owed = turn.slot._refusal_recovery_depth < REFUSED_TURN_RESUME_MAX
+    _take_over_refusal(turn, event.title, reason, metadata["cause"], owed=owed)
 
 
 def _pre_tool_hooks_should_block(pre_hook_results: Any) -> bool:
@@ -639,6 +647,8 @@ async def _on_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CONTIN
         )
         if _post_identity is not None:
             turn._pending_tool_ids[event.tool_call_id] = _post_identity
+        # The input this request's PreToolUse gets, for the call's PostToolUse.
+        keep_post_tool_input(turn._pending_tool_inputs, event, permission_request=True)
         # A backend may name the tool only on its permission request; a
         # ``session_send`` it names picks up its delivery receipt on its result.
         from kiro_crew.dashboard import session_send_receipts
@@ -1057,7 +1067,12 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 # Declarative auto-approve must NOT bypass scripted
                 # PreToolUse hooks — those are the audit/policy gate
                 # and exit-2 BLOCKED takes precedence over auto-approve.
-                _parsed_input = hook_tool_input(event.raw_tool_params, event.tool_input)
+                _parsed_input = hook_tool_input(
+                    event.raw_tool_params,
+                    event.tool_input,
+                    mcp_server=event.mcp_server_name,
+                    tool_identity=event.tool_name,
+                )
                 try:
                     pre_hook_results = await _fire(
                         turn,
@@ -1097,9 +1112,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     event.request_id, **_deny_waiver_kwargs(turn)
                 )
                 if approval_sent is False:
-                    _audit_approve_refused(
-                        client, sel, session_key=session_key, agent=slot.agent, event=event
-                    )
+                    _audit_approve_refused(turn, sel, event)
                     return _Flow.CONTINUE
                 _wt_note_approved(turn, event)
                 _tool_title = _broadcast_auto_tool(state, slot, event)
@@ -1146,7 +1159,12 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 refusal_reasons=_refusal_reasons,
             )
             return _Flow.CONTINUE
-        _parsed_input = hook_tool_input(event.raw_tool_params, event.tool_input)
+        _parsed_input = hook_tool_input(
+            event.raw_tool_params,
+            event.tool_input,
+            mcp_server=event.mcp_server_name,
+            tool_identity=event.tool_name,
+        )
         try:
             pre_hook_results = await _fire(
                 turn,
@@ -1274,9 +1292,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         )
         approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
         if approval_sent is False:
-            _audit_approve_refused(
-                client, sel, session_key=session_key, agent=slot.agent, event=event
-            )
+            _audit_approve_refused(turn, sel, event)
             return _Flow.CONTINUE
         _wt_note_approved(turn, event)
         _tool_title = _broadcast_auto_tool(state, slot, event)
@@ -1518,9 +1534,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     approval_sent = None
             if approval_sent is not None:
                 if approval_sent is False:
-                    _audit_approve_refused(
-                        client, sel, session_key=session_key, agent=slot.agent, event=event
-                    )
+                    _audit_approve_refused(turn, sel, event)
                     return _Flow.CONTINUE
                 _wt_note_approved(turn, event)
                 _tool_title = _broadcast_auto_tool(state, slot, event)
@@ -1638,9 +1652,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 return _Flow.CONTINUE
             approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
             if approval_sent is False:
-                _audit_approve_refused(
-                    client, sel, session_key=session_key, agent=slot.agent, event=event
-                )
+                _audit_approve_refused(turn, sel, event)
                 return _Flow.CONTINUE
             _wt_note_approved(turn, event)
             _tool_title = _broadcast_auto_tool(state, slot, event)
@@ -1695,9 +1707,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         # is required for PreToolUse hooks to run on every tool invocation.
         approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
         if approval_sent is False:
-            _audit_approve_refused(
-                client, sel, session_key=session_key, agent=slot.agent, event=event
-            )
+            _audit_approve_refused(turn, sel, event)
             return _Flow.CONTINUE
         _wt_note_approved(turn, event)
         if (slot_trusted or yolo_active) and not afm_allows:
@@ -1899,22 +1909,7 @@ def _fold_host_refusals(turn: _ChatTurn) -> None:
     slot = turn.slot
     owed = slot._refusal_recovery_depth < REFUSED_TURN_RESUME_MAX
     for title, reason, cause in refusals:
-        shown_title = _redact_display_text(title) or "unnamed tool call"
-        shown_reason = _redact_display_text(reason)
-        slot.append("tool", tool_row("refused", f"{shown_title} — {shown_reason}"), "msg msg-tool")
-        turn.state.broadcast_ws(
-            "activity_event",
-            {
-                "slot": slot.key,
-                "kind": "permission",
-                "text": f"Blocked: {shown_title} — {shown_reason}",
-            },
-        )
-        turn._refusal_reasons.append((shown_title, shown_reason))
-        # The recovery says what this cause means, not the policy wording.
-        turn._refusal_causes[(shown_title, shown_reason)] = cause
-        if not owed:
-            turn._unowed_refusals.append((shown_title, shown_reason))
+        _take_over_refusal(turn, title, reason, cause, owed=owed)
     if not owed:
         logger.info(
             "slot %s: %d host refusal(s) shown without a recovery: %d refusal recoveries in a row",
@@ -1922,6 +1917,32 @@ def _fold_host_refusals(turn: _ChatTurn) -> None:
             len(refusals),
             slot._refusal_recovery_depth,
         )
+
+
+def _take_over_refusal(turn: _ChatTurn, title: str, reason: str, cause: str, *, owed: bool) -> None:
+    """Show one refusal its model was not told of, and owe it the refusal recovery.
+
+    It gets the refused row and activity line a policy refusal gets, and its reason
+    joins ``_refusal_reasons`` with *cause*, so the recovery says what that cause
+    means, not the policy wording. Past the recovery cap (*owed* False) it is
+    shown and joins ``_unowed_refusals`` too (:func:`_owed_refusal_reasons`).
+    """
+    slot = turn.slot
+    shown_title = _redact_display_text(title) or "unnamed tool call"
+    shown_reason = _redact_display_text(reason)
+    slot.append("tool", tool_row("refused", f"{shown_title} — {shown_reason}"), "msg msg-tool")
+    turn.state.broadcast_ws(
+        "activity_event",
+        {
+            "slot": slot.key,
+            "kind": "permission",
+            "text": f"Blocked: {shown_title} — {shown_reason}",
+        },
+    )
+    turn._refusal_reasons.append((shown_title, shown_reason))
+    turn._refusal_causes[(shown_title, shown_reason)] = cause
+    if not owed:
+        turn._unowed_refusals.append((shown_title, shown_reason))
 
 
 def _owed_refusal_reasons(turn: _ChatTurn) -> list[tuple[str, str]]:
