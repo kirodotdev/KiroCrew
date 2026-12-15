@@ -70,6 +70,10 @@ export interface LocalRowIndex {
   /** The chat open in the main pane, or null. The `OPEN_CHAT_CHIPS` let it through
    *  while it is open instead of dropping the row the person is working in. */
   openKey: string | null
+  /** The unread rows "Unread, then newest" draws first: `unread` plus the open chat
+   *  that was unread when it was opened, held while the list is hovered or pressed
+   *  (`unreadSort.ts`). Absent reads as `unread`. */
+  unreadFirst?: ReadonlySet<string>
 }
 
 export interface SidebarRowFilters {
@@ -440,6 +444,9 @@ export interface SidebarRows {
   isPinned: (slot: Slot) => boolean
   /** A peer row's own `running`, else the widened local running set. */
   isRunning: (slot: Slot) => boolean
+  /** A row the sort draws above the dated rest: running under "In progress, then
+   *  newest", unread under "Unread, then newest"; false under every other sort. */
+  isLifted: (slot: Slot) => boolean
   /** The dormant-session split of one container's rows. Inert while the list is
    *  narrowed (a filter must reach every match) and under any sort but newest-first,
    *  which is the only order whose stale rows form a truthful contiguous tail. */
@@ -464,6 +471,7 @@ interface BuildMemos {
   folderOf: Memo<SidebarRows['folderOf']>
   isPinned: Memo<SidebarRows['isPinned']>
   isRunning: Memo<SidebarRows['isRunning']>
+  isLifted: Memo<SidebarRows['isLifted']>
   laneOrder: Memo<SidebarRows['laneOrder']>
   statusMatches: Memo<Record<SessionFilterKey, (slot: Slot) => boolean>>
   isRowStatusHidden: Memo<SidebarRows['isRowStatusHidden']>
@@ -523,7 +531,7 @@ function makeLaneOrder(
   pinnedRank: ReadonlyMap<string, number>,
   isPinned: SidebarRows['isPinned'],
   manualRank: ReadonlyMap<string, number>,
-  isRunning: SidebarRows['isRunning'],
+  isLifted: SidebarRows['isLifted'],
 ): SidebarRows['laneOrder'] {
   // Search relevance, not the sort: pinning is a reachability promise for browsing,
   // not a ranking hint inside explicit search results. A peer row is never ranked,
@@ -555,8 +563,17 @@ function makeLaneOrder(
       if ((aLocal === null) !== (bLocal === null)) return aLocal === null ? 1 : -1
       return compareManual(a, b, slot => (localKeyOf(slot) === null ? undefined : manualRank.get(slot.key)))
     }
-    return compareBySort(a, b, sortKey, isRunning)
+    return compareBySort(a, b, sortKey, isLifted)
   }
+}
+
+const NEVER_LIFTED: SidebarRows['isLifted'] = () => false
+
+/** The rows a `liftsRows` sort draws first. Unread is local-only: a peer row is never unread. */
+function makeIsLifted(sortKey: SortKey, isRunning: SidebarRows['isRunning'], unreadFirst: ReadonlySet<string>): SidebarRows['isLifted'] {
+  if (sortKey === 'active-then-date') return isRunning
+  if (sortKey === 'unread-then-date') return slot => { const key = localKeyOf(slot); return key !== null && unreadFirst.has(key) }
+  return NEVER_LIFTED
 }
 
 /** A scheduled job's tab (`cron-<job id>`, a run-stamped one `cron-<job id>-<run>`)
@@ -990,9 +1007,14 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
   const isPinned = isPinnedMemo.value
   const isRunning = isRunningMemo.value
 
-  // The running set re-sorts only `active-then-date`, the one sort that reads it.
-  const laneOrder = reuse(prev?.laneOrder, [searchRanks, sortKey, pinned, pinnedRank, manualRank, sortKey === 'active-then-date' ? running : null], () =>
-    makeLaneOrder(searchRanks, sortKey, pinned, pinnedRank, isPinned, manualRank, isRunning))
+  // The running set re-sorts only `active-then-date` and the unread one only
+  // `unread-then-date`, the sorts that read them.
+  const unreadFirst = local.unreadFirst ?? unread
+  const liftedSet = sortKey === 'active-then-date' ? running : sortKey === 'unread-then-date' ? unreadFirst : null
+  const isLiftedMemo = reuse(prev?.isLifted, [sortKey, isRunning, liftedSet], () => makeIsLifted(sortKey, isRunning, unreadFirst))
+  const isLifted = isLiftedMemo.value
+  const laneOrder = reuse(prev?.laneOrder, [searchRanks, sortKey, pinned, pinnedRank, manualRank, liftedSet], () =>
+    makeLaneOrder(searchRanks, sortKey, pinned, pinnedRank, isPinned, manualRank, isLifted))
   const statusMatches = reuse(prev?.statusMatches, [unread, running, recent, status.recentWindowMs, clock], () =>
     makeStatusMatches(unread, isRunning, recent, status.recentWindowMs, clock))
   const pinsFollowStatus = pinnedFollowsStatus(status)
@@ -1071,11 +1093,12 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
     folderOf,
     isPinned,
     isRunning,
+    isLifted,
     staleSplit: makeStaleSplit(listNarrowed, sortKey, clock),
     views: makeViews({ pinned, pinnedRank, isRunning, searchRanks, drawnIndex }),
   }
   memosOf.set(result, {
-    folderOf: folderOfMemo, isPinned: isPinnedMemo, isRunning: isRunningMemo,
+    folderOf: folderOfMemo, isPinned: isPinnedMemo, isRunning: isRunningMemo, isLifted: isLiftedMemo,
     laneOrder, statusMatches, isRowStatusHidden, dimensions, statusCounts, creatorCounts, filteredSlots, revealBlockingFilters,
     isRowFolderHidden, crewRows, main, crew, crewRowCount, flat, ungrouped, board, boardPeerCount, folderTree,
   })

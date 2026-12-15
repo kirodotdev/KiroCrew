@@ -103,7 +103,7 @@ const SLOTS: ChatSlot[] = [
   { key: 'k-mid-root', title: 'Middle unfoldered', messages: 1, running: false, modified: 2000, pinned: true },
 ] as unknown as ChatSlot[]
 
-function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = FOLDERS) {
+function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = FOLDERS, open: { activeSlot: string | null; unread: string[] } = { activeSlot: null, unread: [] }) {
   mocks.folders = folders
   const store = createTestStore({
     dashboard: {
@@ -119,20 +119,24 @@ function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = FOLDER
   qc.setQueryData(['chat-folders'], folders)
   // The session sort is read from the gateway config (dashboard.session_sort).
   if (mocks.config !== undefined) qc.setQueryData(['kirocrewConfig'], mocks.config)
-  return render(
+  const tree = (o: typeof open) => (
     <QueryClientProvider client={qc}>
       <Provider store={store}>
         <ThemeProvider>
           <MemoryRouter>
             <ChatSidebar
-              slots={slots} activeSlot={null} unreadSlots={[]}
+              slots={slots} activeSlot={o.activeSlot} unreadSlots={o.unread}
               history={[]} historyHasMore={false} defaultAgent="" installedAgents={[]}
             />
           </MemoryRouter>
         </ThemeProvider>
       </Provider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
+  const view = render(tree(open))
+  /** Open another chat or change the unread keys, as the chat page does. */
+  const reopen = (o: typeof open) => view.rerender(tree(o))
+  return { ...view, reopen }
 }
 
 // Fixtures here carry fixed old timestamps; keep the stale-session collapse
@@ -304,6 +308,48 @@ describe('chat sidebar — flat view (explode chats out of folders)', () => {
     const seq = Array.from(lane.querySelectorAll('[data-testid="date-segment-header"], [data-slot-key]'))
       .map(el => el.getAttribute('data-slot-key') ?? `H:${el.textContent}`)
     expect(seq).toEqual(['k-run', 'H:Today', 'k-today'])
+  })
+
+  it('under "Unread, then newest" draws the unread rows first with no header and holds an opened one until another opens', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    mocks.config = { dashboard: { session_sort: 'unread-then-date' } }
+    const iso = pinClock()
+    const slots = [
+      { key: 'k-today', title: 'Fresh one', messages: 1, running: false, folder_id: 'f1', last_ts: iso(0) },
+      { key: 'k-old', title: 'Old reply', messages: 1, running: false, folder_id: 'f2', last_ts: iso(3) },
+      { key: 'k-older', title: 'Older read', messages: 1, running: false, last_ts: iso(5) },
+    ]
+    const view = renderSidebar(slots, FOLDERS, { activeSlot: null, unread: ['k-old'] })
+    const seq = () => Array.from(view.getByTestId('flat-view-lane').querySelectorAll('[data-testid="date-segment-header"], [data-slot-key]'))
+      .map(el => el.getAttribute('data-slot-key') ?? `H:${el.textContent}`)
+    expect(seq()).toEqual(['k-old', 'H:Today', 'k-today', 'H:Last 7 Days', 'k-older'])
+    // Opening it marks it read: it stays where it is while it is the open chat.
+    view.reopen({ activeSlot: 'k-old', unread: [] })
+    expect(seq()).toEqual(['k-old', 'H:Today', 'k-today', 'H:Last 7 Days', 'k-older'])
+    // Opening another chat lets it settle into its date place.
+    view.reopen({ activeSlot: 'k-today', unread: [] })
+    expect(seq()).toEqual(['H:Today', 'k-today', 'H:Last 7 Days', 'k-old', 'k-older'])
+    // A background chat turning unread moves up.
+    view.reopen({ activeSlot: 'k-today', unread: ['k-older'] })
+    expect(seq()).toEqual(['k-older', 'H:Today', 'k-today', 'H:Last 7 Days', 'k-old'])
+  })
+
+  it('under "Unread, then newest" does not re-sort while the pointer is over the list', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    mocks.config = { dashboard: { session_sort: 'unread-then-date' } }
+    const iso = pinClock()
+    const slots = [
+      { key: 'k-today', title: 'Fresh one', messages: 1, running: false, folder_id: 'f1', last_ts: iso(0) },
+      { key: 'k-older', title: 'Older read', messages: 1, running: false, last_ts: iso(5) },
+    ]
+    const view = renderSidebar(slots, FOLDERS)
+    const order = () => Array.from(view.getByTestId('flat-view-lane').querySelectorAll('[data-slot-key]')).map(el => el.getAttribute('data-slot-key'))
+    const region = view.getByRole('region', { name: 'Sessions' })
+    fireEvent.pointerEnter(region)
+    view.reopen({ activeSlot: null, unread: ['k-older'] })
+    expect(order()).toEqual(['k-today', 'k-older'])
+    fireEvent.pointerLeave(region)
+    expect(order()).toEqual(['k-older', 'k-today'])
   })
 
   it('hides date segment headers on non-date sorts', () => {

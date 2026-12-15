@@ -12757,6 +12757,7 @@
       "sort_name_desc": "Я → А",
       "sort_manual": "Вручную",
       "sort_active_then_date": "Сначала в работе, затем новые",
+      "sort_unread_then_date": "Сначала непрочитанные, затем новые",
       "folder_order": "Порядок папок",
       "folder_order_custom": "Свой",
       "folder_order_name": "По имени",
