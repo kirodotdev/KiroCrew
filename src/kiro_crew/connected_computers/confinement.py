@@ -529,6 +529,8 @@ async def _run_probe(plan: Any, w: _Witnesses, root: str, timeout: float) -> dic
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
+            # A terminal Ctrl+C reaches the gateway's group, never a probe mid-check.
+            start_new_session=True,
         )
     finally:
         child.close()

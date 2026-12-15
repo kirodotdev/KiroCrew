@@ -4407,6 +4407,15 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   `time.monotonic()`, so the gap between two timers quantizes too. Two wall-clock stamps
   taken back to back are a tie, not an order: see
   [class 7](#7-data-order-and-timestamp-ties).
+- **Mint an app token the way production mints it.** Creating an install record sets
+  the app's token cutoff to no earlier than `time.time()`, and the auth check admits
+  only `iat > cutoff`. A test that writes the record and then mints with a bare
+  `generate_token(name, app=name)` stamps `iat` from the same ~15.6 ms clock, so on
+  Windows the two often tie and the request is refused as `invalid signature`. Pass
+  `iat_floor=kiro_crew.apps.manager.app_token_iat_floor(name)` (read off the loop), as
+  the exchange route does (`test_app_token_app_name_segment.py`), or drive the record
+  and the mint from one injected clock that the test steps past the cutoff before it
+  mints (`test_app_token_disabled_app.py`).
 - **A console child brings a console host.** A child started with `CREATE_NO_WINDOW`
   gets its own `conhost.exe`, which Toolhelp lists as that child's child, so a
   process-tree discovery from it can return a member the test never spawned. Whether

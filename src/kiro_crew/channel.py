@@ -355,10 +355,26 @@ class Channel:
             member.is_orchestrator = member.id == agent_id
         self.orchestrator_id = agent_id
 
+    def _hand_orchestrator_to_earliest_seat(self) -> None:
+        # Only the orchestrator receives an unmentioned top-level human post, so a room left
+        # without one silently drops every such post. The earliest-joined seat still running
+        # takes over, since routing skips a finished or failed one. A restored room has every
+        # seat finished, so its earliest seat takes over.
+        seats = list(self.members.values())
+        successor = next((s for s in seats if s.state not in ("done", "failed")), None)
+        successor = successor or next(iter(seats), None)
+        if successor is None:
+            self.orchestrator_id = None
+            return
+        successor.listen_mode = ListenMode.ALL
+        self._make_sole_orchestrator(successor.id)
+
     def remove_agent(self, agent_id: str, reason: str = "dismissed") -> bool:
         agent = self.members.pop(agent_id, None)
         if not agent:
             return False
+        if self.orchestrator_id == agent_id:
+            self._hand_orchestrator_to_earliest_seat()
         agent.state = "done"
         # Stop its loop as ``ChannelManager.close`` does. Left running, a working
         # member wrote "listening" back over "done", kept consuming, and held its
@@ -645,6 +661,8 @@ class Channel:
             ch._make_sole_orchestrator(
                 ch.orchestrator_id if ch.orchestrator_id in flagged else flagged[0]
             )
+        else:
+            ch._hand_orchestrator_to_earliest_seat()
         for md in data.get("messages", []):
             msg = ChannelMessage(
                 id=md["id"],

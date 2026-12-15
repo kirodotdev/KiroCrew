@@ -738,12 +738,10 @@ class WeComClient:
         channel is unavailable/expired. The response_code embedded in the URL
         is the only credential required (single-use, 1h TTL).
 
-        Returns whether the platform ACCEPTED it. The status and errcode were
-        always inspected here and then thrown away, which left every caller
-        guessing: the renderer had to treat "a response_url exists" as proof of
-        delivery, so a failed POST looked identical to a delivered one and a
-        headless answer tail went out behind it. Reporting the verdict makes that
-        a decision instead of an assumption.
+        Returns whether the platform ACCEPTED it (HTTP 200 and an errcode of 0
+        or none), so a caller can tell a failed POST from a delivered one: the
+        renderer withholds an answer's tail when the head's POST was refused,
+        rather than sending a headless fragment.
         """
         if not response_url:
             logger.warning("WeCom: no response_url on inbound, cannot reply")
@@ -783,7 +781,7 @@ class WeComClient:
             logger.warning("WeCom reply POST error: %s", type(exc).__name__)
             return False
         finally:
-            if owns_session and session is not None:
+            if owns_session:
                 await session.close()
 
     # -- Internal --
