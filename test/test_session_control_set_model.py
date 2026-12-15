@@ -684,6 +684,37 @@ def test_a_credential_shaped_model_is_refused_before_it_is_stored(tmp_path):
     assert target._pending_model_pick is None
 
 
+def test_a_model_outside_the_catalog_charset_is_refused_before_it_is_stored(tmp_path):
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    target = state.get_or_create_slot("chat-2")
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _set_model(state, caller, "chat-2", "provider/model&x")
+
+    assert exc.value.code == "model_rejected"
+    assert "provider/model&x" not in str(exc.value)
+    assert target._pending_model_pick is None
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "ollama/qwen3:8b",
+        "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-5-sonnet-20241022-v2:0",
+        "us.anthropic.claude-opus-4-1-20250805-v1:0",
+    ],
+)
+def test_an_advertised_model_id_still_becomes_the_pick(tmp_path, model):
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    target = state.get_or_create_slot("chat-2")
+
+    _set_model(state, caller, "chat-2", model)
+
+    assert target._pending_model_pick is not None
+
+
 def test_model_rejection_check_receives_resolved_provider(tmp_path, monkeypatch):
     state = _make_state(tmp_path)
     caller = state.get_or_create_slot("chat-1")
