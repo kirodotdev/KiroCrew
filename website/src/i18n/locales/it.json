@@ -19263,7 +19263,22 @@
         "not_applied_on": "La condivisione è ancora disattivata: l'attivazione è salvata, ma non ancora applicata.",
         "not_applied_off": "La condivisione è ancora attiva: la disattivazione è salvata, ma non ancora applicata.",
         "not_applied_add": "{{name}} non è ancora nell'elenco che usa Slack: l'aggiunta è salvata, ma non applicata.",
-        "not_applied_remove": "{{name}} è ancora nell'elenco che usa Slack: la rimozione è salvata, ma non ancora applicata."
+        "not_applied_remove": "{{name}} è ancora nell'elenco che usa Slack: la rimozione è salvata, ma non ancora applicata.",
+        "roles_pending": "Nomi e ruoli vengono salvati qui, ma non cambiano ancora ciò che può fare chi è nell'elenco.",
+        "name_label": "Nome per {{id}}",
+        "name_placeholder": "Nome",
+        "name_invalid": "Usa una sola riga di massimo {{max}} caratteri con una lettera o una cifra, senza nessuno di {{chars}}, e che non sia la parola «{{word}}».",
+        "role_label": "Ruolo di {{name}}",
+        "role_guest": "Ospite",
+        "role_member": "Membro",
+        "member_confirm_title": "Rendere «{{name}}» un membro?",
+        "member_confirm_body": "Quando i ruoli saranno attivi, un membro potrà chiedere lavoro che modifica le cose, salvare lezioni e consultare la tua memoria salvata, comprese le note delle tue altre chat.",
+        "member_confirm_label": "Rendi membro",
+        "lines_label": "Può chiedere",
+        "lines_size": "{{lines}} righe su {{maxLines}}, {{chars}} caratteri su {{maxChars}}",
+        "lines_unusable": "Correggi {{file}} nella cartella dati di {{productName}}. Fino ad allora, nessuna riga di questo elenco è valida.",
+        "everyone_label": "Tutte le persone nell'elenco possono chiedere",
+        "record_unreadable": "Correggi o elimina {{file}} nella cartella dati di {{productName}}, poi riprova. Fino ad allora, tutte le persone nell'elenco contano come ospiti."
       },
       "slackPanel": {
         "add": "Aggiungi",

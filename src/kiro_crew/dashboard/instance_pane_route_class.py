@@ -287,6 +287,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/slack/shared-access"),
         ("PUT", "/api/slack/shared-access"),
         ("POST", "/api/slack/shared-access/users"),
+        ("PUT", "/api/slack/shared-access/users/{user_id}"),
         ("DELETE", "/api/slack/shared-access/users/{user_id}"),
         # Slack owner claim binds a Slack user as the owner, the same
         # owner-equivalent access as shared-access; the whole surface is denied.

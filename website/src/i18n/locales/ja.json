@@ -18331,7 +18331,22 @@
         "not_applied_on": "共有はまだオフです: オンにする変更は保存されていますが、まだ適用されていません。",
         "not_applied_off": "共有はまだオンです: オフにする変更は保存されていますが、まだ適用されていません。",
         "not_applied_add": "{{name}} はまだ Slack が使うリストに入っていません: 追加する変更は保存されていますが、適用されていません。",
-        "not_applied_remove": "{{name}} はまだ Slack が使うリストに入っています: 外す変更は保存されていますが、まだ適用されていません。"
+        "not_applied_remove": "{{name}} はまだ Slack が使うリストに入っています: 外す変更は保存されていますが、まだ適用されていません。",
+        "roles_pending": "名前とロールはここに保存されますが、リスト内の人ができることはまだ変わりません。",
+        "name_label": "「{{id}}」の名前",
+        "name_placeholder": "名前",
+        "name_invalid": "文字または数字を含む {{max}} 文字以内の 1 行で入力してください。{{chars}} のいずれも使えず、「{{word}}」という語も使えません。",
+        "role_label": "「{{name}}」のロール",
+        "role_guest": "ゲスト",
+        "role_member": "メンバー",
+        "member_confirm_title": "「{{name}}」をメンバーにしますか？",
+        "member_confirm_body": "ロールが有効になると、メンバーは何かを変更する作業を依頼し、レッスンを保存し、保存済みのメモリー（他のチャットのメモを含む）を検索できるようになります。",
+        "member_confirm_label": "メンバーにする",
+        "lines_label": "依頼できること",
+        "lines_size": "{{lines}}/{{maxLines}} 行、{{chars}}/{{maxChars}} 文字",
+        "lines_unusable": "{{productName}} のデータフォルダー内の「{{file}}」を修正してください。それまでは、このリストのどの行も適用されません。",
+        "everyone_label": "リスト内の全員が依頼できること",
+        "record_unreadable": "{{productName}} のデータフォルダー内の「{{file}}」を修正または削除してから、もう一度お試しください。それまでは、リスト内の全員がゲストとして扱われます。"
       },
       "slackPanel": {
         "add": "追加",

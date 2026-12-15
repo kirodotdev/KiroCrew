@@ -9656,7 +9656,7 @@ operation=BACKGROUND)`. Session acquisition is outside the budget; past it, or o
 the caller's cancellation, the provider is asked to cancel and the session is reset
 when it does not acknowledge, and the turn lease is always released, never the
 session. `run_oneshot(prompt, *, label)` is the tool-less pattern
-(`kirocrew-lite`, `REJECT_ALL`, released and destroyed). `run_oneshot(...,
+(`kirocrew-lite`, `REJECT_ALL`, `allow_image=False`, released and destroyed). `run_oneshot(...,
 on_behalf_of=request)` (level 26) is that call for a person's click: `_charge_for`
 refuses anything but an aiohttp `web.Request` with `TypeError` before a session is
 touched, then the turn is admitted with `budget_key=admission_gate.actor_budget(request)`

@@ -18797,7 +18797,22 @@
         "not_applied_on": "Teilen ist noch aus: Das Einschalten ist gespeichert, aber noch nicht übernommen.",
         "not_applied_off": "Teilen ist noch an: Das Ausschalten ist gespeichert, aber noch nicht übernommen.",
         "not_applied_add": "{{name}} steht noch nicht auf der Liste, die Slack nutzt: Das Hinzufügen ist gespeichert, aber nicht übernommen.",
-        "not_applied_remove": "{{name}} steht noch auf der Liste, die Slack nutzt: Das Entfernen ist gespeichert, aber noch nicht übernommen."
+        "not_applied_remove": "{{name}} steht noch auf der Liste, die Slack nutzt: Das Entfernen ist gespeichert, aber noch nicht übernommen.",
+        "roles_pending": "Namen und Rollen werden hier gespeichert, ändern aber noch nicht, was jemand auf der Liste tun kann.",
+        "name_label": "Name für {{id}}",
+        "name_placeholder": "Name",
+        "name_invalid": "Verwende eine Zeile mit höchstens {{max}} Zeichen, die einen Buchstaben oder eine Ziffer enthält, ohne eines der Zeichen {{chars}}, und nicht das Wort „{{word}}“.",
+        "role_label": "Rolle für {{name}}",
+        "role_guest": "Gast",
+        "role_member": "Mitglied",
+        "member_confirm_title": "„{{name}}“ zum Mitglied machen?",
+        "member_confirm_body": "Sobald Rollen wirksam werden, kann ein Mitglied Arbeit anfordern, die etwas ändert, Lektionen speichern und deine gespeicherten Erinnerungen durchsuchen, einschließlich der Notizen deiner anderen Chats.",
+        "member_confirm_label": "Zum Mitglied machen",
+        "lines_label": "Darf anfordern",
+        "lines_size": "{{lines}} von {{maxLines}} Zeilen, {{chars}} von {{maxChars}} Zeichen",
+        "lines_unusable": "Repariere {{file}} im Datenordner von {{productName}}. Bis dahin gilt keine Zeile dieser Liste.",
+        "everyone_label": "Alle auf der Liste dürfen anfordern",
+        "record_unreadable": "Repariere oder lösche {{file}} im Datenordner von {{productName}} und versuche es dann erneut. Bis dahin gelten alle auf der Liste als Gast."
       },
       "slackPanel": {
         "add": "Hinzufügen",

@@ -19263,7 +19263,22 @@
         "not_applied_on": "O compartilhamento ainda está desligado: a mudança para ligar está salva, mas ainda não foi aplicada.",
         "not_applied_off": "O compartilhamento ainda está ligado: a mudança para desligar está salva, mas ainda não foi aplicada.",
         "not_applied_add": "{{name}} ainda não está na lista que o Slack usa: a adição está salva, mas não foi aplicada.",
-        "not_applied_remove": "{{name}} ainda está na lista que o Slack usa: a remoção está salva, mas ainda não foi aplicada."
+        "not_applied_remove": "{{name}} ainda está na lista que o Slack usa: a remoção está salva, mas ainda não foi aplicada.",
+        "roles_pending": "Nomes e funções ficam salvos aqui, mas ainda não mudam o que alguém da lista pode fazer.",
+        "name_label": "Nome para {{id}}",
+        "name_placeholder": "Nome",
+        "name_invalid": "Use uma única linha de até {{max}} caracteres com uma letra ou um dígito, sem nenhum de {{chars}}, e que não seja a palavra “{{word}}”.",
+        "role_label": "Função de {{name}}",
+        "role_guest": "Convidado",
+        "role_member": "Membro",
+        "member_confirm_title": "Tornar “{{name}}” membro?",
+        "member_confirm_body": "Quando as funções entrarem em vigor, um membro poderá pedir trabalho que muda coisas, salvar lições e consultar sua memória salva, incluindo as notas dos seus outros chats.",
+        "member_confirm_label": "Tornar membro",
+        "lines_label": "Pode pedir",
+        "lines_size": "{{lines}} de {{maxLines}} linhas, {{chars}} de {{maxChars}} caracteres",
+        "lines_unusable": "Corrija {{file}} na pasta de dados do {{productName}}. Até lá, nenhuma linha desta lista se aplica.",
+        "everyone_label": "Todas as pessoas da lista podem pedir",
+        "record_unreadable": "Corrija ou exclua {{file}} na pasta de dados do {{productName}} e tente de novo. Até lá, todas as pessoas da lista contam como convidadas."
       },
       "slackPanel": {
         "add": "Adicionar",

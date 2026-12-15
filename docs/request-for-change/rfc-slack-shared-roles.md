@@ -577,7 +577,7 @@ only with an empty list.
 |---|---|
 | Two new modules and files | imported only by `slack/` and `dashboard/slack_shared_access.py` |
 | `GET /api/slack/shared-access` gains keys | it serves only the Slack setup page |
-| New `PUT /api/slack/shared-access/users/{user_id}` | the add route's checks; one row each in `.github/route-access-baseline.txt` and `dashboard/instance_pane_route_class.py`, beside the four shared-access routes |
+| New `PUT /api/slack/shared-access/users/{user_id}` | the add route's checks; one entry in `ROUTES` in `dashboard/route_access.py` (the baseline file `.github/route-access-baseline.txt` only shrinks) and one row in `dashboard/instance_pane_route_class.py`, beside the four shared-access routes |
 | Locale keys | only the `slackSharedAccess` block |
 
 Test shape A1, `test_nothing_outside_the_slack_setup_page_reads_the_two_records`: with Ana and Sam
@@ -756,7 +756,7 @@ give each a name, then say "move my permission lessons".
 | `slack/people.py`, `slack/permission_store.py` (new) | PR 1 | read only |
 | `dashboard/slack_shared_access.py`, `website/src/pages/settings/SlackSharedAccess.tsx` | PR 1 | none |
 | `website/src/i18n/locales/en.json` and the other locale files holding the `slackSharedAccess` block | PR 1 | PR 3 changes the memory warning key after PR 1 merges. PR 1's driver writes down how the other locale files follow `en.json`. |
-| `.github/route-access-baseline.txt`, `dashboard/instance_pane_route_class.py` | PR 1 (page route) | PR 2 (tool route): one row each at a list's end, conflict-only rebase |
+| `dashboard/route_access.py` (`ROUTES`), `dashboard/instance_pane_route_class.py` | PR 1 (page route) | PR 2 (tool route): one entry each at a list's end, conflict-only rebase |
 | `test/conftest.py` | PR 1 (one line for the two modules' per-test reset; the records keep no file cache) | conflict-only |
 | `mcp_tools/permissions.py` and its catalog file, `dashboard/handlers/permissions.py`, `slack/person_resolver.py`, `slack/permission_cards.py` (new) | PR 2 | none |
 | `dashboard/shared_turn.py` | PR 3 (middleware) | PR 2: one line in `_judged_route`, another hunk |
@@ -764,7 +764,7 @@ give each a name, then say "move my permission lessons".
 | `dashboard/handlers/cron_lessons.py` | PR 3 | PR 2 removes lessons through the existing remove path; any helper is a new function |
 | `slack/transport_dispatch.py`, `slack/handler_runtime/turn.py`, `dashboard/chat_turn/prompt_assembly.py` | PR 4 | PR 3 passes the team id on the linked route in `transport_dispatch.py`, another hunk |
 | `context_assembly/turn_message.py`, `markers.py`, `context_blocks.py`, `context.py`, `context_assembly/delivery_records.py`, `slack/sender_label.py` | PR 4 | none |
-| `CHANGELOG.md`, `src/kiro_crew/docs/slack-integration.md` | each PR | each adds its part after rebasing on the one before it |
+| `src/kiro_crew/docs/slack-integration.md` | each PR | each adds its part after rebasing on the one before it. No PR touches `CHANGELOG.md`: the release PR writes it. |
 
 Hand-overs, written in one hand-over file before the followers build:
 
