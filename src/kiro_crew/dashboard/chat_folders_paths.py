@@ -90,13 +90,20 @@ def _share_of(raw: str) -> str:
 def _mapped_shares() -> frozenset[str]:
     """The case-folded ``\\\\server\\share`` of every drive letter mapped to a share.
 
+    A drive linked below a share's top folder counts as that share.
+    """
+    return frozenset(_share_of(remote) for remote in _mapped_drives().values())
+
+
+def _mapped_drives() -> dict[str, str]:
+    """Each drive letter (``Z:``) linked to a network name, and that name.
+
     Windows only. ``WNetGetConnectionW`` reads the name each drive letter of this
     logon session is linked to (a remembered drive that is not connected answers an
-    error, not a reconnect); a drive linked below a share's top folder counts as that
-    share. Unreadable: none.
+    error, not a reconnect). Unreadable: none.
     """
     if os.name != "nt":
-        return frozenset()
+        return {}
     try:
         import ctypes
         from ctypes import wintypes
@@ -105,16 +112,40 @@ def _mapped_shares() -> frozenset[str]:
         get = mpr.WNetGetConnectionW
         get.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
         get.restype = wintypes.DWORD
-        shares = set()
+        drives = {}
         for root in getattr(os, "listdrives")():
             size = wintypes.DWORD(1024)
             remote = ctypes.create_unicode_buffer(size.value)
             if get(root[:2], remote, ctypes.byref(size)) == 0 and remote.value:
-                shares.add(_share_of(remote.value))
-        return frozenset(shares)
+                drives[root[:2]] = remote.value
+        return drives
     except Exception:  # noqa: BLE001 - an unreadable table maps nothing
         logger.debug("chat folders: mapped drives unreadable", exc_info=True)
-        return frozenset()
+        return {}
+
+
+def _drive_spelling(raw: str) -> str | None:
+    """*raw* spelled with the drive letter whose network name it lies under, else ``None``.
+
+    That spelling names the same file over the connection the drive letter already
+    holds, so a check that refuses a share's spelling judges it as the path a person
+    types with that letter. Whole components are compared after ``normpath``, so a
+    ``..`` cannot step out of the folder the drive is linked to.
+    """
+    if not is_unc_shape(raw):
+        return None
+    if raw[:8].upper() == "\\\\?\\UNC\\":
+        raw = "\\\\" + raw[8:]
+    try:
+        parts = ntpath.normpath(raw).rstrip("\\").split("\\")
+    except ValueError:  # a NUL byte in the path
+        return None
+    for drive, remote in _mapped_drives().items():
+        linked = ntpath.normpath(remote).rstrip("\\").split("\\")
+        head = parts[: len(linked)]
+        if [ntpath.normcase(p) for p in head] == [ntpath.normcase(p) for p in linked]:
+            return drive + "\\" + "\\".join(parts[len(linked) :])
+    return None
 
 
 def _resolve_project_dir(raw: str) -> tuple[str, str | None]:
