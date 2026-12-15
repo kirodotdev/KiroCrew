@@ -620,14 +620,55 @@ def parse_grep_like(args: list[str]) -> ToolAction:
     return action
 
 
+# fd options that take the next word as their value. A value is not the pattern
+# or a folder. ``--hyperlink`` and ``--strip-cwd-prefix`` are left out: they take
+# a value only when attached with ``=``, so the word after them is the pattern or
+# a path.
+_FD_VALUE_FLAGS = (
+    "-t",
+    "--type",
+    "-e",
+    "--extension",
+    "-E",
+    "--exclude",
+    "--search-path",
+    "-d",
+    "--max-depth",
+    "--maxdepth",
+    "--min-depth",
+    "--mindepth",
+    "--exact-depth",
+    "-S",
+    "--size",
+    "--changed-within",
+    "--change-newer-than",
+    "--newer",
+    "--changed-after",
+    "--changed-before",
+    "--change-older-than",
+    "--older",
+    "-o",
+    "--owner",
+    "--format",
+    "--batch-size",
+    "--ignore-file",
+    "-c",
+    "--color",
+    "--ignore-contain",
+    "-j",
+    "--threads",
+    "--max-results",
+    "-C",
+    "--base-directory",
+    "--path-separator",
+    "--and",
+    "--max-buffer-time",
+)
+
+
 def parse_fd_query_and_path(tail: list[str]) -> tuple[str | None, str | None]:
-    non_flags = [
-        a
-        for a in skip_flag_values(
-            tail, ["-t", "--type", "-e", "--extension", "-E", "--exclude", "--search-path"]
-        )
-        if not a.startswith("-")
-    ]
+    words = _split_value_bundles(tail, _FD_VALUE_FLAGS)
+    non_flags = [a for a in skip_flag_values(words, list(_FD_VALUE_FLAGS)) if not a.startswith("-")]
     if len(non_flags) == 1:
         if is_pathish(non_flags[0]):
             return None, short_display_path(non_flags[0])
