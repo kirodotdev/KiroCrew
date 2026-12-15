@@ -191,6 +191,7 @@ function ChatInput({
   onProjectClick,
   environmentSlot,
   sessionControls,
+  appSpots,
   composerActions,
   onSessionControlClick,
   contextPct,
@@ -754,6 +755,7 @@ function ChatInput({
   useEscapeLayer(optimizing || lockedRichClosesPanel, e => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !(optimizingRef.current || lockedRichClosesPanel)) return 'pass'
     const target = e.target as Element | null
+    if (target?.closest?.('[data-app-spot]')) return 'pass'
     const own = optimizingRef.current ? target : target?.closest?.('[data-lexical-composer]') ?? null
     const inside = !!own && !!wrapperRef.current?.contains(own)
     if (!inside && !(target === document.body && ownsFocusRef.current)) return 'pass'
@@ -1778,6 +1780,7 @@ function ChatInput({
               </button>
               )}
             </>)}
+            {appSpots?.({ empty: !composerHasDraft && !hasSessionRefs, canSend: !terminal.active && !typingLocked && sendSlot.slot !== 'compacting' })}
           </div>
         </div>
 

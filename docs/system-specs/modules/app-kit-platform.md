@@ -5883,6 +5883,36 @@ on every dashboard route. A failed initial `GET /api/apps` load shows one
 `ErrorNotice` with a Retry action; a failed background refetch keeps the cached
 modules without that notice. A successful empty list renders nothing.
 
+**The composer spot (seam level 99, `rfc-app-composer-spot.md`).** Each startup mount
+sits under a `ComposerSpotCallerContext` (`app-sdk/composerSpots.ts`) naming the app, and
+only that context makes `useComposerSpots` answer: anywhere else it returns `[]`.
+`ComposerDockView` alone passes `ChatInput` an `appSpots` render prop, which draws
+`components/chat-input/AppComposerSpots` at the end of the right-hand cluster after the
+send slot; `ChatPane`, `SideChat`, `CrewChatWindow` and `CrewComposer` pass none, an
+embedded or pop-out page gets none, Split View and a new chat render no dock, and the
+region renders nothing on the phone layout. The region registers its dock (the slot key,
+`empty` and `canSend` that `ChatInput` reports, `empty` held false while an IME
+composition is open in the editor) and draws one box per holder, rendering nothing with
+no holder. The tab's one store decides the holders across docks: the callers that held a
+box keep it, then the other callers in arrival order, capped at two
+(`allocateComposerSpots`); callers that first call in one commit arrive in name order,
+decided in one microtask. A caller left out reads `dropped: 'cap'`. Each box is 32px
+square with an inline `overflow: hidden; contain: layout paint`; its `role="group"` name
+is `components.chatInput.appSpotLabel` and the host draws the app's display name on
+native hover and focus. Native key and composition
+events stop at the box (React still dispatches them from the portal container's own
+listener), and after a click or a focus loss inside it the host refocuses the editor a
+frame later only when the editor had focus first and focus is nowhere. The hook grants
+nothing, and the box is display-only. While a startup component that calls the hook is
+mounted, its scoped client may read anything it declares but may write only to its own
+`/api/apps/<name>/` routes (`spotWriteAllowed`, decided on the percent-decoded path, so
+an encoded segment or an encoded `..` or `/` cannot reach another route), and
+`refuseSendBesideSend` makes `useHostSessions()` `send`, `decide` and `create` (their
+`can` flags read false), `useChatLauncher().createChat` and an `openChat` that would
+send reject. A draft-only
+`openChat` (`autoSend: false`, a `memoryMode` or `sessionFolder: false`) still works.
+This is an SDK guardrail, not a server boundary: a raw `fetch` is outside it.
+
 A gateway-managed app's dashboard UI is a real ESM module loaded into the
 dashboard's own React tree, so it shares one React instance and the host theme
 instead of living behind an iframe boundary. `AppHost` reads `ui.entry` from the
@@ -9451,7 +9481,9 @@ and its checks read through the dashboard's own provider cache, with the answer 
 for the app and the provider sign-in kept in core (§40).
 level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
 `nested_repo_driver_reason_unsandboxed`, the hook overrides and the nested-repository check
-for a git the caller runs in its own process, with every git they start run there (§40).
+for a git the caller runs in its own process, with every git they start run there (§40);
+level 99 adds the dashboard SDK's `useComposerSpots`, a startup component's own box beside
+the docked composer's send button, capped at two apps (§18).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75, 89 and 98, and levels 48, 62, 68, 69, 77, 81, 87 and 96 have one name each, levels 70, 71, 82, 93 and 94 one keyword each and level 92 one name and one audit writer method, so an app that needs one
