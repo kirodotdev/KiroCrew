@@ -819,7 +819,7 @@ which is why it is the TTS default.
 session working in that directory starts its agent with `AWS_PROFILE` (and
 `AWS_DEFAULT_PROFILE`, which some tools read first) set to the profile, so `aws`,
 the SDKs and tools built on them use that profile by default. It works with any
-profile in your own AWS config: IAM keys, SSO or `credential_process`.
+profile in your own AWS config: IAM keys, SSO, `credential_process` or `aws login`.
 
 The setting gives the session a profile name, not a credential. The name
 resolves only where the session can read the AWS files that define the profile.
@@ -859,8 +859,25 @@ How a session's directory is matched:
   starts a process of its own, with the profile its directory binds or with none.
 
 When a bound profile's sign-in no longer works, the profile in the pill turns amber.
-For an SSO profile its tooltip gives the `aws sso login --profile <name>` command to
-run.
+For an SSO profile or an `aws login` profile its tooltip gives the command to run:
+`aws sso login --profile <name>`, or `aws login --profile <name>` for an AWS project.
+
+**AWS project login.** A project of the new AWS experience signs a local tool in
+with `aws login` (AWS CLI 2.32.0 or later), not with SSO or keys:
+
+- **The command.** Run `aws login --profile <name>` in a terminal on the computer
+  that runs Kiro Crew, then choose the project in the browser page it opens. On a
+  computer with no browser, add `--remote`: the CLI prints a link and waits for the
+  code that page gives you. Type that code into the terminal only. Kiro Crew does
+  not run the sign-in for you, and an agent is told to hand you the command and
+  never to ask for the code in a chat.
+- **The Region.** A project lives in one Region. Set it once with
+  `aws configure set region <region> --profile <name>`; otherwise `aws login` asks.
+- **One profile per project.** Give each project its own profile name, and bind
+  each to its folder here.
+- **12 hours and 90 days.** The sign-in lasts at most 12 hours; then the pill turns
+  amber and AWS Control's **Reconnect** shows the command again. After 90 days AWS
+  asks you to approve access in the browser once more.
 
 The profile is set on the agent's harness process itself, not only on the commands
 the agent runs: kiro-cli, KAS, Claude Code, Codex, OpenCode, Pi, Goose, DeepSeek,
