@@ -61,7 +61,7 @@ runs only at the strict tier and refuses where it cannot, the nested-repo probe 
 reads config with sandboxed git and only refuses, the two git names for a git the caller
 runs itself run only read-only git in the caller's own process, which that process could
 run anyway, and only turn hooks off or refuse, a write-tier read only lists what the
-write gate already refuses, the MCP argument check only refuses, the pod checkout build
+write gate already refuses, the MCP argument check only refuses, the checkout build
 checks only answer about the checkout the caller names, and an audit row is attributed to
 the app the gateway named.
 
@@ -90,6 +90,10 @@ from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.audit import audit_log  # noqa: F401
     from kiro_crew.apps.backend_sdk.aws_errors import AWSError  # noqa: F401
+    from kiro_crew.apps.backend_sdk.checkout_build import (  # noqa: F401
+        checkout_has_dist,
+        checkout_has_venv,
+    )
     from kiro_crew.apps.backend_sdk.children import (  # noqa: F401
         SandboxedChild,
         SandboxedChildRefused,
@@ -196,10 +200,6 @@ if TYPE_CHECKING:
         open_file_no_reparse,
         rename_noreplace,
     )
-    from kiro_crew.apps.backend_sdk.pod_checkout import (  # noqa: F401
-        pod_checkout_has_dist,
-        pod_checkout_has_venv,
-    )
     from kiro_crew.apps.backend_sdk.pools import blocking_pool  # noqa: F401
     from kiro_crew.apps.backend_sdk.process import (  # noqa: F401
         IS_LINUX,
@@ -282,6 +282,8 @@ BACKEND_SDK_LEVEL = 7
 _LAZY_EXPORTS: dict[str, str] = {
     "audit_log": "audit",
     "AWSError": "aws_errors",
+    "checkout_has_dist": "checkout_build",
+    "checkout_has_venv": "checkout_build",
     "is_model_picker_id": "config_view",
     "normalize_ui_language_tag": "config_view",
     "ui_language": "config_view",
@@ -357,8 +359,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "RENAME_NOREPLACE_AVAILABLE": "pinned_leaf",
     "open_file_no_reparse": "pinned_leaf",
     "rename_noreplace": "pinned_leaf",
-    "pod_checkout_has_dist": "pod_checkout",
-    "pod_checkout_has_venv": "pod_checkout",
     "blocking_pool": "pools",
     "IS_LINUX": "process",
     "IS_MACOS": "process",
@@ -530,8 +530,8 @@ _EXPORT_LEVELS: dict[str, int] = {
     "redact_log_line": 96,
     "git_hook_disable_args_unsandboxed": 98,
     "nested_repo_driver_reason_unsandboxed": 98,
-    "pod_checkout_has_dist": 100,
-    "pod_checkout_has_venv": 100,
+    "checkout_has_dist": 100,
+    "checkout_has_venv": 100,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

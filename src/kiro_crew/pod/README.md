@@ -314,7 +314,7 @@ directory, and `--usage` adds `usage` to each row: on Linux the unit's
 from one `systemctl --user show`, and `null` on macOS and Windows, for a pod the query
 printed nothing for, or when the query fails. Without `--usage` nothing is asked.
 An app backend asks the same two checks of any checkout it names, a worktree no pod pins
-included, through the backend SDK's `pod_checkout_has_venv` and `pod_checkout_has_dist`
+included, through the backend SDK's `checkout_has_venv` and `checkout_has_dist`
 (App Kit seam level 100), in its own process.
 
 `pod down --json` prints one `{name, outcome, pin, checkout, was_up, had_home, refused,

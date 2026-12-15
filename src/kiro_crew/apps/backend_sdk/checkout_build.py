@@ -1,8 +1,8 @@
 """The build checks ``pod up`` makes, for a checkout the caller names (seam level 100).
 
 ``pod up`` boots a Kiro Crew checkout only when its venv and its dashboard bundle were
-built from the checkout's current inputs. :func:`pod_checkout_has_venv` and
-:func:`pod_checkout_has_dist` answer those two questions for any checkout the caller
+built from the checkout's current inputs. :func:`checkout_has_venv` and
+:func:`checkout_has_dist` answer those two questions for any checkout the caller
 names, a worktree no pod runs from included. They are ``kiro_crew.pod.provision.has_venv``
 and ``kiro_crew.pod.provision.has_dist``, looked up at call time, so each answer is the
 one ``pod up``, ``pod status --json`` (its ``build``) and ``pod ls --json`` (its
@@ -22,7 +22,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-__all__ = ["pod_checkout_has_dist", "pod_checkout_has_venv"]
+__all__ = ["checkout_has_dist", "checkout_has_venv"]
 
 
 def _checked_checkout(checkout: object) -> Path:
@@ -37,7 +37,7 @@ def _checked_checkout(checkout: object) -> Path:
     return Path(path)
 
 
-def pod_checkout_has_venv(checkout: str | os.PathLike[str], *, require_stamp: bool = True) -> bool:
+def checkout_has_venv(checkout: str | os.PathLike[str], *, require_stamp: bool = True) -> bool:
     """Whether *checkout*'s venv is built as ``pod up`` requires it (level 100).
 
     ``kiro_crew.pod.provision.has_venv``, looked up at call time. ``True`` when the
@@ -62,7 +62,7 @@ def pod_checkout_has_venv(checkout: str | os.PathLike[str], *, require_stamp: bo
     return provision.has_venv(path, require_stamp=require_stamp)
 
 
-def pod_checkout_has_dist(checkout: str | os.PathLike[str]) -> bool:
+def checkout_has_dist(checkout: str | os.PathLike[str]) -> bool:
     """Whether *checkout*'s dashboard bundle is built as ``pod up`` requires it (level 100).
 
     ``kiro_crew.pod.provision.has_dist``, looked up at call time. ``True`` when the

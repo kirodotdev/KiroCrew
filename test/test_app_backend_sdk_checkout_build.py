@@ -1,6 +1,6 @@
-"""The backend SDK's pod checkout build checks (seam level 100).
+"""The backend SDK's checkout build checks (seam level 100).
 
-What is pinned: both names are exported at level 100 from ``pod_checkout``, the venv
+What is pinned: both names are exported at level 100 from ``checkout_build``, the venv
 check taking ``checkout`` then the keyword ``require_stamp`` (default ``True``) and the
 dist check ``checkout`` alone, with no pod name, unit, token or other knob; each is its
 private owner in ``kiro_crew.pod.provision``, looked up at call time, given the checkout
@@ -26,12 +26,12 @@ from git_maintenance_helpers import git_maintenance_off_entries
 
 from kiro_crew import platform_compat
 from kiro_crew.apps import backend_sdk as sdk
-from kiro_crew.apps.backend_sdk import pod_checkout
+from kiro_crew.apps.backend_sdk import checkout_build
 from kiro_crew.pod import provision
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
-_NAMES = ("pod_checkout_has_dist", "pod_checkout_has_venv")
+_NAMES = ("checkout_has_dist", "checkout_has_venv")
 _LEVEL = 100
 
 
@@ -56,25 +56,25 @@ def _recorder(answer: Any, calls: list[tuple[tuple[Any, ...], dict[str, Any]]]) 
 @pytest.mark.parametrize("name", _NAMES)
 def test_the_names_are_published_at_their_level(name: str) -> None:
     assert name in sdk.__all__ and name in dir(sdk)
-    assert sdk._LAZY_EXPORTS[name] == "pod_checkout"
+    assert sdk._LAZY_EXPORTS[name] == "checkout_build"
     assert sdk._EXPORT_LEVELS[name] == _LEVEL <= sdk.SDK_LEVEL
     assert name not in sdk._KEYWORD_LEVELS
-    assert getattr(sdk, name) is getattr(pod_checkout, name)
+    assert getattr(sdk, name) is getattr(checkout_build, name)
 
 
 def test_the_module_routes_exactly_its_own_names() -> None:
-    routed = {name for name, module in sdk._LAZY_EXPORTS.items() if module == "pod_checkout"}
-    assert routed == set(_NAMES) == set(pod_checkout.__all__)
+    routed = {name for name, module in sdk._LAZY_EXPORTS.items() if module == "checkout_build"}
+    assert routed == set(_NAMES) == set(checkout_build.__all__)
 
 
 def test_the_signatures_carry_no_other_knob() -> None:
-    venv = inspect.signature(sdk.pod_checkout_has_venv).parameters
+    venv = inspect.signature(sdk.checkout_has_venv).parameters
     assert list(venv) == ["checkout", "require_stamp"]
     assert venv["checkout"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
     assert venv["require_stamp"].kind is inspect.Parameter.KEYWORD_ONLY
     assert venv["require_stamp"].default is True
 
-    dist = inspect.signature(sdk.pod_checkout_has_dist).parameters
+    dist = inspect.signature(sdk.checkout_has_dist).parameters
     assert list(dist) == ["checkout"]
     assert dist["checkout"].default is inspect.Parameter.empty
 
@@ -91,9 +91,9 @@ def test_each_name_is_the_owner_looked_up_at_call_time(
     monkeypatch.setattr(provision, "has_venv", _recorder(answer, venv_calls))
     monkeypatch.setattr(provision, "has_dist", _recorder(answer, dist_calls))
 
-    assert sdk.pod_checkout_has_venv(tmp_path) is answer
-    assert sdk.pod_checkout_has_venv(tmp_path, require_stamp=False) is answer
-    assert sdk.pod_checkout_has_dist(tmp_path) is answer
+    assert sdk.checkout_has_venv(tmp_path) is answer
+    assert sdk.checkout_has_venv(tmp_path, require_stamp=False) is answer
+    assert sdk.checkout_has_dist(tmp_path) is answer
 
     assert venv_calls == [
         ((tmp_path,), {"require_stamp": True}),
@@ -112,10 +112,10 @@ def test_a_str_and_a_path_name_the_same_checkout(
     )
     monkeypatch.setattr(provision, "has_dist", lambda checkout: seen.append(checkout) or True)
 
-    sdk.pod_checkout_has_venv(str(tmp_path))
-    sdk.pod_checkout_has_venv(tmp_path)
-    sdk.pod_checkout_has_dist(str(tmp_path))
-    sdk.pod_checkout_has_dist(tmp_path)
+    sdk.checkout_has_venv(str(tmp_path))
+    sdk.checkout_has_venv(tmp_path)
+    sdk.checkout_has_dist(str(tmp_path))
+    sdk.checkout_has_dist(tmp_path)
     assert seen == [Path(str(tmp_path))] * 4
     assert all(isinstance(path, Path) for path in seen)
 
@@ -141,9 +141,9 @@ def test_a_value_that_is_not_a_path_is_refused_before_any_probe(
     monkeypatch.setattr(provision, "has_venv", never)
     monkeypatch.setattr(provision, "has_dist", never)
     with pytest.raises(error):
-        sdk.pod_checkout_has_venv(checkout)
+        sdk.checkout_has_venv(checkout)
     with pytest.raises(error):
-        sdk.pod_checkout_has_dist(checkout)
+        sdk.checkout_has_dist(checkout)
 
 
 @pytest.mark.parametrize("require_stamp", [None, 0, 1, "yes"])
@@ -155,7 +155,7 @@ def test_a_require_stamp_that_is_not_a_bool_is_refused(
 
     monkeypatch.setattr(provision, "has_venv", never)
     with pytest.raises(TypeError):
-        sdk.pod_checkout_has_venv(tmp_path, require_stamp=require_stamp)
+        sdk.checkout_has_venv(tmp_path, require_stamp=require_stamp)
 
 
 def test_an_owner_error_reaches_the_caller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,9 +165,9 @@ def test_an_owner_error_reaches_the_caller(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(provision, "has_venv", denied)
     monkeypatch.setattr(provision, "has_dist", denied)
     with pytest.raises(PermissionError):
-        sdk.pod_checkout_has_venv(tmp_path)
+        sdk.checkout_has_venv(tmp_path)
     with pytest.raises(PermissionError):
-        sdk.pod_checkout_has_dist(tmp_path)
+        sdk.checkout_has_dist(tmp_path)
 
 
 # ── on a real checkout the answer is the owner's ────────────────────────────
@@ -208,9 +208,9 @@ def _commit(checkout: Path, rel: str, text: str) -> None:
 
 def _answers(checkout: Path) -> tuple[bool, bool, bool]:
     sdk_answers = (
-        sdk.pod_checkout_has_venv(checkout),
-        sdk.pod_checkout_has_venv(str(checkout), require_stamp=False),
-        sdk.pod_checkout_has_dist(checkout),
+        sdk.checkout_has_venv(checkout),
+        sdk.checkout_has_venv(str(checkout), require_stamp=False),
+        sdk.checkout_has_dist(checkout),
     )
     owner_answers = (
         provision.has_venv(checkout),
@@ -265,7 +265,7 @@ def test_binding_the_names_loads_no_part_of_the_pod_package(tmp_path: Path) -> N
     probe = (
         "import sys\n"
         "import kiro_crew.apps.backend_sdk as sdk\n"
-        "sdk.pod_checkout_has_venv, sdk.pod_checkout_has_dist\n"
+        "sdk.checkout_has_venv, sdk.checkout_has_dist\n"
         "print(any(m == 'kiro_crew.pod' or m.startswith('kiro_crew.pod.') for m in sys.modules))\n"
     )
     done = subprocess.run(

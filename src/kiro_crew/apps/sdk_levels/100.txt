@@ -1,2 +1,2 @@
 #26967
-The backend SDK's pod_checkout_has_venv and pod_checkout_has_dist, the build checks pod up makes, for a checkout the caller names.
+The backend SDK's checkout_has_venv and checkout_has_dist, the build checks pod up makes, for a checkout the caller names.
