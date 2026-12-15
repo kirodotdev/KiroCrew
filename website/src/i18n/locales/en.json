@@ -6157,6 +6157,7 @@
         "load_failed": "Could not load the knowledge graph",
         "load_failed_unknown": "The read failed without a reason.",
         "canvas_unavailable": "This browser can't draw the graph. List View still finds your documents.",
+        "sources_load_failed": "Couldn't load the source names",
         "retry": "Retry",
         "nodes_count_one": "{{count}} node",
         "nodes_count_other": "{{count}} nodes",

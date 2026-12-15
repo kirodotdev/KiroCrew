@@ -23,7 +23,8 @@ const cosmos = vi.hoisted(() => {
     ready = Promise.resolve()
     constructor(_el: HTMLElement, config: Record<string, unknown>) { this.config = { ...config }; instances.push(this) }
     setConfigPartial(c: Record<string, unknown>) { Object.assign(this.config, c) }
-    setViewTransform() {}
+    transforms: { k: number; x: number; y: number }[] = []
+    setViewTransform(t: { k: number; x: number; y: number }) { this.transforms.push(t) }
     setPointPositions(p: Float32Array) { this.positions = p }
     setPointShapes(s: Float32Array) { this.shapes = s }
     setPointSizes(s: Float32Array) { this.sizes = s }
@@ -81,7 +82,11 @@ function renderGraph(props: Partial<Parameters<typeof KnowledgeGraph>[0]> = {}) 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(<QueryClientProvider client={client}><KnowledgeGraph {...props} /></QueryClientProvider>)
 }
-const canvas = async () => { await waitFor(() => expect(cosmos.instances.length).toBeGreaterThan(0)); return cosmos.instances[cosmos.instances.length - 1] }
+// The canvas starts after the graph query resolves, the layout memo runs, GraphCanvas's effect
+// mounts and `import('@cosmos.gl/graph')` loads: a dynamic-import chain, so an explicit
+// 5000ms ceiling for a loaded shard, not the 1000ms default.
+const CHAIN = { timeout: 5000 }
+const canvas = async () => { await waitFor(() => expect(cosmos.instances.length).toBeGreaterThan(0), CHAIN); return cosmos.instances[cosmos.instances.length - 1] }
 type Handlers = { onPointClick: (i: number) => void; onBackgroundClick: () => void }
 
 beforeEach(() => {
@@ -197,6 +202,56 @@ describe('KnowledgeGraph', () => {
     renderGraph({ selectedEntity: 'Kiro Crew', onOpenItem: () => {} })
     expect(await screen.findByText('No graph data yet')).toBeInTheDocument()
     expect(await within(await screen.findByTestId('knowledge-entity-detail')).findByText('setup.md')).toBeInTheDocument()
+  })
+
+  it('lists the documents of an opened entity when the graph read failed', async () => {
+    mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/graph') ? Promise.reject(new Error('graph down')) : api(path))
+    renderGraph({ selectedEntity: 'Kiro Crew', onOpenItem: () => {} })
+    expect(await screen.findByTestId('knowledge-graph-load-error')).toHaveTextContent('graph down')
+    expect(await within(await screen.findByTestId('knowledge-entity-detail')).findByText('setup.md')).toBeInTheDocument()
+  })
+
+  it('says why source names are missing when the sources read failed, and still lists the files', async () => {
+    mockKnowledgeApi.mockImplementation((path: string) => path === '/sources' ? Promise.reject(new Error('sources down')) : api(path))
+    renderGraph({ selectedEntity: 'Not Drawn', onOpenItem: () => {} })
+    const panel = await screen.findByTestId('knowledge-entity-detail')
+    const notice = await within(panel).findByTestId('knowledge-entity-sources-error')
+    expect(notice).toHaveTextContent("Couldn't load the source names")
+    expect(notice).toHaveTextContent('sources down')
+    expect(within(panel).getByText('setup.md')).toBeInTheDocument()
+  })
+
+  it('zooms with + and - and fits with 0, the keys the buttons name', async () => {
+    renderGraph()
+    const g = await canvas()
+    await waitFor(() => expect(g.transforms.length).toBeGreaterThan(0))
+    const el = screen.getByTestId('knowledge-graph-canvas')
+    const before = g.transforms.length
+    fireEvent.keyDown(el, { key: '+' })
+    await waitFor(() => expect(g.transforms.length).toBeGreaterThan(before))
+    const zoomed = g.transforms[g.transforms.length - 1].k
+    expect(zoomed).toBeGreaterThan(g.transforms[before - 1].k)
+    const mid = g.transforms.length
+    fireEvent.keyDown(el, { key: '0' })
+    await waitFor(() => expect(g.transforms.length).toBeGreaterThan(mid))
+    await waitFor(() => expect(g.transforms[g.transforms.length - 1].k).toBeLessThan(zoomed))
+  })
+
+  it('on a phone, a failed read of the documents opens the sheet with its error, not a line in the small card', async () => {
+    view.phone = true
+    mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/entities/by-name/') ? Promise.reject(new Error('entity lookup failed')) : api(path))
+    renderGraph({ selectedEntity: 'Python', onOpenItem: () => {} })
+    const sheet = await screen.findByRole('dialog')
+    expect(await within(sheet).findByTestId('knowledge-entity-items-error')).toHaveTextContent('entity lookup failed')
+    expect(screen.queryByTestId('memory-graph-peek')).toBeNull()
+  })
+
+  it('flies an entity opened before the canvas was up in, from the fit view, once the canvas is up', async () => {
+    renderGraph({ selectedEntity: 'Loner', onOpenItem: () => {} })
+    const g = await canvas()
+    // The first view handed over is the fit view; the flight then zooms in on Loner.
+    await waitFor(() => expect(g.transforms.length).toBeGreaterThan(1))
+    await waitFor(() => expect(g.transforms[g.transforms.length - 1].k).toBeGreaterThan(g.transforms[0].k))
   })
 
   it('closes the open entity from its panel', async () => {

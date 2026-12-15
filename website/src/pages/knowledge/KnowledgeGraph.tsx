@@ -17,6 +17,7 @@ import { errMessage } from '../../utils/thunkError'
 import SimpleSelect from '../../components/SimpleSelect'
 import { knowledgeApi } from './api'
 import type { GraphData, Source } from './types'
+import type { GraphBbox } from '../../api/client/memory'
 import { queryReadFailed } from '../../utils/queryReadFailed'
 import { i18nT } from '../../i18n/t'
 import { useIsMobile } from '../../hooks/useIsMobile'
@@ -27,7 +28,7 @@ import { attachGraphGestures } from '../overview/memoryGraphGestures'
 import { silenceCosmosZoom } from '../overview/memoryGraph/cosmosZoom'
 import { GraphLabel, GraphLabels } from '../overview/memoryGraph/GraphLabels'
 import { GraphViewControls } from '../overview/memoryGraph/GraphViewControls'
-import { CONTROLS_BOX, COSMOS_SPACE, LINK_FAR_PX, LINK_NEAR_PX, LINK_TRACE, SETTLE_MS } from '../overview/memoryGraph/graphTabConfig'
+import { CONTROLS_BOX, COSMOS_SPACE, LINK_FAR_PX, LINK_NEAR_PX, LINK_TRACE, SETTLE_MS, ZOOM_STEP } from '../overview/memoryGraph/graphTabConfig'
 import { readGraphColors, topicColors, type GraphColors } from '../overview/memoryGraph/graphColors'
 import { mixInto } from '../overview/memoryGraph/clickFocus'
 import { SELECTION_DIM_SHARE } from '../overview/memoryGraph/SelectionDim'
@@ -96,7 +97,13 @@ export default function KnowledgeGraph({ selectedEntity = null, onSelectEntity, 
       </Btn>
     </div>
   ) : null
-  if (failed && !graphData?.nodes.length) return loadError
+  // A failed graph read leaves the entity's documents, a separate read, in reach.
+  if (failed && !graphData?.nodes.length) {
+    if (!selectedEntity || !onOpenItem) return loadError
+    return <div className="relative min-h-[420px]">{loadError}
+      <KnowledgeEntityDetail key={selectedEntity} name={selectedEntity} phone={phone} onClose={() => onSelectEntity?.(null)} onOpenItem={onOpenItem} />
+    </div>
+  }
   if (!graphData || !graphData.nodes.length || !layout) {
     const empty = <EmptyState icon={<Network size={40} />} title={i18nT('pages.knowledge.knowledgeGraph.no_graph_data_yet')}
       subtitle={i18nT('pages.knowledge.knowledgeGraph.ingest_documents_to_build_the_entity_graph')} />
@@ -113,7 +120,7 @@ export default function KnowledgeGraph({ selectedEntity = null, onSelectEntity, 
   const filter = sources && sources.length > 1 ? <span className="flex shrink-0 items-center gap-1">
     <Filter size={10} />
     <SimpleSelect options={sources.map(s => s.id)} optionLabels={sources.map(s => s.name)} value={selectedSourceId} onChange={setSelectedSourceId}
-      clearLabel={i18nT('pages.knowledge.knowledgeGraph.all_sources')} aria-label={i18nT('pages.knowledge.knowledgeGraph.filter_by_source')} className={phone ? 'h-9 min-w-[9rem] text-[13px]' : 'h-6 min-w-[8.5rem] text-[11px] px-1.5'} />
+      clearLabel={i18nT('pages.knowledge.knowledgeGraph.all_sources')} aria-label={i18nT('pages.knowledge.knowledgeGraph.filter_by_source')} className={phone ? 'min-w-[9rem]' : 'h-6 min-w-[8.5rem] text-[11px] px-1.5'} />
   </span> : null
   return <GraphCanvas layout={layout} loadError={loadError} counts={counts} filter={filter}
     selectedEntity={selectedEntity} onSelectEntity={onSelectEntity} onOpenItem={onOpenItem} />
@@ -148,15 +155,14 @@ function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSele
   const [hover, setHover] = useState<PlacedLabel | null>(null)
   const [outOff, setOutOff] = useState(true)
   const [peekHost, setPeekHost] = useState<HTMLDivElement | null>(null)
-  const [canvasError, setCanvasError] = useState(false)
+  /** Why the canvas could not start (no WebGL): shown with its reason, as the memory graph shows it. */
+  const [canvasError, setCanvasError] = useState<{ error: unknown } | null>(null)
   /** The canvas of this layout is up and measured: an entity opened before then is flown to after. */
   const [ready, setReady] = useState<KnowledgeLayout | null>(null)
   const phoneRef = useRef(phone)
   phoneRef.current = phone
   const onSelectRef = useRef(onSelectEntity)
   onSelectRef.current = onSelectEntity
-  /** The entity a tap on the canvas opened: it is not flown to, the person is looking at it. */
-  const tapped = useRef<number | null>(null)
   const touchRef = useRef(touch)
   touchRef.current = touch
 
@@ -304,9 +310,7 @@ function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSele
           onPointMouseOut: () => { hoveredRef.current = null; setHover(null) },
           onPointClick: (index: number) => {
             const n = layout.nodes[index]
-            if (!n) return
-            tapped.current = index
-            onSelectRef.current?.(n.name)
+            if (n) onSelectRef.current?.(n.name)
           },
           // A press on empty canvas closes the opened entity; not the end of a pan.
           onBackgroundClick: () => { if (pressRef.current.moved < 4) onSelectRef.current?.(null) },
@@ -314,13 +318,13 @@ function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSele
       } catch (err) {
         // eslint-disable-next-line no-console -- intentional init-failure diagnostic
         console.warn('KnowledgeGraph: the canvas could not start', err)
-        setCanvasError(true)
+        setCanvasError({ error: err })
         return
       }
       cosmosRef.current = g
       silenceCosmosZoom(g)
       // The WebGL device starts after the constructor returns, so a browser without it fails here.
-      g.ready.then(undefined, () => { if (!disposed) setCanvasError(true) })
+      g.ready.then(undefined, err => { if (!disposed) setCanvasError({ error: err }) })
       const pos = new Float32Array(layout.nodes.length * 2), sizes = new Float32Array(layout.nodes.length), shapes = new Float32Array(layout.nodes.length)
       layout.nodes.forEach((n, i) => { pos[i * 2] = n.x; pos[i * 2 + 1] = n.y; sizes[i] = markSize(n.degree); shapes[i] = TYPE_SHAPE[n.type] ?? 0 })
       g.setPointPositions(pos, true)
@@ -333,7 +337,6 @@ function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSele
       applyView()
       paint()
       placeNames()
-      tapped.current = null
       setReady(layout)
       const press = (e: PointerEvent) => { pressRef.current = { x: e.clientX, y: e.clientY, moved: 0 } }
       const drag = (e: PointerEvent) => { const p = pressRef.current; p.moved = Math.max(p.moved, Math.hypot(e.clientX - p.x, e.clientY - p.y)) }
@@ -379,27 +382,32 @@ function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSele
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one canvas per layout; the callbacks read refs
   }, [layout])
 
-  // An entity opened from outside (the search's entity list) is flown to; one tapped stays where it is.
+  // An opened entity, tapped or picked from a document or the search, is flown to once the canvas is up.
   useEffect(() => {
     if (ready !== layout) return
     paint(); placeNames()
-    if (selected === null) { tapped.current = null; return }
-    const n = layout.nodes[selected], size = sizeRef.current
-    // A wide screen's panel covers the right edge: the opened entity moves into the part left free.
+    if (selected === null) return
+    const size = sizeRef.current
+    // A wide screen's panel covers the right edge: the opened entity and its neighbours
+    // are fitted into the part left free, so none of them sits under the panel.
     const freeWidth = phoneRef.current ? size.width : Math.max(size.width / 2, size.width - PANEL_PX - 68)
-    if (selected === tapped.current) {
-      const at = toScreen(viewRef.current, size, n)
-      if (at.x <= freeWidth - 24) return
-      const v = viewRef.current
-      flyTo({ ...v, cx: n.x + (size.width / 2 - freeWidth / 2) / v.k })
-      return
-    }
-    tapped.current = selected
-    const k = Math.max(viewRef.current.k, fitBox(layout.bounds, size).k * 2.5)
-    flyTo({ cx: n.x + (size.width / 2 - freeWidth / 2) / k, cy: n.y, k })
+    const near = [layout.nodes[selected], ...[...layout.neighbours[selected]].map(i => layout.nodes[i])]
+    const box: GraphBbox = [Math.min(...near.map(p => p.x)), Math.min(...near.map(p => p.y)), Math.max(...near.map(p => p.x)), Math.max(...near.map(p => p.y))]
+    const fitK = fitBox(layout.bounds, size).k
+    const into = fitBox(box, { width: freeWidth, height: size.height }, 48)
+    // Never further out than the whole graph, never closer in than six times it.
+    const k = Math.min(fitK * 6, Math.max(fitK, into.k))
+    flyTo({ cx: into.cx + (size.width / 2 - freeWidth / 2) / k, cy: into.cy, k })
   }, [ready, selected, layout, paint, placeNames, flyTo])
   const close = useCallback(() => onSelectEntity?.(null), [onSelectEntity])
   useEscapeLayer(selectedEntity !== null, close)
+
+  const zoomBy = (f: number) => { const v = viewRef.current, size = sizeRef.current; flyTo(zoomTo(v, size, { x: size.width / 2, y: size.height / 2 }, stretchK(v.k, f, floorK(layout.bounds, size), false))) }
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1 / ZOOM_STEP) }
+    else if ((e.key === '-' || e.key === '_') && !outOff) { e.preventDefault(); zoomBy(ZOOM_STEP) }
+    else if (e.key === '0') { e.preventDefault(); fit() }
+  }
 
   const node = selected !== null ? layout.nodes[selected] : null
   const legend = <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -417,14 +425,15 @@ function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSele
       </div>
       <div className="relative w-full" style={{ height: phone ? 'max(320px, 62vh)' : CANVAS_PX }}>
         {canvasError
-          ? <p role="status" className="m-0 p-4 text-[13px] text-muted">{i18nT('pages.knowledge.knowledgeGraph.canvas_unavailable')}</p>
-          : <div ref={canvasRef} role="application" aria-label={i18nT('pages.knowledge.knowledgeGraph.graph_region_label')} className="absolute inset-0" data-testid="knowledge-graph-canvas" />}
+          ? <div className="p-4"><ErrorNotice askAgent testId="knowledge-graph-canvas-error" title={i18nT('pages.knowledge.knowledgeGraph.canvas_unavailable')}
+            message={errMessage(canvasError.error) || i18nT('pages.knowledge.knowledgeGraph.load_failed_unknown')} messagePlacement="below" className="w-full" /></div>
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- role="application" is the graph's keyboard surface for the keys the fit and zoom buttons name (aria-keyshortcuts), as on the Memory graph
+          : <div ref={canvasRef} role="application" aria-label={i18nT('pages.knowledge.knowledgeGraph.graph_region_label')} className="absolute inset-0 focus-ring" data-testid="knowledge-graph-canvas" tabIndex={0} onKeyDown={onKey} />}
         <div className="pointer-events-none absolute inset-0 overflow-hidden">
           <GraphLabels sink={labelSink} initial={labelsRef} track={noTrack} kept={keptIds} />
           {hover && <GraphLabel label={hover} reduced={reduced} testId="knowledge-graph-hover" />}
         </div>
-        {!canvasError && <GraphViewControls touch={touch} outOff={outOff} onFit={fit}
-          onZoom={f => { const v = viewRef.current, size = sizeRef.current; flyTo(zoomTo(v, size, { x: size.width / 2, y: size.height / 2 }, stretchK(v.k, f, floorK(layout.bounds, size), false))) }} />}
+        {!canvasError && <GraphViewControls touch={touch} outOff={outOff} onFit={fit} onZoom={zoomBy} />}
         {/* An entity the graph does not draw (past the top 200, or outside the source filter) still lists its documents. */}
         {selectedEntity !== null && onOpenItem && <KnowledgeEntityDetail key={node?.id ?? `name:${selectedEntity}`} name={node?.name ?? selectedEntity} type={node?.type} phone={phone} peekHost={peekHost} onClose={close} onOpenItem={onOpenItem} />}
       </div>

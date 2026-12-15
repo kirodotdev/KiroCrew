@@ -13925,6 +13925,7 @@
         "load_failed": "Wissensgraph konnte nicht geladen werden",
         "load_failed_unknown": "Das Lesen ist ohne Angabe eines Grundes fehlgeschlagen.",
         "canvas_unavailable": "Dieser Browser kann den Graph nicht zeichnen. In der Listenansicht findest du deine Dokumente weiterhin.",
+        "sources_load_failed": "Die Quellennamen konnten nicht geladen werden",
         "retry": "Erneut versuchen",
         "nodes_count_one": "{{count}} Knoten",
         "nodes_count_other": "{{count}} Knoten",

@@ -14269,6 +14269,7 @@
         "load_failed": "No se pudo cargar el grafo de conocimiento",
         "load_failed_unknown": "La lectura falló sin indicar el motivo.",
         "canvas_unavailable": "Este navegador no puede dibujar el grafo. La vista de lista sigue encontrando tus documentos.",
+        "sources_load_failed": "No se pudieron cargar los nombres de las fuentes",
         "retry": "Reintentar",
         "nodes_count_one": "{{count}} nodo",
         "nodes_count_many": "{{count}} nodos",

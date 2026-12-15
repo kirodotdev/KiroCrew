@@ -14269,6 +14269,7 @@
         "load_failed": "Impossibile caricare il grafo della conoscenza",
         "load_failed_unknown": "La lettura non è riuscita senza indicare un motivo.",
         "canvas_unavailable": "Questo browser non riesce a disegnare il grafo. La vista a elenco trova ancora i tuoi documenti.",
+        "sources_load_failed": "Impossibile caricare i nomi delle fonti",
         "retry": "Riprova",
         "nodes_count_one": "{{count}} nodo",
         "nodes_count_many": "{{count}} nodi",

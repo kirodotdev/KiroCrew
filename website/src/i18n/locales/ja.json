@@ -13581,6 +13581,7 @@
         "load_failed": "ナレッジグラフを読み込めませんでした",
         "load_failed_unknown": "理由が示されないまま読み込みに失敗しました。",
         "canvas_unavailable": "このブラウザーではグラフを描画できません。「リストビュー」では引き続きドキュメントを探せます。",
+        "sources_load_failed": "ソース名を読み込めませんでした",
         "retry": "再試行",
         "nodes_count_other": "{{count}} ノード",
         "edges_count_other": "{{count}} エッジ",

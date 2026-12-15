@@ -14269,6 +14269,7 @@
         "load_failed": "Impossible de charger le graphe de connaissances",
         "load_failed_unknown": "La lecture a échoué sans raison indiquée.",
         "canvas_unavailable": "Ce navigateur ne peut pas dessiner le graphe. La vue liste trouve toujours tes documents.",
+        "sources_load_failed": "Impossible de charger les noms des sources",
         "retry": "Réessayer",
         "nodes_count_one": "{{count}} nœud",
         "nodes_count_many": "{{count}} nœuds",

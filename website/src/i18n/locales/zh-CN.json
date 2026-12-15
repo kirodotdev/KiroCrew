@@ -13581,6 +13581,7 @@
         "load_failed": "无法加载知识图谱",
         "load_failed_unknown": "读取失败，未给出原因。",
         "canvas_unavailable": "此浏览器无法绘制图谱。“列表视图”仍可找到你的文档。",
+        "sources_load_failed": "无法加载来源名称",
         "retry": "重试",
         "nodes_count_other": "{{count}} 个节点",
         "edges_count_other": "{{count}} 条边",

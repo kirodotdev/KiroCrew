@@ -49,14 +49,16 @@ export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, onClos
   })
   const items = read.data ?? []
   // The page already reads its sources; a document's source is named from that list.
-  const { data: sources } = useQuery({ queryKey: ['knowledge-sources'], queryFn: () => knowledgeApi<Source[]>('/sources') })
+  const { data: sources, error: sourcesError } = useQuery({ queryKey: ['knowledge-sources'], queryFn: () => knowledgeApi<Source[]>('/sources') })
   const sourceName = (id?: string) => (id ? sources?.find(s => s.id === id)?.name : undefined)
   const [expanded, setExpanded] = useState(false)
   // Escape on the sheet goes back to the card, before the graph's own layer ends the open.
   useEscapeLayer(phone && expanded, () => setExpanded(false))
-  const error = read.error && <ErrorNotice askAgent testId="knowledge-entity-items-error" className="mb-2"
-    title={i18nT('pages.knowledge.index.entity_items_load_failed')}
-    message={errMessage(read.error) || i18nT('pages.knowledge.index.error_no_reason')} />
+  // Rows without a source name are still listed; the notice says why the names are missing.
+  const failure = read.error ?? (sources ? null : sourcesError)
+  const error = failure && <ErrorNotice askAgent testId={read.error ? 'knowledge-entity-items-error' : 'knowledge-entity-sources-error'} className="mb-2"
+    title={i18nT(read.error ? 'pages.knowledge.index.entity_items_load_failed' : 'pages.knowledge.knowledgeGraph.sources_load_failed')}
+    message={errMessage(failure) || i18nT('pages.knowledge.index.error_no_reason')} />
   const list = <div role="list" aria-label={`${i18nT('pages.knowledge.index.items_mentioning')} ${name}`} className="flex flex-col">
     {read.isPending
       ? <p role="status" className="m-0 text-[13px] text-muted">{i18nT('pages.overview.memoryTab.loading')}</p>
@@ -75,10 +77,10 @@ export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, onClos
           </div>
         })}
   </div>
-  if (phone && peekHost) {
+  // A failed read opens the sheet at once on a phone, so its ErrorNotice is seen, not a line in the small card.
+  if (phone && peekHost && !failure) {
     const text = read.isPending ? i18nT('pages.overview.memoryTab.loading')
-      : read.error ? i18nT('pages.knowledge.index.entity_items_load_failed')
-        : items.length ? items.map(it => documentLine(it, sourceName).file).join('\n') : i18nT('pages.knowledge.index.no_items_found')
+      : items.length ? items.map(it => documentLine(it, sourceName).file).join('\n') : i18nT('pages.knowledge.index.no_items_found')
     return <>
       {createPortal(<GraphPeek title={name} topic={type} text={text} waiting={read.isPending} onExpand={() => setExpanded(true)} onClose={onClose} />, peekHost)}
       {expanded && <Modal open title={name} onClose={() => setExpanded(false)}>{error}{list}</Modal>}

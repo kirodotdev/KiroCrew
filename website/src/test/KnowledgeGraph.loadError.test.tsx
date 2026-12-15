@@ -92,7 +92,12 @@ describe('KnowledgeGraph failed read', () => {
       Promise.resolve(path === '/sources' ? [] : { nodes: [{ id: 'a', name: 'A', type: 'service' }], edges: [] }),
     )
     renderGraph()
-    expect(await screen.findByText("This browser can't draw the graph. List View still finds your documents.")).toBeInTheDocument()
+    // An ErrorNotice with the reason, as the memory graph shows the same failure. It appears after
+    // the graph query, GraphCanvas's effect and the `import('@cosmos.gl/graph')` whose start throws:
+    // a dynamic-import chain, so an explicit 5000ms ceiling, not the 1000ms default.
+    const notice = await screen.findByTestId('knowledge-graph-canvas-error', undefined, { timeout: 5000 })
+    expect(notice).toHaveTextContent("This browser can't draw the graph. List View still finds your documents.")
+    expect(notice).toHaveTextContent('no WebGL')
     expect(screen.getByText('service')).toBeInTheDocument()
     expect(screen.queryByTestId('knowledge-graph-canvas')).toBeNull()
   })

@@ -14697,6 +14697,7 @@
         "load_failed": "Bilgi grafiği yüklenemedi",
         "load_failed_unknown": "Okuma, bir neden belirtilmeden başarısız oldu.",
         "canvas_unavailable": "Bu tarayıcı grafiği çizemiyor. Liste görünümü belgelerini bulmaya devam eder.",
+        "sources_load_failed": "Kaynak adları yüklenemedi",
         "loading_graph": "Grafik yükleniyor…",
         "no_graph_data_yet": "Henüz grafik verisi yok",
         "nodes_count_one": "{{count}} düğüm",
