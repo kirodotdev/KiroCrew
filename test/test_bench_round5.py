@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import os
 from pathlib import Path
 
@@ -175,6 +176,27 @@ def test_a_null_embedding_after_readiness_aborts_the_run(tmp_path: Path) -> None
     assert "no vector" in msg
     assert "keyword" in msg
     assert calls["n"] >= 2, "the run should have got past the first fragment"
+
+
+@pytest.mark.parametrize("unusable", [[math.nan, 0.2], [0.0, 0.0]], ids=["nan", "zeros"])
+def test_an_unusable_embedding_after_readiness_aborts_the_run(
+    tmp_path: Path, unusable: list[float]
+) -> None:
+    """The store keeps such a vector out (a NULL embedding), so the run refuses as for none."""
+    calls = {"n": 0}
+
+    def flaky(text: str) -> list[float]:
+        calls["n"] += 1
+        return [0.1, 0.2] if calls["n"] == 1 else list(unusable)
+
+    with pytest.raises(IngestError) as excinfo:
+        ingest_instance(
+            _instance(),
+            db_path=tmp_path / "unusable.db",
+            embed_fn=flaky,
+            config=IngestConfig(granularity="turn", timeline="now"),
+        )
+    assert "keyword" in str(excinfo.value)
 
 
 def test_a_healthy_run_is_unaffected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
