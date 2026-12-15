@@ -481,6 +481,35 @@ SDK's own route runs. Nothing resolves at build time, because the read-back boot
 a canary under every mapped name. A Mantle request also needs the key's IAM identity
 to allow `bedrock-mantle:CallWithBearerToken`. An operator project that builds its own
 mantle model is not changed.
+
+**Base URLs on the `openai` and `anthropic` providers.** `agent.strands_env` also maps
+`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, which the gate module
+reads in the Python worker, not the CLI. The four address names (`OPENAI_BASE_URL`,
+`ANTHROPIC_BASE_URL`, `LITELLM_BASE_URL`, `OLLAMA_HOST`) may be plain text or a
+`secret://` reference, and every value passes one rule at save, at spawn and, for the two
+vendor wires, on every request (`config/sections_agent_env.strands_base_url_issue`, copied
+into the gate): `https://`, or `http://` to this machine; `LITELLM_BASE_URL` and
+`OLLAMA_HOST` may also use `http://` to a private-range IP literal (`10/8`, `172.16/12`,
+`192.168/16`, `fc00::/7`), never a host name; no user name, password or fragment. A
+refusal names the key, never the URL. Every launch pops and withholds the host's
+`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE`, `ANTHROPIC_CONFIG_DIR`,
+`ANTHROPIC_IDENTITY_TOKEN`, `ANTHROPIC_IDENTITY_TOKEN_FILE`,
+`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `OPENAI_BASE_URL`,
+`OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` whatever is mapped
+(`strands.STRANDS_HOST_PROVIDER_NAMES`), so only a mapped URL, through the key file,
+reaches the worker. The gate swaps three builds, each with an HTTP client that follows no
+redirect, holds every request to the base URL's scheme, host and port, and uses the env
+proxy only for a remote host: Responses (`openai` with `OPENAI_BASE_URL`; client arguments
+per request, because the SDK closes its client after each), Chat Completions (`openai`
+with the preset's Chat flag; `strands.models.openai.OpenAIModel`, no reasoning level, the
+preset's vendor `thinking` field), and Anthropic (`anthropic` with `ANTHROPIC_BASE_URL`;
+one client at build, a trailing `/v1` dropped; a non-Claude id gets no adaptive thinking,
+`output_config` or tools cache TTL). Per-preset flags (the Chat flag, Responses field
+drops, the `thinking` field, extended thinking, Bearer auth) are data in
+`acp/harness/strands_presets.py`, written by Crew into the key file beside the key and
+read by the gate from there only; a launch on the Chat wire passes `--effort auto` or
+`off`. The key-route proof expects those flag names too.
+
 The provider and model a session runs on are two plain settings beside it:
 `agent.strands_provider`, one of the prefixes in the table (default `bedrock`, the one
 list is `config/sections_agent_env.STRANDS_PROVIDER_CHOICES`), and

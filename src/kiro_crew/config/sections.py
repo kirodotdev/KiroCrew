@@ -112,6 +112,7 @@ from kiro_crew.config.sections_agent import (  # noqa: F401
     yolo_duration_to_secs,
 )
 from kiro_crew.config.sections_agent_env import (  # noqa: F401
+    _PRIVATE_NETWORKS,
     AGENT_ENV_CREDENTIAL_CLASS,
     AGENT_ENV_DATA_ONLY_NAMES,
     AGENT_ENV_DENIED_NAMES,
@@ -123,12 +124,15 @@ from kiro_crew.config.sections_agent_env import (  # noqa: F401
     CHILD_ENV_DEFAULT_NAMES,
     DASHBOARD_KEYED_ENV_MAPS,
     DEEPSEEK_ENV_NAMES,
+    STRANDS_ENV_LAN_URL_NAMES,
     STRANDS_ENV_LITERAL_GUIDANCE,
     STRANDS_ENV_NAMES,
+    STRANDS_ENV_URL_NAMES,
     STRANDS_PROVIDER_CHOICES,
     _agent_env_denied,
     _agent_env_entry_refusal,
     _agent_env_home_override_names,
+    _is_loopback_host,
     _validate_env_patch,
     agent_env_refusal,
     agent_env_scrub_removes,
@@ -138,6 +142,8 @@ from kiro_crew.config.sections_agent_env import (  # noqa: F401
     coerce_deepseek_env,
     deepseek_env_plaintext_keys,
     merge_env_patch,
+    strands_base_url_issue,
+    strands_env_plaintext_keys,
     validate_deepseek_env_patch,
     validate_strands_env_patch,
 )
