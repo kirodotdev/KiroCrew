@@ -14,12 +14,14 @@ from typing import Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     EVENT_COMPLETE,
-    EVENT_PERMISSION_REQUEST,
-    EVENT_STEER_CONSUMED,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
     STOP_REASON_CANCELLED,
+)
+from kiro_crew.agent_sdk.turn_events_fabric import (
+    EVENT_PERMISSION_REQUEST,
+    EVENT_STEER_CONSUMED,
     AcpEvent,
 )
 from kiro_crew.messaging.alternation_echo import drop_echo

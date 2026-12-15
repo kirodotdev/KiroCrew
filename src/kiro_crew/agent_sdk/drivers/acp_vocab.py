@@ -76,8 +76,6 @@ from kiro_crew.acp.transport_errors import (
 from kiro_crew.acp.types import (
     EVENT_HARNESS_NOTICE,
     EVENT_MODEL_FALLBACK,
-    EVENT_PERMISSION_REQUEST,
-    EVENT_STEER_CONSUMED,
     EVENT_STRUCTURED_STATUS,
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_SUBAGENT_LIST,
@@ -100,7 +98,6 @@ from kiro_crew.acp.types import (
     STOP_RECOVERY_MAX_RETRIES,
     TERMINAL_TOOL_STATUSES,
     WAIT_REASON_INPUT,
-    AcpEvent,
     StructuredStatus,
     classify_stop_reason,
 )
@@ -121,8 +118,6 @@ __all__ = [
     "AUTO_REJECT_STRANDED_BETWEEN_TURNS",
     "EVENT_COMPLETE",
     "EVENT_MODEL_FALLBACK",
-    "EVENT_PERMISSION_REQUEST",
-    "EVENT_STEER_CONSUMED",
     "EVENT_STRUCTURED_STATUS",
     "EVENT_SUBAGENT_ACTIVITY",
     "EVENT_SUBAGENT_LIST",
@@ -153,8 +148,6 @@ __all__ = [
     "TERMINAL_TOOL_STATUSES",
     "WAIT_REASON_INPUT",
     "AcpError",
-    # The event a turn's stream yields, built by a re-send that ends a turn itself.
-    "AcpEvent",
     "AcpRequestTimeout",
     # The runtime family outside ``AcpError``: a session start the backend
     # refuses (a KAS engine that cannot be fetched) raises it.
