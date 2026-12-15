@@ -820,6 +820,18 @@ class McpToolingProvider(Protocol):
         """
         ...
 
+    def extra_mcp_body_fields(self) -> Tuple[Tuple[str, str, str], ...]:
+        """``(server, tool, field)`` message-body rows for MCP servers the edition ships.
+
+        WIRED: ``security.mcp_body_fields.reviewed_rows`` adds each row that
+        passes ``is_valid_row`` to the reviewed defaults, so the tool_input gate
+        reads that field as a document, not a command line, and the dashboard's
+        Message body fields section lists it with the defaults. Name only a field
+        that is the body of a message or document the server sends or stores.
+        The public Default returns ``()``.
+        """
+        ...
+
 
 class AgentCatalogProvider(Protocol):
     """Extra agent-catalog rows the edition contributes.
