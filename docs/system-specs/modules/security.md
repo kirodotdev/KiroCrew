@@ -545,11 +545,16 @@ A server name over 256 characters gets no card either; the chat names the file a
 the start of the name, and asks the person to shorten it there.
 Gateway boot creates the record once,
 from only the folders in `recent_projects.json` when the gateway starts
-(`begin_boot_migration`): it checks the record's presence and reads that list off
+(`begin_boot_migration`): it checks the record's presence, writes the record
+holding no server and reads that list off
 the event loop, then scans those folders on
 a tracked background task, so readiness does not wait for the scan. A session
 check waits up to 5 s (`MIGRATION_WAIT_SECS`) for that scan; if it has not
-finished or it failed, nothing counts as approved. This trusts, once and without
+finished or it failed, nothing counts as approved. Once that record is written, a
+later boot finds it and runs no scan, so a first scan that failed, was stopped or
+could not write records nothing later either: the servers it did not record ask.
+The scan skips a known folder it cannot read, so that folder's servers ask. This
+trusts, once and without
 a card, every server those known folders already name at the upgrade, so
 existing setups keep starting as before; a server added or changed after that
 asks. Session checks only read the
