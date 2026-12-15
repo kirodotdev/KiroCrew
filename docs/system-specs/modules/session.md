@@ -213,7 +213,17 @@ a thread with no time at all never does. Null frames, socket cleanup and
 elapsed time alone never start work. The open-task check reads the small
 session and work ledgers before the history, and a too-recent result's away
 anchor is cached in memory, compared against the away time in force on each
-frame, so repeated focus frames stay cheap. A return while the thread runs a turn
+frame, so repeated focus frames stay cheap. The brief's original request is the
+newest genuine user request at or before the task's durable start (its open work
+items' first creation, else the conductor record's, else the session's), else the
+newest genuine request. The history read is the live chain; only for that
+request and the owner's last message time is the chain read again with each
+member's size-rotated archive head first
+(`derive_messages_chained_full_with_keys`), when no live genuine request is
+at or before the start (none at all, for a task with no start) and the transcript
+has archived rows (`archived_prefix.count` is not 0), or when a later chain member
+rotated (`chain_mid_rotation`). An archive
+that cannot be read leaves the live rows' answer. A return while the thread runs a turn
 waits for the turn to end, up to 30 minutes, while the owner keeps the thread
 on screen. Each skip logs one debug line with the thread key and a fixed reason.
 `dashboard.warm_task_brief` (default off) turns the brief on or off: off, a return that
