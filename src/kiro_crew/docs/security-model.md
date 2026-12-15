@@ -532,6 +532,17 @@ Putting the layers and their limits together:
   outbound data is a concern, put the agent behind a network namespace or host
   firewall, because Kiro Crew ships no egress boundary for shell or subprocess
   traffic.
+  On a Linux host other people log in to, browser auto-open puts the sign-in
+  link in process arguments they can read, and whoever reads it in its first
+  5 minutes can sign in with it. Turn auto-open off with
+  `dashboard.auto_open_browser=false` (`kirocrew gateway --no-open` holds only
+  for that gateway: a `kirocrew restart` that starts a new one drops it), set
+  `KIROCREW_NO_BROWSER=1` for `kirocrew cloud launch` and
+  `kirocrew cloud connect` (which also takes `--no-browser`), and sign in with
+  the link `kirocrew token` prints; or ask your administrator to mount `/proc`
+  with `hidepid=2`. A gateway that `kirocrew service install` set up already
+  starts with `--no-open`. The desktop app's sign-in screen still opens the
+  browser when the app window cannot sign in by itself.
   On a managed host, the governance ceiling is what makes these
   non-optional for the agent — see your administrator.
 

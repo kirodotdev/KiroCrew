@@ -1307,9 +1307,30 @@ their own peer. Two consequences follow, and both are accepted:
   origin (for example an alias-scoped tunnel allowlist), because the link alone is
   a bearer credential for those 5 minutes.
 
-Making the link single-use is a live option, but it is a **behaviour change with
-known breakage** (iframe re-navigation, self-nudge polling) and needs an owner
-decision, not a silent tightening. `try_consume` is the primitive it would use.
+The browser auto-open hand-off is one local channel inside this residual. On
+Linux, each auto-open (the gateway's startup link, the LTS sign-in screen, and
+`kirocrew cloud connect`, which `kirocrew cloud launch` ends in) passes the link
+to Python's `webbrowser.open`, which starts a launcher such as `xdg-open`, or the
+browser itself, with the link as a command-line argument. The link is then in the
+launcher's process arguments, and, when that open is what started the browser, in
+the browser's for as long as it runs. Other accounts on the host can read process
+arguments unless `/proc` is mounted with `hidepid`. The same 5-minute window
+bounds it. A gateway or `cloud connect` link redeemed this way is a full owner
+session with its refresh chain; the sign-in screen's link reaches only that
+screen, and its session ends when the screen's process exits (the `boot` claim).
+The switches that turn auto-open off are `--no-open` and
+`dashboard.auto_open_browser` for the gateway and the sign-in screen, and
+`KIROCREW_NO_BROWSER` (or `cloud connect --no-browser`) for `kirocrew cloud`;
+the desktop app's sign-in fallback opens the browser whatever they say. How to
+avoid it on a shared host is in the security model's
+[posture guide](../../../src/kiro_crew/docs/security-model.md#choosing-a-posture-for-your-host).
+
+Making the link single-use was considered and not adopted (a maintainer
+decision). Besides the breakage above (iframe re-navigation, self-nudge polling),
+it would not stop a reader who redeems the link first: the owner's own browser
+would be the one refused. No hand-off that keeps the link off the launcher's
+command line was found that works with a snap-confined browser and adds no step
+for the user. `try_consume` is the primitive a single-use link would use.
 
 #### Liveness / readiness probes (rec #6)
 
