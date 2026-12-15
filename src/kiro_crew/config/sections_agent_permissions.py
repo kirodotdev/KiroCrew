@@ -42,7 +42,10 @@ def _read_skip_permissions(agent_data: dict) -> bool:
             value = agent_data[key]
             if isinstance(value, bool):
                 return value
-            logger.warning(
+            # Once per disk read of the config files: ``load()`` runs this on every call.
+            from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+            _warn_agent_field_once(
                 "agent.%s must be a real boolean, got %r — treating as unset",
                 key,
                 value,

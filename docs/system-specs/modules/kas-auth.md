@@ -745,8 +745,9 @@ its polls, the portal and external IdP code exchanges, SSO-OIDC registration,
 device authorization and token polls, the control-plane profile lookup, and all
 three refresh paths) passes `proxy=resolve_proxy(url)` from
 `kiro_crew.http_proxy`. `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`
-apply; when no proxy variable is set (a lone `NO_PROXY` counts as set, as in
-`urllib.request.getproxies()`), Windows and macOS system settings apply. A
+apply; when no proxy variable besides `NO_PROXY` is set (a lone `NO_PROXY` is
+only a bypass list), Windows and macOS system settings apply, and a host on
+`NO_PROXY` or the system bypass list is reached directly. A
 configured route whose scheme is not HTTP or HTTPS raises a credential-redacted
 `ProxyUnavailable`, which follows the same transport-error contract as an
 aiohttp connection failure. The sessions keep aiohttp's `trust_env` off and

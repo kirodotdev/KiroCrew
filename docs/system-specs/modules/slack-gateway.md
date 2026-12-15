@@ -2634,12 +2634,17 @@ passes `select_socket_mode_proxy(url)`:
 
 | Configured | Socket Mode connects |
 |---|---|
-| host on the bypass list (matched as bare host and as `host:port`) | directly |
+| host on the bypass list (`NO_PROXY`, plus the system list when the route comes from the system settings; matched as bare host and as `host:port`) | directly |
 | no proxy | directly |
 | SOCKS, `python-socks` importable | through SOCKS |
 | SOCKS without `python-socks`, plus an HTTPS or HTTP proxy | through that proxy (HTTPS first), the same entries `http_proxy.resolve_proxy` gives every other client |
 | SOCKS only, without `python-socks` | not at all: `SocksProxyUnavailable` names the fix; it never routes around a configured proxy |
 | any other proxy | through it |
+
+The entries come from the environment's proxy variables, else, when it sets
+none besides `NO_PROXY`, from the system settings. They are tried in websockets'
+order (`wss`, SOCKS, HTTPS), so an HTTP-only proxy leaves `wss://` direct, as
+websockets does.
 
 With websockets older than 15 nothing is passed and the connect is direct, as
 those releases never used a proxy.
@@ -2649,8 +2654,8 @@ but a plain aiohttp session reads no proxy variable. Every existing
 `response_url` reply and `download_file` therefore passes
 `proxy=http_proxy.resolve_proxy(url)`. A destination bypass is checked first;
 otherwise the environment's HTTPS, HTTP or ALL route, else, when no proxy
-variable is set, the system route, is used; a lone `NO_PROXY` keeps the request
-direct. No configured proxy is direct, and an unsupported configured scheme raises
+variable besides `NO_PROXY` is set, the system route, is used. No configured
+proxy is direct, and an unsupported configured scheme raises
 a credential-redacted `ProxyUnavailable` through the caller's existing transport
 failure path.
 

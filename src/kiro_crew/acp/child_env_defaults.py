@@ -36,10 +36,10 @@ def _configured_defaults() -> dict[str, str]:
 
     ``KiroCrewConfig.load`` is fingerprint-cached, so a spawn re-reads nothing
     unless config.json changed and the read itself is cheap on a cache hit. The
-    agent section is still rebuilt on every load, so an invalid entry is warned
-    about (``sections.coerce_child_env_defaults``) on each spawn for as long as
-    it stays invalid. It does file IO on a cache miss, so callers run this off
-    the loop.
+    agent section is still rebuilt on every load, and an invalid entry is warned
+    about (``sections.coerce_child_env_defaults``) once per disk read of the
+    config files, not on each spawn. It does file IO on a cache miss, so callers
+    run this off the loop.
     """
     try:
         from kiro_crew.config import live

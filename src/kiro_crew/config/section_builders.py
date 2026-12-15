@@ -21,7 +21,6 @@ schema/validation.
 
 from __future__ import annotations
 
-import logging
 import math
 from typing import Any
 
@@ -170,8 +169,6 @@ from kiro_crew.stt.limits import MIN_PARTIAL_INTERVAL_MS as _STT_MIN_PARTIAL_INT
 from kiro_crew.stt.limits import MIN_SILENCE_MS as _STT_MIN_SILENCE_MS
 from kiro_crew.stt.limits import MIN_TIMEOUT_SECS as _STT_MIN_TIMEOUT_SECS
 from kiro_crew.work_vocab import WORK_MAX_DEPTH_MAX, WORK_MAX_DEPTH_MIN, coerce_dispatch_tags
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 # ---------------------------------------------------------------------------
 # Service sections (DTOs in ``config.service_sections``).
@@ -812,7 +809,8 @@ def _relay_viewer_targets(section: SectionReader) -> dict[str, str]:
     names where a credential is and never holds one, so a value that is not
     secret://NAME or an absolute path is dropped, and the warning does not repeat
     it. Imported here, not at module load, so config load pulls in no relay
-    client code while both are empty.
+    client code while both are empty. Each warning is logged once per disk read of the
+    config files, since ``load()`` runs this on every call.
     """
     url = str(section.get("relay_viewer_cps_url") or "").strip()
     ref = str(section.get("relay_viewer_credential") or "").strip()
@@ -821,12 +819,12 @@ def _relay_viewer_targets(section: SectionReader) -> dict[str, str]:
 
         problem = lease_url_problem(url) if url else None
         if problem is not None:
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "tunnel.relay_viewer_cps_url ignored: %s",
                 problem.replace("lease service", "control plane"),
             )
         if ref and credential_reference_problem(ref) is not None:
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "tunnel.relay_viewer_credential ignored: it must be secret://NAME or the "
                 "absolute path of a file holding the credential, never the credential itself"
             )
@@ -842,7 +840,7 @@ def _relay_viewer_targets(section: SectionReader) -> dict[str, str]:
         from kiro_crew.auth.login.endpoints import OIDC_SCOPE_PREFIX_RE
 
         if OIDC_SCOPE_PREFIX_RE.fullmatch(prefix) is None:
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "tunnel.relay_viewer_oidc_scope_prefix ignored: it must be lower-case "
                 "letters and underscores"
             )

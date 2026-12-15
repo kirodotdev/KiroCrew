@@ -1289,7 +1289,11 @@ Wired sites:
   adds `cannot_host_yet: true` when the relay client's snapshot carries that flag
   on a Crew `personal_by_default` holds for, and the Settings Remote Control card
   then shows one line in place of its not-connected hints. A bind the relay cannot
-  reach (`stopped`) is not marked there: no sign-in helps it. A Builder ID or social sign-in, which can never host, is refused
+  reach (`stopped`) is not marked there: no sign-in helps it. The route also adds
+  `stop_reason`, the Tunnel tile's error, while the relay client has stopped and
+  does not retry, and reports `restart_needed` while a relay that is not connected
+  runs on `tunnel.relay_lease_*` values since changed to ones the relay's settings
+  check passes, or whose start those values refused once the saved ones pass. A Builder ID or social sign-in, which can never host, is refused
   before any request as `lease.LeaseSignInCannotHost`; the lease client holds on a
   fixed `SIGN_IN_CANNOT_HOST_RECHECK_SECONDS` step and logs it once. With the switch off, it imports no relay client modules;
   the headless API server builds none, so the relay client does not start there.

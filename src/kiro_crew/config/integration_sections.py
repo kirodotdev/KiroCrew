@@ -13,7 +13,6 @@ any caller that imports it by this path.
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import (
@@ -39,8 +38,6 @@ from kiro_crew.instances.constants import (
 )
 from kiro_crew.instances.constants import WARM_SET_CAP_AUTO as _WARM_SET_CAP_AUTO
 from kiro_crew.remote_control.defaults import REMOTE_CONTROL_ON_BY_DEFAULT
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 
 def _resolve_stub_roster(mcp_gateway_data: dict) -> list[str]:
@@ -1260,26 +1257,30 @@ class InstancesConfig:
     )
 
     def __post_init__(self) -> None:
+        # Once per disk read of the config files, since ``load()`` builds this on every
+        # call. Imported here, so this owner's module-scope imports stay downward.
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
         if self.warm_set_cap < 0:
             # 0 is meaningful here (automatic), so
             # only a negative value is a misconfiguration, and it falls back to
             # automatic rather than to 1: a caller who wrote a nonsense number
             # wanted "enough", not the tightest possible cap.
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.warm_set_cap %d < 0, using 0 (automatic)",
                 self.warm_set_cap,
             )
             object.__setattr__(self, "warm_set_cap", _WARM_SET_CAP_AUTO)
         if not (1 <= self.tunnel_base_port <= 65535):
             port = field_default(InstancesConfig, "tunnel_base_port")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.tunnel_base_port %d out of range [1, 65535], using %d",
                 self.tunnel_base_port,
                 port,
             )
             object.__setattr__(self, "tunnel_base_port", port)
         if self.connect_timeout_secs is not None and self.connect_timeout_secs < 1.0:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.connect_timeout_secs %s < 1, using the transport default",
                 self.connect_timeout_secs,
             )
@@ -1290,7 +1291,7 @@ class InstancesConfig:
             self.connect_timeout_secs is not None
             and self.connect_timeout_secs > _CONNECT_TIMEOUT_CEILING
         ):
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.connect_timeout_secs %s > %s, clamping to %s",
                 self.connect_timeout_secs,
                 _CONNECT_TIMEOUT_CEILING,
@@ -1298,7 +1299,7 @@ class InstancesConfig:
             )
             object.__setattr__(self, "connect_timeout_secs", _CONNECT_TIMEOUT_CEILING)
         if self.mint_timeout_secs is not None and self.mint_timeout_secs < _MINT_TIMEOUT_FLOOR:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.mint_timeout_secs %s < %s, using the transport default",
                 self.mint_timeout_secs,
                 _MINT_TIMEOUT_FLOOR,
@@ -1307,7 +1308,7 @@ class InstancesConfig:
                 self, "mint_timeout_secs", field_default(InstancesConfig, "mint_timeout_secs")
             )
         elif self.mint_timeout_secs is not None and self.mint_timeout_secs > _MINT_TIMEOUT_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.mint_timeout_secs %s > %s, clamping to %s",
                 self.mint_timeout_secs,
                 _MINT_TIMEOUT_CEILING,
@@ -1316,14 +1317,14 @@ class InstancesConfig:
             object.__setattr__(self, "mint_timeout_secs", _MINT_TIMEOUT_CEILING)
         if self.max_recovery_attempts < 1:
             attempts = field_default(InstancesConfig, "max_recovery_attempts")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.max_recovery_attempts %d < 1, using %d",
                 self.max_recovery_attempts,
                 attempts,
             )
             object.__setattr__(self, "max_recovery_attempts", attempts)
         elif self.max_recovery_attempts > _MAX_RECOVERY_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.max_recovery_attempts %d > %d, clamping to %d "
                 "(guards against a near-infinite self-heal loop on a dead connection)",
                 self.max_recovery_attempts,
@@ -1333,14 +1334,14 @@ class InstancesConfig:
             object.__setattr__(self, "max_recovery_attempts", _MAX_RECOVERY_CEILING)
         if self.recover_backoff_max_secs <= 0:
             backoff = field_default(InstancesConfig, "recover_backoff_max_secs")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.recover_backoff_max_secs %s <= 0, using %s",
                 self.recover_backoff_max_secs,
                 backoff,
             )
             object.__setattr__(self, "recover_backoff_max_secs", backoff)
         elif self.recover_backoff_max_secs > _RECOVER_BACKOFF_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.recover_backoff_max_secs %s > %s, clamping to %s "
                 "(guards against a multi-day self-heal window on a dead connection)",
                 self.recover_backoff_max_secs,
@@ -1350,7 +1351,7 @@ class InstancesConfig:
             object.__setattr__(self, "recover_backoff_max_secs", _RECOVER_BACKOFF_CEILING)
         if self.probe_failure_threshold < 1:
             threshold = field_default(InstancesConfig, "probe_failure_threshold")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.probe_failure_threshold %d < 1, using %d",
                 self.probe_failure_threshold,
                 threshold,
