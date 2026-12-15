@@ -4714,7 +4714,13 @@ them reads the tier off a cached row:
   budget-cancellation path writes no clone-failure record (a cancelled row is not
   a dead row; it is only re-ranked),
   a later reaching clone removes the record, and an older or malformed record
-  reads as absent so the row is retried once the window lapses. Both sidecar
+  reads as absent so the row is retried once the window lapses. An explicit
+  refresh (`refresh_registries`, Sync registry apps) removes, best-effort, the
+  record of every row whose caches it expires, so the refresh's own prewarm, or
+  a later one that reaches a row past that batch's window or budget, clones the
+  row again instead of skipping it for the rest of the window; the automatic
+  update check passes `retry_clone_failures=False` and keeps the backoff, as
+  the listing does. A clone that fails again writes a fresh record. Both sidecar
   records (`.unobtainable.json` and `.clone-failed.json`) are read ONCE through a
   no-follow descriptor (`_read_pinned_sidecar`) whose opened inode is validated
   and whose bytes are bounded by `_MANIFEST_MAX_BYTES`, so a size-check-then-read
