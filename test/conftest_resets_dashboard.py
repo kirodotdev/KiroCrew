@@ -81,7 +81,8 @@ def _forget_chat_turn_event_writes():
 @per_test_guard
 def _forget_chat_list_event_books():
     """Start and end each test with no chat list book, served state,
-    pending compare or started turn (``crew_api_chat_list_events``).
+    pending compare or started turn (``crew_api_chat_list_events``), and no live
+    turn stream record (``crew_api_chat_stream``).
 
     Each is keyed weakly by a state or slot object, but a state a module-scoped
     fixture keeps across tests would carry an earlier test's book (read from that
@@ -97,6 +98,10 @@ def _forget_chat_list_event_books():
             module._SERVED.clear()
             module._SOON.clear()
             module._STARTED.clear()
+        # The live turn stream's records (crew_api_chat_stream), keyed by state too.
+        stream = sys.modules.get("kiro_crew.dashboard.crew_api_chat_stream")
+        if stream is not None:
+            stream._BOOKS.clear()
 
     clear()
     try:

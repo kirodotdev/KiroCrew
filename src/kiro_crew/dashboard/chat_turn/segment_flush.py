@@ -396,6 +396,10 @@ def _give_back_run(
     if not text:
         return
     slot.push_wire_frame("chunk", text)
+    # Imported here: this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.note_given_back(state, slot.key, text)
     if row.get("variant_idx") != variant_idx:
         return
     before = row.get("content") or ""
@@ -863,6 +867,11 @@ def _flush_segment(
     # turn normally takes — so skipping it leaks the whole stream on any slot
     # that is not asked for another turn.
     slot.release_pending_chunks()
+    # The live turn stream's item for this segment ends with it. Imported here:
+    # this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.cut(state, slot.key)
     # Repair a glued option marker before persisting. A mid-turn steer reply (or
     # any concatenation seam upstream) can append prose directly after an
     # ``[OPTIONS: ...]`` line with no separator, producing a single line the render

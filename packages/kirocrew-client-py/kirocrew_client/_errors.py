@@ -51,6 +51,22 @@ class CrewApiError(CrewError):
         )
 
 
+class StreamClosedError(CrewError):
+    """A chat stream closed before its turn's terminal event, so the reply it carried is cut off.
+
+    Terminal events are ``response.completed``, ``response.failed`` and
+    ``response.incomplete``. The server closes a chat stream without one when the
+    chat leaves the list or the credential fails its check. Resume with
+    ``response_id`` and ``starting_after=sequence_number``; either is None when unknown.
+    """
+
+    def __init__(self, response_id: str | None, sequence_number: int | None) -> None:
+        self.response_id = response_id
+        self.sequence_number = sequence_number
+        detail = f" (response {response_id}, after event {sequence_number})" if response_id else ""
+        super().__init__(f"the chat stream closed before the turn ended{detail}")
+
+
 class CrewResponseError(CrewError):
     """A success answer that does not match the spec. The client and the Kiro Crew disagree."""
 

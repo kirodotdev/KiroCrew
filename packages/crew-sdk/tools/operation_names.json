@@ -21,6 +21,7 @@
   "post_v1_crew_bots_bot_id_wake": "createBotWake",
   "get_v1_crew_chats": "listChats",
   "get_v1_crew_chats_chat_id_items": "listChatItems",
+  "get_v1_crew_chats_chat_id_stream": "getChatStream",
   "get_v1_crew_artifacts": "listArtifacts",
   "post_v1_crew_artifacts": "createArtifact",
   "get_v1_crew_artifacts_artifact_id": "getArtifact",
