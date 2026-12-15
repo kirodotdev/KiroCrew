@@ -758,15 +758,20 @@ async def _run_inner_impl(
         # capacity or throttle error after it moves to the next fallback).
         # TRANSIENT_RETRIES applies only while zero activity was observed
         # (replaying the bare prompt is side-effect-free by definition).
-        # A continue a throttle or capacity error refused before this session got
-        # any event of it is not that ONE attempt when no fallback takes the error:
-        # it is sent again after a wait on the scope (below), as the dashboard's
-        # continue turn refused before its first token is sent again.
+        # A continue a throttle or capacity error ends, with no fallback taking it, is
+        # not that ONE attempt either: after a wait on the scope a continue goes out again
+        # (below), TRANSIENT_RETRIES times for one refused before any event of it, as the
+        # dashboard re-sends such a continue turn, and as many for one that streamed first.
         # PARITY NOTE: this ladder and chat_runner's are two copies with
         # intentionally identical semantics — a fix to either's activity
         # predicate or budget rules must be mirrored in the other.
         post_activity_attempts = 0
-        _refused_continue_waits = 0
+        _continue_waits = [0, 0]  # continues sent again: [refused before any event, streamed]
+        # Logged where that rule ends the run, whose error names only the provider's refusal.
+        _rule_end = (
+            "Subagent %s: the post-activity continue rule ends the run (continues sent again "
+            "after a wait: %d refused before any event, %d after streaming): %s"
+        )
         # Throttle-exhaustion fallback chain (agent.fallback_model):
         # engaged only once the zero-activity budget above is spent, same
         # trigger as stream_and_collect's Case 2.75 and the dashboard's
@@ -1077,14 +1082,12 @@ async def _run_inner_impl(
                     ):
                         post_activity_attempts = 0
                         await _record_fallback_model()
-                    # A continue a throttle or capacity error refused before it delivered
-                    # any event, with no fallback taking the error: on the primary it waits
-                    # on the scope and is sent again, at most TRANSIENT_RETRIES times.
+                    # A continue a throttle or capacity error ended, no fallback taking it: on the
+                    # primary it waits on the scope and goes out again, counted by its events.
                     elif (
                         msg == _TRANSIENT_CONTINUE_MSG
-                        and _prompt_events[0] == 0
                         and not _fb_state.walked
-                        and _refused_continue_waits < TRANSIENT_RETRIES
+                        and _continue_waits[_prompt_events[0] > 0] < TRANSIENT_RETRIES
                         and (
                             acp_error_is_throttle(exc)
                             or getattr(exc, "model_unavailable", False) is True
@@ -1092,6 +1095,7 @@ async def _run_inner_impl(
                     ):
                         _rewait = True
                     else:
+                        logger.warning(_rule_end, info.id, *_continue_waits, exc)
                         raise
                 # A failure an adapter recognises as a DEPENDENCY condition
                 # (provider throttle, 5xx, connection loss: taskq.dependency)
@@ -1115,12 +1119,12 @@ async def _run_inner_impl(
                         raise
                     if _parked:
                         if _rewait:
-                            _refused_continue_waits += 1
+                            _continue_waits[_prompt_events[0] > 0] += 1
                             logger.info(
-                                "Subagent %s: sending again a continue a throttle or capacity "
-                                "error refused before any event (%d/%d)",
+                                "Subagent %s: sending a continue again after a throttle or capacity "
+                                "error (%d refused before any event, %d streamed; at most %d each)",
                                 info.id,
-                                _refused_continue_waits,
+                                *_continue_waits,
                                 TRANSIENT_RETRIES,
                             )
                         if _had_activity:
@@ -1132,6 +1136,7 @@ async def _run_inner_impl(
                         continue
                 if _rewait:
                     # Nothing held the run, so the continue it already spent stands.
+                    logger.warning(_rule_end, info.id, *_continue_waits, exc)
                     raise
                 if _had_activity:
                     post_activity_attempts += 1
