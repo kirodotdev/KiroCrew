@@ -1,6 +1,6 @@
 ---
 title: An owner-set default model and reasoning effort per kind of sub-agent work
-status: draft
+status: accepted
 author: leozhad
 created: 2026-12-13
 last-audited: 2026-12-15
@@ -14,11 +14,15 @@ superseded-by: []
 
 # RFC: An owner-set default model and reasoning effort per kind of sub-agent work
 
-Status: draft, proposed and not yet accepted. The implementation ships in the
-same pull request as this document, [#46306](https://github.com/kirodotdev/KiroCrew/pull/46306), for issue
+**Status:** `accepted` 2026-12-15 by maintainer bolichen97 in
+[the design sign-off on #46306](https://github.com/kirodotdev/KiroCrew/pull/46306#issuecomment-7752266873), on `35caca8d3e`, choosing the role-key
+shape: the four roles `subagent_coding`, `subagent_research`, `subagent_writing`
+and `subagent_review` in `agent.role_models` and `agent.role_efforts` carry the
+kind defaults, and nothing changes unless the owner sets one. The implementation
+ships in the same pull request as this document, for issue
 [#46294](https://github.com/kirodotdev/KiroCrew/issues/46294). Nothing is on main:
 at `c1740eb61f`, `agent.role_models` has no task-kind role and `spawn_run` has no
-`task_kind` argument. Acceptance is requested from a maintainer.
+`task_kind` argument.
 
 ## Summary
 
