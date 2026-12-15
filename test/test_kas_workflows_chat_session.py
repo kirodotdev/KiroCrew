@@ -162,25 +162,22 @@ async def test_a_chat_agent_whose_tools_do_not_allow_a_run_gets_no_workflows(
     "tools",
     [
         "*",
+        ["*"],
         ["execute_bash", "fs_write"],
+        ["execute_bash", "str_replace"],
+        ["execute_pwsh", "fs_append"],
         ["shell", "write"],
         ["fs_read", "run_workflow"],
         ["@builtin"],
-        ["@builtin/"],
-        ["@builtin/*"],
         ["@builtin", "@git"],
-        ["builtin"],
-        ["all"],
-        ["filesystem", "execute_bash"],
-        ["@builtin/shell", "@builtin/write"],
         ["execute_*", "fs_*"],
         ["sh*", "wr?te"],
         ["*_workflow"],
     ],
 )
 def test_a_chat_agent_whose_tools_allow_a_run_gets_workflows(tools):
-    # Given: an agent whose list, read as Kiro Crew's tool rules read it, gives every
-    # tool, the shell and writes, or run_workflow
+    # Given: an agent whose projected list, read as Kiro Agent's matcher reads it,
+    # gives every tool, the shell and writes, or run_workflow
     agents = [{"id": "mine", "tools": tools}, {"id": "other", "tools": []}]
 
     # When / Then: the active agent allows workflows; another agent's list is not read
@@ -197,11 +194,19 @@ def test_a_chat_agent_whose_tools_allow_a_run_gets_workflows(tools):
         ["@builtin/fs_read", "@git"],
         ["read", "web"],
         ["fs_*", "@git"],
+        ["builtin"],
+        ["all"],
+        ["@builtin/"],
+        ["@builtin/*"],
+        ["filesystem", "execute_bash"],
+        ["@builtin/shell", "@builtin/write"],
     ],
 )
 def test_a_wide_form_that_gives_no_shell_or_writes_gives_no_workflows(tools):
-    # Given: an agent whose list, read as Kiro Crew's tool rules read it, lacks the
-    # shell or writes
+    # Given: an agent whose projected list lacks the shell or writes on Kiro Agent,
+    # whose matcher reads an entry as an id, a tag or a pattern over them, nothing
+    # else (main's projection has already turned a kiro-cli spelling such as
+    # "@builtin/shell" into "execute_bash"; one left as written matches no tool)
     agents = [{"id": "mine", "tools": tools}]
 
     # When / Then: it does not allow a run's steps
@@ -212,29 +217,49 @@ def test_a_wide_form_that_gives_no_shell_or_writes_gives_no_workflows(tools):
     "excluded",
     [
         ["execute_bash"],
+        ["execute_pwsh"],
         ["fs_write"],
+        ["str_replace"],
+        ["fs_append"],
         ["@builtin"],
-        ["@builtin/"],
-        ["@builtin/*"],
-        ["@builtin/shell"],
         ["shell"],
         ["write"],
-        ["builtin"],
-        ["all"],
-        ["filesystem"],
         ["*"],
         ["fs_*"],
         ["execute_*"],
         ["@built*"],
+        ["run_workflow"],
+        ["*_workflow"],
     ],
 )
-def test_an_excluded_shell_or_write_takes_workflows_away(excluded):
-    # Given: an agent whose list grants every tool but whose exclusions take the shell
-    # or writes away, in any form Kiro Crew's tool rules read
+def test_an_excluded_shell_write_or_run_tool_takes_workflows_away(excluded):
+    # Given: an agent whose list grants every tool but whose exclusions, read as Kiro
+    # Agent's matcher reads them, take away the shell, a write tool or run_workflow
     agent = {"id": "mine", "tools": "*", "excludedTools": excluded}
 
     # When / Then: it does not allow a run's steps
     assert chat.agent_allows_workflows([agent], "mine") is False
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    [
+        ["builtin"],
+        ["all"],
+        ["filesystem"],
+        ["@builtin/"],
+        ["@builtin/*"],
+        ["@builtin/shell"],
+        ["fs_read", "web"],
+    ],
+)
+def test_an_exclusion_that_matches_no_shell_or_write_tool_keeps_workflows(excluded):
+    # Given: an agent whose list grants every tool, with exclusions that match no
+    # shell, write or run_workflow tool by id, tag or pattern on Kiro Agent
+    agent = {"id": "mine", "tools": "*", "excludedTools": excluded}
+
+    # When / Then: it keeps every built-in there, so it allows a run's steps
+    assert chat.agent_allows_workflows([agent], "mine") is True
 
 
 @pytest.mark.asyncio

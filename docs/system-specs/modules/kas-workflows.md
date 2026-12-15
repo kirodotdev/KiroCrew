@@ -156,14 +156,17 @@ nobody watches.
   `mcp_<server>_<tool>` in front of the model, so the model sees the two as
   `mcp_kirocrew_core_send_message` and `send_message`.
 - Only a chat agent whose own tools allow what a run's steps do gets the surface
-  (`chat.agent_allows_workflows`): a `"*"` list, a list reaching `run_workflow`, or
-  one reaching both the shell and file writes, with neither reached by an
-  `excludedTools` entry. An entry is read as Kiro Crew's tool rules read it: `@builtin`,
-  `@builtin/` and `@builtin/*` reach every built-in, a meta capability (`builtin`,
-  `filesystem`, `all`) what it expands into (`META_CAPABILITY_EXPANSION`), and any
-  other entry what Kiro Agent's matcher gives it: an id or tag (`execute_bash`,
-  `shell`, `fs_write`, `write`, `@builtin`, with kiro-cli's other spellings
-  folded), or a `*` or `?` pattern over them. A run's steps
+  (`chat.agent_allows_workflows`): a `"*"` list, a list matching `run_workflow`, or
+  one matching both the shell and a write tool, with no `excludedTools` entry
+  matching the shell, a write tool or `run_workflow`. The check reads the projected
+  list Kiro Agent filters its tools with, so an entry matches exactly as Kiro
+  Agent's `matchesPattern` (`tools/tool-filter.ts`) has it: an id (`execute_bash`
+  also matches `execute_pwsh`, and the reverse), a tag (`shell`, `write`,
+  `@builtin`), or a `*` or `?` pattern over ids and tags. The write tools are the
+  ones Kiro Agent tags `write`: `fs_write`, `str_replace`, `fs_append`,
+  `delete_file` and `code`. `builtin`, `filesystem`, `all`, `@builtin/` and
+  `@builtin/*` match no tool there, so a list of only those gets no workflows and an
+  exclusion of them takes none away. A run's steps
   run as Kiro Agent's own step agents unless its plan names another, each with
   that agent's own tools, which carry the shell and writes. Any other chat's start
   and load say `enabled: false` and add no tool: an agent with no tools (`[]`, the
