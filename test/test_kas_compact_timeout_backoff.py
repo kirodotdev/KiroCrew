@@ -29,7 +29,7 @@ from kiro_crew.acp.types import EVENT_COMPACTION_STATUS, AcpEvent
 from kiro_crew.acp_backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.session import SessionManager
-from kiro_crew.testing.wait import finished, until_parked
+from kiro_crew.testing.wait import async_wait_until, finished, until_parked
 
 KEY = "dashboard:kas-compact-timeout-backoff"
 
@@ -107,11 +107,14 @@ def _cooldown_elapsed(mgr: SessionManager) -> None:
     mgr._compact_cooldown_until[KEY] = 0.0
 
 
+@pytest.fixture
+def every_failure_ran_out_the_engine_clock(monkeypatch) -> None:
+    # Any elapsed time is at the engine's limit, so a reported failure is a timeout.
+    monkeypatch.setattr(kas_budget, "KAS_COMPACT_ENGINE_LIMIT_SECS", 0.0)
+
+
+@pytest.mark.usefixtures("every_failure_ran_out_the_engine_clock")
 class TestTimeoutArmsTheLongBackoff:
-    @pytest.fixture(autouse=True)
-    def _every_failure_ran_out_the_engine_clock(self, monkeypatch) -> None:
-        # Any elapsed time is at the engine's limit, so a reported failure is a timeout.
-        monkeypatch.setattr(kas_budget, "KAS_COMPACT_ENGINE_LIMIT_SECS", 0.0)
 
     @pytest.mark.asyncio
     async def test_a_timeout_holds_the_retry_past_the_failure_cooldown(self, cfg) -> None:
@@ -190,14 +193,11 @@ class TestRefusalKeepsTheShortCooldown:
 
 class TestLateKasSuccessCounts:
     @pytest.mark.asyncio
-    async def test_a_summary_finished_past_the_host_budget_is_a_success(
-        self, cfg, monkeypatch
-    ) -> None:
+    async def test_a_summary_finished_past_the_host_budget_is_a_success(self, cfg) -> None:
         # The host budget runs out almost at once; the engine's limit plus its load
         # grace does not.
-        cfg.session.compact_wait_secs = 0.01
-        monkeypatch.setattr(kas_budget, "KAS_COMPACT_ENGINE_LIMIT_SECS", 0.01)
-        monkeypatch.setattr(kas_budget, "KAS_COMPACT_LOAD_GRACE_SECS", 60.0)
+        host_budget = 0.01
+        cfg.session.compact_wait_secs = host_budget
         kas = _Kas(40.0)
         kas.hold = asyncio.Event()
         async with _managed(cfg, kas) as mgr:
@@ -207,13 +207,14 @@ class TestLateKasSuccessCounts:
             )
             callback = AsyncMock()
             mgr.set_compact_callback(callback)
+            started = time.monotonic()
             task = asyncio.ensure_future(mgr.compact_if_needed(KEY))
             await until_parked(kas.hold)
 
-            # Past the host budget the compaction is still being waited for. Before
-            # this rule the outer wait cut it here and reported a failure.
-            with pytest.raises(asyncio.TimeoutError):
-                await asyncio.wait_for(asyncio.shield(task), timeout=0.2)
+            # Well past the host budget the compaction is still being waited for.
+            # Before this rule the outer wait cut it there and reported a failure.
+            await async_wait_until(lambda: time.monotonic() - started > 10 * host_budget)
+            assert not task.done(), "cut at the host budget"
 
             kas.hold.set()
             assert await finished(task, what="the late KAS compaction") == "ok"

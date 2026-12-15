@@ -62,9 +62,9 @@ def compact_run_budget_secs(provider: LLMProvider, budget: float) -> float:
     least the engine limit plus the load grace, so a compaction the engine
     finishes is not cut first; everywhere else it is returned unchanged.
     """
-    if not _is_kas(provider):
-        return budget
-    return max(budget, KAS_COMPACT_ENGINE_LIMIT_SECS + KAS_COMPACT_LOAD_GRACE_SECS)
+    if _is_kas(provider):
+        return max(budget, KAS_COMPACT_ENGINE_LIMIT_SECS + KAS_COMPACT_LOAD_GRACE_SECS)
+    return budget
 
 
 def failed_by_timeout(provider: LLMProvider, elapsed: float) -> bool:
