@@ -2,11 +2,12 @@
 
 A dashboard turn on another harness builds no workflow router and tells it about no
 chat, and a message there that has the shape of a reconnect or observe marker reaches
-the model as the person's text, unless the router queued that marker for the chat
-before it moved off Kiro Agent: the router answers that one as before. On Kiro Agent
-with ``agent.kas_workflows`` off an ordinary turn builds no router either; a marker is
-still answered without a prompt there (``test_kas_workflows_reconnect_switch.py``).
-Importing the ACP runtime, and the harness check of a turn, load no workflow module.
+the model as the person's text, unless the router sent it: its queue entry carries
+``DRAINS_ALONE_META``, or the router started the turn itself. The router answers that
+one as before, whatever this process still remembers of its token. On Kiro Agent with
+``agent.kas_workflows`` off an ordinary turn builds no router either; a marker is still
+answered without a prompt there (``test_kas_workflows_reconnect_switch.py``). Importing
+the ACP runtime, and the harness check of a turn, load no workflow module.
 """
 
 from __future__ import annotations
@@ -20,11 +21,51 @@ from test_perf_boot_path import _probe
 from turn_harness import SlotSpec, TurnScript, run_turn
 
 from kiro_crew.dashboard.chat_runner import _turn_kas_workflows
+from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META
+from kiro_crew.dashboard.slot_queue_repository import (
+    durable_queue_entries,
+    sanitize_restored_queue,
+)
 from kiro_crew.kas_workflows import router as router_mod
+from kiro_crew.kas_workflows.router_base import MARKER_TTL_SECS
 
 #: A reconnect message and an observe message, each with a token no router issued.
 RECONNECT = "Reconnect workflow runs (reconnect " + "0" * 32 + ")"
 OBSERVE = "[Workflow `deploy` completed] The run ended. (observe " + "0" * 32 + ")"
+
+#: Kiro Workflows on, with the chat's session on another harness.
+SWITCHED_ON = {"agent": {"acp_backend": "kas", "kas_workflows": True}}
+
+#: The routes' own refusal of a reconnect while Kiro Agent is not the selected agent.
+NOT_SELECTED = "Kiro Agent is not the selected agent, so its workflows are unavailable"
+RECONNECT_EXPIRED = (
+    "That reconnect request has expired or belongs to another chat; nothing was done."
+)
+RECONNECT_NOT_ON_KIRO_AGENT = (
+    "This chat is not running on Kiro Agent, so its workflow runs cannot reconnect."
+)
+OBSERVE_EXPIRED = (
+    "That workflow summary request has expired or belongs to another chat; nothing was read."
+)
+OBSERVE_NOT_ON_KIRO_AGENT = (
+    "This chat is not running on Kiro Agent, so there is no Kiro Agent reply to show."
+)
+
+
+def _drained(message: str, *, restored: bool = False) -> dict:
+    """The ``_run_chat`` inputs the queue drain gives the turn of a marker the router queued.
+
+    *restored*: the entry went through a gateway restart, written by the durable
+    queue and read back by the next process.
+    """
+    entry = {"id": "q-marker", "content": message, "kind": "", "meta": {DRAINS_ALONE_META: True}}
+    if restored:
+        (entry,) = sanitize_restored_queue(durable_queue_entries([entry]))
+    return {"_queued_entries": (entry,)}
+
+
+def _answers(record) -> list[str]:
+    return [row["content"] for row in record.rows("assistant")]
 
 
 def test_a_turn_on_another_harness_builds_no_workflow_router():
@@ -57,19 +98,109 @@ def test_a_marker_shaped_message_no_router_issued_reaches_another_harness_model(
     assert any(message in call.args[0] for call in record.calls("stream"))
 
 
+@pytest.mark.parametrize("kind", ["reconnect", "observe"])
+def test_a_persons_text_with_a_token_the_router_issued_reaches_another_harness_model(kind):
+    # Given: a reconnect or observe message the router issued for this chat, which the
+    # person typed or pasted themselves on a chat on another harness
+    router = router_mod.get_router()
+    message = (
+        router.prepare_reconnect("chat-1")
+        if kind == "reconnect"
+        else router.prepare_observe("chat-1", "deploy", "completed", "acp-old-session")
+    )
+    # When: the person sends it, so it reaches the turn with no queue entry of the router's
+    record = asyncio.run(run_turn(TurnScript(message=message), slot=SlotSpec()))
+    # Then: the model gets it as the person's text
+    assert any(message in call.args[0] for call in record.calls("stream"))
+
+
 def test_a_reconnect_the_router_queued_is_answered_after_the_backend_changed():
     # Given: a reconnect message the router queued for the chat, and the chat's
     # session now on another harness, as after agent.acp_backend changed
     router = router_mod.get_router()
     message = router.prepare_reconnect("chat-1")
     # When: the queued message runs as the chat's turn
-    record = asyncio.run(run_turn(TurnScript(message=message, user_row=False), slot=SlotSpec()))
+    record = asyncio.run(
+        run_turn(
+            TurnScript(message=message, user_row=False, run_kwargs=_drained(message)),
+            slot=SlotSpec(),
+        )
+    )
     # Then: the routes' own refusal is the reply, no prompt is sent, and the token is spent
     assert record.calls("stream") == []
-    assert [row["content"] for row in record.rows("assistant")] == [
-        "Kiro Agent is not the selected agent, so its workflows are unavailable"
-    ]
+    assert _answers(record) == [NOT_SELECTED]
     assert router._reconnects == {}
+
+
+def test_a_reconnect_restored_after_a_restart_is_answered_on_a_chat_moved_off_kiro_agent(
+    monkeypatch,
+):
+    # Given: a reconnect entry the router queued, written to disk and read back by the
+    # next gateway process, whose fresh router holds no token
+    message = router_mod.get_router().prepare_reconnect("chat-1")
+    monkeypatch.setattr(router_mod, "_ROUTER", None)
+    router_mod.get_router()
+    # When: the restored entry runs as the turn of a chat now on another harness
+    record = asyncio.run(
+        run_turn(
+            TurnScript(
+                message=message, user_row=False, run_kwargs=_drained(message, restored=True)
+            ),
+            slot=SlotSpec(),
+        )
+    )
+    # Then: the routes' own refusal is the reply, and no prompt is sent
+    assert record.calls("stream") == []
+    assert _answers(record) == [NOT_SELECTED]
+
+
+def test_a_reconnect_whose_token_the_ttl_prune_removed_is_answered_with_the_routers_row():
+    # Given: a reconnect queued behind a long turn, whose token a later reconnect for
+    # another chat pruned once it was older than the marker lifetime
+    router = router_mod.get_router()
+    message = router.prepare_reconnect("chat-1")
+    start = router._clock()
+    router._clock = lambda: start + MARKER_TTL_SECS + 1
+    router.prepare_reconnect("chat-2")
+    # When: it runs as the turn of a chat now on another harness, with Kiro Workflows on
+    record = asyncio.run(
+        run_turn(
+            TurnScript(message=message, user_row=False, run_kwargs=_drained(message)),
+            slot=SlotSpec(),
+            config=SWITCHED_ON,
+        )
+    )
+    # Then: the router's expired row is the reply, and no prompt is sent
+    assert record.calls("stream") == []
+    assert _answers(record) == [RECONNECT_EXPIRED]
+
+
+@pytest.mark.parametrize(
+    ("restored", "answer"),
+    [(False, RECONNECT_NOT_ON_KIRO_AGENT), (True, RECONNECT_EXPIRED)],
+    ids=["token-live", "after-restart"],
+)
+def test_a_queued_reconnect_on_another_harness_with_the_switch_on_gets_the_routers_row(
+    monkeypatch, restored, answer
+):
+    # Given: a reconnect the router queued for the chat, with Kiro Workflows on; after
+    # a restart no router exists yet when the restored entry runs
+    message = router_mod.get_router().prepare_reconnect("chat-1")
+    if restored:
+        monkeypatch.setattr(router_mod, "_ROUTER", None)
+    # When: it runs as the turn of a chat now on another harness
+    record = asyncio.run(
+        run_turn(
+            TurnScript(
+                message=message, user_row=False, run_kwargs=_drained(message, restored=restored)
+            ),
+            slot=SlotSpec(),
+            config=SWITCHED_ON,
+        )
+    )
+    # Then: the router answers it, and no prompt is sent
+    assert record.calls("stream") == []
+    assert _answers(record) == [answer]
 
 
 def test_an_observe_the_router_queued_is_answered_on_a_chat_moved_off_kiro_agent():
@@ -80,16 +211,80 @@ def test_an_observe_the_router_queued_is_answered_on_a_chat_moved_off_kiro_agent
     # When: the queued message runs as the chat's turn, with Kiro Workflows on
     record = asyncio.run(
         run_turn(
-            TurnScript(message=message, user_row=False),
+            TurnScript(message=message, user_row=False, run_kwargs=_drained(message)),
             slot=SlotSpec(),
-            config={"agent": {"acp_backend": "kas", "kas_workflows": True}},
+            config=SWITCHED_ON,
         )
     )
     # Then: the router's own answer is the reply, and no prompt is sent
     assert record.calls("stream") == []
-    assert [row["content"] for row in record.rows("assistant")] == [
-        "This chat is not running on Kiro Agent, so there is no Kiro Agent reply to show."
-    ]
+    assert _answers(record) == [OBSERVE_NOT_ON_KIRO_AGENT]
+
+
+def test_an_observe_entry_past_its_lifetime_is_answered_with_the_routers_row():
+    # Given: a run's end observe message the router queued, which waited past the
+    # marker lifetime, so the router dropped its token
+    router = router_mod.get_router()
+    message = router.prepare_observe("chat-1", "deploy", "completed", "acp-old-session")
+    start = router._clock()
+    router._clock = lambda: start + MARKER_TTL_SECS + 1
+    # When: it runs as the turn of a chat now on another harness, with Kiro Workflows on
+    record = asyncio.run(
+        run_turn(
+            TurnScript(message=message, user_row=False, run_kwargs=_drained(message)),
+            slot=SlotSpec(),
+            config=SWITCHED_ON,
+        )
+    )
+    # Then: the router's expired row is the reply, and no prompt is sent
+    assert record.calls("stream") == []
+    assert _answers(record) == [OBSERVE_EXPIRED]
+
+
+@pytest.mark.parametrize(
+    ("sender", "answer"),
+    [("reconnect", RECONNECT_NOT_ON_KIRO_AGENT), ("observe", OBSERVE_NOT_ON_KIRO_AGENT)],
+)
+def test_a_marker_the_router_starts_on_an_idle_chat_off_kiro_agent_is_answered(
+    monkeypatch, sender, answer
+):
+    # Given: the router's own sender, starting its marker at once on an idle chat
+    from kiro_crew.dashboard.handlers import kas_workflows as kas_handlers
+
+    router = router_mod.get_router()
+    inputs: list[dict] = []
+
+    async def _inputs(_state, _slot, _message, **kwargs):
+        inputs.append(kwargs)
+
+    # The sender hands the chat's slot the runner it starts, with the inputs it gives it.
+    monkeypatch.setattr("kiro_crew.dashboard.chat._run_chat", _inputs)
+    started: list[tuple[str, object]] = []
+    slot = SimpleNamespace(
+        key="chat-1",
+        running=False,
+        window_pending=False,
+        enqueue_or_run_prompt=lambda prompt, run, _state, **_kw: started.append((prompt, run)),
+    )
+    state = SimpleNamespace(get_slot=lambda _key: slot, push_slots_update=lambda: None)
+    if sender == "reconnect":
+        asyncio.run(kas_handlers._send_reconnect(state, router, "chat-1"))
+    else:
+        message = router.prepare_observe("chat-1", "deploy", "completed", "acp-old-session")
+        kas_handlers.observe_turn_starter(state)("chat-1", message)
+    [(message, run)] = started
+    asyncio.run(run(state, slot, message))
+    # When: the turn it started runs on a chat now on another harness, with Kiro Workflows on
+    record = asyncio.run(
+        run_turn(
+            TurnScript(message=message, user_row=False, run_kwargs=inputs[0]),
+            slot=SlotSpec(),
+            config=SWITCHED_ON,
+        )
+    )
+    # Then: the router answers it, and no prompt is sent
+    assert record.calls("stream") == []
+    assert _answers(record) == [answer]
 
 
 @pytest.mark.asyncio

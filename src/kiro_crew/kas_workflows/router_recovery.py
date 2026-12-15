@@ -116,23 +116,6 @@ def _take_reconnect(self: KasWorkflowRouter, slot_key: str, token: str) -> bool:
     return True
 
 
-def issued_marker(self: KasWorkflowRouter, slot_key: str, message: str) -> bool:
-    """Whether *message* is a reconnect or observe message this router queued for *slot_key*.
-
-    Spends nothing, so the turn that answers the message still finds its token.
-    """
-    token = self.reconnect_token(message)
-    if token is not None:
-        held = self._reconnects.get(token)
-        return held is not None and held[0] == slot_key
-    token = self.observe_token(message)
-    if token is None:
-        return False
-    self._expire_observes()
-    observe = self._observes.get(token)
-    return observe is not None and observe[0] == slot_key
-
-
 def spend_reconnect(self: KasWorkflowRouter, slot_key: str, message: str) -> None:
     """Spend the token of *slot_key*'s reconnect *message*, reattaching nothing.
 

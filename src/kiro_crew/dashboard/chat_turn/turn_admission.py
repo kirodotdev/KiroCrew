@@ -86,7 +86,11 @@ if TYPE_CHECKING:
         _slot_predecessor_store,
     )
     from kiro_crew.dashboard.chat_turn.eager_spawn import _clear_eager_spawn_failures
-    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _on_kiro_agent, _turn_kas_workflows
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import (
+        _on_kiro_agent,
+        _router_sent,
+        _turn_kas_workflows,
+    )
     from kiro_crew.dashboard.chat_turn.live_session_settle import _settle_live_session
     from kiro_crew.dashboard.chat_turn.mcp_session import (
         _drain_session_init_oauth_requests,
@@ -1312,20 +1316,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         turn._deferred_options_expiry = _deferred_options_expiry
     # The Kiro Workflows markers below are read on a Kiro Agent session, with the
     # switch off too, so a marker queued before it went off spends its token instead
-    # of reaching the model. On another harness a message is a marker only when a
-    # router already exists and queued it for this chat (the chat or the backend
-    # changed while it waited), so the router answers it as before; a person's text
-    # of that shape is for the model, and no router is built or imported for it.
+    # of reaching the model. On another harness a message is a marker only when the
+    # router sent it (_router_sent: the chat or the backend changed while it waited),
+    # so the router answers it as before, even after a restart or once its token is
+    # gone; a person's text of that shape is for the model, and loads no router module.
     _kas_reconnect = False
     turn._kas_observe = False
-    if not _on_kiro_agent(client):
-        from kiro_crew.acp.workflow_sink import existing_router
-
-        _router = None if is_slash else existing_router()
-        if _router is not None and _router.issued_marker(slot.key, message):
-            _kas_reconnect = _router.is_turn_action(message)
-            turn._kas_observe = not _kas_reconnect
-    else:
+    if not is_slash and (_on_kiro_agent(client) or _router_sent(turn)):
         # Not at module top, so the server import loads no router module (the opt-in
         # ``agent.kas_workflows`` engine, off by default). A gateway imports it on a
         # worker thread after the bind (``workflow_startup._install_kas_workflow_hooks``);
@@ -1336,7 +1333,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # A KAS workflow reconnect message (kiro_crew.kas_workflows.router) is the
         # other post-claim turn that dispatches no prompt: it reattaches the chat's
         # runs on the claimed session itself, so it is answered only here.
-        _kas_reconnect = not is_slash and KasWorkflowRouter.is_turn_action(message)
+        _kas_reconnect = KasWorkflowRouter.is_turn_action(message)
         # An observe turn (the same module) dispatches no prompt either, but it
         # streams: it reads the turn KAS started on this session by itself. On a
         # session this claim just created there is no such turn to read, and the
@@ -1344,7 +1341,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # session whose process drives a run under it is not that: the launch route
         # starts a run without a claim, so the observe turn reads it, and leaves the
         # session-start context to the next turn as the dispatchless turns do.
-        turn._kas_observe = not is_slash and is_kas_observe_turn(message)
+        turn._kas_observe = is_kas_observe_turn(message)
     _observes_run_parent = turn._kas_observe and is_new and _drives_a_run_under(client)
     _dispatchless = (
         _refused_native_todos

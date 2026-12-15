@@ -27,6 +27,21 @@ def _on_kiro_agent(client: Any) -> bool:
     return getattr(runtime, "acp_backend", "") in ACP_BACKENDS_NATIVE_WORKFLOWS
 
 
+def _router_sent(turn: _ChatTurn) -> bool:
+    """Whether the Kiro Workflows router sent *turn*'s message, rather than a person.
+
+    True for a marker the router queued, whose queue entry carries ``DRAINS_ALONE_META``
+    (the durable queue writes it to disk and restores it with the entry), and for one
+    it started on an idle chat (``_router_marker``). A person's message carries neither,
+    whatever its text, and the answer does not depend on what the router still holds.
+    """
+    from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META
+
+    return turn._router_marker or any(
+        (entry.get("meta") or {}).get(DRAINS_ALONE_META) is True for entry in turn._queued_entries
+    )
+
+
 async def _turn_kas_workflows(
     turn: _ChatTurn,
     loaded_cfg: KiroCrewConfig | None,
@@ -43,8 +58,8 @@ async def _turn_kas_workflows(
     the background. *reconnect* says the message is a reconnect message, and
     *observes_run_parent* that an observe turn reads a run on the session this claim
     created (both read by ``_turn_admit``, which reads a marker on another harness only
-    when the router queued it for this chat). An ordinary turn on another harness, and
-    one while the switch is off, go on at once: they build no router and name no chat.
+    when the router sent it, :func:`_router_sent`). An ordinary turn on another harness,
+    and one while the switch is off, go on at once: they build no router and name no chat.
     """
     on_kiro_agent = _on_kiro_agent(turn.client)
     if not (

@@ -1130,6 +1130,10 @@ async def _run_chat(
     _current_message: dict | None = None,
     # The queue entries this turn was drained from, put back on a sign-in failure.
     _queued_entries: "tuple[dict, ...]" = (),
+    # The Kiro Workflows router started this turn with its reconnect or observe
+    # marker on an idle chat (``handlers/kas_workflows.py``); a marker it queued says
+    # so on its queue entry instead (``DRAINS_ALONE_META``).
+    _router_marker: bool = False,
 ) -> None:
     """Stream LLM response into *slot*.  Survives browser disconnect."""
     # An app wrote a grant's prompt, so nothing marks it as the person's words or act.
@@ -1182,6 +1186,7 @@ async def _run_chat(
         _current_message=_current_message,
         _agent_started=_agent_started,
         _queued_entries=_queued_entries,
+        _router_marker=_router_marker,
         _message_is_typed=_message_is_typed and not _app_wrote,
     )
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the

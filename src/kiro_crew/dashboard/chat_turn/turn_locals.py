@@ -143,6 +143,8 @@ class _ChatTurn:
     # The event that cancel was sent at; it answered the asks the client held open.
     _agent_cancel_event: "Any"
     _queued_entries: "tuple[dict, ...]"
+    # The Kiro Workflows router started this turn with its marker on an idle chat.
+    _router_marker: bool
     _message_is_typed: bool
 
     # State those functions write, or read after the turn rebinds it.
@@ -497,6 +499,7 @@ class _ChatTurn:
         _current_message: "dict | None",
         _agent_started: "bool" = False,
         _queued_entries: "tuple[dict, ...]" = (),
+        _router_marker: bool = False,
         _message_is_typed: bool = True,
     ) -> None:
         self.state = state
@@ -568,6 +571,7 @@ class _ChatTurn:
         self._echo_held = []
         self._refused_segment = None
         self._queued_entries = _queued_entries
+        self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
 
     @property

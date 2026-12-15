@@ -812,10 +812,13 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   A steer sent during an observe turn is queued as the chat's next turn.
   A turn on another harness (`kas_workflow_turn._on_kiro_agent`, which reads the
   runtime's backend and loads no workflow module) builds no router and names no chat.
-  It reads a message as a marker only when a router already exists and issued that
-  token for this chat (`issued_marker`), as when the chat moved off Kiro Agent or the
-  backend changed while the marker waited; the marker is then answered as above. A
-  person's text of a marker's shape there reaches the model. On Kiro Agent with the
+  It reads a message as a marker only when the router sent it
+  (`kas_workflow_turn._router_sent`): its queue entry carries `DRAINS_ALONE_META`,
+  which the durable queue keeps across a restart, or the router started the turn on
+  an idle chat (`_router_marker`), as when the chat moved off Kiro Agent or the
+  backend changed while the marker waited. The marker is then answered as above, also
+  once its token is gone (a restart, the token lifetime, an eviction). A person's
+  text of a marker's shape there, token or not, reaches the model. On Kiro Agent with the
   switch off an ordinary turn names nothing to the router either; a marker is still
   answered as above.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`
