@@ -126,6 +126,15 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   delta-named attribute such as `plan.duration_ms` against a non-literal limit. A
   deliberate lost-run assertion on a measured span carries `# flake-ok: <reason>`.
   [Class 5](#5-absolute-time-budgets-on-instrumented-runs).
+  K26 (`test/flake_pattern_elapsed_floor.py`) counts the lower bound with no tick of
+  margin: a real-clock span (as K8 reads one, or two stored stamps such as
+  `at["t"] - seen["done"]` in a test that reads the real clock) `>=` / `>` a positive
+  literal or ALL-CAPS constant, the reversed `0.3 <= elapsed`, and unittest's
+  `assertGreaterEqual(elapsed, 0.5)`. Write it as
+  `clock_tick_helpers.assert_elapsed_at_least(elapsed, 0.3)`, which allows
+  `CLOCK_SLACK` (two Windows ticks, 1/32 s), or take slack off the limit
+  (`0.3 - CLOCK_SLACK`, `_BUDGET * 0.9`). See
+  [the Windows tick](#2-wall-clock-races).
 - **D8. Every await, join or `communicate` the test itself must unblock is bounded and
   fails by name** (`asyncio.wait_for`; `join(timeout)` followed by an `is_alive()`
   assertion; `communicate(timeout=...)`). A real `node` or interpreter child starts once
@@ -314,7 +323,7 @@ module through any binding is the semgrep rule's), a `sys.modules` eviction with
 no restore in the same function, raw environment writes, duration bounds, literal waits
 under two seconds (the too-tight lost-run bound of class 6; a negative such as
 `assert not done.wait(0.3)` is not one), literal listener ports, fixed crew-log flush
-ceilings, crew-log removals outside `eager.paused()`, Event waits a test parks on a thread-pool executor, direct writes of asyncio Tasks or TimerHandles to a ``kiro_crew`` module attribute from a test function (K16), ``pytest.mark.xfail(strict=False)`` overrides (K18), a non-zero numeric literal used as a duration-named keyword argument or as a ``setattr`` value on a duration-named attribute — the production-deadline-as-test-boundary shape (K19), an `update_metadata` or `update_metadata_if` call in a coroutine's own frame, or a call there to a sync function of the same file that makes one (K20, [Async tests](#async-tests)), a wait on `p.exists` followed in the same function by a read of `p` (K23, [Filesystem tests](#filesystem-tests)), a bare `<obj>.wait(N)` statement with a literal `N` of two seconds or more, whose expiry it ignores, on a receiver that is not a process or a barrier (K24), an assertion that the whole `caplog` capture is empty or holds exactly or at most N records, with nothing narrowing it but a level, or a count of records (inline or through a list bound first) whose filter never reads the logger name (K25, [Leaked async objects](#3-leaked-async-objects)), a shared total pinned exactly in a module that walks the product tree: a count asserted `==` an integer literal of 10 or more in a function that reads the walk, or a count compared `==` / `!=` with a module-level ALL-CAPS constant whose name holds `BASELINE`, `COUNT`, `TOTAL`, `EXPECTED` or `ROWS` (K21, [Merge-safe ratchets and counts](#merge-safe-ratchets-and-counts)), a product registry's size or members pinned to literals (K22 and its frontend twin J7, [No change-detector tests](#no-change-detector-tests)), and the frontend shapes in `test/flake_pattern_js_detectors.py`. In a file
+ceilings, crew-log removals outside `eager.paused()`, Event waits a test parks on a thread-pool executor, direct writes of asyncio Tasks or TimerHandles to a ``kiro_crew`` module attribute from a test function (K16), ``pytest.mark.xfail(strict=False)`` overrides (K18), a non-zero numeric literal used as a duration-named keyword argument or as a ``setattr`` value on a duration-named attribute — the production-deadline-as-test-boundary shape (K19), an `update_metadata` or `update_metadata_if` call in a coroutine's own frame, or a call there to a sync function of the same file that makes one (K20, [Async tests](#async-tests)), a wait on `p.exists` followed in the same function by a read of `p` (K23, [Filesystem tests](#filesystem-tests)), a bare `<obj>.wait(N)` statement with a literal `N` of two seconds or more, whose expiry it ignores, on a receiver that is not a process or a barrier (K24), an assertion that the whole `caplog` capture is empty or holds exactly or at most N records, with nothing narrowing it but a level, or a count of records (inline or through a list bound first) whose filter never reads the logger name (K25, [Leaked async objects](#3-leaked-async-objects)), a shared total pinned exactly in a module that walks the product tree: a count asserted `==` an integer literal of 10 or more in a function that reads the walk, or a count compared `==` / `!=` with a module-level ALL-CAPS constant whose name holds `BASELINE`, `COUNT`, `TOTAL`, `EXPECTED` or `ROWS` (K21, [Merge-safe ratchets and counts](#merge-safe-ratchets-and-counts)), a product registry's size or members pinned to literals (K22 and its frontend twin J7, [No change-detector tests](#no-change-detector-tests)), a lower bound on a real-clock span against a positive literal or constant with no tick of slack taken off (K26, D7), and the frontend shapes in `test/flake_pattern_js_detectors.py`. In a file
 the pinned semgrep reads no line of, it counts the `time` patches the semgrep rule would
 refuse as well: a file over 1,000,000 bytes, or one holding both a lambda with a bare `*`
 (`lambda a, *, b: ...`) and a parenthesized `with (a as b, ...):`, which semgrep 1.78
@@ -4416,6 +4425,20 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   `time.monotonic()`, so the gap between two timers quantizes too. Two wall-clock stamps
   taken back to back are a tie, not an order: see
   [class 7](#7-data-order-and-timestamp-ties).
+- **A floor on a measured span loses up to a tick per reading, and more across two
+  clocks.** Each coarse reading lags the true time by up to one tick, so the
+  difference of two can come out a tick short of the sleep or window it spans. When
+  the code under test waits on another clock (`platform_compat.awake_now()` reads
+  `QueryUnbiasedInterruptTime` on Windows) and the test stamps with `time.monotonic()`,
+  the two clocks' phases differ too:
+  `test_a_slow_working_probe_does_not_shorten_the_remote_window` failed main as
+  `assert (17614.546 - 17614.25) >= 0.3` (run 49649493465, Windows shard 7) with the
+  window honoured on its own clock. Stamp on the clock the code waits on (#53868), or
+  assert with `clock_tick_helpers.assert_elapsed_at_least(span, expected)`, which
+  takes off `CLOCK_SLACK` (two ticks, at least 1/32 s on Windows) and still fails a
+  span measured from the wrong point. The flake-pattern ratchet counts the bare
+  shape as K26 ([D7](#determinism-contract-read-this-first)), so a written rule is
+  no longer the only guard.
 - **A ratio of two measured spans needs a denominator the clock can see.** On Windows,
   `time.thread_time()` and `time.process_time()` step 15.625 ms on every CPython
   version (GetThreadTimes / GetProcessTimes), and `monotonic()` and `time()` do too
