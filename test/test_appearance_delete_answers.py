@@ -12,6 +12,12 @@ roster, so it deletes as before.
 
 Everything a readable config decides -- a worn pack's 409 with its crews, an
 unworn pack's 200, a junk ``agents`` row -- answers as before.
+
+A removal that raised (on Windows, a file held open past ``remove_with_retry``'s wait)
+comes back from ``delete_pack`` as ``False``, as a missing pack does, so the route
+answered 404 "no such appearance pack" beside a pack still listed. It now answers 500
+``delete_failed``, the steering files route's failed delete, saying how to finish it. A
+missing pack, an id the store refuses, a linked folder and the built-in keep 404.
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ from kiro_crew.config.loader import (
     config_path,
 )
 from kiro_crew.dashboard import appearances as shared
+from kiro_crew.platform_compat import symlink_or_junction
 
 
 @pytest.fixture(autouse=True)
@@ -202,3 +209,97 @@ class TestTheCrewListCouldNotBeRead:
         else:
             assert (status, body) == (200, {"ok": True, "id": "aurora"})
         assert shared.get_appearance_store().pack_exists("aurora") is worn
+
+
+_NOT_DELETED = {
+    "error": "that pack was not fully deleted; close any program using its files "
+    "and check that they can be removed, then delete it again",
+    "code": "delete_failed",
+}
+
+
+def _held(path, *, retry_hint, attempts=None):
+    """What ``remove_with_retry`` raises once a Windows hold outlasts its wait."""
+    raise PermissionError(13, f"{path} is held open by another process. {retry_hint}")
+
+
+class TestARemovalThatRaised:
+    @pytest.mark.asyncio
+    async def test_a_held_file_is_answered_as_not_deleted_and_the_pack_stays_listed(
+        self, _floor_monkeypatch
+    ):
+        _seed_pack("aurora")
+        _floor_monkeypatch.setattr(ap, "remove_with_retry", _held)
+
+        async with TestClient(TestServer(_app())) as client:
+            resp = await client.delete("/api/appearances/aurora")
+            assert (resp.status, await resp.json()) == (500, _NOT_DELETED)
+            listed = (await (await client.get("/api/appearances")).json())["packs"]
+        assert "aurora" in [p["id"] for p in listed]
+
+    @pytest.mark.asyncio
+    async def test_a_windows_walk_that_leaves_only_the_manifest_is_not_deleted(
+        self, _floor_monkeypatch
+    ):
+        pack = _seed_pack("aurora")
+        real = ap.remove_with_retry
+
+        def held_folder(path, *, retry_hint, attempts=None):
+            if Path(path) == pack.resolve():
+                _held(path, retry_hint=retry_hint)
+            real(path, retry_hint=retry_hint)
+
+        # Where rmtree walks by path, the store removes the manifest last.
+        _floor_monkeypatch.setattr(ap.shutil.rmtree, "avoids_symlink_attacks", False)
+        _floor_monkeypatch.setattr(ap, "remove_with_retry", held_folder)
+
+        assert await _delete("/api/appearances/aurora") == (500, _NOT_DELETED)
+        assert [p.name for p in pack.iterdir()] == ["manifest.json"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("probe", ["is_link_or_junction", "stat_unless_absent"])
+    async def test_a_probe_that_raises_is_still_answered_as_not_deleted(
+        self, _floor_monkeypatch, probe
+    ):
+        _seed_pack("aurora")
+        calls: list[str] = []
+
+        def unreadable(path):
+            calls.append(Path(path).name)
+            raise PermissionError(13, "permission denied")
+
+        _floor_monkeypatch.setattr(ap, "remove_with_retry", _held)
+        _floor_monkeypatch.setattr(shared, probe, unreadable)
+
+        assert await _delete("/api/appearances/aurora") == (500, _NOT_DELETED)
+        assert calls == ["aurora"]
+
+    @pytest.mark.asyncio
+    async def test_the_folder_is_answered_by_its_stat_not_by_pack_exists(self, _floor_monkeypatch):
+        """From Python 3.14 the ``Path.is_dir()`` it asks reads a refused probe as absent."""
+        _seed_pack("aurora")
+        _floor_monkeypatch.setattr(ap, "remove_with_retry", _held)
+        _floor_monkeypatch.setattr(ap.AppearanceStore, "pack_exists", lambda self, ident: False)
+
+        assert await _delete("/api/appearances/aurora") == (500, _NOT_DELETED)
+
+    @pytest.mark.asyncio
+    async def test_an_id_the_store_refuses_is_a_404_with_no_probe(self, _floor_monkeypatch):
+        """Probing ``com1`` can reach the Windows device of that name."""
+        probed: list[object] = []
+        _floor_monkeypatch.setattr(shared, "is_link_or_junction", probed.append)
+        _floor_monkeypatch.setattr(shared, "stat_unless_absent", probed.append)
+
+        status, body = await _delete("/api/appearances/com1")
+        assert (status, body["code"], probed) == (404, "pack_not_found", [])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ident", ["gone", "alias", "kiro-ghost%20"])
+    async def test_no_pack_to_delete_is_still_a_404(self, ident):
+        """No folder, a link the store refuses to follow, the built-in in another spelling."""
+        target = _seed_pack("aurora")
+        symlink_or_junction(target, target.parent / "alias")
+
+        status, body = await _delete(f"/api/appearances/{ident}")
+        assert (status, body["code"]) == (404, "pack_not_found")
+        assert [p.name for p in sorted(target.iterdir())] == ["idle.svg", "manifest.json"]

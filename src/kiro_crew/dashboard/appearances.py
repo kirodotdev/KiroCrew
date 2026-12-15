@@ -34,16 +34,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import stat
 import threading
 from pathlib import Path
 from typing import Literal
 
-from kiro_crew.appearance_packs import pack_id_key, safe_pack_id
+from kiro_crew.appearance_packs import DEFAULT_PACK, pack_id_key, safe_pack_id
 from kiro_crew.appearance_packs.lottie_safety import text_references_remote_asset
-from kiro_crew.appearance_packs.store import ART_CATEGORIES, AppearanceStore
+from kiro_crew.appearance_packs.store import ART_CATEGORIES, AppearanceStore, _safe_id
 from kiro_crew.appearance_packs.transfer import import_bundle
 from kiro_crew.config.paths import data_home
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.platform_compat import is_link_or_junction, stat_unless_absent
 
 #: The crew library's directory under the data home. A directory of its own
 #: rather than a bare ``appearances/`` at the top level, because the store keeps
@@ -118,6 +120,31 @@ class RosterUnreadableError(Exception):
     """
 
 
+class PackDeleteFailedError(Exception):
+    """``delete_pack`` answered False and the pack's folder is still there."""
+
+
+def _pack_left_behind(store: AppearanceStore, ident: str) -> bool:
+    """Whether a folder ``delete_pack`` would remove is still there after it said False.
+
+    It says False for no pack and for a removal that raised (on Windows, a file held
+    past ``remove_with_retry``'s wait). An id the store refuses is never probed, as
+    ``com1`` can be a Windows device; it, a linked folder and the built-in keep "no
+    such pack". One stat answers the rest, not ``Path.is_dir()``, which from Python
+    3.14 reads a refused probe as absent; a probe that raises cannot rule it out.
+    """
+    if _safe_id(ident) is None or ident == DEFAULT_PACK:
+        return False
+    folder = store._root / ident
+    try:
+        if is_link_or_junction(folder):
+            return False
+        found = stat_unless_absent(folder)
+    except OSError:
+        return True
+    return found is not None and stat.S_ISDIR(found.st_mode)
+
+
 def _crews_wearing_sync(pack_id: str) -> list[str]:
     """Blocking core of :func:`crews_wearing`; runs in a worker thread."""
     # circular import: config.loader reaches back into this package through the
@@ -147,7 +174,8 @@ async def delete_pack_if_unworn(pack_id: str, *, force: bool = False) -> tuple[b
     that list rather than by re-deriving it. An unforced delete whose config
     load could not read or parse a config file raises
     :class:`RosterUnreadableError` and deletes nothing; a forced one never
-    reads the roster.
+    reads the roster. A removal that raised and left the pack's folder behind
+    raises :class:`PackDeleteFailedError`.
 
     Three mechanics carry the guarantee:
 
@@ -200,7 +228,11 @@ async def delete_pack_if_unworn(pack_id: str, *, force: bool = False) -> tuple[b
                 wearers = _crews_wearing_sync(ident)
                 if wearers:
                     return False, wearers
-            return bool(store.delete_pack(ident)), []
+            if store.delete_pack(ident):
+                return True, []
+            if _pack_left_behind(store, ident):
+                raise PackDeleteFailedError(ident)
+            return False, []
 
     store = await asyncio.to_thread(get_appearance_store)
     async with _get_config_lock():
