@@ -12755,6 +12755,7 @@ that wants one helper does not pay for the security stack.
 | MCP arguments (level 92) | `check_mcp_tool_arguments(arguments, input_schema)` | `validation.validate_mcp_tool_arguments`, looked up on the facade at each call, with no `coerce_mcp_tool_args_json_schema` first and `None` not read as `{}`; its `ValidationError` propagates unchanged and is not exported |
 | Sealed app record (level 54) | `ctx.sealed_record.read()`, `ctx.sealed_record.write(record)` in-process; `read_sealed_record(app_name=None)`, `SealedRecordUnreadable` | `apps.sealed_record_sdk.read_record` and `write_record` for `ctx.name` (in a spawned backend, the read alone, for `KIROCREW_APP_NAME`): `<app>.record.json` under `platform_compat.pinned_directory(config_dir() / host_exec_grants.GRANTS_LEAF, links_only=True)`, read with the pin's `read_text` under `MAX_RECORD_BYTES` and written with `atomic_write.atomic_write` through the pin (`parent_dir_fd` where `pinned_parent_replace_supported()`), its `allowed` row through `AuditSDK.record_or_raise` from `on_staged` |
 | Pull and build (level 55) | `locked_console_scripts(target_py)`, `installed_package_origin(target_py)`, `venv_not_mapped_to(origin, repo)`, `dep_sync_module_path()`, `edition_configured()` | the `dep_sync` names of the same spelling, bound when `backend_sdk.venv_sync` is imported and called through the module; `dep_sync.__file__`; `frontend.edition_configured` |
+| Checkout build checks (level 100) | `checkout_has_venv(checkout, *, require_stamp=True)`, `checkout_has_dist(checkout)` | `pod.provision.has_venv` and `pod.provision.has_dist`, looked up on the module at each call and given the checkout as a `Path`, after a value that is not a `str` or `os.PathLike[str]`, an empty path, a path holding NUL or a `require_stamp` that is not a `bool` is refused |
 
 **Same safety semantics.** A read refuses exactly what the private read refuses and
 raises the gateway's own `FileTooLargeError`; the path gate answers exactly what
@@ -13033,6 +13034,31 @@ caller. None of the five writes, installs, builds or stages anything, none takes
 parameter the owner does not take, and none writes a Security Event Log row, as the
 owner does not for these answers; `test/test_app_backend_sdk_venv_sync.py` pins the
 delegation, the equal answers and the single probe.
+The checkout build checks (level 100) are the two questions `pod up` asks of a
+checkout before it boots one, answered for any checkout the caller names: whether its venv
+was built from the `pyproject.toml` and `setup.cfg` at its `HEAD`, and whether its dashboard
+bundle was built from its `website/` tree at `HEAD`. They are `pod.provision.has_venv` and
+`pod.provision.has_dist`, looked up on the module at each call, so each answer is the one
+`pod up`, `pod status --json` (`build`) and `pod ls --json` (`provisioned`) give, and a fix
+to either check reaches the app with the wheel. An app that shows the build state of many
+worktrees, most of which run no pod, reads it here in its own process: `pod ls --json`
+answers only for a checkout a pod pins, and `pod status --json` costs one process per
+worktree.
+These two checkout reads are not a pod API: they take no pod name, unit, token or mutex,
+and they start, stop or read no pod. Each reads files in the checkout and in its git
+directory and runs git from the fixed system folders (`trusted_git_bin`) under
+`hardened_git_env`, in the caller's process at that process's own confinement, so a spawned
+backend's read stays inside that backend's sandbox. A value that is not a `str` or
+`os.PathLike[str]` raises `TypeError`, an empty path or one holding NUL raises
+`ValueError`, and a `require_stamp` that is not a `bool` raises `TypeError`, all before
+anything is read; an `OSError` the owner lets out reaches the caller. Both block on git (up
+to three runs for the venv check and one for the bundle check, each bounded at 10 seconds),
+so an app calls them off its event loop. Binding either name loads no part of `pod`; the
+module is imported on the first call. No permission gates them, install shows nothing, and
+neither writes a Security Event Log row, as the owner does not for these answers. They add
+no reach: the app could read the same files and run the same read-only git itself.
+`test/test_app_backend_sdk_checkout_build.py` pins the level, the signatures, the delegation
+at call time, the refusals and the equal answers on a real checkout.
 `checkout_filter_reason` (level 22) is the worktree route's own refusal of a repository
 that declares a checkout filter driver (`filter.<name>.process`, `.smudge` or `.clean`) in
 its `--local` scope or, with `extensions.worktreeConfig` on, its `--worktree` scope, includes
@@ -14772,7 +14798,7 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/git_isolated.py`, `dashboard/handlers/worktree.py` (`_run_git`'s `git`),
 `apps/backend_sdk/git_nested.py`, `apps/backend_sdk/git_unsandboxed.py`,
 `platform/update_governance.py` (`nested_repo_exec_driver_reason`'s `run`), `git_config_hooks.py` (`run_sandboxed_git`),
-`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/mcp_arguments.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/backend_sdk/python_spawn.py`, `apps/backend_sdk/write_tier.py`, `apps/sandboxed_child_host.py`,
+`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/mcp_arguments.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/backend_sdk/python_spawn.py`, `apps/backend_sdk/write_tier.py`, `apps/backend_sdk/checkout_build.py`, `apps/sandboxed_child_host.py`,
 `_process_group_supervisor.py` (`--control-fd`, `--stop-grace`), `platform_compat_winproc.py`
 (`open_kill_on_close_job`), `apps/teardown.py` (`stop_sandboxed_children`),
 `apps/hooks_integration.py` (`_stop_sandboxed_children`), `apps/manifest_sections.py`
@@ -14819,6 +14845,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_spawn_limited.py`,
 `test/test_app_backend_sdk_python_spawn.py`,
 `test/test_app_backend_sdk_write_tier.py`,
+`test/test_app_backend_sdk_checkout_build.py`,
 `test/test_app_backend_sdk_git_hooks_absolute_git.py`,
 `test/test_git_config_hooks_launcher_exit.py`,
 `test/test_app_backend_sdk_provider_cli.py`,
