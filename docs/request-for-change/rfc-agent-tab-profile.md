@@ -25,14 +25,14 @@ When the live browser drives the person's Chrome, every agent tab opens in which
 
 ## Current behavior
 
-Verified at `8826a22397`:
+Verified at `8826a22397`, except the popup path in item 6, which landed after it in #38219 and is verified at `358c27f629`:
 
 1. Discovery (`browser_harness/discover.py`) picks the person's Chrome and its user data dir. It never launches anything (the `discover` module docstring). Its Chrome path comes from `/Applications` or `~/Applications` on macOS, `shutil.which` and then `/opt/google/chrome/chrome` on Linux (`_CHROME_LINUX_BINS`, `_CHROME_LINUX_PATHS`), and `%PROGRAMFILES%`, `%PROGRAMFILES(X86)%` or `%LOCALAPPDATA%` on Windows (`_WIN_INSTALL_ROOTS`, `_find_chrome`). On Windows with no Chrome, discovery can choose Edge, as kind `edge` (`choose_browser`).
 2. For the person's Chrome or Edge, the supervisor only connects. `_start` in `browser_harness/supervisor.py` calls `_user_browser_ws_url`, which reads `<user data dir>/DevToolsActivePort` through `_devtools_ws_url`. The relay then holds a loopback TCP connection to the port that file names. This path never reads `BrowserChoice.executable` and never runs the person's browser.
 3. `DevToolsActivePort` is written when the person turns on remote debugging in `chrome://inspect` (the `BrowserUnavailable` error that `_user_browser_ws_url` raises asks for that). In Chrome that switch is a saved setting, so a Chrome started later on the same user data dir opens a debugging port and rewrites the file. That part is Chrome's behavior, not code in this repo, and the spike confirms it. The file and `Local State` sit in the person's user data dir, which the agent's account can write. The macOS Seatbelt profile is `(allow default)` with targeted write denies (`_SEATBELT_PROFILE` in `sandbox_seatbelt.py`).
 4. A chat's first op goes through `_bind_target` in `dashboard/handlers/browser_ops.py`. It keeps the chat's own tab, else adopts the daemon's current tab if the agent opened it and no other chat owns it, else calls the harness `new_tab`. `tabs new` calls the same helper (`_tabs` in `browser_harness/ops.py`).
 5. From the browser-harness 0.1.13 source and the issue thread, not this repo: `new_tab` reuses the current tab when that tab is blank, unless the requested URL is `about:blank`. Otherwise it sends `Target.createTarget {url: "about:blank", background: true}` with no `browserContextId`. Chrome then uses `ProfileManager::GetLastUsedProfile()`. `createTarget` accepts only the last-used profile's context id or an off-the-record context, so it can't target another regular profile. The Chromium source for this (`target_handler.cc` `CreateTarget`, `DevToolsBrowserContextManager::GetProfileById`) is quoted in the issue thread, not in this repo.
-6. The relay records a target as the agent's when a `Target.createTarget` reply returns (`_route_reply` and `_record_agent_target` in `browser_harness/relay.py`). Session end closes only ledgered tabs (`CdpRelay.close_agent_targets`). `CdpRelay.send` is the relay's own command path, separate from the daemon's.
+6. The relay records a target as the agent's when a `Target.createTarget` reply returns (`_route_reply` and `_record_agent_target` in `browser_harness/relay.py`). It also records a popup an agent tab opens itself (`window.open`, `target=_blank`). `CdpRelay._observe_event` passes `Target.targetCreated` and `Target.targetInfoChanged` from the relay's own connection to `_observe_popup`. That records any page whose `openerId` is already in the ledger and copies the context the relay recorded for its opener (`_target_contexts`), if any. It never reads the popup's own `browserContextId`. Session end closes only ledgered tabs (`CdpRelay.close_agent_targets`). `CdpRelay.send` is the relay's own command path, separate from the daemon's.
 7. The supervisor already starts its children in a new session on POSIX and a new process group on Windows (`_spawn`).
 8. The repo already resolves the process on the far end of an established loopback TCP connection: `platform_compat.get_tcp_peer_pid` (in `platform_compat_ports.py`) reads `/proc` socket inodes on Linux, `lsof` from a fixed system path on macOS (`trusted_system_bin`) and the owner-PID table on Windows. It is written for the accepting side. A client finds the server's pid by passing the endpoints swapped, as `_connected_tcp_peer_pid` in `cli_server_peer.py` does, from a worker thread. `process_executable_path` (in `platform_compat_identity.py`) reads a pid's image on Linux (`/proc/<pid>/exe`) and macOS, and `None` on Windows. On Linux it strips a trailing ` (deleted)`. `process_argv` (in `platform_compat_identity.py`, added in `402250189f`, after `8826a22397`) returns a pid's argv as a list. On Linux it splits `/proc/<pid>/cmdline` on NUL. On macOS it calls `darwin_process_argv` (in `platform_compat_proctable.py`). On Windows a process has one command-line string, so it splits that with `shlex` in non-POSIX mode. A token that starts with a quote keeps its quotes, and a quoted value inside a token, such as `--user-data-dir="C:\A B"`, is split at the space. An unreadable or empty argv is `None`.
 
@@ -56,7 +56,7 @@ At most Linux with Google Chrome at `/opt/google/chrome/chrome`, for this versio
 
 ## Design
 
-Every step below fails closed. A missing CDP field (including an absent `browserContextId`), an error reply, a timeout or a failed check fails the op with a reason. Nothing falls back to a bare `createTarget` in the wrong profile.
+Every step below fails closed. A missing CDP field (including an absent `browserContextId`), an error reply, a timeout or a failed check fails the op with a reason. Nothing falls back to a bare `createTarget` in the wrong profile. A popup that fails the checks in "Later tabs in the same chat" is not recorded, and fails no op.
 
 ### The chosen folder
 
@@ -123,7 +123,11 @@ Kiro Crew never opens an agent tab with `window.open`.
 2. On that failure, call `Target.activateTarget` on the chat's own tab, which is in the chosen profile. Activating its window should make that profile the last-used one (`ProfileManager::BrowserCollectionObserver::OnBrowserActivated`). Then retry step 1 once. If the person clicks another profile's window in between, the retry fails cleanly. It never opens a tab in the wrong profile, because the context id is explicit.
 3. If the chat's tab is gone or the retry fails, fall back to the launch above.
 
-A tab made by `createTarget` has no opener, so no page can reach it through `window.opener` or a `window.open` return value. Before any tab is bound, it must have no `openerId` and its `browserContextId` must equal the chat's. A tab a page opens itself is never in the ledger, which is the rule today.
+A tab made by `createTarget` has no opener, so no page can reach it through `window.opener` or a `window.open` return value. Before a tab Kiro Crew opens with `createTarget` is bound, it must have no `openerId` and its `browserContextId` must equal the chat's.
+
+A popup that a page in an agent tab opens itself is in the ledger today (Current behavior 6), and it stays there with a profile chosen. This RFC reads requirement 3 as covering the tabs Kiro Crew opens. A maintainer should confirm that reading (open question 7). A popup is the page's own. Its opener can reach it whether or not the relay records it, as it can today with "Last used", so choosing a profile changes nothing there. Not recording it would stop the agent finishing a sign-in window, which is why #38219 added this path, and would leave the popup open after session end.
+
+With a profile chosen, the code PR changes `_observe_popup` to read the popup's `browserContextId` and compare it with the one recorded for its opener's chat. It records the popup only when both are present and equal, so a recorded popup is in the chosen profile even if Chrome opens a popup outside its opener's context. Any other popup is left alone like the person's own: the agent can't drive it and session end doesn't close it. Chrome is expected to open a page's `window.open` in its opener's context. `_observe_popup` already assumes this for per-chat isolation contexts (its comment says so), and the spike checks it for regular profiles. If the spike fails, popups go unrecorded there, and no tab is bound in the wrong profile.
 
 ## Backward compatibility
 
@@ -134,7 +138,7 @@ The default is "Last used", which is today's path with no launch. A config with 
 - The gateway gains one capability: running the person's Chrome binary. The design sections above are the limits on it, one per requirement from #24085.
 - `DevToolsActivePort`, `Local State`, the profile folders, the nonce, the peer's argv and environment, and every CDP reply are reachable or forgeable by the agent. None of them is trusted on its own. What is trusted comes from the OS: the peer pid of the relay's connection, that pid's image inode and start time, and the descriptor Kiro Crew runs from.
 - No check here stops an agent-started genuine Chrome on the person's user data dir. That agent already has the profiles without Kiro Crew. The design's guarantee is narrower: Kiro Crew never runs a program the agent planted, and never binds a tab outside the chosen profile of the browser it is connected to.
-- The tab is bound only when it arrives on the relay's own connection and its Profile Path matches the chosen folder's real path.
+- A chat's first tab is bound only when it arrives on the relay's own connection and its Profile Path matches the chosen folder's real path. A later tab Kiro Crew opens with `createTarget` is bound only when it has no `openerId` and its `browserContextId` equals the one recorded from that first tab. A popup is recorded only when its opener is ledgered and its own `browserContextId` equals that same recorded one.
 - A launch that didn't hand off is killed with its whole process group.
 - The agent still can't choose the profile. Only Settings can, so the person decides which logins the agent gets.
 - The live browser's rule stays: the agent acts only on tabs in the relay's ledger.
@@ -159,6 +163,7 @@ The default is "Last used", which is today's path with no launch. A config with 
 4. Edge: should a later version cover it, with Edge's install paths?
 5. Is the residual risk acceptable? On Linux the peer lookup reads `/proc` for the exact connection the relay holds, so the agent can't forge which pid owns it, and a fake server or proxy fails the image check. It is unproven that the DevTools socket's far end is Chrome's browser process on every supported Chrome, which the spike tests. Even if it is, nothing ties the peer to the person's own browser or proves its code unmodified: an agent-started genuine Chrome on the same dir, with injected code, passes. Kiro Crew's own launch doesn't add such code: on Linux its environment is an allowlist that never passes `LD_*` or `CHROME_*`, and its argv is the fixed list in this design. A process that starts Chrome as its own child can also attach to it with ptrace, where the kernel's ptrace scope allows it, or pass extra command-line flags such as `--load-extension`, so the checks in this design can't tell a modified genuine Chrome from an unmodified one. The argument above is that such an agent gains nothing from the launch. That holds only where the agent can read and write the person's user data dir and start Chrome. The macOS Seatbelt profile is `(allow default)` (`_SEATBELT_PROFILE`), so it allows both unless the dir is in a masked or read-only tree. Whether the Linux namespace sandbox does is unconfirmed. A maintainer should decide whether that is enough, or whether the option should not ship. On macOS, whether Chrome's hardened runtime ignores `DYLD_INSERT_LIBRARIES` is unverified, and how the binary is trusted there is open question 1. macOS (`lsof`) and Windows (owner-PID table) would need their own review.
 6. The daemon's own tab at connect time is still a bare `createTarget` in the last-used profile. I'd leave it, since it stays on `about:blank` and no chat binds it while a profile is chosen.
+7. Does requirement 3 also cover a popup a page opens itself? The decision on #24085 predates #38219, and it also says the agent acts only on tabs it created. If it does, leaving popups out of the ledger doesn't satisfy it: such a popup stays open after session end and is still reachable from its opener. Sign-in windows would also stop working while a profile is chosen, so the code design would need a separate way to prevent or close those popups.
 
 ## Spike items for the code PR
 
@@ -174,6 +179,7 @@ As the decision on #24085 asked, the code PR updates `docs/system-specs/modules/
 - `chrome://version` can be loaded and its Profile Path read over a relay-owned session.
 - `Target.activateTarget` on a tab makes its profile the last-used one, so a following `createTarget` with that `browserContextId` succeeds.
 - `targetCreated` for the nonce tab carries the URL, or only `targetInfoChanged` does.
+- A popup an agent tab opens (`window.open` and `target=_blank`) in a profile that isn't the last-used one reports a `browserContextId` equal to its opener's, and whether `targetCreated` carries it or only `targetInfoChanged` does.
 
 ## Test plan
 
@@ -187,7 +193,8 @@ Unit tests for:
 - the Profile Path check rejecting a wrong profile, compared on real paths;
 - killing the process group of a launch that didn't hand off;
 - the fallback order for later tabs;
-- a tab with an `openerId` or a different context never being bound;
+- a tab Kiro Crew opens with `createTarget` that has an `openerId` or a different context never being bound;
+- with a profile chosen, a popup from a ledgered tab being recorded only when its `browserContextId` equals the chat's, and never when the field is missing;
 - "Last used" keeping today's path, and the option reading as unavailable on Edge, macOS and Windows.
 
 The relay tests' fake browser needs `browserContextId` and `openerId` on its targets. By hand on Linux with two profiles.
