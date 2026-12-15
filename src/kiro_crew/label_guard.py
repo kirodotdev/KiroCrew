@@ -95,9 +95,10 @@ _CLOSERS = "\"'\u201d\u2019\u300d\u300f\u300b\u00bb)\uff09"
 #: a name; four or more words closed by a terminator is a sentence.
 SENTENCE_MIN_WORDS = 4
 
-# Openers that mark the reply as prose about the model rather than a name, such
-# as "I cannot access external URLs..." in answer to a pasted link.
-PROSE_OPENERS = (
+#: Openers that state a refusal in the first person ("I cannot access external
+#: URLs"). A reply may open with one, or put one after an apology (see
+#: ``_APOLOGY_OPENERS``).
+_REFUSAL_OPENERS = (
     "i cannot",
     "i can not",
     "i can't",
@@ -112,6 +113,11 @@ PROSE_OPENERS = (
     "i was unable",
     "i will not",
     "i won't",
+)
+
+# Openers that mark the reply as prose about the model rather than a name, such
+# as "I cannot access external URLs..." in answer to a pasted link.
+PROSE_OPENERS = _REFUSAL_OPENERS + (
     "i need ",
     "i would need",
     "unable to",
@@ -133,6 +139,26 @@ PROSE_OPENERS = (
     "the conversation",
     "this conversation",
     "note:",
+)
+
+#: The first-person apology a refusal opens with ("I'm sorry, but I can't open
+#: that link"). Unlike a ``PROSE_OPENERS`` prefix it marks a refusal only when
+#: one of ``_REFUSAL_OPENERS`` follows it, past any commas, sentence
+#: terminators, dashes and spaces and a "but" ("I'm sorry I can't open links",
+#: "My apologies, I cannot open that URL"). So a name that quotes the phrase is
+#: left to the other signals, as on main ("I'm Sorry", "I'm Sorry I Haven't a
+#: Clue", "I'm Sorry - Here's Why"), unless a refusal follows it that way ("I'm
+#: Sorry But I Can't Help You"), which is refused, as a name that opens with
+#: the refusal is. The typographic apostrophe reads as "'". Every path runs
+#: the check, whatever ``openers`` it passes, since each path's openers already
+#: refuse a reply that opens with one of ``_REFUSAL_OPENERS``.
+_APOLOGY_OPENERS = (
+    "i'm sorry",
+    "im sorry",
+    "i am sorry",
+    "my apologies",
+    "i apologize",
+    "i apologise",
 )
 
 #: Korean refusal/prose shape. Hangul spaces its words, so the word ceiling
@@ -163,6 +189,20 @@ KO_SENTENCE_ENDINGS = (
 def unspaced_script_chars(s: str) -> int:
     """Count characters belonging to a script written without word spaces."""
     return sum(1 for ch in s if any(lo <= ord(ch) <= hi for lo, hi in _UNSPACED_SCRIPT_RANGES))
+
+
+def _opens_with_apology(lowered: str) -> bool:
+    """True when *lowered* opens with an apology that a refusal follows."""
+    lowered = lowered.replace("\u2019", "'")
+    for apology in _APOLOGY_OPENERS:
+        if lowered.startswith(apology):
+            rest = lowered[len(apology) :].lstrip(
+                _COMMAS + _SENTENCE_TERMINATORS + "-\u2013\u2014 "
+            )
+            if rest.startswith("but "):
+                rest = rest[len("but ") :]
+            return rest.startswith(_REFUSAL_OPENERS)
+    return False
 
 
 def ends_like_sentence(text: str) -> bool:
@@ -209,7 +249,8 @@ def looks_like_prose(
 
     Five signals, each independently sufficient:
 
-    - a refusal/narration opener (see ``PROSE_OPENERS``);
+    - a refusal/narration opener (see ``PROSE_OPENERS``), or an apology that
+      a refusal follows (see ``_APOLOGY_OPENERS``);
     - more words than the path's contract carries (``max_words``);
     - more unspaced-script characters than the contract carries
       (``max_unspaced_chars``). Chinese, Japanese and Thai put no spaces
@@ -248,7 +289,7 @@ def looks_like_prose(
     if not stripped:
         return False
     lowered = stripped.lower()
-    if lowered.startswith(openers):
+    if lowered.startswith(openers) or _opens_with_apology(lowered):
         return True
     if stripped.startswith(KO_PROSE_OPENERS):
         return True
@@ -275,8 +316,21 @@ def looks_like_prose(
 #: non-alphanumeric: "-" and "." separate only when spaced away from the next
 #: word, so identifier labels the prompt tells the model to keep verbatim
 #: ("KEEP-ALIVE header bug", "SKIP.md parser fix") survive, and "_" never
-#: separates ("SKIP_TESTS env var flag").
-_VERDICT_TRAILERS = ":,;!?("
+#: separates ("SKIP_TESTS env var flag"). The full-width forms of these marks
+#: and of ".", and the ideographic comma and full stop, separate with no space
+#: after them ("SKIP：仅为问候"): the title prompts ask for the UI language, and
+#: zh/ja text does not space after punctuation.
+_VERDICT_TRAILERS = ":,;!?(\uff1a\uff0c\uff1b\uff01\uff1f\uff08\uff0e\u3001\u3002"
+
+#: Dashes that separate like "-": when a space comes before or after the dash,
+#: or nothing follows it ("SKIP — too vague"), while "SKIP—ALIVE flag" stays a
+#: label. The en and em dash are what a model writes a reason after; the
+#: horizontal bar is the form Japanese text often gives the em dash.
+_VERDICT_DASHES = "-\u2013\u2014\u2015"
+
+#: The zh/ja dash is two em dashes or horizontal bars with no space on either
+#: side ("SKIP——仅为问候"), so a doubled one separates on its own.
+_WIDE_DASHES = "\u2014\u2015"
 
 
 def is_verdict_reply(text: str, control_words: tuple[str, ...]) -> bool:
@@ -286,10 +340,11 @@ def is_verdict_reply(text: str, control_words: tuple[str, ...]) -> bool:
     taught as literal ASCII, but a lowercased echo is still a verdict, with
     or without a reason attached ("skip", "Skip: greetings only", "keep - the
     title still fits"). What separates a verdict-plus-reason from a real
-    label OPENING with the word is the separator: punctuation (or a spaced
-    dash / spaced period) means verdict, while a plain following word or an
-    identifier joiner means label ("SKIP and KEEP handling", "Keep alive
-    timer bug", "SKIPPED frames in reveal", "KEEP-ALIVE header bug").
+    label OPENING with the word is the separator: punctuation (or a spaced or
+    doubled dash / spaced period) means verdict, while a plain following
+    word or an identifier joiner means label ("SKIP and KEEP handling",
+    "Keep alive timer bug", "SKIPPED frames in reveal", "KEEP-ALIVE header
+    bug").
     """
     upper = text.upper()
     if upper in control_words:
@@ -305,7 +360,9 @@ def is_verdict_reply(text: str, control_words: tuple[str, ...]) -> bool:
         char = head[0]
         if char in _VERDICT_TRAILERS:
             return True
-        if char == "-" and (spaced or len(head) < 2 or head[1].isspace()):
+        if char in _VERDICT_DASHES and (spaced or len(head) < 2 or head[1].isspace()):
+            return True
+        if char in _WIDE_DASHES and len(head) > 1 and head[1] in _WIDE_DASHES:
             return True
         if char == "." and (len(head) < 2 or head[1].isspace()):
             return True

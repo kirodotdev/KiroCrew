@@ -176,6 +176,7 @@ from kiro_crew.dashboard.handlers.cron import (  # noqa: E402, F401
     api_lessons,
     api_lessons_create,
     api_lessons_delete,
+    api_lessons_trigger,
     api_lessons_update,
 )
 
@@ -437,7 +438,8 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_wecom_config_save,
 )
 
-# ── Rendered slides for the file panel (handlers/office_slides.py) ──
+# ── Rendered slides for the file panel (handlers/office_slides.py, office_deck.py) ──
+from kiro_crew.dashboard.handlers.office_deck import api_file_office_deck  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.office_slides import (  # noqa: E402, F401
     api_file_office_slide,
     api_file_office_slides,
@@ -463,6 +465,7 @@ from kiro_crew.dashboard.handlers.prompts import (  # noqa: E402, F401
     api_skill_pending_detail,
     api_skill_pending_dismiss,
     api_skill_pin,
+    api_skill_restore_builtin,
     api_skill_tree,
     api_skills,
     api_skills_create,
@@ -471,6 +474,7 @@ from kiro_crew.dashboard.handlers.prompts import (  # noqa: E402, F401
     api_skills_trust,
     api_skills_trust_grant,
     api_skills_trust_revoke,
+    api_skills_uninstalled,
 )
 
 # ── Session work ledger (handlers/session_ledger.py) ──
@@ -681,6 +685,7 @@ from kiro_crew.dashboard.handlers.usage import (  # noqa: E402, F401
     api_usage,
 )
 from kiro_crew.dashboard.handlers.usage_series import api_usage_series  # noqa: E402, F401
+from kiro_crew.dashboard.handlers.usage_wrapped import api_usage_wrapped  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.wakatime import (  # noqa: E402, F401
     api_wakatime_export,
     api_wakatime_oauth_authorize,
@@ -712,7 +717,7 @@ from kiro_crew.dashboard.theme_validate import (  # noqa: E402, F401
 # ── Prompts & Skills (extracted to handlers/prompts.py) ──
 
 
-_PROMPT_CACHE_TTL = 5.0  # seconds
+_PROMPT_CACHE_TTL_SECS = 5.0
 _prompt_cache: list[dict[str, Any]] | None = None
 _prompt_cache_ts: float = 0
 
@@ -894,7 +899,7 @@ def _list_aim_prompts(project_dir: Path | None = None) -> list[dict[str, Any]]:
     """
     global _prompt_cache, _prompt_cache_ts  # noqa: PLW0603
     now = time.monotonic()
-    if _prompt_cache is not None and now - _prompt_cache_ts < _PROMPT_CACHE_TTL:
+    if _prompt_cache is not None and now - _prompt_cache_ts < _PROMPT_CACHE_TTL_SECS:
         base = [dict(p) for p in _prompt_cache]
     else:
         base = _build_prompt_base()

@@ -300,7 +300,7 @@ def classifier_denied(update: object) -> bool:
 
 
 #: The line a call KAS refused on its own starts its tool row with.
-KAS_BLOCKED_LINE = "Blocked by KAS: it refused this call itself; Crew was not asked."
+KAS_BLOCKED_LINE = "Blocked by Kiro Agent: it refused this call itself; Crew was not asked."
 
 
 def _note_classifier_denied(

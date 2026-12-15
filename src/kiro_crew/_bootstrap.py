@@ -34,12 +34,17 @@ run, so non-ASCII would UnicodeEncodeError on Windows cp1252 pipes.
 
 from __future__ import annotations
 
+import codecs
+import contextlib
+import errno
 import gc
 import importlib
+import os
+import select
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Callable, TextIO, TypeVar
 
 # Module scope, not function-local: these are the only package imports this file
 # can safely make at import time. dep_sync, desktop_stdio and stdlib_shadow import
@@ -48,10 +53,11 @@ from typing import Callable, TypeVar
 # none can raise the ModuleNotFoundError this file exists to heal.
 from kiro_crew import dep_sync, version_line
 from kiro_crew.desktop_stdio import redirect_desktop_stdio
-from kiro_crew.inherited_signal_ignores import release_inherited_ignores
+from kiro_crew.inherited_signal_ignores import kept_across_exec, release_inherited_ignores
 from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed
 
 _PIP_TIMEOUT_SECS = 300
+_CMDLINE = "/proc/self/cmdline"
 _T = TypeVar("_T")
 
 
@@ -112,11 +118,72 @@ def _self_heal(missing: str) -> bool:
     return rc == 0
 
 
+def reexec_in_utf8_mode() -> None:
+    """Restart this interpreter in Python UTF-8 mode under a legacy POSIX locale.
+
+    CPython decodes argv, file names and the environment with the locale codec
+    it saw at startup, so the ``PYTHONUTF8=1`` that ``ensure_utf8_console()``
+    sets reaches only children and exec successors. A restart already runs in
+    UTF-8 mode (``reexec_python_module``); this gives the first lifetime the
+    same mode. ``C``, ``POSIX`` and unset locales already get UTF-8 mode from
+    CPython (PEP 540) and macOS file names are always UTF-8, so only a named
+    non-UTF-8 codeset on another POSIX system (Linux in practice) takes the
+    exec, which keeps the PID. Windows never takes it (see the ``execv``
+    divergence above). A stdio MCP server (``mcp-<name>``) never takes it: the
+    package import may already have answered its first requests on stdin
+    (``kiro_crew.mcp_relay_first``), and its gateway starts it with
+    ``PYTHONUTF8=1``. ``PYTHONUTF8=1`` already in
+    the environment ends it, so it cannot loop. An explicit ``-X utf8=0`` or
+    ``PYTHONUTF8=0`` is overridden; a restart already overrides
+    ``PYTHONUTF8=0``. Prints nothing; a failed exec, or an argv this codec
+    cannot hand back, leaves this process running as it was started.
+    """
+    if os.name == "nt" or sys.flags.utf8_mode or getattr(sys, "frozen", False):
+        return
+    if not sys.executable or sys.argv[1:2] and sys.argv[1].startswith("mcp-"):
+        return
+    if codecs.lookup(sys.getfilesystemencoding()).name == "utf-8":
+        return
+    if os.environ.get("PYTHONUTF8") == "1":
+        return
+    os.environ["PYTHONUTF8"] = "1"
+    try:
+        argv = [os.fsencode(sys.executable), b"-X", b"utf8", *_argv_bytes()]
+        with kept_across_exec():
+            os.execv(sys.executable, argv)
+    except (OSError, UnicodeError):
+        return
+
+
+def _argv_bytes() -> list[bytes]:
+    """This process's arguments after the interpreter, as the bytes it was given.
+
+    Read from ``/proc/self/cmdline``, not ``sys.orig_argv``: under a codec such
+    as EUC-JP some byte sequences decode to text that does not encode back. A
+    read that does not give one entry per ``sys.orig_argv`` argument is not
+    used. Raises ``UnicodeError`` when the fallback cannot encode an argument.
+    """
+    expected = len(sys.orig_argv) - 1
+    try:
+        with open(_CMDLINE, "rb") as cmdline:
+            raw = cmdline.read()
+    except OSError:
+        raw = b""
+    if raw.endswith(b"\0"):
+        args = raw[:-1].split(b"\0")[1:]
+        if len(args) == expected:
+            return args
+    return [os.fsencode(arg) for arg in sys.orig_argv[1:]]
+
+
 def main() -> None:
     """Import the real CLI, self-healing a stale editable install once."""
     # Before anything below can spawn (the self-heal runs pip): a SIGTERM
     # ignore this process inherited must not reach its children.
     release_inherited_ignores()
+    # Before anything reads argv or the environment: under a legacy locale the
+    # process restarts itself in UTF-8 mode here.
+    reexec_in_utf8_mode()
     # Windows desktop: aim stdout/stderr at the shell's launch log before
     # anything below prints or raises (no-op otherwise).
     redirect_desktop_stdio()
@@ -131,7 +198,7 @@ def main() -> None:
     # form fast-paths so `artifact show --version N` keeps its argparse
     # semantics.
     if len(sys.argv) == 2 and sys.argv[1] == "--version":
-        print(version_line())
+        run_cli(lambda: print(version_line()))
         return
     # The stdio MCP servers the gateway launches skip the full CLI import
     # (kiro_crew.mcp_entry; its module scope is stdlib-only). slim_server
@@ -144,14 +211,83 @@ def main() -> None:
     if server is not None:
         server()
         return
+    # The CLI import below reads KIROCREW_PORT with int(); imported late, as slim starts need none.
+    from kiro_crew.port_env import refuse_unusable_port
+
+    run_cli(refuse_unusable_port)
     if sys.argv[1:2] == ["gateway"]:
         # The gateway's import graph is ~150k objects, and the cyclic collector
         # spends ~0.2 s of it in gen-2 passes over objects that all survive.
         # Boot turns GC back on, after freezing that heap, once its socket is
         # bound (slack/gateway_runtime/service_boot.py, run()).
         gc.disable()
+        # The gateway never reads a docstring and keeps every module it loads.
+        from kiro_crew.docstring_drop import install
+
+        install()
     cli_main = _load_healing(_import_cli)
-    cli_main()
+    run_cli(cli_main)
+
+
+def run_cli(cli_main: Callable[[], None]) -> None:
+    """Run *cli_main*; a write to stdout whose reader has gone ends it quietly with status 141."""
+    if sys.stdout is None:  # pythonw: no stdout, so no reader to leave
+        cli_main()
+        return
+    try:
+        try:
+            cli_main()
+        except SystemExit:
+            sys.stdout.flush()
+            raise
+        sys.stdout.flush()
+    except OSError as exc:
+        if not (_reader_gone(exc) and _reader_left(sys.stdout)):
+            raise
+        # The Python docs' SIGPIPE recipe, no signal handler: stdout's buffer drains to os.devnull.
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        try:
+            if isinstance(exc.__context__, SystemExit) and isinstance(exc.__context__.code, str):
+                print(exc.__context__.code, file=sys.stderr)  # as the exit would have shown it
+            if sys.stderr is not None:
+                sys.stderr.flush()
+        except OSError as err:
+            if _reader_gone(err) and _reader_left(sys.stderr):  # its reader left too (2>&1)
+                os.dup2(devnull, sys.stderr.fileno())
+        os.close(devnull)
+        raise SystemExit(141) from None  # 128 + SIGPIPE (a literal: Windows has no signal.SIGPIPE)
+
+
+def _reader_gone(exc: OSError) -> bool:
+    # Windows reports a write to a pipe its reader closed as EINVAL, naming no file.
+    return isinstance(exc, BrokenPipeError) or (
+        sys.platform == "win32" and exc.errno == errno.EINVAL and exc.filename is None
+    )
+
+
+def _reader_left(stream: TextIO) -> bool:
+    # A write to another pipe breaks alike, so ask the stream: its flush hands a reader still there
+    # what is buffered, and fails too if it left, else poll() tells. Windows' EINVAL is a catch-all,
+    # so there a no-byte write tells (a reader still there may take it as the end; we are ending).
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            import _winapi
+
+            with contextlib.suppress(OSError):
+                stream.flush()
+                if stream is not sys.stdout:  # stderr: delivered, or nothing left to fail at exit
+                    return False
+            _winapi.WriteFile(msvcrt.get_osfhandle(stream.fileno()), b"")
+            return False
+        stream.flush()
+        poller = select.poll()
+        poller.register(stream, select.POLLOUT)
+    except (AttributeError, OSError, TypeError, ValueError) as exc:  # the stream has no fd
+        return isinstance(exc, OSError) and _reader_gone(exc)
+    return any(ev & (select.POLLERR | select.POLLHUP) for _, ev in poller.poll(0))
 
 
 def _load_healing(load: Callable[[], _T]) -> _T:

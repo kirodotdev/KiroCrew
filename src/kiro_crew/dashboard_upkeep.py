@@ -195,8 +195,10 @@ def view(slug: str) -> dict[str, Any] | None:
         return {
             # The pointer only when [DASHBOARD] carries it: a page with nothing to
             # write gets none there, so the profile must not claim one. The
-            # suggestions page has no page in force, so it never reaches here.
-            "pointer": POINTER if rows else "",
+            # suggestions page has no page in force, so it never reaches here. With
+            # the crew panel off the block gives no pointer (``turn_block``), so
+            # neither does this.
+            "pointer": POINTER if rows and dashboard_agentic._crew_panel_on() else "",
             "fields": [{"field": name, **row} for name, row in rows.items()],
             "scripts": sorted(render_scripts(manifest)),
         }

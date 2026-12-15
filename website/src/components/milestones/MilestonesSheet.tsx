@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigationType } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { motion, useReducedMotion } from 'framer-motion'
 import { CalendarCheck, Check, Circle, MessageSquare, Sparkles, TrendingUp, X, type LucideIcon } from 'lucide-react'
@@ -173,9 +173,16 @@ export default function MilestonesSheet() {
     if (open) refreshMilestones(queryClient)
     else { setError(''); setLoadDismissed(false) }
   }, [open, queryClient])
+  // Closes when the user goes to another page. A REPLACE is a page rewriting
+  // its own address (the start page landing on a session), so it leaves the
+  // sheet open, as the bell's sheet does.
+  const navigationType = useNavigationType()
   useEffect(() => {
-    if (location.pathname !== lastPath.current) { lastPath.current = location.pathname; closeMilestonesPanel() }
-  }, [location.pathname])
+    if (location.pathname !== lastPath.current) {
+      lastPath.current = location.pathname
+      if (navigationType !== 'REPLACE') closeMilestonesPanel()
+    }
+  }, [location.pathname, navigationType])
   useEffect(() => {
     if (!open) return
     const onDown = (e: PointerEvent) => {

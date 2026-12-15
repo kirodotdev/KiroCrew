@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import ntpath
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +23,45 @@ from kiro_crew.dashboard.folder_ownership import _folder_owner_app
 from kiro_crew.folder_steering import crosses_memory_silo, memory_silo_fence
 from kiro_crew.hooks import is_unc_shape, unc_probe_allowed, validate_file_path
 from kiro_crew.sandbox import voice_runtime_workspace_conflict
+from kiro_crew.sandbox_probe import is_wsl
 from kiro_crew.security import canonical_path_refusal, is_unverifiable_path_refusal
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_folders")
+
+_WSL_SHARE = re.compile(r"\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)(\\.*)?", re.IGNORECASE)
+_DRIVE = re.compile(r"([A-Za-z]):(\\.*)?")
+
+
+def wsl_spelling_hint(raw: str) -> str:
+    """The sentence that names the Linux spelling of a Windows-spelled *raw*, or "".
+
+    Only on a gateway running inside WSL, where a person picking a folder in the
+    Windows browser naturally pastes ``\\\\wsl.localhost\\<distro>\\...``,
+    ``\\\\wsl$\\<distro>\\...`` or ``D:\\...``. Lexical: nothing is resolved or
+    accepted here, the caller still refuses the text, and the person retries with
+    the spelling named. A share of another distro names no folder this gateway
+    can see, so it gets no hint.
+    """
+    if not raw or not is_wsl():
+        return ""
+    text = raw.strip().replace("/", "\\")
+    share = _WSL_SHARE.fullmatch(text)
+    if share:
+        distro = os.environ.get("WSL_DISTRO_NAME", "")
+        if distro and share.group(1).casefold() != distro.casefold():
+            return ""
+        linux = (share.group(2) or "\\").replace("\\", "/")
+    else:
+        drive = _DRIVE.fullmatch(text)
+        if not drive:
+            return ""
+        # shortcut: assumes WSL's default automount root /mnt; read the root from
+        # /etc/wsl.conf when a person reports a custom one.
+        rest = (drive.group(2) or "").replace("\\", "/")
+        linux = f"/mnt/{drive.group(1).lower()}{rest}"
+    linux = linux.rstrip("/") or "/"
+    return f"This gateway runs inside WSL, so use the folder's Linux spelling: {linux}"
 
 
 def _sensitive_refusal(resolved: str, *, operation: str, field: str) -> str | None:
@@ -55,11 +92,79 @@ def _sensitive_refusal(resolved: str, *, operation: str, field: str) -> str | No
 
 
 def _validate_project_dir(raw: str) -> tuple[str, str | None]:
-    """Validate and normalize project_dir. Returns (resolved_path, error_msg)."""
+    """Validate and normalize project_dir. Returns (resolved_path, error_msg).
+
+    On Windows a network share is refused before anything resolves it, as in
+    ``_validate_steering_dirs``: ``realpath``/``isdir`` on ``\\\\host\\share`` opens
+    an SMB connection to that host. Not refused: a share under ``unc_probe_allowed``,
+    and a share a drive letter here is mapped to (:func:`_mapped_shares`), whose host
+    the person already reaches and whose folders the gateway itself lists in that
+    spelling (a mapped drive resolves to its share). Elsewhere such a spelling names
+    no host.
+    """
+    if (
+        os.name == "nt"
+        and is_unc_shape(raw)
+        and not unc_probe_allowed(raw)
+        and _share_of(raw) not in _mapped_shares()
+    ):
+        return "", "Project directory must not be a network (UNC) path"
+    return _resolve_project_dir(raw)
+
+
+def _share_of(raw: str) -> str:
+    """The case-folded ``\\\\server\\share`` a UNC-shaped *raw* starts with, lexically."""
+    try:
+        drive = ntpath.splitdrive(ntpath.normpath(raw))[0]
+    except ValueError:  # a NUL byte in the path
+        return ""
+    if drive[:8].upper() == "\\\\?\\UNC\\":
+        drive = "\\\\" + drive[8:]
+    return ntpath.normcase(drive)
+
+
+def _mapped_shares() -> frozenset[str]:
+    """The case-folded ``\\\\server\\share`` of every drive letter mapped to a share.
+
+    Windows only. ``WNetGetConnectionW`` reads the name each drive letter of this
+    logon session is linked to (a remembered drive that is not connected answers an
+    error, not a reconnect); a drive linked below a share's top folder counts as that
+    share. Unreadable: none.
+    """
+    if os.name != "nt":
+        return frozenset()
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        mpr = ctypes.WinDLL("mpr", use_last_error=True)  # type: ignore[attr-defined]
+        get = mpr.WNetGetConnectionW
+        get.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        get.restype = wintypes.DWORD
+        shares = set()
+        for root in getattr(os, "listdrives")():
+            size = wintypes.DWORD(1024)
+            remote = ctypes.create_unicode_buffer(size.value)
+            if get(root[:2], remote, ctypes.byref(size)) == 0 and remote.value:
+                shares.add(_share_of(remote.value))
+        return frozenset(shares)
+    except Exception:  # noqa: BLE001 - an unreadable table maps nothing
+        logger.debug("chat folders: mapped drives unreadable", exc_info=True)
+        return frozenset()
+
+
+def _resolve_project_dir(raw: str) -> tuple[str, str | None]:
+    """:func:`_validate_project_dir` without its share refusal, for a path already resolved.
+
+    A stored folder project, a chat's own project and a path the scaffold scanned
+    were resolved when they were accepted (a mapped drive resolves to its share),
+    so they are checked again without refusing the share they name.
+    """
     if not raw:
         return "", None
+    hint = wsl_spelling_hint(raw)
     if not os.path.isabs(raw) and not raw.startswith("~"):
-        return "", "Project directory must be an absolute path"
+        return "", _with_hint("Project directory must be an absolute path", hint)
     try:
         resolved = os.path.realpath(os.path.expanduser(raw))
     except ValueError:  # a NUL byte or a lone surrogate in the path
@@ -68,8 +173,13 @@ def _validate_project_dir(raw: str) -> tuple[str, str | None]:
     if err:
         return "", err
     if not os.path.isdir(resolved):
-        return "", "Project directory must be an existing directory"
+        return "", _with_hint("Project directory must be an existing directory", hint)
     return resolved, None
+
+
+def _with_hint(refusal: str, hint: str) -> str:
+    """*refusal*, followed by *hint* as its own sentence when there is one."""
+    return f"{refusal}. {hint}" if hint else refusal
 
 
 def _folder_project_overlap_denied(resolved: str) -> str | None:
@@ -83,9 +193,9 @@ def _folder_project_overlap_denied(resolved: str) -> str | None:
     Synchronous on purpose (realpath/mkdir priming on first use):
     callers on the event loop MUST run it via ``asyncio.to_thread``, exactly
     like the project endpoint does. It is deliberately NOT part of
-    ``_validate_project_dir``: that validator also re-checks STORED values on
-    the slot-create read path, where re-priming per read would be loop-blocking
-    and where the spawn guard remains the authority.
+    ``_validate_project_dir``: its resolution, ``_resolve_project_dir``, also
+    re-checks STORED values on the slot-create read path, where re-priming per
+    read would be loop-blocking and where the spawn guard remains the authority.
     """
     conflict = voice_runtime_workspace_conflict(resolved)
     if conflict is None:
@@ -135,7 +245,7 @@ def _resolve_folder_project_dir(
     raw_project, error = _folder_declared_project(folders, folder_id)
     if raw_project is None or error:
         return "", error
-    return _validate_project_dir(raw_project)
+    return _resolve_project_dir(raw_project)
 
 
 async def resolve_folder_project_dir_off_loop(
@@ -153,7 +263,7 @@ async def resolve_folder_project_dir_off_loop(
     raw_project, error = _folder_declared_project(folders, folder_id)
     if raw_project is None or error:
         return "", error
-    return await asyncio.to_thread(_validate_project_dir, raw_project)
+    return await asyncio.to_thread(_resolve_project_dir, raw_project)
 
 
 #: Ceiling on the extra steering directories one folder may declare. Small on
@@ -224,9 +334,10 @@ def _validate_steering_dirs(value: object) -> tuple[list[str], str | None]:
     ``~``-prefixed, ``expanduser`` + ``realpath``, sensitive-path rejection
     (SEL-logged like ``project_dir``), and must be an existing directory. Adds
     list-level rules a single project path does not need: a ``16``-entry cap,
-    a per-entry length bound, rejection of duplicates within one folder
+    a per-entry length bound, and rejection of duplicates within one folder
     (compared by the resolved realpath, so two spellings of one directory are
-    still a duplicate), and a UNC gate applied BEFORE resolution -- on Windows
+    still a duplicate). Its UNC gate, applied BEFORE resolution, runs on every
+    platform, the project path's on Windows only -- on Windows
     ``realpath``/``isdir`` on ``\\\\host\\share`` opens an SMB connection to
     that host, so untrusted text must not reach the filesystem unless it names
     a share this gateway already writes to (``unc_probe_allowed``). An empty

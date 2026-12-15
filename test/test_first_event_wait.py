@@ -1,5 +1,6 @@
 """The prompt stream's own wait: ``first_event_ms`` in turn stats, and the notice row
-a turn gets when its stream sends no event for ``FIRST_EVENT_NOTICE_S``.
+a turn gets when its stream sends no event for ``FIRST_EVENT_NOTICE_S``. Also
+``first_visible_ms``: ``ttft_ms``'s start, stopped by text or a tool call, never a thought.
 
 Both start at the stream's open, so a slow admission or prompt build is not counted
 and never sets the notice off. Every harness reaches the runner through the same
@@ -20,7 +21,13 @@ from kiro_crew.acp.types import EVENT_HARNESS_NOTICE, TurnUsage
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.gateway_notice import GATEWAY_NOTICE_FIRST_EVENT_WAIT
-from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+from kiro_crew.providers.base import (
+    EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
+    EVENT_TOOL_CALL,
+    LLMEvent,
+)
 from kiro_crew.testing.wait import async_wait_until
 
 _DONE = LLMEvent(kind=EVENT_COMPLETE, usage=TurnUsage(duration_ms=0, credits=0.5))
@@ -245,3 +252,69 @@ async def test_a_stream_that_ends_before_any_event_leaves_no_notice_behind(
     assert armed, "the stream opened without arming the wait"
     assert all(handle.cancelled() for handle in armed)
     assert _wait_notices(slot) == []
+
+
+def _think(text: str = "planning the reply, step by step. " * 8) -> LLMEvent:
+    # Long enough that the stream redactor releases part of it at once.
+    return LLMEvent(kind=EVENT_THINKING_CHUNK, text=text)
+
+
+@pytest.mark.asyncio
+async def test_a_long_think_reads_fast_on_ttft_and_slow_on_first_visible(
+    tmp_path, monkeypatch, clock
+):
+    """``ttft_ms`` stops at the first thought; ``first_visible_ms`` waits for text."""
+
+    async def _stream(msg):
+        clock.now += 0.5
+        yield _think()
+        clock.now += 200.0
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="done. ")
+        clock.now += 1.0
+        yield _think("more")
+        yield _DONE
+
+    stats = _stats(await _run(tmp_path, monkeypatch, _stream))
+    assert stats["ttft_ms"] == 500
+    assert stats["first_visible_ms"] == 200500
+
+
+@pytest.mark.asyncio
+async def test_a_tool_call_stops_first_visible(tmp_path, monkeypatch, clock):
+    async def _stream(msg):
+        clock.now += 0.25
+        yield _think()
+        clock.now += 40.0
+        yield LLMEvent(kind=EVENT_TOOL_CALL, tool_call_id="t1", title="Reading", tool_name="read")
+        clock.now += 10.0
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="done. ")
+        yield _DONE
+
+    stats = _stats(await _run(tmp_path, monkeypatch, _stream))
+    assert stats["ttft_ms"] == 250
+    assert stats["first_visible_ms"] == 40250
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blank", ["", "  \n\t"])
+async def test_a_blank_text_chunk_does_not_stop_first_visible(tmp_path, monkeypatch, clock, blank):
+    async def _stream(msg):
+        clock.now += 0.5
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=blank)
+        clock.now += 2.0
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="done. ")
+        yield _DONE
+
+    stats = _stats(await _run(tmp_path, monkeypatch, _stream))
+    assert stats["first_visible_ms"] == 2500
+
+
+@pytest.mark.asyncio
+async def test_a_text_first_turn_reads_the_same_on_both(tmp_path, monkeypatch, clock):
+    async def _stream(msg):
+        clock.now += 0.75
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="done. ")
+        yield _DONE
+
+    stats = _stats(await _run(tmp_path, monkeypatch, _stream))
+    assert stats["ttft_ms"] == stats["first_visible_ms"] == 750

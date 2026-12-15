@@ -238,10 +238,38 @@ def load_scenarios(path: str | Path) -> list[Scenario]:
     return [load_scenario(f) for f in scenario_files(path)]
 
 
+#: The assertions that compare the reply with a text (``regex``: a pattern).
+_TEXT_ASSERTION_TYPES = frozenset(
+    {
+        AssertionType.CONTAINS,
+        AssertionType.NOT_CONTAINS,
+        AssertionType.EQUALS,
+        AssertionType.REGEX,
+    }
+)
+
+
+def _require_checkable_text(kind: AssertionType, value: object) -> None:
+    """Refuse a text assertion whose ``value`` no reply could be checked against.
+
+    A number or ``yes`` written unquoted in a YAML file is not a text, and a pattern
+    that does not compile is not a pattern: either one raises on the first reply,
+    after the model has answered, and takes the turn's other assertions with it.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"{kind.value} needs 'value' as text (quote a number or yes/no)")
+    if kind == AssertionType.REGEX:
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError(f"{kind.value} 'value' is not a valid pattern: {exc}") from exc
+
+
 def _parse_assertion(a: dict[str, Any]) -> Assertion:
     """One assertion from its scenario-file mapping.
 
-    A tool assertion that could not be checked (no tool name, a malformed ``args`` or
+    An assertion that could not be checked (a text assertion whose ``value`` is not a
+    text or a pattern, a tool assertion with no tool name, a malformed ``args`` or
     ``tools``) is refused by name rather than loaded as one that passes or fails by
     accident. The extra keys mean nothing on any other type.
     """
@@ -251,6 +279,8 @@ def _parse_assertion(a: dict[str, Any]) -> Assertion:
         value=a.get("value", ""),
         case_sensitive=a.get("case_sensitive", False),
     )
+    if kind in _TEXT_ASSERTION_TYPES:
+        _require_checkable_text(kind, assertion.value)
     if kind not in TOOL_ASSERTION_TYPES:
         return assertion
     if kind == AssertionType.TOOL_ORDER:

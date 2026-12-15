@@ -134,6 +134,67 @@ def _running_turn_pin(slot: Any) -> tuple[str, bool] | None:
     return pin[1], bool(pin[2]) and slot.project == pin[2]
 
 
+def kas_slot_needs_person(slot_key: str) -> bool:
+    """Whether a KAS-native workflow run reporting into *slot_key* waits on a person.
+
+    Gap 8: the sidebar's ``needs_input`` flag only ever read the chat's OWN
+    ``ask_question`` hold (``slot._question_pending``), so a chat whose Kiro
+    Agent workflow is parked on a step approval, a question or any non-user park
+    looked merely busy — its "Needs your answer" line and the needs-you filter
+    never fired. This folds the workflow hold into that same flag.
+
+    Read-only and side-effect free, for a hot per-slot poll:
+
+    * it reads the router singleton that is ALREADY running, through the module
+      global, and never calls ``get_router()`` — which would construct one, so a
+      gateway with KAS off (or no run yet) must pay nothing and build nothing;
+    * ``None`` singleton (KAS never used this process) answers ``False`` at once;
+    * any error reading the rows answers ``False`` — a sidebar flag must never
+      raise on the slots poll.
+
+    A run "needs a person" exactly when its row carries ``controls.needsAttention``
+    (the one rule ``wire.run_controls`` already derives: a step approval / question
+    wait, or a non-user park) or a ``blocking`` step — the same predicate the
+    frontend row uses (``kasModel.needsAttention``).
+    """
+    if not slot_key:
+        return False
+    try:
+        from kiro_crew.kas_workflows import router as _kas_router
+
+        router = getattr(_kas_router, "_ROUTER", None)
+        if router is None:
+            return False
+        return any(_run_needs_person(row, slot_key) for row in router.rows())
+    except Exception:
+        return False
+
+
+def _run_needs_person(row: Any, slot_key: str) -> bool:
+    """Whether one run row of *slot_key*'s chat waits on a person (:func:`kas_slot_needs_person`)."""
+    if not isinstance(row, dict) or row.get("slotKey") != slot_key:
+        return False
+    controls = row.get("controls")
+    attention = isinstance(controls, dict) and controls.get("needsAttention")
+    return bool(attention or row.get("blocking"))
+
+
+def kas_slots_needing_person() -> frozenset[str]:
+    """The slot keys :func:`kas_slot_needs_person` answers True for, from one read of the rows.
+
+    Empty with no router; an error reading the rows raises, for a caller that logs it.
+    """
+    from kiro_crew.kas_workflows import router as _kas_router
+
+    router = getattr(_kas_router, "_ROUTER", None)
+    needing: set[str] = set()
+    for row in router.rows() if router is not None else ():
+        key = row.get("slotKey") if isinstance(row, dict) else None
+        if isinstance(key, str) and key and _run_needs_person(row, key):
+            needing.add(key)
+    return frozenset(needing)
+
+
 def resolved_row_identity(slot: Any) -> str:
     """The identity the sidebar renders this slot under: its own local key.
 
@@ -188,6 +249,7 @@ class SlotProjection:
             source_link_path_markers,
             source_ref_label,
         )
+        from kiro_crew.dashboard.source_providers import hosts
         from kiro_crew.dashboard.source_providers.contract import (
             canonical_source_identity_key,
             source_ref_identity_key,
@@ -315,6 +377,11 @@ class SlotProjection:
                     # backend suppresses.
                     "identity": source_ref_identity_key(identity),
                 }
+                # A self-managed GitLab's relative URL root is in ``url`` but not
+                # in the project path, so the chip strip is told which part it is.
+                url_root = hosts._gitlab_url_root(ref.host) if ref.provider == "gitlab" else ""
+                if url_root:
+                    found[identity]["urlRoot"] = url_root.strip("/")
 
         links = list(found.values())
         slot._source_links_cache = (cache_key, links)
@@ -455,7 +522,12 @@ class SlotProjection:
             and bool(rows)
             and last_conv_role == "assistant"
         )
-        needs_input = bool(slot._question_pending)
+        # Gap 8: a workflow parked on a person counts as needs-input too, so the
+        # chat's sidebar line, status and the needs-you filter fire for it — not
+        # only for the chat's own ``ask_question`` hold.
+        needs_input = bool(slot._question_pending) or kas_slot_needs_person(
+            str(getattr(slot, "key", "") or "")
+        )
         interrupted = not in_flight and is_turn_interrupted(rows)
         # Still `interrupted` for the row and the composer; only the bulk Resume
         # leaves it out (the sidebar's count and `collect_interrupted_idle`).
@@ -522,6 +594,12 @@ class SlotProjection:
             }
             if record.get("aws_first_use") == "1":
                 pending_approval_info["aws_first_use"] = "1"
+            if record.get("soft_confirm"):
+                # A held irreversible cloud command (``security.soft_confirm``).
+                pending_approval_info["soft_confirm"] = str(record["soft_confirm"])
+                pending_approval_info["soft_confirm_why"] = str(
+                    record.get("soft_confirm_why") or ""
+                )
             if record.get("tool_purpose"):
                 # Import after state initialization: chat_utils itself imports state.
                 from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE, _redact_tool_field

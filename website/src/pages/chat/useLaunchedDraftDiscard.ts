@@ -32,6 +32,7 @@ const SERVER_STATE = new Set<string>([
   'engine_promoted_model',
   'model_withheld', 'mcp_report', 'process', 'row_identity', 'incarnation',
   'history_key', 'linked_session_key', 'pin_rev', 'manual_rev', 'subagents_running',
+  'subagents_running_routed',
   'subagents_queued', 'subagents_queued_reason', 'work_aggregate', 'crew_work',
   'code_channel', 'code_channel_pending', 'session_folder_notice', 'headroom',
   'work_item_id',

@@ -43,7 +43,7 @@ class _RemovingSessions(_CapturingSessions):
         super().__init__(provider)
         self.removed: list[str] = []
 
-    async def remove(self, session_key):
+    async def remove(self, session_key, *, forget_unused_start=False):
         self.removed.append(session_key)
 
 

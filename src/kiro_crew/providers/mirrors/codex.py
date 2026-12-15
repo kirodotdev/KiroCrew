@@ -69,6 +69,7 @@ from collections.abc import Collection
 from typing import Any, Mapping
 
 from kiro_crew.acp import session_mcp
+from kiro_crew.acp.mcp_session_report import WITHHELD_TOOL_LIMIT
 from kiro_crew.acp.session_mcp import CONTROL_PLANE_SERVERS, session_mcp_projection
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CODEX,
@@ -484,6 +485,8 @@ def codex_projection(
         bot_app_tools_carried=ACP_BACKEND_CODEX in ACP_BACKENDS_MATE_WORKER_KIT,
     )
     withheld = codex_withheld_servers(projection.restricted)
+    # The servers a switched-off tool withholds whole here, for the session's report.
+    tool_limited: set[str] = set()
     kept: list[dict[str, Any]] = []
     for element in projection.servers:
         name = element.get("name")
@@ -491,6 +494,8 @@ def codex_projection(
             # The grant and restrictions come from the same parsed spec as the
             # rest of this array. Only the gateway's managed launch gets identity.
             if name in projection.restricted or name in projection.disabled_servers:
+                if name in projection.restricted:
+                    tool_limited.add(str(name))
                 continue
             # Imported at call time, as session_mcp does: it loads dashboard code.
             from kiro_crew.acp.default_crew_servers import narrowed_per_tool
@@ -500,6 +505,7 @@ def codex_projection(
             ):
                 # This array cannot apply an ``excludedTools`` entry, so a narrowed
                 # work ledger stays withheld whole rather than mounting un-narrowed.
+                tool_limited.add(str(name))
                 continue
             managed = session_mcp.managed_mcp_spec_entry(name, include_opt_in=True)
             owned = session_mcp.acp_server_element(name, managed) if managed else None
@@ -514,6 +520,8 @@ def codex_projection(
                 "cannot work is the defect this projection exists to remove",
                 name,
             )
+            if name in projection.restricted:
+                tool_limited.add(str(name))
             continue
         kept.append(element)
     out: list[dict[str, Any]] = codex_elements(
@@ -541,6 +549,9 @@ def codex_projection(
                 "the server it wraps, and a stub re-adds it unrestricted",
                 name,
             )
+            # Only a server the spec selects: one it never selects is not withheld.
+            if name in projection.restricted and projection.allowlist.grants(str(name)):
+                tool_limited.add(str(name))
             continue
         if not projection.allowlist.grants(str(name)):
             # The overlay is written per agent from the GLOBAL settings file as well
@@ -570,6 +581,9 @@ def codex_projection(
             continue
         out.append(dict(stub))
     denied = frozenset((codex_name(server), tool) for server, tool in projection.disabled_tools)
+    held = dict(projection.withheld)
+    for name in sorted(tool_limited):
+        held.setdefault(name, WITHHELD_TOOL_LIMIT)
     return SessionProjection(
         params={"mcpServers": out},
         denied_tools=denied,
@@ -582,6 +596,7 @@ def codex_projection(
         derived_spec_snapshot=projection.derived_spec_snapshot,
         zero_tools=projection.zero_tools,
         agent_spec=projection.agent_spec,
+        withheld_servers=tuple(held.items()),
     )
 
 

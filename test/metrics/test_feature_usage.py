@@ -64,6 +64,13 @@ def test_value_lists_are_pinned():
     )
 
 
+def test_approval_mode_values_are_the_codes_own_mode_ids():
+    """The list itself is pinned by ``schema_manifest.json``; this ties it to the ids."""
+    from kiro_crew.approval_mode_policy import APPROVE_FOR_ME_MODE, KNOWN_APPROVAL_MODES
+
+    assert set(fu.APPROVAL_MODE_VALUES) == {*KNOWN_APPROVAL_MODES, APPROVE_FOR_ME_MODE, "other"}
+
+
 def test_memory_blocks_are_real_context_block_labels():
     from kiro_crew.context_blocks import _MARKERS
 
@@ -276,6 +283,53 @@ def test_ui_control(rec):
         {"control": "option_chip"},
         {"control": "other"},
     ]
+
+
+@pytest.mark.parametrize("mode", ["normal", "trust_reads", "approve_for_me", "trust", "yolo"])
+def test_approval_mode_turn_counts_one_turn_under_its_mode(rec, mode):
+    fu.record_approval_mode_turn(mode)
+    assert rec.counters == [{"name": fu.APPROVAL_MODE_TURNS, "value": 1, "attrs": {"mode": mode}}]
+
+
+@pytest.mark.parametrize("mode", ["Trust", "auto", "/home/user/project", "", None, 7])
+def test_an_unknown_approval_mode_is_counted_as_other(rec, mode):
+    fu.record_approval_mode_turn(mode)
+    assert [c["attrs"] for c in _named(rec, fu.APPROVAL_MODE_TURNS)] == [{"mode": "other"}]
+
+
+def test_approval_mode_turn_records_nothing_with_telemetry_off():
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    from kiro_crew.metrics.recorder import MetricsRecorder
+
+    def points(reader) -> list[tuple[str, dict, int]]:
+        data = reader.get_metrics_data()
+        return [
+            (metric.name, dict(dp.attributes), dp.value)
+            for rm in (data.resource_metrics if data else [])
+            for sm in rm.scope_metrics
+            for metric in sm.metrics
+            for dp in metric.data.data_points
+        ]
+
+    # Telemetry on, the control: the same call lands as one point.
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    try:
+        live = MetricsRecorder(provider.get_meter("test"))
+        with patch("kiro_crew.metrics.provider.get_recorder", return_value=live):
+            fu.record_approval_mode_turn("trust_reads")
+        assert points(reader) == [(fu.APPROVAL_MODE_TURNS, {"mode": "trust_reads"}, 1)]
+    finally:
+        provider.shutdown()
+
+    # Telemetry off: the disabled recorder is the gate, and it makes no instrument.
+    off = MetricsRecorder(None)
+    assert off.enabled is False
+    with patch("kiro_crew.metrics.provider.get_recorder", return_value=off):
+        fu.record_approval_mode_turn("trust_reads")
+    assert off._counters == {}
 
 
 def test_onboarding_step(rec):

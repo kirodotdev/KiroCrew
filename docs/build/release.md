@@ -27,11 +27,11 @@ mapping to get wrong. `test_publish_feed_contract.py` pins the channel set
 against `publish-cli.yml`, and `cli.sh` rejects anything outside it before
 touching the CDN.
 
-Every packaged build prefers Kiro Crew's own KAS engine for an unset
-`agent.kas_bundle`: the decision reads the distribution `scripts/stamp-distribution.sh`
-bakes (`beacon.baked_distribution()`, anything but `source`), not the lane, so
-nightly, insider and stable behave alike and a stable that ships the insider
-candidate's bytes behaves exactly as that candidate did
+Every build prefers Kiro Crew's own KAS engine for an unset
+`agent.kas_bundle`, a source checkout included: neither the distribution
+`scripts/stamp-distribution.sh` bakes nor the lane decides, so nightly, insider
+and stable behave alike and a stable that ships the insider candidate's bytes
+behaves exactly as that candidate did
 (`acp/kas_build_default.kas_bundle_preferred_by_build`). Pinned by
 `test_kas_bundle_nightly_default.py`.
 
@@ -1232,7 +1232,13 @@ to 20 minutes, at most once a night, never a version that did not come in
 before, which Settings > About then names: `overnight.failedVersion`), it installs the staged build through the lane's Restart now path, which
 stops the gateway with `userStop=false` (so YOLO and chat trust survive) and
 lets the gateway's graceful stop record the chats it cuts, which the first boot
-of the new build resumes. It does not wait for idle. It runs on macOS, Windows
+of the new build resumes. It does not wait for idle. With nothing staged, the
+night's first look is the lane's full check; every 15 minutes after it until
+06:00 it looks again with `check({ installedOnly: true })` (`overnight.RECHECK_MS`),
+so a build an install manager installs later that night still comes in that
+night. A managed `checkCommand` that honours `KIROCREW_UPDATE_CHECK_SCOPE`
+makes no remote lookup for these looks; one that ignores it runs its full check,
+and the feed lane skips them. It runs on macOS, Windows
 and a Linux AppImage (`overnight.installsUnattended`); a .deb or .rpm asks for a
 password, so it installs on the person's quit. On Windows the NSIS installer
 asks nothing but shows its own progress window for the update (an update's `/S`

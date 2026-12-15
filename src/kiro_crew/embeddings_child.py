@@ -41,7 +41,12 @@ import time
 import weakref
 from typing import IO, Any
 
-from kiro_crew.embeddings_rest import drop_weight_pages, map_weight_pages_soon
+from kiro_crew.embeddings_rest import (
+    drop_weight_pages,
+    map_weight_pages_soon,
+    populate_weight_pages,
+)
+from kiro_crew.embeddings_rest_buffers import drop_context_buffers, locate_kv
 from kiro_crew.embeddings_settings import (
     _CHILD_CALL_BASE_SECS,
     _CHILD_CALL_SECS_PER_TEXT,
@@ -648,6 +653,7 @@ def _load(request: dict[str, Any]) -> tuple[Any, int | None]:
     threads = request.get("threads")
     if isinstance(threads, list) and len(threads) == 2:
         _set_threads(llm, int(threads[0]), int(threads[1]))
+    populate_weight_pages(path)
     return llm, LlamaCppEmbedder._probe_dim(llm)
 
 
@@ -714,7 +720,9 @@ def _serve(stdin: IO[bytes], out: IO[bytes]) -> int:
             path = (request.get("kwargs") or {}).get("model_path")
             if path:
                 if op == "rest":
-                    drop_weight_pages(str(path))
+                    if drop_weight_pages(str(path)):
+                        locate_kv(llm)
+                        drop_context_buffers(llm)
                 else:
                     map_weight_pages_soon(str(path))
             continue

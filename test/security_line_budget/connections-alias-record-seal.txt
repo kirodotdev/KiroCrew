@@ -1,0 +1,2 @@
++1
+Sealing the connections tool-alias record read-only extended the comment on its write-protected home path in paths_lists.py to name the sandbox read-only seal, one line longer.

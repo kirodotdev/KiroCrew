@@ -82,7 +82,6 @@ if TYPE_CHECKING:
         COMPACT_FRESH_SESSION_NOTICE,
         COMPACT_REPLAY_PENDING_NOTICE,
     )
-    from kiro_crew.dashboard.chat_turn.regenerate_swap import note_regenerate_reply
     from kiro_crew.dashboard.chat_turn.segment_flush import (
         _append_command_reply,
         _cleared_segment_text,
@@ -556,14 +555,7 @@ def _refuse_blocked_slash(turn) -> None:
     )
     # Recorded like every command answer: a Regenerate of this command
     # replaces its previous reply with this row (``regenerate_swap``).
-    note_regenerate_reply(
-        slot,
-        slot.append(
-            "assistant",
-            f"Warning: `{first_word}` is not available in the dashboard.",
-            "msg msg-a",
-        ),
-    )
+    _append_command_reply(slot, f"Warning: `{first_word}` is not available in the dashboard.")
     state.push_slots_update()
 
 
@@ -648,8 +640,11 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # hand-off entry reaches the model as the text it is, whatever it opens with.
     first_word = message.split()[0] if message.strip() and not _commands_off else ""
     turn.first_word = first_word
-    _cfg_agent = KiroCrewConfig.load().agent
-    _is_cc_provider = is_claude_code(_cfg_agent.provider)
+    from kiro_crew.config import load_memo
+
+    _is_cc_provider = is_claude_code(
+        load_memo.memoized("agent.provider", KiroCrewConfig.load, lambda cfg: cfg.agent.provider)
+    )
     # Named rather than inlined so the quick-prompt exception is one testable rule
     # instead of a condition only reachable by driving the whole of _run_chat: a macro
     # must NOT be forwarded to the harness as a command.
@@ -868,15 +863,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
         except Exception:
             prompts = []
         if not prompts:
-            note_regenerate_reply(
-                slot,
-                slot.append(
-                    "assistant",
-                    "No prompts found. Create prompts in `~/.kiro/prompts/` "
-                    "(or `~/.kiro/crew/prompts/`).",
-                    "msg msg-a",
-                ),
-            )
+            where = "`~/.kiro/prompts/`"
+            if project_dir is not None:
+                where += ", or in this project's `.kiro/prompts/`"
+            _append_command_reply(slot, f"No prompts found. Create prompts in {where}.")
             sel().log_tool_invocation(
                 session_key="",
                 agent=slot.agent or "kirocrew",
@@ -995,18 +985,11 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 metadata={"backend": _compact_unsupported, "slot": slot.key},
             )
             # The shared three-arm reply, not a sentence of this surface's own.
-            # An inline copy here said the harness self-manages for EVERY backend
-            # outside ``ACP_BACKENDS_COMPACT``, which is true of one of them --
-            # and this is the dashboard, where the claim is most visible. The
-            # markdown register matches what that helper already emits.
-            note_regenerate_reply(
-                slot,
-                slot.append(
-                    "assistant",
-                    compact_unsupported_reply(_compact_unsupported),
-                    "msg msg-a",
-                ),
-            )
+            # The harness self-manages for only one backend outside
+            # ``ACP_BACKENDS_COMPACT``, and this is the dashboard, where a wrong
+            # claim is most visible. The markdown register matches what that
+            # helper emits.
+            _append_command_reply(slot, compact_unsupported_reply(_compact_unsupported))
             state.push_slots_update()
             return _Flow.END
 

@@ -85,6 +85,11 @@ class TestDefaults:
         assert BrowserConfig.from_raw({"report_changes": True}).report_changes is True
         assert BrowserConfig.from_raw({"report_changes": "yes please"}).report_changes is False
 
+    def test_the_task_judge_is_off_by_default_and_reads_as_a_flag(self):
+        assert KiroCrewConfig().browser.task_judge is False
+        assert BrowserConfig.from_raw({"task_judge": True}).task_judge is True
+        assert BrowserConfig.from_raw({"task_judge": "yes please"}).task_judge is False
+
     def test_chats_share_the_browser_unless_isolation_is_per_session(self, caplog):
         caplog.set_level(logging.WARNING, logger="kiro_crew.config.loader")
         assert KiroCrewConfig().browser.isolation == "shared"
@@ -219,6 +224,7 @@ class TestRoundTrip:
             "choice": "kiro_chromium",
             "isolation": "shared",
             "report_changes": False,
+            "task_judge": False,
             "local_network_access": True,
             "live": {"enabled": True, "quality": "medium", "max_fps": 30, "mask_passwords": True},
             # Unset: ``None`` and ``[]`` both mean "follow the edition's default".

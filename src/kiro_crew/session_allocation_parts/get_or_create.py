@@ -38,6 +38,7 @@ import asyncio
 import contextlib
 import threading
 import time
+import weakref
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -973,6 +974,11 @@ async def _get_or_create_impl(
     cwd_blocks_pool = bool(cwd and cwd != owner._pool_cwd)
     if not owner._pool_size:
         pool_decision = "disabled"
+    elif extra_factory_kwargs.get("required_pick") is not None:
+        # A required run (``required_harness``): a pooled child's start was built
+        # with no session key and checked against no claim, so the run cold-starts
+        # whatever else this call carries.
+        pool_decision = "bypass_required_run"
     elif preparation.revision:
         pool_decision = "bypass_member_capabilities"
     elif resume_sid or native_fork:
@@ -1721,6 +1727,8 @@ async def _get_or_create_impl(
                     owner._session_map.clear_sid(key)
                 self._install_work_dir_claim_probe(key, provider)
                 session.registering_task = asyncio.current_task()
+                if (registering := session.registering_task) is not None:
+                    session.registered_by = weakref.ref(registering)
                 self._sessions[key] = session
                 if _reservation is not None:
                     self.forget_starting_agent(key, _reservation)

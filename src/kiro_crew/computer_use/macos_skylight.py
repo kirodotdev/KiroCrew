@@ -193,6 +193,11 @@ _REFUSAL_OUTSIDE_WINDOW = (
     "the sky_click point is outside the target window's bounds. Call "
     "computer_get_state again — the window has probably moved or resized"
 )
+_REFUSAL_WINDOW_MOVED = (
+    "the sky_click target window moved or changed size while the click waited to be "
+    "sent, so the point may now be over a different control. No mouse event was sent; "
+    "call computer_get_state again and aim from the new state"
+)
 _REFUSAL_PSN = (
     "click_method 'sky_click' could not resolve pid {pid} to a process serial "
     "number (OSStatus {status}). Use click_method 'app_post' instead"
@@ -442,6 +447,7 @@ def sky_click(
     window_y: float,
     window_width: float,
     window_height: float,
+    window_origin: "tuple[float, float]",
     click_count: int = 1,
     button: str = _LEFT_BUTTON,
 ) -> None:
@@ -450,7 +456,14 @@ def sky_click(
     *window_x* / *window_y* are the same point expressed in the window's own
     top-left coordinates; the window server routes by the window-local point, so
     both are required and the caller (the driver) computes the conversion from the
-    snapshot's bounds.
+    window's live rect: *window_origin* is that rect's top-left, and *window_width* /
+    *window_height* its size.
+
+    The click waits for the process's one dispatch lock, then for the synthetic focus
+    to settle. So the rect is read again after both, right before the first event is
+    posted (``apps_macos.window_bounds``), and any difference from the rect the local
+    point came from refuses, with no mouse event sent and the focus released: a window
+    that moved or resized meanwhile would take the click at another place in it.
 
     Contracted to raise :class:`ComputerUseError` — never a ctypes error and never
     an ``OSError`` — so ``macos_driver``'s ``_guarded`` seam turns every failure
@@ -476,6 +489,8 @@ def sky_click(
     if not (0 <= window_x <= window_width and 0 <= window_y <= window_height):
         raise ComputerUseError(_REFUSAL_OUTSIDE_WINDOW)
 
+    left, top = window_origin
+    rect = (float(left), float(top), float(window_width), float(window_height))
     recipe = click_recipe(click_count, button)
     # Serialized: the synthetic-focus flip is global window-server state.
     with _dispatch_lock:
@@ -491,6 +506,8 @@ def sky_click(
         ) as built:
             focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
             try:
+                if apps_macos.window_bounds(window_id, pid) != rect:
+                    raise ComputerUseError(_REFUSAL_WINDOW_MOVED)
                 _post_recipe(spi, built, pid=pid)
             finally:
                 if focused:

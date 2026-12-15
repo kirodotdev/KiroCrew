@@ -24,7 +24,14 @@ from conftest import (
 _PAST_THE_RATIO = rf"past the {REDOS_SCALING_RATIO}x a linear scan stays under"
 
 
-def _drive(monkeypatch, cost_of, *, tick: float = 0.0, readings: list[int] | None = None) -> None:
+def _drive(
+    monkeypatch,
+    cost_of,
+    *,
+    tick: float = 0.0,
+    readings: list[int] | None = None,
+    budget_seconds: float | None = REDOS_LARGE_BUDGET_SECONDS,
+) -> None:
     """Run the helper on a subject whose CPU cost for an ``n``-unit pump is
     ``cost_of(n)``, read through a clock quantised to ``tick`` seconds.
 
@@ -43,7 +50,7 @@ def _drive(monkeypatch, cost_of, *, tick: float = 0.0, readings: list[int] | Non
         clock[0] += cost_of(len(text))
 
     monkeypatch.setattr(time, "thread_time", thread_time)
-    assert_rejected_without_backtracking(reject, lambda n: "x" * n)
+    assert_rejected_without_backtracking(reject, lambda n: "x" * n, budget_seconds=budget_seconds)
 
 
 def _quadratic_costing(seconds_at_largest: float):
@@ -104,6 +111,35 @@ def test_a_spiked_baseline_reading_cannot_hide_a_quadratic_scan(monkeypatch):
 
 def test_a_linear_scan_passes(monkeypatch):
     _drive(monkeypatch, lambda n: 0.15 * n / REDOS_LARGE_PUMPS[-1])
+
+
+def _traced_walk(n: int) -> float:
+    """A linear Python walk that a traced, loaded shard reads at 3 s at 20 000."""
+    return 3.0 * n / REDOS_LARGE_PUMPS[-1]
+
+
+def test_a_linear_walk_past_the_absolute_budget_passes_on_the_ratio_alone(monkeypatch):
+    """With no absolute budget the long pumps are held to the ratio: a linear walk
+    reads 10x per 10x of input at any speed, so 3 s at 20 000 passes."""
+    assert _traced_walk(REDOS_LARGE_PUMPS[-1]) > REDOS_LARGE_BUDGET_SECONDS
+    with pytest.raises(AssertionError, match="superlinear in the pump length"):
+        _drive(monkeypatch, _traced_walk)
+    _drive(monkeypatch, _traced_walk, budget_seconds=None)
+
+
+def test_a_quadratic_cost_on_top_of_the_walk_is_refused_on_the_ratio_alone(monkeypatch):
+    """A quadratic engine cost of 8 s at 20 000 on top of the 3 s walk adds 0.08 s
+    at 2 000: 11 s against 0.38 s is 29x, past the 25x bound."""
+    largest = REDOS_LARGE_PUMPS[-1]
+
+    def cost_of(n: int) -> float:
+        return _traced_walk(n) + 8.0 * (n / largest) ** 2
+
+    assert cost_of(largest) > REDOS_SCALING_RATIO * cost_of(REDOS_LARGE_PUMPS[-2])
+    readings: list[int] = []
+    with pytest.raises(AssertionError, match=_PAST_THE_RATIO):
+        _drive(monkeypatch, cost_of, readings=readings, budget_seconds=None)
+    assert readings.count(largest) == 2
 
 
 def test_a_linear_scan_on_a_coarse_clock_passes(monkeypatch):

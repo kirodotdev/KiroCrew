@@ -196,10 +196,11 @@ Var KiroAppExeName
 ; physically exists beside the root this update writes.
 Var KiroStaleSibling
 Var KiroStaleSiblingProbe
-; KiroClearUnmovableFiles: the install root being walked, the length of the
-; previous uninstaller's move root, and the first installed file that cannot be
-; moved there ("" when none).
+; KiroClearUnmovableFiles: the install root being walked, the prefix its file
+; operations put before it, the length of the previous uninstaller's move root,
+; and the first installed file that cannot be moved there ("" when none).
 Var KiroWalkRoot
+Var KiroWalkPrefix
 Var KiroMoveRootLength
 Var KiroUnmovable
 
@@ -270,9 +271,10 @@ Function .onGUIEnd
 FunctionEnd
 
 ; electron-builder's generated uninstaller removes $INSTDIR recursively. A
-; fresh install must therefore own a directory that did not exist beforehand.
-; Normalize a /D override to a product-name leaf and keep nesting past any
-; collision. Registered updates retain their existing install root.
+; fresh install must therefore own a directory that did not exist beforehand,
+; or one that already holds this app's executable. Normalize a /D override to a
+; product-name leaf and keep nesting past any other collision. Registered
+; updates retain their existing install root.
 ;
 ; AN UPDATE NEVER RELOCATES THE INSTALL, and that is checked FIRST -- before the
 ; registry-derived guards below, not through them. electron-updater re-runs this
@@ -390,6 +392,14 @@ Function KiroEnsureAppInstallDir
   ${EndIf}
 
   KiroCheckFreshInstallDir:
+  ; A product-name folder holding this app's executable is one of our install
+  ; roots (the update bypass's proof), not a collision: an update interrupted
+  ; after the old uninstaller removed the registration leaves one, and
+  ; installing over it repairs it instead of nesting a second copy below it.
+  ${If} $KiroAppExeName != ""
+  ${AndIf} ${FileExists} "$KiroInstallDir\$KiroAppExeName"
+    Goto KiroFreshInstallDirReady
+  ${EndIf}
   IfFileExists "$KiroInstallDir\*.*" KiroFreshInstallDirExists 0
   IfFileExists "$KiroInstallDir" KiroFreshInstallDirExists KiroFreshInstallDirReady
 
@@ -415,10 +425,17 @@ FunctionEnd
 ; ${KIRO_MAX_MOVE_PATH} characters or sits in a directory past
 ; ${KIRO_MAX_MOVE_DIR}, and the target is about 11 characters longer than the
 ; installed path, so a file Windows installed can still be one it cannot move.
+; It also fails when the installed path itself passes ${KIRO_MAX_MOVE_PATH}:
+; the move names the file by that path, and in an install folder nested a few
+; levels deep the installed path is the longer of the two.
 ; If the moves back are interrupted (a restart, a killed installer), the files
 ; already moved stay in %TEMP% and the install is left without them.
 ;
-; So every file is measured against the same move root first. An over-limit
+; So every file is measured by the longer of the two first. The walk lists and
+; tells directories from files by plain paths, as the uninstaller does, so a
+; directory it renames whole is measured whole; it tests and deletes a file
+; through $KiroWalkPrefix, the extended-length form, because past MAX_PATH a
+; plain-path Delete does nothing and sets no error flag. An over-limit
 ; bytecode cache (a .pyc in __pycache__) is deleted: Python compiles the module
 ; from its source instead, and earlier releases shipped such caches (the bundled
 ; runtime also writes new ones beside its sources). An over-limit file of the
@@ -436,8 +453,9 @@ FunctionEnd
 ; this passes moves whatever number the uninstaller draws.
 ;
 ; Deleting from the install is safe because KiroClearUnmovableRoot walks only a
-; root holding this app's executable, and the uninstaller that follows deletes
-; every file in it anyway.
+; root holding this app's executable, and every file it deletes is a bytecode
+; cache Python rebuilds from source or a Node distribution file the engine never
+; runs.
 ;
 ; $R0 = the directory to measure, relative to $KiroWalkRoot ("" or "\a\b").
 Function KiroClearUnmovableFiles
@@ -489,24 +507,28 @@ Function KiroClearUnmovableFiles
         Push "$R0\$R2"
         Call KiroClearUnmovableFiles
       ${Else}
-        StrLen $R3 "$R0\$R2"
-        IntOp $R3 $R3 + $KiroMoveRootLength
+        ; $R3 = the longer of the installed path and the move target.
+        StrLen $R3 "$KiroWalkRoot$R0\$R2"
+        ${If} $R3 <= ${KIRO_MAX_MOVE_PATH}
+          StrLen $R3 "$R0\$R2"
+          IntOp $R3 $R3 + $KiroMoveRootLength
+        ${EndIf}
         ${If} $R3 > ${KIRO_MAX_MOVE_PATH}
         ${OrIf} $R5 == 1
           StrCpy $R3 $R2 "" -4
           ${If} $R4 == 1
           ${AndIf} $R3 == ".pyc"
-            Delete "$KiroWalkRoot$R0\$R2"
+            Delete "$KiroWalkPrefix$KiroWalkRoot$R0\$R2"
           ${EndIf}
           ; Never node.exe, nor the LICENSE in the directory holding it.
           ${If} $R6 == 1
           ${AndIf} $R2 != "node.exe"
-            ${IfNot} ${FileExists} "$KiroWalkRoot$R0\node.exe"
+            ${IfNot} ${FileExists} "$KiroWalkPrefix$KiroWalkRoot$R0\node.exe"
             ${OrIf} $R2 != "LICENSE"
-              Delete "$KiroWalkRoot$R0\$R2"
+              Delete "$KiroWalkPrefix$KiroWalkRoot$R0\$R2"
             ${EndIf}
           ${EndIf}
-          ${If} ${FileExists} "$KiroWalkRoot$R0\$R2"
+          ${If} ${FileExists} "$KiroWalkPrefix$KiroWalkRoot$R0\$R2"
           ${AndIf} $KiroUnmovable == ""
             StrCpy $KiroUnmovable "$KiroWalkRoot$R0\$R2"
           ${EndIf}
@@ -535,6 +557,12 @@ Function KiroClearUnmovableRoot
   ${If} $KiroWalkRoot != ""
   ${AndIf} $KiroAppExeName != ""
   ${AndIf} ${FileExists} "$KiroWalkRoot\$KiroAppExeName"
+    ; \\?\ before the root works only for a normalized drive-letter path; a
+    ; root it does not resolve (a UNC path, say) keeps the plain form.
+    StrCpy $KiroWalkPrefix ""
+    ${If} ${FileExists} "\\?\$KiroWalkRoot\$KiroAppExeName"
+      StrCpy $KiroWalkPrefix "\\?\"
+    ${EndIf}
     Push ""
     Call KiroClearUnmovableFiles
   ${EndIf}

@@ -7,8 +7,8 @@ its OPTIONS parsing.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_channel_window_mtime``, ``_dirty_flag``, ``_dirty_gen``,
-``_disk_older_count``, ``_disk_older_durable_count``, ``_disk_tail_ts``,
-``_disk_window_len``, ``_foreign_reported``, ``_frozen_prefix_cache``,
+``_disk_older_count``, ``_disk_older_durable_count``, ``_disk_older_generation``,
+``_disk_tail_ts``, ``_disk_window_len``, ``_foreign_reported``, ``_frozen_prefix_cache``,
 ``_guarded_history_writes``, ``_lazy_tail``, ``_lazy_window``, ``_messages``,
 ``_metadata_persist_inflight``, ``_pending_rewrite``, ``_question_pending``,
 ``_resumed_count``, ``_row_links_memo``, ``_row_redacted_memo``,
@@ -118,9 +118,14 @@ _QUESTION_RETIRING_ROLES = frozenset({"user"})
 #: Roles that carry an inbound PROMPT -- the rows that ask this session to do
 #: something, as opposed to the rows produced while it works. ``user`` is a human
 #: send from any surface; ``inject`` is automation delivering a cron notification
-#: or a subagent completion event. They rank a session by when its work was
-#: requested while the answer is still streaming (``to_dict``'s ``last_turn_ts``).
-_PROMPT_ROLES = frozenset({"user", "inject"})
+#: or an app or resource wake; ``nudge`` opens an auto-nudge cycle or a monitor
+#: wake, and ``subagent`` a finished sub-agent's wake of its parent. They rank a
+#: session by when its work was requested while the answer is still streaming
+#: (``to_dict``'s ``last_turn_ts``), so a wake turn ranks by the row that opened it.
+#: The same set as ``slot_persistence.turn_marker._LOCAL_TURN_PROMPT_ROLES``, the
+#: roles that open a local turn; importing it here would close an import cycle
+#: (that module imports ``dashboard.state``), so a test pins the two equal.
+_PROMPT_ROLES = frozenset({"user", "inject", "nudge", "subagent"})
 
 
 # [OPTIONS: a | b | c] — the marker ends a LINE here, so use the MULTILINE/
@@ -231,6 +236,9 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     self._disk_older_count = (
         0  # count of disk messages OLDER than in-memory window (stable, set at restore/resume)
     )
+    # The transcript's ``rotation_generation`` that count describes; a save on
+    # another one counts the prefix again (write_guards.prefix_rows_after_rotation).
+    self._disk_older_generation = 0
     # Bytes of newer-build row fields the messages keep (an upper bound; see
     # slot_persistence.message_entries.MAX_UNKNOWN_ROW_FIELDS_SLOT_BYTES).
     self._unknown_row_fields_bytes = 0

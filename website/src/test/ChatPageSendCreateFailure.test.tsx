@@ -173,7 +173,7 @@ describe('send() when creating the session fails', { timeout: 20_000 }, () => {
     await renderPage(store)
 
     // `pendingInput` + ?autoSend=1&newSession=1 is the reachable forceNew path
-    // (the "Chat" buttons on Projects / Dev Fleet / Prompts): it arms
+    // (the Dev Fleet and Prompts launches): it arms
     // newSessionRef and auto-sends, so send() takes the create branch.
     await act(async () => { await Promise.resolve() })
 
@@ -194,7 +194,7 @@ describe('send() when creating the session fails', { timeout: 20_000 }, () => {
   })
 
   it('does not ask for the default sidebar folder on an auto-send launch', async () => {
-    // Projects / Dev Fleet / Prompts launch through ?autoSend=1&newSession=1.
+    // Dev Fleet / Prompts launch through ?autoSend=1&newSession=1.
     // That chat is the page's, not a New the person pressed, so it stays
     // unfiled instead of taking the default folder's project and agent.
     createChatSlot.mockRejectedValue(new Error('gateway unavailable'))

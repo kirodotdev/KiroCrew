@@ -182,6 +182,128 @@ async def test_a_completion_with_zero_credits_carries_elapsed_alone(done: _Done)
     assert "credits" not in card and card["elapsed"] == 12.0
 
 
+_USAGE_KEYS = ("costUsd", "inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens")
+
+
+@pytest.mark.asyncio
+async def test_a_dollar_billed_completion_carries_the_records_cost_unrounded(
+    done: _Done,
+) -> None:
+    slot = _busy_tab(done)
+    info = make_info()
+    info.credits = 0.0
+    info.cost_usd = 0.1134567
+
+    await done.done(info)
+
+    ((_text, _kind, meta),) = slot.queued
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert card["costUsd"] == info.cost_usd == 0.1134567
+    assert "credits" not in card and card["elapsed"] == 12.0
+    assert not any(key in card for key in _USAGE_KEYS[1:])
+
+
+@pytest.mark.asyncio
+async def test_a_completion_carries_the_token_sums_of_both_settled_turns(done: _Done) -> None:
+    from kiro_crew.acp.types import AcpEvent, TurnUsage
+    from kiro_crew.providers.base import EVENT_COMPLETE
+    from kiro_crew.subagent import _RunCreditAccounting
+
+    slot = _busy_tab(done)
+    info = make_info()
+    info.credits = 0.0
+    accounting = _RunCreditAccounting(info)
+    for usage in (
+        TurnUsage(
+            input_tokens=100,
+            output_tokens=20,
+            cache_read_tokens=3000,
+            cache_creation_tokens=40,
+            cost_usd=0.02,
+        ),
+        TurnUsage(
+            input_tokens=11,
+            output_tokens=7,
+            cache_read_tokens=500,
+            cache_creation_tokens=2,
+            cost_usd=0.01,
+        ),
+    ):
+        accounting.begin(MagicMock())
+        accounting.settle(AcpEvent(kind=EVENT_COMPLETE, usage=usage))
+
+    await done.done(info)
+
+    ((_text, _kind, meta),) = slot.queued
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert [card[key] for key in _USAGE_KEYS[1:]] == [111, 27, 3500, 42]
+    assert all(type(card[key]) is int for key in _USAGE_KEYS[1:])
+    assert card["costUsd"] == pytest.approx(0.03)
+
+
+@pytest.mark.asyncio
+async def test_a_token_field_left_at_zero_is_omitted_beside_the_others(done: _Done) -> None:
+    slot = _busy_tab(done)
+    info = make_info()
+    info.input_tokens = 9
+    info.output_tokens = 4
+
+    await done.done(info)
+
+    ((_text, _kind, meta),) = slot.queued
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert [key for key in _USAGE_KEYS if key in card] == ["inputTokens", "outputTokens"]
+    assert (card["credits"], card["elapsed"]) == (0.25, 12.0)
+
+
+@pytest.mark.asyncio
+async def test_a_credit_billed_completion_adds_no_cost_or_token_keys(done: _Done) -> None:
+    """kiro-cli: a record whose dollar cost and token fields are all zero, which
+    is also every record that never set them."""
+    slot = _busy_tab(done)
+
+    await done.done(make_info())
+
+    ((_text, _kind, meta),) = slot.queued
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert not any(key in card for key in _USAGE_KEYS)
+    assert (card["credits"], card["elapsed"]) == (0.25, 12.0)
+
+
+@pytest.mark.asyncio
+async def test_cost_and_tokens_leave_the_prose_usage_line_as_it_was(done: _Done) -> None:
+    slot = _busy_tab(done)
+    plain = make_info("a1")
+    billed = make_info("a1")
+    billed.cost_usd = 0.11
+    billed.input_tokens = 1200
+    billed.output_tokens = 340
+    billed.cache_read_tokens = 5000
+    billed.cache_creation_tokens = 70
+
+    await done.done(plain)
+    await done.done(billed)
+
+    (plain_text, _, _), (billed_text, _, _) = slot.queued
+    assert billed_text == plain_text
+    assert f"\n\nUsage: {gw_mod.format_subagent_usage(0.25, 12.0)}\n\n" in billed_text
+
+
+@pytest.mark.asyncio
+async def test_a_wave_digest_carries_no_cost_or_token_keys(done: _Done) -> None:
+    slot = _busy_tab(done)
+    for agent_id in ("w0", "w1"):
+        info = make_info(agent_id, batch_id="w14", batch_total=2)
+        info.cost_usd = 0.11
+        info.input_tokens = 1200
+        await done.done(info)
+
+    ((_text, _kind, meta),) = slot.queued
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert (card["kind"], card["credits"]) == ("batch", 0.5)
+    assert not any(key in card for key in _USAGE_KEYS)
+
+
 @pytest.mark.asyncio
 async def test_a_lone_run_without_tool_calls_carries_the_claim_note(done: _Done) -> None:
     slot = _busy_tab(done)

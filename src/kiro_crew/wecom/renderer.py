@@ -6,8 +6,8 @@ frames:
 
 * ``on_turn_start`` -- a "🤔 …" placeholder stream frame.
 * ``on_text_chunk`` -- throttled full-text stream frames (each frame REPLACES
-  the bubble content), with any trailing ``[OPTIONS:]`` markup stripped (WeCom
-  can't render tappable chips).
+  the bubble content), with a trailing ``[OPTIONS:]`` trailer shown as a
+  numbered list (WeCom can't render tappable chips).
 * ``on_tool_call`` -- a transient ``🔧 正在运行：{tool}…`` footer.
 * ``on_prompt_choice`` -- no-op: WeCom has no interactive buttons, and the
   driver only dispatches this for INTERACTIVE + a decider; WeCom runs
@@ -52,6 +52,7 @@ from kiro_crew.messaging.renderer import (
 )
 from kiro_crew.messaging.split import (
     bounded_for_delivery,
+    rebalance_fenced_cuts,
     split_markdown_bytes,
     split_markdown_safe,
     truncate_utf8,
@@ -136,12 +137,11 @@ SendDocument = Callable[[str, OutboundFile], Awaitable[str | None]]
 SendMessage = Callable[[str, str], Awaitable[str]]
 
 
-def _render_options_as_text(text: str) -> str:
+def _render_options_as_text(text: str, *, hide_partial: bool = True) -> str:
     """Turn a trailing ``[OPTIONS: a | b | c]`` trailer into a numbered list.
 
-    WeCom renders no tappable chips, but deleting the trailer outright -- what
-    this did before -- meant the user never learned the choices existed at all,
-    and the shipped doc claimed they arrive "as plain text". A numbered list is
+    WeCom renders no tappable chips, and deleting the trailer outright would
+    leave the user never learning the choices existed at all. A numbered list is
     the honest degradation: the user answers by typing, which is a plain message
     on every channel, so no reply parser is needed.
 
@@ -152,8 +152,10 @@ def _render_options_as_text(text: str) -> str:
 
     A still-streaming partial ``[OPTIONS…`` fragment (no closing ``]``) is hidden
     rather than rendered, so protocol markup never flashes as raw text mid-stream.
+    The sealed frame passes ``hide_partial=False``: no frame follows it, so a
+    fragment still there is the assistant's own text and is kept.
     """
-    body, choices = split_options_trailer(text, hide_partial=True)
+    body, choices = split_options_trailer(text, hide_partial=hide_partial)
     if not choices:
         return body
     listing = format_overflow(choices, start=0)
@@ -417,6 +419,11 @@ class WeComRenderer(Renderer):
         # are then each scrubbed alone. Redacted first, the credential is one marker
         # before any cut can reach it.
         remainder = self.redact_for_target(remainder)
+        # A rotation that froze the earlier bubble inside a code fence leaves this
+        # continuation mid-block: reopen it, or its code reads as prose and the
+        # block's own closer opens a block that swallows the rest of the answer.
+        reopen = self._fence_reopener(final=True)
+        remainder = reopen + remainder
         # Re-bound: the splitter declines to cut when no budget is clean and
         # answers with the text whole, and this transport truncates a larger
         # payload after every scan has run, so the tail would go unseen.
@@ -442,10 +449,15 @@ class WeComRenderer(Renderer):
         # completion opens this chunk. Later chunks abut only each other, and
         # ``remainder`` was redacted whole above, so their joins are already clean.
         seams = self._seam_showing()
-        chunks = [
-            self._render_slice(c, final=True, seams=seams if i == 0 else None)
-            for i, c in enumerate(chunks)
-        ]
+
+        def _render_final(i: int, c: str) -> str:
+            if i or not reopen or not c.startswith(reopen):
+                return self._render_slice(c, final=True, seams=seams if i == 0 else None)
+            # The seam is graded on the continuation as the reader reads it across
+            # the two bubbles; the reopener is only the earlier bubble's own line.
+            return reopen + self._render_slice(c[len(reopen) :], final=True, seams=seams)
+
+        chunks = [_render_final(i, c) for i, c in enumerate(chunks)]
         # Re-bound by the WIRE BYTE limit after the seam pass. The split above sized
         # chunks in CHARACTERS (``WECOM_SAFE_REPLY_CHARS`` = the byte cap // 4), which
         # has zero byte headroom only when a chunk is almost entirely 4-byte astral
@@ -488,9 +500,8 @@ class WeComRenderer(Renderer):
         if not (self._stream_ok and await self._send_final_chunk(head)):
             # Stream never started or died mid-turn, so no bubble is showing this
             # text and a push is not a duplicate here -- unlike the sealed-bubble
-            # path. Prefer it: it is CONFIRMED, whereas ``send_reply`` returns None
-            # and its one-shot POST cannot report a failure at all, so a lost head
-            # looked identical to a delivered one.
+            # path. Prefer it: its acceptance is CONFIRMED through its own req_id,
+            # while the single-use ``response_url`` POST below is the last resort.
             delivered = False
             if self._chat_id:
                 delivered = await self._client.send_proactive(self._chat_id, head)
@@ -805,11 +816,13 @@ class WeComRenderer(Renderer):
 
     # -- helpers ------------------------------------------------------------
     def text(self) -> str:
-        """The turn's visible answer so far (OPTIONS stripped, no tool footer).
+        """The turn's visible answer so far (OPTIONS as a numbered list, no tool footer).
 
-        Used both for the final frame and to persist the reply to history.
+        Used both for the final frame and to persist the reply to history. Once
+        ``on_done`` seals the turn no frame follows, so an unclosed ``[OPTIONS:``
+        tail is kept as text rather than held back.
         """
-        return _render_options_as_text("".join(self._buf).strip())
+        return _render_options_as_text("".join(self._buf).strip(), hide_partial=not self._finalized)
 
     def _render_slice(self, body: str, *, final: bool, seams: list[str] | None = None) -> str:
         """Render tables in ONE outgoing slice, never in the whole answer.
@@ -958,10 +971,9 @@ class WeComRenderer(Renderer):
         # WeCom is not documented to ACK an accepted frame and a rejection ACK can
         # land late, so a single boolean cannot say WHICH reasoning frame is on
         # screen. ``_shown_reasonings`` therefore carries every candidate still
-        # possibly visible (collapsed to the newest once an unrejected frame
-        # supersedes the rest; see ``_push``), and all of them become seams —
-        # over-grading one the reader does not see is cosmetic, missing the one they
-        # do see leaks the key.
+        # possibly visible (``_push`` never collapses it to the newest), and all of
+        # them become seams — over-grading one the reader does not see is cosmetic,
+        # missing the one they do see leaks the key.
         #
         # UNION, not replace: a reasoning-only bubble can seal, roll to a fresh
         # bubble that is ALSO refused before any answer (846605 refuses every
@@ -1093,12 +1105,15 @@ class WeComRenderer(Renderer):
             self._last_send = now
             return
         footer = f"🔧 正在运行：{self._tool}…" if self._tool else ""
+        # Reopens a code fence an earlier, frozen bubble was cut inside.
+        reopen = self._fence_reopener() if body else ""
         cap = self.capabilities.max_message_chars
         if cap > 0:
             # The footer is transient decoration; the answer is the payload, so the
             # budget is spent on the answer and the footer only rides along when it
             # fits beside it.
             room = max(0, cap - len(footer) - 2) if footer else cap
+            room = max(0, room - len(reopen))
             # Cut where the READER cannot rejoin the halves, rather than at whatever raw
             # character the budget happens to land on. The cap is applied to RAW text
             # while the reader sees the CANONICAL rendering of each piece, so a key the
@@ -1124,9 +1139,8 @@ class WeComRenderer(Renderer):
             # prefix, which after a rotation repeats every throttled frame. Offload
             # it so it does not block the event loop — the same reason ``on_done``
             # threads its splits and both sibling channels thread this helper.
-            if seams:
-                return self._render_slice(raw, final=False, seams=seams)
-            return self._render_slice(raw, final=False)
+            rendered = self._render_slice(raw, final=False, seams=seams)
+            return reopen + rendered if rendered else rendered
 
         body = await asyncio.to_thread(_render, body)
         content = f"{body}\n\n{footer}" if body and footer else (body or footer)
@@ -1157,6 +1171,35 @@ class WeComRenderer(Renderer):
         if self._stream_ok:
             self._prev_sent_abs, self._sent_abs = self._sent_abs, sent_abs
         self._last_send = now
+
+    def _fence_reopener(self, *, final: bool = False) -> str:
+        """The opener line of a code fence the frozen bubbles leave open, or "".
+
+        A rotation cuts the answer at ``_carried``, wherever the last frame ended,
+        so the cut can sit inside a fenced block. The continuation then opens with
+        that block's own opener line, the repair ``rebalance_fenced_cuts`` makes at
+        every other cut. Display only: the offsets index ``text()`` and never this.
+
+        A cut inside a line is judged with that line whole once it has ended, so a
+        cut through a fence's opener line still reopens the block, and a cut through
+        its closer line does not reopen a block that line closes. With *final* the
+        answer is complete, so its last line has ended too. A cut through an opener
+        line shows that line's tail again as the block's first line: cosmetic, and
+        the code still reads as code.
+        """
+        if not self._carried:
+            return ""
+        text = self.text()
+        cut = self._carried
+        judged = text[:cut]
+        if cut > text.rfind("\n", 0, cut) + 1:
+            end = text.find("\n", cut)
+            if end >= 0:
+                judged = text[: end + 1]
+            elif final:
+                judged = text + "\n"
+        reopen = rebalance_fenced_cuts([judged, ""])[-1]
+        return self.redact_for_target(reopen) if reopen else ""
 
     def _seam_showing(self) -> list[str]:
         """Every frozen prefix a continuation must be graded against, as a list.

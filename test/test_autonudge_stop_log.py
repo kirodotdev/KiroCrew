@@ -95,6 +95,40 @@ def test_a_note_never_labels_a_row_that_is_still_there():
     assert (out[0]["reason"], out[0]["detail"]) == ("cycle_cap", "")
 
 
+@pytest.mark.parametrize(
+    "held, expected, remedy",
+    [
+        # A plain or gated loop: its gate state carries no stop reason of its own.
+        (
+            {"stopped_reason": "unverified_row", "monitor": {"outcome": None}},
+            stoplog.UNVERIFIED_ROW_HOLD_DETAIL,
+            "Resume loop and nudge now",
+        ),
+        # A structured watch, held terminal ``blocked``: Restart or a re-arm, never Resume.
+        (
+            {
+                "stopped_reason": "unverified_row",
+                "monitor": {"outcome": "blocked", "stopped_reason": "unverified_row"},
+            },
+            stoplog.UNVERIFIED_WATCH_HOLD_DETAIL,
+            "Restart monitor",
+        ),
+    ],
+)
+def test_a_held_row_says_why_it_was_held(held, expected, remedy):
+    """``unverified_row`` stores no detail, so the record carries the hold's explanation."""
+    before = stoplog.active_summaries([_row("a", active=True)])
+    [rec] = stoplog.stop_records(before, [_row("a", active=False, **held)], {}, now=1500.0)
+    assert rec["reason"] == "unverified_row"
+    assert rec["detail"] == stoplog.safe_text(expected, stoplog.DETAIL_MAX_CHARS)
+    assert remedy in rec["detail"]
+
+
+def test_a_held_watch_is_never_told_to_resume():
+    assert "Resume loop" not in stoplog.UNVERIFIED_WATCH_HOLD_DETAIL
+    assert "arm a new watch" in stoplog.UNVERIFIED_WATCH_HOLD_DETAIL
+
+
 def test_store_text_is_clipped_and_scrubbed_before_it_is_kept():
     long_key = "chat-" + "x" * 1000
     [summary] = stoplog.active_summaries([_row("a", active=True, slot_key=long_key)]).values()

@@ -107,8 +107,9 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # the mirror's ``"tools": []`` answer the handle refuses every permission request on,
     # and ``prereg_clients``: the confidential MCP clients' secrets a KAS engine takes
     # through ``setClientSecret`` before the session is claimed, and ``pruned`` /
-    # ``spec_dropped``: the servers Crew left out, recorded when the report opens.
-    "_collect_late_start": ("function", False, "cbb84c5d55fe", "runtime_session_create"),
+    # ``spec_dropped``: the servers Crew left out, recorded when the report opens, and
+    # ``views_before_request``: the skill-view aliases adopted when it went out.
+    "_collect_late_start": ("function", False, "dcb1ed120e03", "runtime_session_create"),
     "_compose_death_summary": ("function", False, "d296f1f5d821", "runtime_liveness"),
     "_confirm_member_projection": ("function", True, "c694d7c95d1b", "runtime_session_setup"),
     "_copy_native_launch_sources": ("function", False, "b4bc0bbb71ed", "runtime_session_setup"),
@@ -119,7 +120,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_exit_reason": ("function", False, "5ea8f751c789", "runtime_liveness"),
     "_exit_watch_loop": ("function", True, "b60c5fea256e", "runtime_liveness"),
     "_failed_start_cleanup": ("function", True, "b60c5fea256e", "runtime_spawn_launch"),
-    "_finish_create_session": ("function", True, "d580dcd9be76", "runtime_session_create"),
+    "_finish_create_session": ("function", True, "87d07526b87a", "runtime_session_create"),
     "_finish_session_init": ("function", False, "eb69f6ac3aa6", "runtime_session_registry"),
     "_flush_dropped_frames": ("function", False, "bc10f150ea47", "runtime_frame_accounting"),
     "_flush_roster_overflow": ("function", False, "bc10f150ea47", "runtime_frame_accounting"),
@@ -264,7 +265,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "send_error": ("function", True, "f8eeeb44db9e", "runtime_wire"),
     "send_notification": ("function", True, "78b195a50312", "runtime_wire"),
     "send_request": ("function", True, "5d6b16e9d26f", "runtime_wire"),
-    "send_request_for_answer": ("function", True, "f3fe127a3feb", "runtime_wire"),
+    "send_request_for_answer": ("function", True, "61b3833fc64e", "runtime_wire"),
     "send_response": ("function", True, "74f287d889d6", "runtime_wire"),
     "session_activity_at": ("function", False, "8912ecd7f5d6", "runtime_session_registry"),
     "settle_stderr": ("function", True, "8fe4e298f96b", "runtime_liveness"),

@@ -131,9 +131,10 @@ export const SidePanelDockContext = React.createContext<'header' | 'bottom-float
 /** A mounted pane's answer to "may I leave you?". `true` allows the switch,
  *  `false` keeps the pane exactly where it is. A guard that refuses so it can
  *  ask in an in-app dialog calls `proceed` once the person confirms, which
- *  finishes the leave they started. `proceed` is absent for a leave this layout
- *  cannot replay (an app-shell route change, browser Back); the person repeats
- *  that one. */
+ *  finishes the leave they started. `proceed` is present for a leave this layout
+ *  owns and for an app-shell leave whose asker passed a continuation (a sidebar
+ *  row, the command palette); it is absent when the asker passed none (browser
+ *  Back among them), and the person repeats that leave. */
 export type SidePanelLeaveGuard = (proceed?: () => void) => boolean
 
 /** Ask `guards` from index `from` on; `true` when none refuses. A refusing
@@ -399,9 +400,11 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   // belongs to the app shell. Forwarding the SAME guard keeps a pane registering
   // its dirtiness in ONE place: it publishes one answer, and every asker wired to
   // the channel — the rail here, the global sidebar, the command palette — reads
-  // it. An in-app navigation surface that has NOT been wired still bypasses it;
-  // see PromptsTab for what that leaves open.
-  useRegisterNavigationLeaveGuard(() => mayLeavePane())
+  // it. The continuation an asker passes goes on to the panes as their `proceed`,
+  // so a confirmed Discard finishes that asker's leave; an asker that passes none
+  // leaves the panes without one. An in-app navigation surface that has NOT been
+  // wired still bypasses it; see PromptsTab for what that leaves open.
+  useRegisterNavigationLeaveGuard(resume => mayLeavePane(resume))
   /** The pane, with the leave-guard channel open to it. A function, not a
    *  precomputed element: the mobile root list renders no pane, and building
    *  one there would start invoking the host's render prop on a branch that

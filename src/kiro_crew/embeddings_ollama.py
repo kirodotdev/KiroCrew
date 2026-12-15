@@ -108,6 +108,15 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
+def _tls_available() -> bool:
+    """False in a process started without OpenSSL (``kiro_crew.mcp_no_openssl``)."""
+    try:
+        import ssl  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def _url_error(url: str, allow_remote: bool, *, check_egress: bool = True) -> str:
     """Why *url* may not be used, or ``""`` when it may.
 
@@ -225,6 +234,11 @@ def resolve_ollama_settings(
         error = source_gov.refused_reason(source_gov.OLLAMA)
     else:
         error = _url_error(url, memory.get("ollama_allow_remote") is True)
+    if not error and urllib.parse.urlsplit(url).scheme == "https" and not _tls_available():
+        error = (
+            "memory.ollama_url uses https://, but this process started without TLS because "
+            "no Ollama embedder was set when it started; restart Kiro Crew to use it"
+        )
     if not error and not model:
         error = "memory.ollama_model is empty"
     auth = _auth_settings(memory, dict(os.environ if environ is None else environ))

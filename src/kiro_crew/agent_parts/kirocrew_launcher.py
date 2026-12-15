@@ -362,6 +362,14 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
     identity, the process tree runs ``python.exe``. When the sibling
     interpreter is missing (corrupted bundle), fall back to
     ``sys.executable``, which inside the bundle IS that interpreter.
+
+    For a chat server in :data:`_OO_MCP_SUBCOMMANDS`, a pip console script is
+    unwrapped to the interpreter its shebang names -- ``<python> [-s] -OO -X
+    no_debug_ranges -X pycache_prefix=<dir> -P -m kiro_crew <sub>`` -- because a
+    console script cannot take ``-OO``. ``<dir>`` is the gateway-filled opt-2 cache inside the
+    sandbox-sealed package directory (:mod:`kiro_crew.opt2_pycache`), used only once
+    its fill completed; until then, and for an unsealed or unwritable install, the
+    console script stays. Every other launcher and server keeps the forms above.
     """
     bin_path = _resolve_kirocrew_bin()
     if bin_path == "kirocrew":  # unresolved sentinel from _resolve_kirocrew_bin
@@ -381,7 +389,85 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
             return argv[0], argv[1:]
         argv = platform_compat.isolated_python_argv("-P", "-m", "kiro_crew", subcommand)
         return argv[0], argv[1:]
+    if subcommand in _OO_MCP_SUBCOMMANDS:
+        from kiro_crew import opt2_pycache  # noqa: PLC0415  package init imports this module
+
+        script_python = _console_script_python(Path(bin_path))
+        cache = opt2_pycache.ready_cache_dir() if script_python is not None else None
+        if cache is not None:
+            argv = platform_compat.isolated_python_argv(
+                "-OO",
+                "-X",
+                opt2_pycache.NO_DEBUG_RANGES,
+                "-X",
+                f"pycache_prefix={cache}",
+                "-P",
+                "-m",
+                "kiro_crew",
+                subcommand,
+                executable=script_python,
+            )
+            return argv[0], argv[1:]
     return bin_path, [subcommand]
+
+
+#: The chat MCP servers that start with ``python -OO`` (asserts and docstrings
+#: dropped): about 32 MB less per chat on a pip or source install. Each was
+#: audited: none reads ``__doc__``, no assert in its loaded code is the only check
+#: on input, and its ``tools/list`` is byte-identical. The flags go on the command
+#: line, never ``PYTHONOPTIMIZE`` / ``PYTHONPYCACHEPREFIX``, so the helper scripts a
+#: server runs (some call ``__doc__.splitlines()``) inherit neither. Only
+#: ``multiprocessing`` spawn children copy them (``memory_reconcile_child``,
+#: audited: no asserts, no ``__doc__``).
+_OO_MCP_SUBCOMMANDS = frozenset(
+    {"mcp-core", "mcp-work", "mcp-panel", "mcp-dashboard", "mcp-cron", "mcp-mate", "mcp-guide"}
+)
+
+
+def _console_script_python(path: Path) -> Path | None:
+    """The interpreter of a pip ``kirocrew`` console script, else ``None``.
+
+    Only the plain shape pip writes: ``#!<absolute python>`` on line one and the
+    ``kiro_crew._bootstrap`` import below it, so ``<python> -m kiro_crew`` runs
+    the same install the script would. Anything else (a shell wrapper such as the
+    desktop bundle's, a compiled Windows ``.exe``, a shebang with flags or
+    ``/usr/bin/env``) returns ``None`` and keeps the console-script launch.
+    shortcut: the desktop bundles stay on their launcher; give them ``-OO`` once
+    their build ships opt-2 bytecode.
+    """
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(4096)
+    except OSError:
+        return None
+    first, _, rest = head.partition(b"\n")
+    if not first.startswith(b"#!") or b"kiro_crew._bootstrap" not in rest:
+        return None
+    parts = first[2:].decode("utf-8", errors="replace").split()
+    if len(parts) != 1:
+        return None
+    candidate = Path(parts[0])
+    if candidate.is_absolute() and candidate.name.startswith("python"):
+        if _interpreter_runnable(candidate):
+            return candidate
+    return None
+
+
+def refresh_opt2_pycache() -> None:
+    """Past gateway readiness, on a worker thread: fill the ``-OO`` chat servers'
+    bytecode cache (:func:`kiro_crew.opt2_pycache.refresh`). Never raises."""
+    try:
+        bin_path = _resolve_kirocrew_bin()
+        if bin_path == "kirocrew" or bin_path.endswith(".cmd"):
+            return
+        script_python = _console_script_python(Path(bin_path))
+        if script_python is None:
+            return
+        from kiro_crew import opt2_pycache  # noqa: PLC0415  package init imports this module
+
+        opt2_pycache.refresh(str(script_python))
+    except Exception:
+        logger.warning("opt-2 bytecode refresh failed", exc_info=True)
 
 
 def ensure_kirocrew_on_path(
@@ -395,7 +481,9 @@ def ensure_kirocrew_on_path(
     terminal command. This mirrors that symlink step in Python so it runs from
     ``kirocrew setup``. Best-effort and idempotent:
 
-    * No-op if ``kirocrew`` already resolves on PATH to the same binary.
+    * No-op if ``kirocrew`` already resolves on PATH to the same binary. Unless
+      ``claim_existing`` is set, both PATH checks leave out the crew home's own
+      ``kirocrew-bin`` directory.
     * No-op if no concrete binary can be resolved (nothing to point at).
     * No-op if a launcher for a DIFFERENT install is there and still works,
       unless ``claim_existing`` says the user asked for this one by name.
@@ -470,6 +558,32 @@ def ensure_kirocrew_on_path(
 
     # Already reachable on PATH as the same binary? Then there's nothing to do.
     existing = shutil.which("kirocrew")
+    # A gateway start judges the user's PATH, without the crew home's own
+    # `kirocrew-bin` directory: `env.augmented_path` puts it first on every agent
+    # PATH, so a gateway a Bot restarts inherits it, yet no terminal PATH holds
+    # it. Its one entry is this install's own launcher, so counting it would read
+    # "already on PATH" (or "another install owns it") while ~/.local/bin/kirocrew
+    # is missing or dangling. `kirocrew setup` (`claim_existing`) keeps the plain
+    # lookup, so a setup run from a Bot's shell never takes the name from another
+    # install's working launcher.
+    # shortcut: such a setup does not repair a dangling shim either; a setup run
+    # from a terminal does.
+    if existing and not claim_existing:
+        from kiro_crew.env import _own_kirocrew_dirs  # noqa: PLC0415  import cycle
+
+        # Real paths on both sides: the PATH entry was spelled by the process that
+        # built the agent PATH, which may reach the home through another link.
+        own_dirs = {os.path.normcase(os.path.realpath(d)) for d in _own_kirocrew_dirs()}
+        if (
+            os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(existing))))
+            in own_dirs
+        ):
+            user_path = os.pathsep.join(
+                entry
+                for entry in (os.environ.get("PATH") or os.defpath).split(os.pathsep)
+                if not entry or os.path.normcase(os.path.realpath(entry)) not in own_dirs
+            )
+            existing = shutil.which("kirocrew", path=user_path)
     if existing and os.path.realpath(existing) == os.path.realpath(target):
         return None
 

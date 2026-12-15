@@ -1475,10 +1475,6 @@ async def takeover_rect_now(probe: PageProbe, ask: QuickAsk) -> tuple[float, flo
     return ox + x, oy + y, w, h
 
 
-#: The old name, for the human_check widget.
-widget_rect_now = takeover_rect_now
-
-
 async def page_moved(probe: PageProbe, ask: QuickAsk) -> bool:
     """Whether the top frame committed another document since the ask (the sign-in
     takeover hands back on it). A read that fails counts as moved."""

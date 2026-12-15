@@ -5,6 +5,7 @@ import InfoTip from './InfoTip'
 import { useLabelTip } from './InstantTip'
 import { i18nT } from '../i18n/t'
 import { haptic } from '../lib/haptic'
+import { useAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import { autoSiteRef } from '../uiLocations/targetRegistry'
 import { forwardUiLocation } from '../uiLocations/uiLocation'
 
@@ -193,7 +194,10 @@ export const SendBtn = React.forwardRef<HTMLButtonElement, { children: React.Rea
  * `IconButton` is a single square icon button; `variant` sets the hover color.
  * With no `title`, hovering or focusing it shows its `aria-label` in an
  * `InstantTip` (`useLabelTip`). A caller that passes `title` keeps that native
- * tooltip instead, since several use it to say more than the label does. */
+ * tooltip instead, since several use it to say more than the label does.
+ * A disabled one (`disabled` or `aria-disabled`) shows no hint, and an open
+ * hint closes when it turns disabled: the name of a control that cannot be
+ * pressed gives the person nothing to act on. */
 const ICON_BUTTON_VARIANTS: Record<'default' | 'accent' | 'danger' | 'active', string> = {
   default: 'text-muted hover:text-text hover:bg-bg-hover',
   accent: 'text-muted hover:text-accent hover:bg-bg-hover',
@@ -205,7 +209,8 @@ export const IconButton = React.forwardRef<
   HTMLButtonElement,
   Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label'> & { variant?: keyof typeof ICON_BUTTON_VARIANTS; 'aria-label': string }
 >(({ variant = 'default', className, children, onPointerEnter, onPointerDown, onPointerUp, onMouseEnter, onMouseLeave, onFocus, onBlur, ...rest }, ref) => {
-  const { handlers, bubble } = useLabelTip(rest.title === undefined ? rest['aria-label'] : undefined, {
+  const off = rest.disabled || rest['aria-disabled'] === true || rest['aria-disabled'] === 'true'
+  const { handlers, bubble } = useLabelTip(rest.title === undefined && !off ? rest['aria-label'] : undefined, {
     onPointerEnter, onPointerDown, onPointerUp, onMouseEnter, onMouseLeave, onFocus, onBlur,
   })
   return (
@@ -240,15 +245,26 @@ export function IconButtonGroup({ reveal, className, children }: { reveal?: bool
   )
 }
 
+const FIELD_CLASS = 'bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring'
+
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
   ({ className = '', ...props }, ref) => (
     <input
       ref={ref}
-      className={twMerge('bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring', className)}
+      className={twMerge(FIELD_CLASS, className)}
       {...props}
     />
   )
 )
+
+/** `Input` for text that may hold line breaks, which an `<input>` drops: editing
+ *  stored multi-line text in one saves its lines joined. It grows with its text,
+ *  wrapped lines included, up to 200px, then scrolls. */
+export function Textarea({ className = '', value, ...props }: Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'value'> & { value: string }) {
+  const ref = React.useRef<HTMLTextAreaElement>(null)
+  useAutoGrowTextarea(ref, value)
+  return <textarea ref={ref} rows={1} value={value} className={twMerge(FIELD_CLASS, 'resize-none', className)} {...props} />
+}
 
 export function SearchInput({ className = '', ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
   return (

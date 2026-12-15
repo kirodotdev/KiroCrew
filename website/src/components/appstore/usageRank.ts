@@ -3,8 +3,14 @@
  *
  * ## Order
  *
- * The first `top` rows are split: about 80% are the best-scored apps, and the
- * rest are EXPLORE picks, drawn at random from every app outside that group
+ * The first `top` rows are split. About 80% are SCORE slots: scored apps drawn
+ * without repeats, each with weight `score ** SCORE_WEIGHT_POWER`, so a better
+ * app shows up more often and higher, but the same few apps do not hold every
+ * slot for everyone. A fixed best-8 would give those eight apps all the
+ * first-screen exposure, and so most new installs and data, whether or not
+ * they are really better than the ninth (see
+ * docs/request-for-change/rfc-app-store-recommended-score-slots.md). The
+ * rest are EXPLORE picks, drawn at random from every app not already drawn
  * (lower-scored apps and apps with no score yet). Without the explore slots a
  * new app has no usage, so it never reaches the first screen, so it never gets
  * usage. After the first `top` rows the list continues in score order, then the
@@ -26,7 +32,7 @@
  *
  * ## Randomness
  *
- * The explore picks come from a seed of the UTC day and a random id kept in
+ * The score-slot draw and the explore picks come from a seed of the UTC day and a random id kept in
  * this browser, so the list holds still across refreshes for a day and differs
  * between people. The id never leaves the browser.
  */
@@ -36,6 +42,13 @@ import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 export const RECOMMENDED_TOP = 10
 /** Share of those rows given to explore picks. */
 export const EXPLORE_SHARE = 0.2
+/**
+ * How strongly a higher score wins a score slot: an app with a 10% higher
+ * score is drawn about 2.1 times as often (1.1 ** 8). With the scores published
+ * for 2026-12-01..07 the best app is on the first screen about 94% of days and
+ * the 9th about 32%, against 100% and 6% for a fixed best-8.
+ */
+export const SCORE_WEIGHT_POWER = 8
 
 const SEED_KEY = 'kc.appStore.exploreSeed.v1'
 
@@ -115,19 +128,31 @@ export function rankByUsage<T extends Rankable>(apps: readonly T[], opts: RankOp
   const slots = top
   const explore = Math.round(slots * (opts.exploreShare ?? EXPLORE_SHARE))
   const kept = slots - explore
-  const pool = ranked.slice(kept)
-  // Partial Fisher-Yates over the pool: `explore` distinct picks.
   const next = rng(opts.seed)
+  // Score slots: a weighted draw without repeats (Gumbel-max: order by log
+  // weight plus Gumbel noise), so the order inside them varies too. With too
+  // few scored apps, unscored apps fill the rest of the score slots by name.
+  const keyed: Array<[T, number]> = []
+  for (const app of ranked) {
+    const s = usageScore(app, scores)
+    if (s === undefined) continue
+    keyed.push([app, SCORE_WEIGHT_POWER * Math.log(Math.max(s, Number.MIN_VALUE)) - Math.log(-Math.log(next()))])
+  }
+  const drawn = keyed.sort((a, b) => b[1] - a[1]).slice(0, kept).map(([app]) => app)
+  const inHead = new Set(drawn)
+  const head = [...drawn, ...ranked.filter(app => !inHead.has(app)).slice(0, kept - drawn.length)]
+  head.forEach(app => inHead.add(app))
+  const pool = ranked.filter(app => !inHead.has(app))
+  // Partial Fisher-Yates over the pool: `explore` distinct picks.
   for (let i = 0; i < explore && i < pool.length; i++) {
     const j = i + Math.floor(next() * (pool.length - i))
     ;[pool[i], pool[j]] = [pool[j], pool[i]]
   }
   const picks = pool.slice(0, explore)
-  const picked = new Set(picks)
-  const head = ranked.slice(0, kept)
+  picks.forEach(app => inHead.add(app))
   // Spread the picks through the first screen rather than parking them last.
   picks.forEach((app, k) => {
     head.splice(Math.min(head.length, Math.floor(((k + 1) * slots) / (explore + 1))), 0, app)
   })
-  return [...head, ...ranked.slice(kept).filter(app => !picked.has(app))]
+  return [...head, ...ranked.filter(app => !inHead.has(app))]
 }

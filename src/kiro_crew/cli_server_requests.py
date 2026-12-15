@@ -2,8 +2,10 @@
 
 ``kirocrew token`` mints a sign-in URL (``_token``, with the dashboard health probe it
 runs first and the session URLs it prints), ``kirocrew logout`` revokes the sign-in
-tokens, and ``kirocrew update approve`` approves an update the dashboard asked for. Each
-presents this install's local secret through the peer proof in ``cli_server_peer``.
+tokens, ``kirocrew update approve`` approves an update the dashboard asked for, and
+``kirocrew grants`` answers an app's grant request (``_grants``, whose commands are in
+``kiro_crew.cli_grants``). Each presents this install's local secret through the peer
+proof in ``cli_server_peer``.
 
 Split out of ``kiro_crew.cli_server``, which stays the import path and the patch target: every
 name here is reached as ``kiro_crew.cli_server.<name>``, and a patch through that facade
@@ -291,6 +293,13 @@ def _token(args: argparse.Namespace) -> None:
 
     _emit_session_urls(port, token)
     _print_gateway_id_line(port)
+
+
+def _grants(args: argparse.Namespace) -> None:
+    """``kirocrew grants <command>``: run it and exit with its code."""
+    from kiro_crew import cli_grants
+
+    sys.exit(cli_grants.run(args))
 
 
 def _emit_session_urls(port: int, token: str) -> None:

@@ -10,6 +10,7 @@ import type { FileContents } from '@pierre/diffs'
 import type { PairDiffRequest, PairDiffResponse } from './diffWorker'
 import diffWorkerUrl from './diffWorker.ts?worker&url'
 import { workerUrlWithBuildKey } from '../utils/workerCacheKey'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 interface Pending {
   resolve: (patch: string) => void
@@ -34,6 +35,15 @@ const CACHE_MAX = 8
 export const CACHE_MAX_CHARS = 4_000_000
 const cache = new Map<string, string>()
 let cacheChars = 0
+/** Test seam: no worker, no request waiting and an empty cache, as at load. A
+ *  test's worker is its own stand-in, so it is dropped, not terminated. */
+function __resetDiffOffThreadForTests(): void {
+  worker = null
+  pending.clear()
+  cache.clear()
+  cacheChars = 0
+}
+registerModuleStateReset(__resetDiffOffThreadForTests)
 
 const cacheCost = (key: string, patch: string): number => key.length + patch.length
 

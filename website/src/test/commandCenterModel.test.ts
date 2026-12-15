@@ -180,6 +180,14 @@ describe('command center projection', () => {
     expect(model.attention).toHaveLength(1)
     expect(model.attention[0]).toMatchObject({ id: 'approval:root:req:inst-req', slot: 'root', approvalMode: 'normal', approval: { id: 'req', slot: 'dashboard:root' } })
   })
+  it('lists a sub-agent override card as its session to open, with no approve to send', () => {
+    const model = buildCommandCenter(sources({
+      approvals: [{ id: 'req', instance: 'inst', slot: 'dashboard:root', tool: 'shell', deny_override_rule: 'local-destructive-chmod-777' }],
+    }))
+    expect(model.attention).toHaveLength(1)
+    expect(model.attention[0]).toMatchObject({ id: 'session-approval:root', slot: 'root', kind: 'approval' })
+    expect(model.attention[0].approval).toBeUndefined()
+  })
   it('keys a coordinator replacement request separately from the decided card it replaces', () => {
     const card = (instance: string) => buildCommandCenter(sources({
       slots: [slot('root')],

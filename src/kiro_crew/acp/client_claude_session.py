@@ -17,11 +17,13 @@ Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_resolved_model_id``, ``_session_mcp_cache``, ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
-``_claude_credential_asks``, ``_claude_write_asks``, ``_include_memory``,
-``_launch_mcp_servers``, ``_mcp_mount_servers``, ``_permission_mode``, ``_session_id``,
-``_session_key``, ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``,
-``_side_read_only``, ``_spec_shell_allowlist``, ``_spec_write_allowlist``,
-``_spec_zero_tools``, ``_work_dir``, ``memory_mode``.
+``_claude_code_pinned``, ``_claude_credential_asks``, ``_claude_keeps_commands_in_own_sandbox``,
+``_claude_write_asks``, ``_include_memory``, ``_launch_mcp_servers``, ``_mcp_mount_servers``,
+``_permission_mode``,
+``_session_agent_spec``, ``_session_id``, ``_session_key``,
+``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``, ``_side_read_only``,
+``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_zero_tools``, ``_work_dir``,
+``memory_mode``.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew import platform_compat
+from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.claude_settings_sources import (
     CLAUDE_SETTINGS_MAX_BYTES,
     read_claude_settings_bytes,
@@ -51,7 +54,11 @@ from kiro_crew.acp.client_timeouts import _INIT_TIMEOUT
 from kiro_crew.acp.harness import claude as claude_mod
 from kiro_crew.acp.harness_tool_names import CLAUDE_READ_ONLY_BUILTINS
 from kiro_crew.acp.raw_sdk_tasks import session_meta_filter
-from kiro_crew.acp.spec_tools_allowlists import claude_ask_rules_for_allowlists
+from kiro_crew.acp.spec_tools_allowlists import (
+    CLAUDE_SHELL_ASK_RULES,
+    CLAUDE_WRITE_ASK_RULES,
+    claude_ask_rules_for_allowlists,
+)
 from kiro_crew.acp.transport_errors import (
     AcpError,
     AcpProcessDied,
@@ -61,6 +68,7 @@ from kiro_crew.acp.transport_errors import (
 from kiro_crew.acp.types import (
     ACP_BACKENDS_FORK_AT_MESSAGE,
     ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP,
+    CC_PERMISSION_MODE_AUTO,
     METHOD_SESSION_FORK,
     METHOD_SESSION_NEW,
     METHOD_SET_MODE,
@@ -100,7 +108,9 @@ _CLAUDE_PINNED_MODE = "default"
 #: ``plan`` is stricter than ``default``, ``acceptEdits`` auto-approves only file
 #: edits, never an MCP call, and ``dontAsk`` refuses every call that is not
 #: pre-approved (the SDK's own contract: "deny if not pre-approved"), so it runs
-#: nothing ``default`` would not.
+#: nothing ``default`` would not. A session that carries
+#: :data:`_CLAUDE_GATE_ASK_RULES` is moved out of ``dontAsk`` anyway, since that mode
+#: would refuse every call those rules send to Crew (:data:`_CLAUDE_ASK_REFUSING_MODE`).
 _CLAUDE_GATE_ESCAPING_MODES = frozenset({"bypassPermissions", "auto"})
 
 #: The chat notice for a session that asked for one of
@@ -149,6 +159,38 @@ _CLAUDE_WITHHELD_PROJECT_FILE = (
 #: later fire in another Claude Code session in that project); ``CronDelete``
 #: removes such work. ``CronList`` only reads Claude's own job list, so it is left out.
 _CLAUDE_SCHEDULER_ASK_RULES: tuple[str, ...] = ("CronCreate", "CronDelete", "ScheduleWakeup")
+
+#: The ``permissions.ask`` rules that send every shell, file-write and web-fetch call
+#: to Crew's gate (the denied commands, the floors, soft confirm, the exfiltration and
+#: sensitive-path checks), whatever the user's or a project's Claude settings
+#: pre-approve. An ``ask`` rule outranks an ``allow`` rule (``Bash(*)``) and the
+#: ``bypassPermissions``, ``acceptEdits`` and ``auto`` modes (measured with Claude
+#: Code 2.1.346), so the call arrives as ``session/request_permission`` and Crew's
+#: approval mode answers it, as on Kiro. ``dontAsk`` turns an ask into a refusal, so a
+#: session that carries these and starts there is moved to ``default``
+#: (:func:`_pin_claude_starting_mode`). Left off a session that requested Claude's own
+#: ``auto`` mode, the owner's opt-in to let its classifier decide.
+_CLAUDE_GATE_ASK_RULES: tuple[str, ...] = (
+    *CLAUDE_SHELL_ASK_RULES,
+    *CLAUDE_WRITE_ASK_RULES,
+    "WebFetch",
+)
+
+#: The starting mode that refuses every ask, moved to ``default`` on a session that
+#: carries :data:`_CLAUDE_GATE_ASK_RULES`.
+_CLAUDE_ASK_REFUSING_MODE = "dontAsk"
+
+
+def _claude_carries_gate_asks(client: ClaudeAcpClient) -> bool:
+    """Whether *client*'s session settings carry :data:`_CLAUDE_GATE_ASK_RULES`."""
+    return getattr(client, "_permission_mode", None) != CC_PERMISSION_MODE_AUTO
+
+
+#: claude-agent-acp's own switch for its idle ``/compact`` timer, which every claude
+#: session envelope turns off in its flag tier (``_claude_session_meta``). Crew owns
+#: idle compaction (``session.idle_compaction``), and a ``/compact`` the adapter starts
+#: by itself runs with no Crew prompt behind it.
+_CLAUDE_ADAPTER_IDLE_COMPACTION_KEY = "idleCompaction"
 
 #: The file tools whose calls on a host credential path ask
 #: (:func:`_claude_credential_ask_rules`). Claude Code applies a ``Read`` rule to
@@ -384,14 +426,29 @@ def _project_settings_restrictions(path: Path) -> list[tuple[str, str]] | None:
 def _project_settings_restrictions_for(
     client: ClaudeAcpClient, path: Path
 ) -> list[tuple[str, str]] | None:
-    """:func:`_project_settings_restrictions`, less the session's own credential and
-    write-protected asks when *path* is another open Crew session's seed: there they
-    are Crew's rules, not the project's, so the command-line budget may leave them out."""
+    """:func:`_project_settings_restrictions`, less Crew's own rules when *path* is
+    another open Crew session's seed: there they are Crew's, not the project's.
+
+    The session's own credential and write-protected asks go, so the command-line
+    budget may leave them out. A crewmate worker also drops the seed's deny rules:
+    in a verified Crew seed they are the other agent's spec limits (a Bot chat's
+    conductor exclusions), and the worker's own limits already ride in its
+    payload. Every other agent carries a sibling seed's denies.
+    """
     found = _project_settings_restrictions(path)
-    own = _own_claude_file_asks(client)
-    if not found or not own or not client._foreign_settings_is_crew_seed(path):
+    if not found:
         return found
-    return [(kind, rule) for kind, rule in found if kind != "ask" or rule not in own]
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    own = _own_claude_file_asks(client)
+    worker = getattr(client, "_agent", None) == MATE_WORKER_AGENT
+    if not (own or worker) or not client._foreign_settings_is_crew_seed(path):
+        return found
+    return [
+        (kind, rule)
+        for kind, rule in found
+        if not (kind == "ask" and rule in own) and not (kind == "deny" and worker)
+    ]
 
 
 def _exclude_foreign_local_settings(
@@ -782,7 +839,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     (:data:`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET`), the write-protected ones left out first.
 
     Otherwise only the settings' delivery (``claude_mod.name_settings_delivery``),
-    unless this session leaves a project-owned ``settings.local.json`` out: then
+    the idle compaction switch and, inside Crew's Linux launcher, Claude Code's own
+    sandbox switch (both below), unless this session leaves a project-owned
+    ``settings.local.json`` out: then
     ``settingSources`` is ``user`` alone, Crew's payload rides ``settings``, and
     ``allowDangerouslySkipPermissions`` is off so no settings file can start the
     session in ``bypassPermissions``. The exclusion is read from the
@@ -825,6 +884,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     sets there is lost; ``settings.env`` is the flag tier, which Claude Code
     applies after the user, project and local tiers' ``env``, so none of those
     can set the switch back.
+
+    Every session's ``settings`` turn the adapter's own idle compaction off
+    (:data:`_CLAUDE_ADAPTER_IDLE_COMPACTION_KEY`): Crew's ``session.idle_compaction``
+    is the one idle compaction a claude chat runs.
 
     Beside ``options``, a backend in ``ACP_BACKENDS_RAW_SDK_TASKS`` asks for the raw SDK
     messages of its background tasks and API retries, ``emitRawSDKMessages``
@@ -878,6 +941,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     )
     if full_toolset:
         carried_asks = [*carried_asks, *_CLAUDE_SCHEDULER_ASK_RULES]
+        if _claude_carries_gate_asks(self):
+            carried_asks.extend(rule for rule in _CLAUDE_GATE_ASK_RULES if rule not in carried_asks)
     if carried_asks:
         carried_settings = dict(options.get("settings") or {})
         carried_permissions = dict(carried_settings.get("permissions") or {})
@@ -1018,6 +1083,22 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         flag = dict(options.get("settings") or {})
         flag["env"] = {**dict(flag.get("env") or {}), _CLAUDE_DISABLE_AUTO_MEMORY_ENV: "1"}
         options["settings"] = flag
+    # The adapter's idle timer fires ``/compact`` on its own, whatever
+    # ``session.idle_compaction`` says, as a turn Crew never started. The flag tier
+    # outranks every settings file, so no file can turn it back on.
+    options["settings"] = {
+        **dict(options.get("settings") or {}),
+        _CLAUDE_ADAPTER_IDLE_COMPACTION_KEY: False,
+    }
+    # Claude Code's own Bash sandbox cannot start inside Crew's Linux launcher, whose
+    # seccomp filter refuses the mounts it needs, so with it on every command fails.
+    # Turned off here, where only a managed file outranks the flag tier: commands then
+    # run inside Crew's sandbox, its masks and seals kept. Left as the settings say
+    # when one sets ``sandbox.allowUnsandboxedCommands: false`` (read at spawn).
+    if launch_mod._launcher_enters_exec_cwd(self) and not getattr(
+        self, "_claude_keeps_commands_in_own_sandbox", True
+    ):
+        options["settings"] = {**options["settings"], "sandbox": {"enabled": False}}
     claude_mod.name_settings_delivery(options)
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)
@@ -1143,7 +1224,10 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | 
     mode, is pinned: ``session/set_mode`` moves it to
     :data:`_CLAUDE_PINNED_MODE`, and the call must succeed. A stricter or
     narrower mode the operator chose (``plan``, ``acceptEdits``) is kept,
-    never widened. No prompt has run yet, so no tool call can happen in
+    never widened. A ``dontAsk`` start on a session that carries
+    :data:`_CLAUDE_GATE_ASK_RULES` (not a zero-tool or Side Chat one) is moved
+    too, on every path and whatever ``KIROCREW_CC_PIN_INHERITED_MODE`` says: that
+    mode would refuse each call those asks send to Crew. No prompt has run yet, so no tool call can happen in
     between. A pin that fails stops the harness: the session never runs with
     Crew's tools under a mode that approves on its own.
 
@@ -1203,7 +1287,16 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | 
     side = getattr(self, "_side_read_only", False)
     zero_tools = getattr(self, "_spec_zero_tools", False)
     depends_on_options = excludes_local or side or zero_tools
-    pin_inherited = not depends_on_options and resolve_cc_pin_inherited_mode()
+    modes = resp.get("modes")
+    current = modes.get("currentModeId") if isinstance(modes, dict) else None
+    # A ``dontAsk`` start would refuse every call the gate asks carry, so such a
+    # session is moved to ``default`` whatever the inherited-mode setting says.
+    refuses_asks = (
+        current == _CLAUDE_ASK_REFUSING_MODE
+        and not (zero_tools or side)
+        and _claude_carries_gate_asks(self)
+    )
+    pin_inherited = not depends_on_options and (resolve_cc_pin_inherited_mode() or refuses_asks)
     # Narrowed built-ins and a held project server also ride the options, so they
     # reach the floor check below even though they need no mode pin.
     if not (pin_inherited or self._claude_session_needs_options()):
@@ -1221,7 +1314,9 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | 
     # projection cache, so deriving it again here would read the spec and the
     # settings files on the event loop.
     if not depends_on_options and (
-        below_floor or not pin_inherited or not getattr(self, "_mcp_mount_servers", None)
+        below_floor
+        or not pin_inherited
+        or not (refuses_asks or getattr(self, "_mcp_mount_servers", None))
     ):
         return None
     if zero_tools and not (excludes_local or side):
@@ -1230,16 +1325,16 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | 
     if excludes_local:
         await self._verify_claude_project_denies_unchanged()
     session_id = resp.get("sessionId") or self._session_id
-    modes = resp.get("modes")
-    current = modes.get("currentModeId") if isinstance(modes, dict) else None
     requested = None if (excludes_local or side) else self._permission_mode
-    if isinstance(current, str) and (
-        current not in _CLAUDE_GATE_ESCAPING_MODES or current == requested
+    if (
+        isinstance(current, str)
+        and not refuses_asks
+        and (current not in _CLAUDE_GATE_ESCAPING_MODES or current == requested)
     ):
         return None
     logger.warning(
-        "claude session started in mode %r, which approves calls without asking "
-        "Crew's gate or was not reported; pinning %r before the first prompt",
+        "claude session started in mode %r, which approves or refuses calls without "
+        "asking Crew's gate, or was not reported; pinning %r before the first prompt",
         _scrub_observed(current if isinstance(current, str) else ""),
         _CLAUDE_PINNED_MODE,
     )
@@ -1336,10 +1431,66 @@ def _harness_session_meta(self: ClaudeAcpClient, mcp_servers: Any) -> dict[str, 
 
     Built AFTER the array it travels with: the envelope carries the setting sources
     that array was authorized under, and a zero-tool session whose array mounts a
-    server is refused here (:func:`refuse_claude_zero_tool_mounts`).
+    server is refused here (:func:`refuse_claude_zero_tool_mounts`). A required run's
+    session is checked here too (:func:`_check_claude_required_run`), before the
+    request that would create it is sent.
     """
     refuse_claude_zero_tool_mounts(getattr(self, "_spec_zero_tools", False), mcp_servers)
-    return self._claude_session_meta()
+    meta = self._claude_session_meta()
+    if getattr(self, "_agent_version_read", False):
+        version = getattr(self, "_agent_version", "") or ""
+    else:
+        version = getattr(self, "_claude_adapter_disk_version", "") or ""
+    _check_claude_required_run(
+        getattr(self, "_session_key", "") or "",
+        version,
+        getattr(self, "_session_agent_spec", None),
+        meta,
+        mcp_servers,
+        getattr(self, "_claude_code_pinned", "") or "",
+    )
+    return meta
+
+
+def _check_claude_required_run(
+    session_key: str,
+    version: str,
+    spec: Any,
+    meta: Any,
+    mcp_servers: Any,
+    pinned_build: str = "",
+) -> None:
+    """Stop a required run's session whose envelope or adapter does not hold its claim.
+
+    Only a session ``required_harness.note_session_pick`` marked. ``version`` is the
+    handshake's ``agentInfo.version`` once read, else the one the launch read
+    (``_claude_adapter_disk_version``), as the setting-sources floor check reads it.
+    ``spec`` is the one the client projected the array from; none is not bounded.
+    ``pinned_build`` is the adapter's own Claude Code build the launch named for the
+    process (``ClaudeLaunch`` records it as ``_claude_code_pinned``); a session on a
+    process no launch pinned, such as the shared runtime's, has none and is refused.
+    Raises :class:`AcpRuntimeError` leading with the refusal code.
+    """
+    from kiro_crew import required_harness
+    from kiro_crew.acp.session_handle import AcpRuntimeError
+
+    pick = required_harness.session_pick(session_key)
+    if pick is None:
+        return
+    claude_code = (meta or {}).get("claudeCode") if isinstance(meta, dict) else None
+    options = (claude_code or {}).get("options") if isinstance(claude_code, dict) else None
+    names = [str(e.get("name")) for e in mcp_servers or () if isinstance(e, dict) and e.get("name")]
+    try:
+        required_harness.check_claude_session(
+            pick,
+            agent_version=version,
+            options=options if isinstance(options, dict) else {},
+            mcp_server_names=names,
+            spec=spec,
+            claude_code=pinned_build,
+        )
+    except required_harness.RequiredHarnessUnavailable as exc:
+        raise AcpRuntimeError(str(exc)) from None
 
 
 async def _retry_after_model_substitution(

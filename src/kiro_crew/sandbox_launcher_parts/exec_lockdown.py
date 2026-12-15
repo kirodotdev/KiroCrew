@@ -30,6 +30,17 @@ def scrub_env(launch):
                 del environ[key]
                 break
     _drop_sealed_temp_env(launch)
+    # The session and accessibility buses are masked, so no bus is reachable here.
+    # ``disabled:`` is a transport libdbus, GDBus and godbus refuse at parse, with no
+    # connect and no ``dbus-launch``: a client left with no address, or one naming a
+    # masked socket it finds is not a socket, would otherwise start a private bus daemon
+    # per command. Set on every spawn, whatever the caller passed, so an address the
+    # mask cannot cover (an abstract socket) is not handed to cooperative clients. The
+    # one spawn planned with the session services kept (the gateway's pod CLI) keeps
+    # what it was handed.
+    if not launch.keep_session_bus:
+        environ["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
+        environ["AT_SPI_BUS_ADDRESS"] = "disabled:"
     # Mark the sandboxed tree so an in-sandbox wrap_argv knows OS isolation is already
     # active (a nested unshare is seccomp-denied), and record WHICH tier it was built
     # at, so a passthrough can detect a requested-vs-active tier downgrade.

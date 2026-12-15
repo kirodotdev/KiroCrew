@@ -213,6 +213,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RefuseRedirects,
         _SigningError,
         _SigV4Signer,
+        _tls_available,
         _url_error,
         build_ollama_backend,
         egress_url,
@@ -405,6 +406,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         install_query_prefix_cache,
     )
     from kiro_crew.embeddings_rest import (  # noqa: F401
+        populate_weight_pages,
         rest_if_idle,
         wake_embedder,
     )
