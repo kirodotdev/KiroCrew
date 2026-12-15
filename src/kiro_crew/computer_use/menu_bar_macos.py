@@ -20,9 +20,10 @@ What the reader does:
 * It walks ``AXMenuBar`` from the application element, skipping the bar's first item,
   the Apple menu, which belongs to the system rather than to the app. Each item's key
   equivalent is ``AXMenuItemCmdChar`` with ``AXMenuItemCmdModifiers``, turned into the
-  same ``(keycode, flags)`` pair :func:`keymap.parse_key` returns, so a chord and an
-  item are compared in one form. An item whose character the US keymap does not type
-  (an arrow, a function key, Delete) is never matched, and its chord goes as before.
+  same ``(keycode, flags)`` pair ``macos_keyboard_layout.parse_key`` returns for a
+  chord, through the same table of the current keyboard layout, so a chord and an item
+  are compared in one form. An item whose character no key of the layout types (an
+  arrow, a function key, Delete) is never matched, and its chord goes as before.
 * The first item that matches wins, in menu order, which is the order AppKit searches.
 * The walk is bounded by :data:`MAX_MENU_ITEMS` items, :data:`MAX_MENU_DEPTH` levels of
   submenu and :data:`MENU_READ_BUDGET_SECS` of reading. A menu bar that cannot be
@@ -42,7 +43,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from kiro_crew.computer_use import apps_macos, keymap, macos_ffi, render
+from kiro_crew.computer_use import apps_macos, keymap, macos_ffi, macos_keyboard_layout, render
+from kiro_crew.computer_use.macos_keyboard_layout import LayoutTable
 from kiro_crew.computer_use.snapshot_macos import CHROMIUM_BROWSER_BUNDLE_IDS
 from kiro_crew.computer_use.types import AX_ENABLED, AX_TITLE, AppRef
 
@@ -116,23 +118,25 @@ class _Stop(Exception):
     """A walk reached one of its bounds."""
 
 
-def item_chord(char: str, modifiers: "int | None") -> "tuple[int, int] | None":
-    """The ``(keycode, flags)`` a menu shortcut is, as :func:`keymap.parse_key` gives it.
+def item_chord(
+    char: str, modifiers: "int | None", table: "LayoutTable | None"
+) -> "tuple[int, int] | None":
+    """The ``(keycode, flags)`` a menu shortcut is, as a chord is sent on *table*'s layout.
 
     *char* is ``AXMenuItemCmdChar`` and *modifiers* ``AXMenuItemCmdModifiers`` (absent
     reads as 0, Cmd alone). A letter is folded to lower case first, so Shift comes only
-    from the modifier bits; a character that needs Shift on the US layout (``?``,
-    ``{``) carries it, as it does in a chord. ``None`` for a shortcut without Cmd and
-    for a character the US keymap does not type.
+    from the modifier bits; a character that needs Shift on the layout (``?`` on a US
+    one) carries it, as it does in a chord. ``None`` for a shortcut without Cmd, for a
+    character no key of the layout types, and for any character when *table* is None.
     """
     bits = modifiers or 0
     if bits & MENU_MODIFIER_NO_COMMAND or len(char) != 1:
         return None
-    keystroke = keymap.char_keystroke(char.lower())
+    keystroke = macos_keyboard_layout.shortcut_key(char.lower(), table)
     if keystroke is None:
         return None
-    keycode, implied = keystroke
-    flags = keymap.FLAG_COMMAND | implied
+    keycode, needs_shift = keystroke
+    flags = keymap.FLAG_COMMAND | (keymap.FLAG_SHIFT if needs_shift else 0)
     if bits & MENU_MODIFIER_SHIFT:
         flags |= keymap.FLAG_SHIFT
     if bits & MENU_MODIFIER_OPTION:
@@ -145,8 +149,11 @@ def item_chord(char: str, modifiers: "int | None") -> "tuple[int, int] | None":
 class _Walk:
     """One bounded search of a menu bar for the item a chord reaches."""
 
-    def __init__(self, want: "tuple[int, int]", clock: Callable[[], float]) -> None:
+    def __init__(
+        self, want: "tuple[int, int]", table: "LayoutTable | None", clock: Callable[[], float]
+    ) -> None:
         self.want = want
+        self.table = table
         self.clock = clock
         self.deadline = clock() + MENU_READ_BUDGET_SECS
         self.read = 0
@@ -190,7 +197,7 @@ class _Walk:
             raise _Stop
         char = macos_ffi.ax_str(item, AX_MENU_ITEM_CMD_CHAR)
         if char:
-            if item_chord(char, _modifiers(item)) != self.want:
+            if item_chord(char, _modifiers(item), self.table) != self.want:
                 return None
             return MenuItem(
                 path=tuple(_title(elem) for elem in (*trail, item)),
@@ -213,10 +220,16 @@ def _title(elem: Any) -> str:
 
 
 def find_menu_item(
-    pid: int, keycode: int, flags: int, *, clock: Callable[[], float] = time.monotonic
+    pid: int,
+    keycode: int,
+    flags: int,
+    table: "LayoutTable | None",
+    *,
+    clock: Callable[[], float] = time.monotonic,
 ) -> "MenuItem | None":
     """The menu item of *pid* whose shortcut is the chord ``(keycode, flags)``, or ``None``.
 
+    *table* is the keyboard layout the chord was resolved on (None for a named key).
     ``None`` for a chord without Cmd, when no item matches, when the menu bar cannot be
     read, when the walk reaches a bound, and on any exception.
     """
@@ -227,7 +240,7 @@ def find_menu_item(
         with macos_ffi.ax_application(int(pid)) as app_elem:
             if not app_elem:
                 return None
-            return _Walk(want, clock).bar(app_elem)
+            return _Walk(want, table, clock).bar(app_elem)
     except _Stop:
         logger.debug("menu bar walk for pid %s stopped at a bound", pid)
     except Exception:
@@ -251,20 +264,26 @@ def keeps_key_route(pid: int) -> bool:
 
 
 def background_chord_refusal(
-    app: AppRef, key: str, keycode: int, flags: int, frontmost: "bool | None"
+    app: AppRef,
+    key: str,
+    keycode: int,
+    flags: int,
+    frontmost: "bool | None",
+    table: "LayoutTable | None",
 ) -> "str | None":
     """The refusal for a Cmd chord that is a menu shortcut of a background native app.
 
     ``None``, so the key goes as before, for a chord without Cmd, for an app that reads
     as frontmost, for a browser or an Electron app, and when no menu item is found.
     *frontmost* is ``apps_macos.is_frontmost``'s answer; an unreadable one (``None``)
-    is not frontmost here, and the refusal says the app may not be.
+    is not frontmost here, and the refusal says the app may not be. *table* is the
+    keyboard layout the chord was resolved on, for the menu items' characters.
     """
     if not flags & keymap.FLAG_COMMAND or frontmost is True:
         return None
     if keeps_key_route(app.pid):
         return None
-    item = find_menu_item(app.pid, keycode, flags)
+    item = find_menu_item(app.pid, keycode, flags, table)
     if item is None:
         return None
     return REFUSAL_BACKGROUND_MENU_CHORD.format(

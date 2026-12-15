@@ -384,7 +384,8 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CF, "CFNumberGetValue", c_bool, [c_void_p, c_int, c_void_p]),
     (LIB_CF, "CFBooleanGetTypeID", _CF_TYPE_ID, []),
     (LIB_CF, "CFBooleanGetValue", c_bool, [c_void_p]),
-    # ── CoreFoundation: data (the ImageIO encode sink) ──
+    # ── CoreFoundation: data (the ImageIO encode sink, a keyboard layout's bytes) ──
+    (LIB_CF, "CFDataGetTypeID", _CF_TYPE_ID, []),
     (LIB_CF, "CFDataCreateMutable", c_void_p, [c_void_p, c_long]),
     (LIB_CF, "CFDataGetLength", c_long, [c_void_p]),
     (LIB_CF, "CFDataGetBytePtr", POINTER(c_ubyte), [c_void_p]),
@@ -567,6 +568,8 @@ class TypeIds:
     dictionary: int
     number: int
     boolean: int
+    # ``CFData``, the type of a keyboard layout's ``uchr`` bytes.
+    data: int
     ax_element: int
     # ``AXValue`` — the opaque box ``AXPosition``/``AXSize`` come wrapped in. A
     # separate id from ``ax_element``: handing an ``AXValue`` to an
@@ -689,6 +692,7 @@ def _frameworks() -> Libs:
             dictionary=int(libs.cf.CFDictionaryGetTypeID()),
             number=int(libs.cf.CFNumberGetTypeID()),
             boolean=int(libs.cf.CFBooleanGetTypeID()),
+            data=int(libs.cf.CFDataGetTypeID()),
             ax_element=int(libs.ax.AXUIElementGetTypeID()),
             ax_value=int(libs.ax.AXValueGetTypeID()),
         )
