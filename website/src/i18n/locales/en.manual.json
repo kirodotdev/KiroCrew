@@ -11324,6 +11324,7 @@
         "decisions_provider_saved_unavailable": "Saved, not available",
         "decisions_entry_saved_unavailable": "Nothing is sent to {{name}}: it is still saved in your settings but is not available now. Clearing it removes only {{name}} from your settings and leaves no decision model chosen, or you can pick another model below.",
         "decisions_entry_unavailable": "Not available now.",
+        "decisions_provider_glibc_too_old": "Needs glibc {{required}} or newer. This machine has {{found}}.",
         "decisions_provider_use_named": "Use {{name}}",
         "decisions_provider_use_none": "Use no model",
         "decisions_admin_disabled": "Your administrator's policy turns off decision models for this dashboard, so their settings are not shown here.",
