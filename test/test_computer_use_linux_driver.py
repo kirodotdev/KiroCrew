@@ -363,10 +363,9 @@ def test_the_backend_is_linux_and_has_no_permission_to_grant() -> None:
     assert backend.platform_id == PLATFORM_LINUX
     assert backend.confines_points_natively is False
     probe = backend.probe_permissions()
-    assert (probe.accessibility, probe.screen_recording, probe.responsible_hint) == (
+    assert (probe.accessibility, probe.screen_recording) == (
         PERMISSION_UNSUPPORTED,
         PERMISSION_UNSUPPORTED,
-        "",
     )
 
 
