@@ -27,9 +27,11 @@ backend is reverse-proxied at ``/apps/dev-fleet/api/``):
     service manager, so the backend cannot start or stop one.
 ``POST pod-relay``
     The backend's pod reads and its pinned stops (``pod_cli.relayable``), for Dev
-    Fleet's own app token: they start nothing and return no credential. A stop runs
+    Fleet's own app token: they start nothing and return no credential, and a pod's
+    log is redacted before it is answered. A stop runs
     only for this fleet's own worktree record of the pod's name, against that
-    record's path (``403 not_this_fleets_worktree`` otherwise).
+    record's path, and a log read only for a pod name such a record names
+    (``403 not_this_fleets_worktree`` otherwise).
 
 The live-target cutover, the pointer state and the removal leases are Kiro Crew's own
 routes under ``/api/gateway/live-target`` (App Kit seam level 34), and the restart is
@@ -45,6 +47,7 @@ state, the owner gate and the audit rows are the app context's (``_host``).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from typing import Any, Awaitable, Callable
@@ -374,19 +377,35 @@ async def _fleet_record_stop(
     name, checkout = args[1], args[4]
     if "\x00" in checkout:
         return None, _not_relayable()
+    recorded = await _fleet_record_path(name)
+    if recorded is None or not await asyncio.to_thread(_same_path, recorded, checkout):
+        return None, _not_this_fleets_worktree(request)
+    return [*args[:4], recorded, *args[5:]], None
+
+
+async def _fleet_record_path(name: str) -> str | None:
+    """The path of this fleet's own worktree record of pod *name*, or ``None``.
+
+    The lookup Stop makes for a worktree whose files are gone
+    (``repository._find_retained_worktree_path``): every record but the primary
+    checkout's counts, and an ambiguous name matches none. A host with no usable
+    checkout has no record.
+    """
     try:
         recorded, _err = await repository._find_retained_worktree_path(name)
     except repository.RepoUnavailable:
-        recorded = None
-    if recorded is None or not await asyncio.to_thread(_same_path, recorded, checkout):
-        return None, _deny(
-            request,
-            "dev_fleet_pod_relay",
-            "the checkout is not this fleet's worktree of that name",
-            status=403,
-            code="not_this_fleets_worktree",
-        )
-    return [*args[:4], recorded, *args[5:]], None
+        return None
+    return recorded
+
+
+def _not_this_fleets_worktree(request: web.Request) -> web.Response:
+    return _deny(
+        request,
+        "dev_fleet_pod_relay",
+        "the checkout is not this fleet's worktree of that name",
+        status=403,
+        code="not_this_fleets_worktree",
+    )
 
 
 @_require_enabled
@@ -394,17 +413,22 @@ async def handle_pod_relay(request: web.Request) -> web.Response:
     """POST /api/apps/dev-fleet/pod-relay — run one relayable pod CLI call here.
 
     Body ``{args, timeout}``; answers ``{rc, stdout, stderr}``. The sandboxed backend's
-    pod reads and its pinned stops (``pod_cli.relayable``: ``ls``, ``status``, and
-    ``down`` with ``--expect-checkout``) need the user service manager, which Kiro
-    Crew's sandbox keeps from sandboxed processes, so the backend asks the gateway to
-    run them. Admits Dev Fleet's own app token and the dashboard owner. Nothing it runs
-    starts a pod or hands back a credential, which is why the app token, readable by
-    the backend's build children, may call it; a pod start stays the owner's own
+    pod reads and its pinned stops (``pod_cli.relayable``: ``ls``, ``status``,
+    ``logs``, and ``down`` with ``--expect-checkout``) need the user service manager,
+    which Kiro Crew's sandbox keeps from sandboxed processes, so the backend asks the
+    gateway to run them. Admits Dev Fleet's own app token and the dashboard owner.
+    Nothing it runs starts a pod or hands back a credential, which is why the app
+    token, readable by the backend's build children, may call it: a pod's log can
+    hold one, so a ``logs`` answer is redacted here (:func:`_redacted_logs`) before it
+    leaves the gateway, as the page shows it. A pod start stays the owner's own
     request (:func:`handle_page_pod_up`). A stop runs only for this fleet's own
     worktree record of the pod's name, against that record's path, and any other stop
-    is refused 403 ``not_this_fleets_worktree`` (:func:`_fleet_record_stop`). A host
-    with no usable checkout answers a read 409 ``repo_unavailable`` with the sentence
-    pod-up gives (``agent_pod_api.repo_unavailable``); it has no record to stop.
+    is refused 403 ``not_this_fleets_worktree`` (:func:`_fleet_record_stop`). A log
+    read runs only for a pod name such a record names, as the page's own read is held
+    to this repository's worktree of that name, and any other is refused the same
+    way. A host with no usable checkout answers ``ls`` and ``status`` 409
+    ``repo_unavailable`` with the sentence pod-up gives
+    (``agent_pod_api.repo_unavailable``); it has no record to stop or read a log of.
     """
     if request.get("app") != APP_NAME:
         refused = await require_owner(request, "dev_fleet_pod_relay")
@@ -427,17 +451,37 @@ async def handle_pod_relay(request: web.Request) -> web.Response:
             return refusal
         assert bound is not None
         args = bound
+    elif args[0] == "logs" and await _fleet_record_path(args[1]) is None:
+        return _not_this_fleets_worktree(request)
     try:
         rc, stdout, stderr = await pod_cli.spawn_here(args, timeout=timeout)
     except repository.RepoUnavailable as exc:
         # spawn_here reads the checkout (its cwd) before it runs anything.
         return agent_pod_api.repo_unavailable(str(exc))
+    if args[0] == "logs":
+        stdout, stderr = _redacted_logs(stdout), runtime._redact(stderr)
     audit(
         "dev_fleet_pod_relay",
         "success" if rc == 0 else "failure",
         resources=runtime._redact(" ".join(args[:2])),
     )
     return web.json_response({"rc": rc, "stdout": stdout, "stderr": stderr})
+
+
+def _redacted_logs(stdout: str) -> str:
+    """``pod logs --json``'s answer with its log redacted, or the whole text redacted.
+
+    The log is the one field that carries a pod's output, so it is redacted in place
+    and the answer keeps its shape for the backend's parse. Output of any other shape
+    is redacted whole, and the backend refuses it as it would refuse it unredacted.
+    """
+    try:
+        doc = json.loads(stdout)
+    except ValueError:
+        return runtime._redact(stdout)
+    if not (isinstance(doc, dict) and isinstance(doc.get("log"), str)):
+        return runtime._redact(stdout)
+    return json.dumps({**doc, "log": runtime._redact(doc["log"])})
 
 
 def _audit(

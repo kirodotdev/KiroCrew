@@ -3,11 +3,11 @@
 A pod is a user service, and Kiro Crew's sandbox does not let a sandboxed process reach
 the user service manager. So the fleet row's Up, Restart and Down are gateway routes for
 the dashboard owner (``pod-up``, ``pod-restart``, ``pod-down``), and the backend's own
-pod reads and pinned stops go through the gateway's ``pod-relay``
+pod reads, its log reads and its pinned stops go through the gateway's ``pod-relay``
 (``pod_cli.relayable``), which Dev Fleet's app token may call because nothing it runs
 starts a pod or returns a credential. These tests pin which calls relay, the relay
-route's gates, that a relayed stop is bound to this fleet's own worktree record, the
-page routes' gates, and the backend's client.
+route's gates, that a relayed stop or log read is bound to this fleet's own worktree
+record, that a relayed log is redacted, the page routes' gates, and the backend's client.
 """
 
 from __future__ import annotations
@@ -20,17 +20,22 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from dev_fleet_host_fixtures import audit_rows_fixture  # noqa: F401 - fixture
 
 from kiro_crew.apps.builtins.dev_fleet import (
     agent_pod_api,
     gateway_routes,
+    http_api,
     pod_cli,
     pointer_broker,
     repository,
     runtime,
+    worktree_ops,
 )
+
+#: The page's largest log read, the most a relayed ``logs`` may ask for.
+_MAX = pod_cli.MAX_LOG_LINES
 
 # --- which calls relay ---
 
@@ -59,7 +64,21 @@ from kiro_crew.apps.builtins.dev_fleet import (
         (["up", "wt-a", "--json"], 60, False),
         (["restart", "wt-a", "--json"], 60, False),
         (["provision", "wt-a"], 60, False),
-        (["logs", "wt-a", "--json", "-n", "50"], 30, False),
+        (["logs", "wt-a", "--json", "-n", "50"], 30, True),
+        (["logs", "wt-a", "--json", "-n", "1"], 30, True),
+        (["logs", "wt-a", "--json", "-n", str(_MAX)], 30, True),
+        (["logs", "../x", "--json", "-n", "50"], 30, False),
+        (["logs", "wt-a", "--json"], 30, False),
+        (["logs", "wt-a", "--json", "-n"], 30, False),
+        (["logs", "wt-a", "--json", "-n", "ten"], 30, False),
+        (["logs", "wt-a", "--json", "-n", "0"], 30, False),
+        (["logs", "wt-a", "--json", "-n", "-5"], 30, False),
+        (["logs", "wt-a", "--json", "-n", "050"], 30, False),
+        (["logs", "wt-a", "--json", "-n", "\u0665\u0660"], 30, False),
+        (["logs", "wt-a", "--json", "-n", str(_MAX + 1)], 30, False),
+        (["logs", "wt-a", "--json", "-n", "50", "--follow"], 30, False),
+        (["logs", "wt-a", "-n", "50", "--json"], 30, False),
+        (["logs", "wt-a"], 30, False),
         (["token", "wt-a"], 30, False),
         (["api", "wt-a", "GET", "/api/health"], 30, False),
         (["exec", "wt-a", "--", "status"], 30, False),
@@ -73,6 +92,24 @@ from kiro_crew.apps.builtins.dev_fleet import (
 )
 def test_only_the_reads_and_the_pinned_stop_relay(args: Any, timeout: Any, ok: bool) -> None:
     assert pod_cli.relayable(args, timeout) is ok
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["", "&n=0", "&n=1", "&n=100", "&n=99999", "&n=ten"])
+async def test_every_log_read_the_page_asks_for_relays(monkeypatch, query: str) -> None:
+    """The page's cap and the relay's are one number, so no page read runs in the sandbox."""
+    monkeypatch.setattr(repository, "_valid_worktree_names", AsyncMock(return_value={"wt-a"}))
+    seen: list[int] = []
+
+    async def _logs(name: str, n: int) -> dict[str, Any]:
+        seen.append(n)
+        return {"ok": True, "logs": ""}
+
+    monkeypatch.setattr(worktree_ops, "_pod_logs", _logs)
+    await http_api.api_dev_fleet_pod_logs(
+        make_mocked_request("GET", f"/api/pod/logs?name=wt-a{query}")
+    )
+    assert pod_cli.relayable(["logs", "wt-a", "--json", "-n", str(seen[0])], 30)
 
 
 @pytest.fixture
@@ -114,6 +151,28 @@ async def test_with_no_relay_every_call_runs_here(monkeypatch, no_relay) -> None
     monkeypatch.setattr(pod_cli, "spawn_here", _here)
     await pod_cli.listing()
     assert local == [["ls", "--json"]]
+
+
+@pytest.mark.asyncio
+async def test_a_sandboxed_backend_reads_a_pods_log_through_the_relay(
+    monkeypatch, no_relay
+) -> None:
+    """The read the page's Load pod logs makes answers from the gateway, not the sandbox."""
+    monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
+    monkeypatch.setattr(runtime, "_redact", lambda text: text)
+    relayed: list[tuple[list[str], int]] = []
+
+    async def _relay(args: list[str], timeout: int) -> tuple[int, str, str]:
+        relayed.append((args, timeout))
+        return 0, json.dumps({"name": "wt-a", "lines": 50, "log": "booted"}), ""
+
+    async def _here(args: list[str], *, timeout: int) -> tuple[int, str, str]:
+        raise AssertionError(f"pod {args[0]} ran in the sandboxed backend")
+
+    monkeypatch.setattr(pod_cli, "spawn_here", _here)
+    pod_cli.install_relay(_relay)
+    assert await worktree_ops._pod_logs("wt-a", 50) == {"ok": True, "logs": "booted"}
+    assert relayed == [(["logs", "wt-a", "--json", "-n", "50"], 30)]
 
 
 @pytest.mark.asyncio
@@ -198,6 +257,20 @@ class TestThePodRelayRoute:
         assert gates["spawned"] == [(["ls", "--json"], 30)]
 
     @pytest.mark.asyncio
+    async def test_a_log_read_over_the_cap_is_refused_with_nothing_run(self, gates) -> None:
+        client = await _client(_make_app("dev-fleet"))
+        try:
+            resp = await client.post(
+                "/api/apps/dev-fleet/pod-relay",
+                json={"args": ["logs", "wt-a", "--json", "-n", str(_MAX + 1)], "timeout": 30},
+            )
+            assert resp.status == 400
+            assert (await resp.json())["code"] == "not_relayable"
+        finally:
+            await client.close()
+        assert gates["spawned"] == []
+
+    @pytest.mark.asyncio
     async def test_a_start_is_refused_with_nothing_run(self, gates) -> None:
         client = await _client(_make_app("dev-fleet"))
         try:
@@ -273,16 +346,21 @@ def _down(name: str, checkout: str, *tail: str) -> dict[str, Any]:
     return {"args": ["down", name, "--json", "--expect-checkout", checkout, *tail], "timeout": 60}
 
 
-class TestARelayedStopIsBoundToThisFleetsRecord:
-    """A relayed ``down`` stops only a pod of this fleet's own worktree record of its name.
+def _logs(name: str) -> dict[str, Any]:
+    return {"args": ["logs", name, "--json", "-n", "50"], "timeout": 30}
+
+
+class TestARelayIsBoundToThisFleetsRecord:
+    """A relayed ``down`` or ``logs`` reaches only a pod of this fleet's own worktree record.
 
     The gateway reads its repository's worktree records the way Stop does for a
     worktree whose files are gone (``repository._find_retained_worktree_path``),
     through the real parse of ``git worktree list --porcelain``: every record but the
     primary checkout's counts, a removed checkout's record and a locked record whose
     files are gone included. The caller's path only selects: the stop runs against the
-    record's own path, and anything else is refused 403 with a denied audit row and
-    nothing run.
+    record's own path. A log read needs a record of the pod's name, as the page's own
+    read needs this repository's worktree of that name. Anything else is refused 403
+    with a denied audit row and nothing run.
     """
 
     @pytest.fixture
@@ -442,6 +520,62 @@ class TestARelayedStopIsBoundToThisFleetsRecord:
         ]
 
     @pytest.mark.asyncio
+    async def test_the_app_token_reads_a_pods_log_here_redacted(
+        self, gates, fleet, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(runtime, "_redact", lambda text: text.replace("SECRET", "***"))
+        doc = {"name": "wt-a", "lines": 50, "log": "boot SECRET"}
+
+        async def _here(args: list[str], *, timeout: int) -> tuple[int, str, str]:
+            gates["spawned"].append((args, timeout))
+            return 0, json.dumps(doc), "warn SECRET"
+
+        monkeypatch.setattr(pod_cli, "spawn_here", _here)
+        status, answer = await self._relay(_logs("wt-a"))
+        assert status == 200
+        assert answer["rc"] == 0
+        assert json.loads(answer["stdout"]) == {**doc, "log": "boot ***"}
+        assert answer["stderr"] == "warn ***"
+        assert gates["spawned"] == [(["logs", "wt-a", "--json", "-n", "50"], 30)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "stdout", ["not json SECRET", '["SECRET"]', '{"log": 1, "x": "SECRET"}']
+    )
+    async def test_a_log_answer_of_another_shape_is_redacted_whole(
+        self, gates, fleet, monkeypatch, stdout: str
+    ) -> None:
+        monkeypatch.setattr(runtime, "_redact", lambda text: text.replace("SECRET", "***"))
+
+        async def _here(args: list[str], *, timeout: int) -> tuple[int, str, str]:
+            return 0, stdout, ""
+
+        monkeypatch.setattr(pod_cli, "spawn_here", _here)
+        status, answer = await self._relay(_logs("wt-a"))
+        assert status == 200
+        assert answer["stdout"] == stdout.replace("SECRET", "***")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name",
+        ["wt-x", "main", "repo", "wt-other"],
+        ids=[
+            "no record",
+            "the primary checkout's pod",
+            "the primary checkout's folder",
+            "another fleet's worktree",
+        ],
+    )
+    async def test_a_log_read_with_no_record_of_this_fleet_is_refused(
+        self, gates, fleet, audit_rows, name
+    ) -> None:
+        status, body = await self._relay(_logs(name))
+        assert status == 403
+        assert body["code"] == "not_this_fleets_worktree"
+        assert gates["spawned"] == []
+        assert _relay_rows(audit_rows) == [_NOT_THIS_FLEETS_ROW]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "args, timeout",
         [
@@ -537,14 +671,16 @@ class TestARelayWithNoCheckout:
     @pytest.mark.parametrize(
         "no_checkout", list(_NO_CHECKOUT.values()), ids=list(_NO_CHECKOUT), indirect=True
     )
-    async def test_a_stop_finds_no_record_and_is_refused(
-        self, no_checkout, audit_rows, tmp_path
+    @pytest.mark.parametrize("call", ["down", "logs"])
+    async def test_a_stop_or_log_read_finds_no_record_and_is_refused(
+        self, no_checkout, audit_rows, tmp_path, call
     ) -> None:
-        """With no usable checkout there is no worktree record, so no stop is this fleet's."""
+        """With no usable checkout there is no worktree record, so no pod is this fleet's."""
         checkout = str(tmp_path / "repo" / ".worktrees" / "wt-a")
+        body = _down("wt-a", checkout) if call == "down" else _logs("wt-a")
         client = await _client(_make_app("dev-fleet"))
         try:
-            resp = await client.post("/api/apps/dev-fleet/pod-relay", json=_down("wt-a", checkout))
+            resp = await client.post("/api/apps/dev-fleet/pod-relay", json=body)
             assert resp.status == 403
             assert (await resp.json())["code"] == "not_this_fleets_worktree"
         finally:
@@ -747,7 +883,7 @@ async def test_a_refused_stop_is_no_answer(no_relay) -> None:
         (["ls", "--json"], True),
         (["up", "wt-a", "--json", "--provision"], False),
         (["provision", "wt-a"], False),
-        (["logs", "wt-a"], False),
+        (["logs", "wt-a", "--json", "-n", "50"], True),
         ([], False),
     ],
 )

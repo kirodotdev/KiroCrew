@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -135,6 +136,10 @@ def is_pod_name(name: str) -> bool:
 _RELAY_LS_FLAGS = frozenset({"--json", "--orphans", "--usage"})
 #: The longest a relayed call may ask to run.
 _RELAY_MAX_TIMEOUT_SECS = 600
+#: The most log lines one ``pod logs`` read may ask for: the page's own cap
+#: (``http_api.api_dev_fleet_pod_logs``), so every read the page makes relays.
+MAX_LOG_LINES = 1000
+_DECIMAL_RE = re.compile(r"[1-9][0-9]*")
 
 #: ``(args, timeout) -> (rc, stdout, stderr)``, installed by the sandboxed backend
 #: (``server.main``) so the calls :func:`relayable` admits run in the gateway.
@@ -153,10 +158,12 @@ def relayable(args: object, timeout: object) -> bool:
 
     Each one reads pods, or stops one pinned to a checkout the call names, through the
     user service manager, which the sandboxed backend cannot reach: ``ls --json`` with
-    ``--orphans`` / ``--usage``, ``status <pod> --json``, and ``down <pod> --json
-    --expect-checkout <abs path> [--expect-missing]``. Starting a pod is not among
-    them: that runs a checkout's code outside the sandbox, so only the owner's own
-    request starts one (``gateway_routes``).
+    ``--orphans`` / ``--usage``, ``status <pod> --json``, ``logs <pod> --json -n
+    <count>`` with a count from 1 to :data:`MAX_LOG_LINES` written as the backend
+    writes it, and ``down <pod> --json --expect-checkout <abs path>
+    [--expect-missing]``. Starting a pod is not among them: that runs a checkout's
+    code outside the sandbox, so only the owner's own request starts one
+    (``gateway_routes``). The gateway redacts a relayed log before it answers.
     """
     if not (isinstance(timeout, int) and not isinstance(timeout, bool)):
         return False
@@ -169,6 +176,13 @@ def relayable(args: object, timeout: object) -> bool:
         return "--json" in rest and len(set(rest)) == len(rest) and set(rest) <= _RELAY_LS_FLAGS
     if verb == "status":
         return len(rest) == 2 and is_pod_name(rest[0]) and rest[1] == "--json"
+    if verb == "logs":
+        return (
+            len(rest) == 4
+            and is_pod_name(rest[0])
+            and rest[1:3] == ["--json", "-n"]
+            and _is_log_line_count(rest[3])
+        )
     if verb == "down":
         tail = rest[4:]
         return (
@@ -182,8 +196,18 @@ def relayable(args: object, timeout: object) -> bool:
     return False
 
 
-#: The pod verbs that start, stop or read pod units through the user service manager.
-_UNIT_VERBS = frozenset({"up", "restart", "down", "status", "ls"})
+def _is_log_line_count(value: str) -> bool:
+    """Whether *value* is a ``-n`` count as the backend writes one: 1 to :data:`MAX_LOG_LINES`."""
+    return (
+        _DECIMAL_RE.fullmatch(value) is not None
+        and len(value) <= len(str(MAX_LOG_LINES))
+        and int(value) <= MAX_LOG_LINES
+    )
+
+
+#: The pod verbs that start, stop or read pod units, or read a unit's log, through the
+#: user service manager.
+_UNIT_VERBS = frozenset({"up", "restart", "down", "status", "ls", "logs"})
 
 
 def keeps_session_services(args: list[str]) -> bool:
