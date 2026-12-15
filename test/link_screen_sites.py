@@ -262,6 +262,7 @@ DECLARED_SITES = frozenset(
         ("sandbox_artifact_sweep.py", "cleanup_stale_sandbox_profiles"),
         ("sandbox_launcher_parts/mask_stages.py", "apply_carveouts"),
         ("sandbox_launcher_parts/mask_stages.py", "seal_operator_readonly"),
+        ("sandbox_moved_stores.py", "_moved_store_targets"),
         ("sandbox_run_later.py", "_link_to_hold"),
         ("sandbox_run_later.py", "_seal_in_the_way"),
         ("sandbox_run_later.py", "link_folder_walk"),
