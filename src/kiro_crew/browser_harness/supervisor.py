@@ -269,6 +269,8 @@ class HarnessHandle:
     workers: dict[str, asyncio.subprocess.Process] = field(default_factory=dict)
     #: The relay's last daemon websocket closed; with none open again, the session is dead.
     daemon_link_lost: bool = False
+    #: When a helper call through this handle last succeeded (monotonic).
+    last_ok_at: float | None = None
     #: The hostnames this browser maps to :data:`LOOPBACK_MAP_ADDRESS` itself; empty
     #: for the person's own Chrome or Edge, which Kiro launches with no flags.
     loopback_names: frozenset[str] = frozenset()
@@ -700,6 +702,7 @@ class HarnessSupervisor:
                 await self._discard_worker(handle, owner)
         if not reply.get("ok"):
             raise HelperError(str(reply.get("error") or "helper failed"))
+        handle.last_ok_at = time.monotonic()
         return reply.get("result")
 
     async def _discard_worker(self, handle: HarnessHandle, owner: str = "") -> None:
@@ -1075,11 +1078,29 @@ class HarnessSupervisor:
         if self._connection == CONNECTED:
             self._set(DISCONNECTED, "the browser closed the connection")
 
-    async def _on_daemon_link_lost(self, relay: CdpRelay) -> None:
-        """The relay's last client left: ``ensure()`` starts a fresh session at the next op."""
+    async def _on_daemon_link_lost(self, relay: CdpRelay, code: int | None, reason: str) -> None:
+        """The relay's last client left: ``ensure()`` starts a fresh session at the next op.
+
+        One WARNING when the link is first marked lost: the client's close code and
+        reason, the time since the last successful helper call and the browser's age.
+        """
         handle = self._handle
         if handle is None or handle.relay is not relay:
             return
+        if not handle.daemon_link_lost:
+            if code is None:
+                closed = "no close frame"
+            else:
+                closed = f"code {code} ({reason})" if reason else f"code {code}"
+            now = time.monotonic()
+            last = "none" if handle.last_ok_at is None else f"{now - handle.last_ok_at:.0f}s ago"
+            logger.warning(
+                "browser: the Harness daemon's CDP connection closed (%s); last successful "
+                "browser call: %s; browser up %.0fs; the next browser call restarts it",
+                closed,
+                last,
+                now - handle.started_at,
+            )
         handle.daemon_link_lost = True
         if self._connection == CONNECTED:
             self._set(DISCONNECTED, DAEMON_LINK_LOST_DETAIL)

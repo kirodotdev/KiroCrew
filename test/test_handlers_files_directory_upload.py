@@ -601,9 +601,16 @@ async def test_sensitive_directory_is_rejected(tmp_path: Path, mock_sel, monkeyp
     not depend on this host's actual home-directory layout."""
     sensitive_dir = tmp_path / "sensitive"
     sensitive_dir.mkdir()
+
+    def flagged(p: str) -> bool:
+        return os.path.realpath(p) == os.path.realpath(str(sensitive_dir))
+
+    monkeypatch.setattr("kiro_crew.hooks.is_sensitive_path", flagged)
+    # The route asks the gate a second time to tell a match from a stall; the
+    # stand-in answers that reading as a confirmed match too.
     monkeypatch.setattr(
-        "kiro_crew.hooks.is_sensitive_path",
-        lambda p: os.path.realpath(p) == os.path.realpath(str(sensitive_dir)),
+        "kiro_crew.hooks.sensitive_path_refusal",
+        lambda p: "sensitive path (test stand-in)" if flagged(p) else None,
     )
     async with TestClient(TestServer(_make_app())) as client:
         resp = await _upload(

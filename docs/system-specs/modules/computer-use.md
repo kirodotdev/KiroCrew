@@ -1086,6 +1086,7 @@ and gives a downstream edition one place to reintroduce a decision.
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
 | A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
 | A macOS Cmd chord that is a menu shortcut of a background native app | `menu_bar_macos.background_chord_refusal`, in `macos_driver.press_key` | macOS hands a Cmd shortcut to the frontmost app, so one posted to a background app can do nothing while the result says it was sent. Before the post, a Cmd chord to an app that does not read as frontmost, is not a browser and is not an Electron app is matched against the app's menu shortcuts; a match refuses, naming the item and whether it is enabled, and no key is sent. The rule and what keeps the key route are under [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_menu_chords_macos.py`. |
+| A macOS character key the current keyboard layout does not type | `macos_keyboard_layout.parse_key`, in `macos_driver.press_key` | A macOS key code is a key position on a US keyboard, so on a French layout `cmd+a` sent on the US code arrives as Cmd+Q, and on a German one `cmd+z` arrives as Cmd+Y. A character key goes on the key that types it on the current layout; a character no key of it types with or without Shift, or a layout that cannot be read, refuses with nothing sent and no menu or focus read, because the US code would press a different key. Named keys are not asked. See [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_macos_keyboard_layout.py`. |
 | Launch query that is not a name | `floors.check_launch_query`, in `service.launch_app` | A path, a flag or a URL would make `computer_launch_app` run an arbitrary program. Checked before any driver is called, so it holds for every driver, not only for the ones whose catalog happens to match no path. Shell syntax is refused only on the downloaded driver's backend, whose driver accepts a command line: a native driver compares the query with its catalog's names, and an installed app's name can hold `&`. |
 | A real-pointer gesture while another session's holds the pointer for longer than the lane's bound | `service._pointer_lane`, in `service.click` and `service.drag` | Two sessions' posted events interleaved on the one cursor, and a click could land in the other session's window. A pointer-moving gesture on a driver that sets `serializes_real_pointer` (macOS, Windows) holds one process-wide lane; a second one waits up to `POINTER_LANE_WAIT_SECS` and then refuses with nothing sent (`ERR_POINTER_LANE_BUSY`). See [Threading](#one-real-pointer-gesture-at-a-time-the-pointer-lane). |
 | A coordinate gesture on a window that moved since it was read, or was never read | `service.check_point_frame` + `floors.check_window_unmoved`, in `tools._run` before the agent cursor is drawn and again in `service._aimed` once the call holds the pointer lane, right before the driver call | A screen point names a control only while the window stays where the snapshot recorded it, so a stale screenshot would click whatever is there now. On the native macOS and Windows drivers (`binds_points_to_snapshot`) a click at x/y, an `auto` point resolved to a control, or a drag needs this session's unexpired snapshot of the window and a live rect within 1 point of the one it recorded; nothing is drawn or sent otherwise. A live rect the backend cannot report refuses with the backend's own reason when it gives one (`window_bounds_refusal`: on macOS, an app-modal dialog, reached by `element_index`). A window that moved or a snapshot that expired while the gesture waited for another session's is refused too, with nothing sent, though the agent cursor may already have drawn its glide to the point. See [Image pixels to screen points](#image-pixels-to-screen-points). |
@@ -3113,6 +3114,66 @@ the up still sets its flags explicitly (an explicit zero for a Command-only chor
 `test_post_key_sends_the_mask_on_the_down_and_drops_command_on_the_up` pins both
 halves.
 
+**A macOS key code names a key position, not a character.** A `kVK_*` code is
+the key in that place on a US keyboard, and the character it types is whatever the
+current keyboard layout puts there. Read from the installed layout data with Command
+held, the French layout types `q` on code 0 and `a` on code 12, so `cmd+a` sent on the
+US code arrives as Cmd+Q; on the German layout `cmd+z` arrives as Cmd+Y. So
+`macos_keyboard_layout.parse_key` sends a character key (a letter, a digit, one of the
+punctuation keys `keymap.KEY_CHARACTERS` names, or a shifted glyph) on the key that
+types that character on the current layout. The layout is read with
+`TISCopyCurrentKeyboardLayoutInputSource`, falling back to
+`TISCopyCurrentASCIICapableKeyboardLayoutInputSource` for an input method with no
+layout data of its own, then `TISGetInputSourceProperty` with
+`kTISPropertyUnicodeKeyLayoutData` and `UCKeyTranslate` under `LMGetKbdType()`, as
+Apple's Text Input Sources and `UCKeyTranslate` references describe.
+
+- **With Command or Control a character is looked up in the layout's Command map
+  first**: what each key types with Command held, unshifted. Then come what the key
+  types plain and with Shift. AppKit matches a key equivalent against the event's
+  characters with Command held, or against its characters without modifiers, so a
+  layout whose Command map is QWERTY (Dvorak - QWERTY Command) sends `cmd+c` on the
+  QWERTY C key, and a layout with no Latin letters (Russian) gets its shortcuts from
+  its Command map. Without Command or Control the plain map comes first, then Shift.
+  Control takes the Command map because the layout data does: read from all 249
+  layouts installed on a Mac, the Command map and the plain map put a letter on
+  different keys only on Dvorak - QWERTY Command (24 letters), Lao (1) and Anjal
+  (1), and on each of those `UCKeyTranslate` with Control held types the letter's
+  control character on the Command map's key (U+0003 on the QWERTY C key for
+  `ctrl+c`) and not on the plain map's (U+0009 on the Dvorak C key).
+- **A capital letter in a chord is Shift and its letter's Command key**, so `cmd+Z`
+  goes as `cmd+shift+z` does, as `keymap.parse_spec` already makes them one spec.
+  The Command map is read without Shift and holds no capital, so the capital is not
+  looked up in the plain map, where Dvorak - QWERTY Command puts `Z` on the key that
+  types `/` with Command and a layout with no Latin letters (Russian) has no `Z` at
+  all. Without Command or Control a capital is what the layout types with Shift.
+- **A glyph's implied Shift is dropped before the lookup** (`@` is `shift+2` only on
+  a US layout), and Shift is added only when the layout's key needs it. A `shift+`
+  the caller wrote stays.
+- **A named key keeps its fixed code.** Return, Tab, Space, Escape, the arrows and
+  the function keys sit in the same place on every layout, so no layout is read for
+  them.
+- **It fails closed.** A character no key of the layout types with or without Shift
+  (it may need Option, which is not added), or a layout that cannot be read, refuses
+  with nothing sent and points at `computer_type_text` and the element routes:
+  guessing the US code is the bug itself. A key with no modifier refuses on the same
+  rule.
+- **One table per input source.** The table is built once per input source id and
+  kept (at most `TABLE_CACHE_LIMIT`), so a layout switch is read on the next key
+  press that names a character. `TextInputSources.h` says the API is not thread safe
+  and that a process with no user interface must not call it from more than one
+  thread at once; the gateway has no AppKit main loop, so every call runs under one
+  module lock. Whether a process with no run loop sees a switch made after its first
+  read is not yet measured.
+- **The layout bytes are checked before `UCKeyTranslate` reads them**: format
+  `0x1002`, every offset inside the data, and at most 1 MiB. Any fault while
+  binding, reading or translating gives no table, which refuses.
+- `computer_type_text` is unchanged: `post_text` sends the text as Unicode, not as
+  key codes. `menu_bar_macos.item_chord` turns a menu item's character into a chord
+  through the same table, so the menu-shortcut check below compares like with like.
+
+Pinned by `test_computer_use_macos_keyboard_layout.py`.
+
 Two smaller findings encoded the same way: **the advertised action list lies** —
 an `AXScrollArea` advertising `AXScrollDownByPage` returned
 `-25205 (kAXErrorActionUnsupported)`, so `scroll` attempts the AX action and
@@ -3322,8 +3383,9 @@ frontmost it asks `menu_bar_macos.background_chord_refusal`:
 - **Otherwise the app's menu bar is read**, skipping its first item, the Apple menu,
   which belongs to the system. An item's shortcut is its `AXMenuItemCmdChar` with
   `AXMenuItemCmdModifiers`, turned by `menu_bar_macos.item_chord` into the
-  `(keycode, flags)` pair `keymap.parse_key` gives a chord, so `cmd+shift+s` and an
-  item drawn as Shift-Cmd-S compare equal, and a letter's case never adds Shift. The
+  `(keycode, flags)` pair `macos_keyboard_layout.parse_key` gives a chord on the same
+  table of the current keyboard layout, so `cmd+shift+s` and an item drawn as
+  Shift-Cmd-S compare equal, and a letter's case never adds Shift. The
   chord's Fn and Caps Lock bits are left out of the comparison. The first item that
   matches, in menu order, refuses the chord, naming the item's path from the bar and
   whether it is enabled. No key is sent and no item is pressed in its place: the
@@ -3332,8 +3394,8 @@ frontmost it asks `menu_bar_macos.background_chord_refusal`:
   app's own focus does not move either.
 - **A walk names nothing past its bounds**: `MAX_MENU_ITEMS` items, `MAX_MENU_DEPTH`
   menu levels below a bar item, or `MENU_READ_BUDGET_SECS` of reading. An item whose
-  character the US keymap does not type (an arrow, a function key, Delete) is never
-  matched. A menu bar that cannot be read names nothing too. In each of these cases
+  character no key of the current layout types (an arrow, a function key, Delete) is
+  never matched. A menu bar that cannot be read names nothing too. In each of these cases
   the key is sent as below.
 
 A chord that is not refused is posted, and when the app is not frontmost the result
@@ -3735,6 +3797,18 @@ Files land in `os.path.join(tempfile.gettempdir(), "kirocrew-computer-shots")`
 through `platform_compat.restrict_to_owner`, ring-trimmed to
 `SCREENSHOT_KEEP = 200`. Only the **path** is ever relayed; the bytes never enter
 a result.
+
+On Linux that folder is used only when `os.lstat` shows a real directory this account owns
+(`service._own_spool`, through `platform_compat.stat_owned_by_current_user`), and the
+mode is re-asserted only on such a folder. The name is fixed and the Linux temp folder
+is shared, so another account (an attacker, or a second Kiro Crew user) can hold it
+first. The spool then moves to `$XDG_RUNTIME_DIR/kirocrew-computer-shots` when the
+runtime folder is a directory this account owns that no other account can write into;
+otherwise the capture degrades to the tree-only `capture_failed` result. Known limits
+of that fallback: the ring sits in the RAM-backed runtime tmpfs; with linger off, a
+sandboxed runtime started before logind remade `/run/user/<uid>` may not see the
+folder; and a filesystem that reports another owner for this account's folders
+(vfat, exFAT, a squashed share) always takes it.
 
 **The window is re-read around the capture** (`capture_identity.py`, platform-free, with
 the macOS read in `macos_ffi_window.window_identity`). The capture reads one window's
@@ -4950,8 +5024,8 @@ incidental. Each was measured on Windows 11:
   a bare `c`. An implied shift (`$`, `A`) is folded into `modifiers`, so
   `parse_spec("A") == parse_spec("shift+a")`. The folded key of a glyph is its US
   base key, the keystroke only on a US layout, so a driver that reads the live
-  layout takes the glyph from `keymap.shifted_glyph` (the native Linux driver
-  does). What `win` MEANS stays a per-platform
+  layout takes the glyph from `keymap.shifted_glyph` (the native Linux and macOS
+  drivers do; macOS reads every character key through `keymap.key_character`). What `win` MEANS stays a per-platform
   decision — it is canonical rather than folded onto `cmd`, since macOS's shared
   `FLAG_COMMAND` is that platform's answer and not a cross-platform fact.
 - **Frames are window-local or absent, never unlabelled.** `_local_frame` returns
@@ -7567,7 +7641,7 @@ runner's display.
 | `computer_use/types.py` | The import path for every constant + frozen dataclass, re-exporting the two owners below; dependency-free and platform-free |
 | `computer_use/types_tools.py` | The tool names and their read and mutate classes, and the vocabulary and bounds of a call's arguments: click methods, Windows named actions, mouse buttons, coordinate and click-count bounds, drag shapes and steps, tree budgets and length caps, scroll directions and pages |
 | `computer_use/types_cursor_motion.py` | The cosmetic cursor's path, settle-spring and sampling numbers `cursor_motion` reads |
-| `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` for a live-layout driver) over macOS's Carbon keycodes + CG flag masks (`parse_key()`) |
+| `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` and `key_character()` for a live-layout driver) over macOS's Carbon keycodes, which are US key positions, + CG flag masks (`parse_key()`) |
 | `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
@@ -7648,6 +7722,7 @@ runner's display.
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
 | `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
+| `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; fails closed with `ComputerUseError` |
 | `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), and the refusal for a background native app's menu shortcut (`background_chord_refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
 | `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its single look past the identified Dock backing window and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |

@@ -200,12 +200,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         {
             "name": "wait",
             "description": (
-                "Pause execution for a specified duration while preserving full session "
-                "context. Use when waiting for external systems (code review, CI "
-                "pipeline, deployment). Range 60-1800s (max 30 min). After it "
-                "returns, check the results yourself. A wait can end before its "
-                "deadline (the user's End-wait button or a mid-turn steer stops "
-                "it), so read the returned end reason instead of assuming the full "
+                "Pause for a set duration, keeping full session context. Use when "
+                "waiting for external systems (code review, CI pipeline, "
+                "deployment). Range 60-1800s. After it returns, check the results "
+                "yourself. A wait can end early (the user's End-wait button, a "
+                "mid-turn steer or a message queued for this session stops it), so "
+                "read the returned end reason instead of assuming the full "
                 "duration elapsed, and do not re-issue a wait that was ended "
                 "deliberately. until_pid ends it within 5s of that process exiting "
                 "(`cmd > log 2>&1 & echo $!`); its exit code is not reported, so "

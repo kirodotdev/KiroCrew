@@ -73,6 +73,10 @@ def unsandboxed_exec_platform_default() -> bool:
     default-config write, CLI one-shots) would turn "never decided" into a
     declaration that outranks the platform default.
 
+    A load that could not read a present config file does not apply this default:
+    that file may hold the declaration, so an undeclared key keeps the fail-closed
+    ``False`` there (``build_config``).
+
     A function rather than a module constant so tests can pin the verdict without
     patching ``sys.platform`` process-wide.
     """
@@ -221,10 +225,10 @@ def _raw_agent_section(path: Path, section: str = "agent") -> dict | None:
 
     ``None`` when absent. An unreadable or non-object document contributes
     nothing: a corrupt config is not a declaration. Read as the load reads it
-    (:func:`read_endorsed_config_text`).
+    (:func:`read_endorsed_config_text`, through the load's sharing-window retry).
     """
     try:
-        doc = json.loads(read_endorsed_config_text(path))
+        doc = json.loads(retry_read_sharing_window(lambda: read_endorsed_config_text(path), path))
     except (OSError, ValueError):
         return None
     node = doc.get(section) if isinstance(doc, dict) else None

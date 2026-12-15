@@ -545,6 +545,7 @@ export function renderResumeAllRow(shell: SidebarScope): React.ReactNode {
   const {
     count, candidateTitles, skippedTitles, result, error, setError, dismissError, dismissDismissError, problems, dismissProblems, titleOf, pending, alreadyRunning, run, dismiss, connected, confirmDialog,
   } = shell.resumeAll
+  const { gatewayConnecting } = shell
   if (count === 0 && !result && !error && !dismissError && !pending && problems.length === 0) return confirmDialog
   const label = i18nT('pages.chatSidebar.resume_all_sessions', { count })
   const dismissLabel = i18nT('pages.chatSidebar.resume_all_dismiss')
@@ -611,7 +612,7 @@ export function renderResumeAllRow(shell: SidebarScope): React.ReactNode {
               disabled={pending || !connected}
               aria-busy={pending || undefined}
               title={label}
-              {...(connected ? {} : offlineProps(connected, i18nT('utils.offline.resume_sessions'), label))}
+              {...(connected ? {} : offlineProps(connected, i18nT('utils.offline.resume_sessions'), label, gatewayConnecting))}
               onClick={run}
             >
               {pending ? i18nT('pages.chatSidebar.resume_all_resuming') : label}

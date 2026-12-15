@@ -9848,7 +9848,7 @@
         "telegram"
       ],
       "label": "Allowed User IDs",
-      "help": "Numeric Telegram user IDs permitted to DM the bot. Empty = deny all (fail closed): a Telegram bot is globally reachable by @username.",
+      "help": "Numeric Telegram user IDs allowed to use this Crew (they run your tools). Empty = deny all (fail closed): a Telegram bot is globally reachable by @username.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -10050,7 +10050,7 @@
         "telegram"
       ],
       "label": "Allowed User IDs",
-      "help": "Numeric Telegram user IDs permitted to DM this bot account.",
+      "help": "Numeric Telegram user IDs allowed to use this Crew through this bot account (they run your tools).",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -12525,6 +12525,20 @@
       "tags": [],
       "label": "Feature preview: session_harness",
       "help": "Turn on the 'session_harness' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.usage_limit_windows",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: usage_limit_windows",
+      "help": "Turn on the 'usage_limit_windows' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import asyncio.proactor_events
 import errno
+import importlib
 import json
 import os
 import pathlib
@@ -290,6 +291,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
 
 # The thread-CPU ReDoS check and its budgets, read as ``from conftest import ...``.
 from conftest_redos import (  # noqa: E402,F401 -- bound for pytest and importers
+    REDOS_BASELINE_SPAN_SECONDS,
     REDOS_LARGE_BUDGET_SECONDS,
     REDOS_LARGE_PUMPS,
     REDOS_SCALING_FLOOR_SECONDS,
@@ -452,6 +454,7 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
     _fresh_computer_use_driver_runtime,
     _fresh_computer_use_gateway_facts,
     _fresh_computer_use_warning,
+    _fresh_macos_keyboard_layout,
     _fresh_windows_uia_client_facts,
 )
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -500,9 +503,13 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
+    _fresh_spawn_guard_locks,
+    _fresh_telegram_approval_nonces,
 )
 from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_dev_fleet_grant_card,
+    _dev_fleet_backend_lease_client,
+    _dev_fleet_forget_pod_relay,
+    _dev_fleet_gateway_ctx,
     _fresh_dev_fleet_inflight_begun,
 )
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -688,6 +695,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _reset_code_channel_senders,
     _reset_conductor_thread_notices,
     _reset_options_control_state,
+    _reset_permission_cards,
     _reset_thread_board,
     _reset_thread_messages,
     _reset_thread_openers,
@@ -845,6 +853,17 @@ def _fresh_host_unservable_backends(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         kas_floor_wait, "KIRO_PICK_VERDICT_RETRY_SECS", ()  # flake-ok: no ask, no wait
     )
+    # Background backend policies are process state an edition registers at boot, and
+    # an ignored answer is logged once per change. Imported here, so a test that first
+    # imports the module in its body still starts and ends empty; a tree with the
+    # production change reverted (prove.py) has no such module.
+    try:
+        background_backend = importlib.import_module("kiro_crew.background_backend")
+    except ImportError:
+        background_backend = None
+    if background_backend is not None:
+        _floor_monkeypatch.setattr(background_backend, "_POLICIES", {})
+        _floor_monkeypatch.setattr(background_backend, "_last_logged", "")
 
 
 @per_test_guard

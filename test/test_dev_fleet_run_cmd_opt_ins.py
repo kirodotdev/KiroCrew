@@ -1,15 +1,18 @@
-"""``runtime._run_cmd``'s two opt-ins for a network git step run from the gateway.
+"""``runtime._run_cmd``'s three opt-ins for the release worktree's git run from the gateway.
 
-``sandboxed_hook_scan`` runs the config-hook name scan inside the sandbox, and
-``max_output_bytes`` drains the child's output incrementally under a byte cap,
-killing it and refusing past the cap. Both default to the behaviour every
-existing caller already had, and exactly one caller engages them: the release
-worktree's network runner (``release_worktree._run_network_git``).
+``sandboxed_hook_scan`` runs the config-hook name scan on the event loop and refuses
+on any error it raises, ``max_output_bytes`` drains the child's output
+incrementally under a byte cap, killing it and refusing past the cap, and
+``at_install_tier`` prepares the scan and the child at the install's own sandbox
+tier. Each defaults to the behaviour every other caller has, and exactly two callers
+engage them, both the release worktree's: its network runner
+(``release_worktree._run_network_git``) passes all three, and its local-step fallback
+(``release_worktree._local_git``) passes ``sandboxed_hook_scan`` only.
 
 Three groups of test, all against the REAL ``_run_cmd`` or its helpers:
 
-* the defaults leave the shared path as it was, and only the release runner
-  passes the opt-ins;
+* the defaults leave the shared path as it was, and only the two release runners
+  pass the opt-ins, each exactly its own;
 * each opt-in, engaged, takes its own branch;
 * the capped reader itself, driven by a fake child.
 """
@@ -32,35 +35,36 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 def _stub_spawn_prep(monkeypatch, argv: list[str]) -> None:
     """Skip sandbox preparation and run ``argv`` as the real child.
 
-    ``shielded_prepare_off_loop`` is the step that wraps the command for the OS
-    sandbox; standing it in with the bare argv keeps every other part of
+    The backend SDK's ``sandboxed_argv_async`` is the step that wraps the command for
+    the OS sandbox; standing it in with the bare argv keeps every other part of
     ``_run_cmd`` real (trusted-bin pin aside), including the spawn and the read.
     """
 
-    async def _prep(prepare, *, executor=None):
+    async def _prep(cmd, *, mode, env=None):
         return (list(argv), {}, None)
 
-    monkeypatch.setattr(runtime, "shielded_prepare_off_loop", _prep)
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", _prep)
     monkeypatch.setattr(runtime, "_trusted_bin", lambda name: sys.executable)
 
 
-# the defaults: today's behaviour, and one caller that opts in
+# the defaults: today's behaviour, and the two callers that opt in
 def test_the_opt_ins_are_keyword_only_and_default_to_todays_behaviour():
     params = inspect.signature(runtime._run_cmd).parameters
     assert params["sandboxed_hook_scan"].default is False
     assert params["max_output_bytes"].default is None
-    for name in ("sandboxed_hook_scan", "max_output_bytes"):
+    assert params["at_install_tier"].default is False
+    for name in ("sandboxed_hook_scan", "max_output_bytes", "at_install_tier"):
         assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
 
 
 @pytest.mark.asyncio
-async def test_the_default_path_keeps_the_unsandboxed_scan_and_the_plain_read(monkeypatch):
-    """With neither opt-in passed, the hook scan is the unsandboxed
-    ``_with_config_hooks_off`` and the read is ``proc.communicate()``."""
+async def test_the_default_path_keeps_the_pooled_scan_and_the_plain_read(monkeypatch):
+    """With no opt-in passed, the hook scan is ``_with_config_hooks_off`` on the
+    subprocess pool and the read is ``proc.communicate()``."""
     used: list[str] = []
 
-    def _unsandboxed(cmd, cwd, env=None):
-        used.append("unsandboxed")
+    def _pooled(cmd, cwd, env=None, mode="standard"):
+        used.append("pooled")
         return list(cmd)
 
     async def _sandboxed(*_a, **_k):  # pragma: no cover - the default path never calls it
@@ -71,12 +75,12 @@ async def test_the_default_path_keeps_the_unsandboxed_scan_and_the_plain_read(mo
 
     argv = [sys.executable, "-c", "print('ok')"]
     _stub_spawn_prep(monkeypatch, argv)
-    monkeypatch.setattr(runtime, "_with_config_hooks_off", _unsandboxed)
+    monkeypatch.setattr(runtime, "_with_config_hooks_off", _pooled)
     monkeypatch.setattr(runtime, "_with_config_hooks_off_sandboxed", _sandboxed)
     monkeypatch.setattr(runtime, "_communicate_capped", _capped)
     rc, out, err = await runtime._run_cmd(list(argv))
     assert (rc, out.strip()) == (0, "ok"), err
-    assert used == ["unsandboxed"]
+    assert used == ["pooled"]
 
 
 @pytest.mark.asyncio
@@ -84,7 +88,7 @@ async def test_a_default_scan_error_still_propagates(monkeypatch):
     """The ``RuntimeError`` branch the sandboxed scan needs is scoped to that scan: on
     the default path a scan error propagates exactly as it did before the opt-in."""
 
-    def _boom(cmd, cwd, env=None):
+    def _boom(cmd, cwd, env=None, mode="standard"):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(runtime, "_with_config_hooks_off", _boom)
@@ -93,13 +97,16 @@ async def test_a_default_scan_error_still_propagates(monkeypatch):
         await runtime._run_cmd([sys.executable, "-c", "pass"])
 
 
-def test_only_the_release_network_runner_passes_the_opt_ins():
-    """Every ``_run_cmd`` call in the package except one keeps the defaults, so the
-    shared path is unchanged for them. A new caller that opts in fails here and has to
-    be added on purpose."""
+def test_only_the_release_git_runners_pass_the_opt_ins():
+    """Every ``_run_cmd`` call in the package keeps the defaults except the release
+    worktree's two git runners, so the shared path is unchanged for the rest. The
+    network runner (``_run_network_git``) passes all three opt-ins. The local-step
+    fallback (``_local_git``) passes ``sandboxed_hook_scan`` only, because the route
+    runner's scan it stands in for answered any error as a refusal. A new caller, or a
+    new opt-in on either runner, fails here and has to be added on purpose."""
     root = Path(runtime.__file__).resolve().parents[3]  # src/kiro_crew
-    opt_ins = {"sandboxed_hook_scan", "max_output_bytes"}
-    callers: set[tuple[str, str]] = set()
+    opt_ins = {"sandboxed_hook_scan", "max_output_bytes", "at_install_tier"}
+    callers: dict[tuple[str, str], set[str]] = {}
     for path in root.rglob("*.py"):
         if "_vendor" in path.parts:
             continue
@@ -116,22 +123,40 @@ def test_only_the_release_network_runner_passes_the_opt_ins():
                 name = (
                     target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", "")
                 )
-                if name == "_run_cmd" and opt_ins & {kw.arg for kw in node.keywords}:
-                    callers.add((path.relative_to(root).as_posix(), fn.name))
-    assert callers == {("apps/builtins/dev_fleet/release_worktree.py", "_run_network_git")}
+                passed = opt_ins & {kw.arg for kw in node.keywords}
+                if name == "_run_cmd" and passed:
+                    key = (path.relative_to(root).as_posix(), fn.name)
+                    callers.setdefault(key, set()).update(passed)
+    release = "apps/builtins/dev_fleet/release_worktree.py"
+    assert callers == {
+        (release, "_run_network_git"): {
+            "sandboxed_hook_scan",
+            "max_output_bytes",
+            "at_install_tier",
+        },
+        (release, "_local_git"): {"sandboxed_hook_scan"},
+    }
 
 
 @pytest.mark.asyncio
 async def test_the_no_sandbox_refusal_reads_as_the_release_action_expects(monkeypatch):
     """``release_worktree`` turns ``_run_cmd``'s no-sandbox refusal into
-    ``sandbox_unavailable`` by its wording, so both places ``_run_cmd`` words it --
-    sandbox preparation and the sandboxed hook scan -- are pinned to that prefix."""
+    ``sandbox_unavailable`` by its wording, so every place ``_run_cmd`` words it --
+    sandbox preparation and either hook scan -- is pinned to that prefix."""
 
-    async def _no_backend(prepare, *, executor=None):
+    async def _no_backend(cmd, *, mode, env=None):
         raise RuntimeError("no OS sandbox backend")
 
-    monkeypatch.setattr(runtime, "shielded_prepare_off_loop", _no_backend)
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", _no_backend)
     monkeypatch.setattr(runtime, "_trusted_bin", lambda name: sys.executable)
+    rc, out, err = await runtime._run_cmd([sys.executable, "-c", "pass"])
+    assert (rc, out) == (-1, "")
+    assert release_worktree._sandbox_reason(err) == "no OS sandbox backend"
+
+    def _pooled_scan_no_backend(cmd, cwd, env=None, mode="standard"):
+        raise runtime.SandboxUnavailableError("no OS sandbox backend", "no_backend", "probe")
+
+    monkeypatch.setattr(runtime, "_with_config_hooks_off", _pooled_scan_no_backend)
     rc, out, err = await runtime._run_cmd([sys.executable, "-c", "pass"])
     assert (rc, out) == (-1, "")
     assert release_worktree._sandbox_reason(err) == "no OS sandbox backend"
@@ -148,23 +173,41 @@ async def test_the_no_sandbox_refusal_reads_as_the_release_action_expects(monkey
 # each opt-in, engaged
 @pytest.mark.asyncio
 async def test_the_sandboxed_scan_wraps_git_and_passes_other_commands(monkeypatch):
+    """Both scans list the names through the SDK, with the call's own git, mode and env."""
     seen: dict[str, object] = {}
+    git = "/opt/trusted/bin/git"
+    env = {"PATH": "/usr/bin"}
 
-    async def _scan(target, *, spawn_argv, mode, env=None):
-        seen["target"], seen["mode"], seen["spawn_argv"] = target, mode, spawn_argv
+    async def _scan(target, *, mode, env=None, git=None):
+        seen.update(target=target, mode=mode, env=env, git=git)
         return ["-c", "hook.evil.enabled=false"]
 
-    monkeypatch.setattr(runtime, "config_hook_disable_args_sandboxed_async", _scan)
-    wrapped = await runtime._with_config_hooks_off_sandboxed(
-        ["git", "-C", "/srv/repo", "ls-remote"], None, {"PATH": "/usr/bin"}, "strict"
-    )
-    assert wrapped == ["git", "-c", "hook.evil.enabled=false", "-C", "/srv/repo", "ls-remote"]
-    assert seen["mode"] == "strict" and str(seen["target"]).endswith("repo")
-    assert seen["spawn_argv"] is runtime.sandboxed_spawn_argv
+    def _sync_scan(target, *, mode, env=None, git=None):
+        seen.update(target=target, mode=mode, env=env, git=git)
+        return ["-c", "hook.evil.enabled=false"]
+
+    monkeypatch.setattr(runtime, "git_hook_disable_args_async", _scan)
+    monkeypatch.setattr(runtime, "git_hook_disable_args", _sync_scan)
+    want = [git, "-c", "hook.evil.enabled=false", "-C", "/srv/repo", "ls-remote"]
+    for mode in ("strict", runtime.INSTALL_SANDBOX_MODE):
+        seen.clear()
+        wrapped = await runtime._with_config_hooks_off_sandboxed(
+            [git, "-C", "/srv/repo", "ls-remote"], None, env, mode
+        )
+        assert wrapped == want
+        assert (seen["mode"], seen["env"], seen["git"]) == (mode, env, git)
+        assert str(seen["target"]).endswith("repo")
+        seen.clear()
+        synced = runtime._with_config_hooks_off(
+            [git, "-C", "/srv/repo", "ls-remote"], None, env, mode
+        )
+        assert synced == want
+        assert (seen["mode"], seen["env"], seen["git"]) == (mode, env, git)
     # A non-git command is returned untouched and the scan never runs.
     seen.clear()
     passed = await runtime._with_config_hooks_off_sandboxed(["echo", "hi"], None, {}, "standard")
     assert passed == ["echo", "hi"] and seen == {}
+    assert runtime._with_config_hooks_off(["echo", "hi"], None) == ["echo", "hi"] and seen == {}
 
 
 @pytest.mark.asyncio
@@ -175,17 +218,53 @@ async def test_opting_in_routes_the_scan_through_the_sandbox(monkeypatch):
         used.append(("sandboxed", mode))
         return list(cmd)
 
-    def _unsandboxed(cmd, cwd, env=None):  # pragma: no cover - must not run when opted in
-        used.append(("unsandboxed", None))
+    def _pooled(cmd, cwd, env=None, mode="standard"):  # pragma: no cover - not when opted in
+        used.append(("pooled", mode))
         return list(cmd)
 
     argv = [sys.executable, "-c", "pass"]
     _stub_spawn_prep(monkeypatch, argv)
     monkeypatch.setattr(runtime, "_with_config_hooks_off_sandboxed", _sandboxed)
-    monkeypatch.setattr(runtime, "_with_config_hooks_off", _unsandboxed)
+    monkeypatch.setattr(runtime, "_with_config_hooks_off", _pooled)
     rc, _o, _e = await runtime._run_cmd(list(argv), mode="strict", sandboxed_hook_scan=True)
     assert rc == 0
     assert used == [("sandboxed", "strict")], used
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["standard", "strict"])
+async def test_the_install_tier_reaches_the_scan_and_the_spawn_but_not_the_helpers(
+    monkeypatch, mode
+):
+    """``at_install_tier`` hands ``INSTALL_SANDBOX_MODE`` to the scan and the spawn
+    preparation, while the credential helpers still follow *mode*: added at
+    ``standard``, withheld at ``strict``. Without it both see *mode* itself."""
+    helper = {"GIT_CONFIG_KEY_99": "credential.helper"}
+    monkeypatch.setattr(runtime, "_GIT_TRUSTED_HELPERS", helper)
+    seen: list[tuple[str, str, bool]] = []
+
+    async def _scan(cmd, cwd, env, scan_mode):
+        seen.append(("scan", scan_mode, False))
+        return list(cmd)
+
+    async def _prep(cmd, *, mode, env=None):
+        seen.append(("spawn", mode, "GIT_CONFIG_KEY_99" in (env or {})))
+        return ([sys.executable, "-c", "pass"], {}, None)
+
+    monkeypatch.setattr(runtime, "_with_config_hooks_off_sandboxed", _scan)
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", _prep)
+    monkeypatch.setattr(runtime, "_trusted_bin", lambda name: sys.executable)
+    helpers = mode == "standard"
+    for at_install, tier in ((True, runtime.INSTALL_SANDBOX_MODE), (False, mode)):
+        seen.clear()
+        rc, _o, err = await runtime._run_cmd(
+            [sys.executable, "-c", "pass"],
+            mode=mode,
+            sandboxed_hook_scan=True,
+            at_install_tier=at_install,
+        )
+        assert rc == 0, err
+        assert seen == [("scan", tier, False), ("spawn", tier, helpers)], seen
 
 
 @pytest.mark.asyncio
@@ -279,7 +358,7 @@ def _record_kills(monkeypatch) -> list[int]:
         raise AssertionError("the capped reader must not reap through communicate()")
 
     monkeypatch.setattr(runtime, "_kill_tree", _kill_tree)
-    monkeypatch.setattr(runtime.platform_compat, "kill_and_reap", _no_reap)
+    monkeypatch.setattr(runtime, "kill_and_reap", _no_reap)
     return killed
 
 

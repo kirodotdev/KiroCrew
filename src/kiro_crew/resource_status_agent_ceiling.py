@@ -64,13 +64,15 @@ class AgentCeiling:
 def read_agent_ceiling() -> AgentCeiling | None:
     """The agent slice's ceiling when its headroom binds the memory figure, else None.
 
-    None when host ``MemAvailable`` or a container limit is the tighter reading,
-    off Linux, and whenever an input cannot be read: the advisories then keep
-    their host wording. The headroom comes from the same reader the memory
-    figure uses (``subagent._agents_slice_available_gb``), so the two agree on
-    what the slice has left. It is a second read, taken after the figure, so
-    when host and slice headroom sit within what moved between the reads it can
-    name either one; it only words the advisory. Never raises.
+    None when host ``MemAvailable`` or a measured container limit is the tighter
+    reading, off Linux, and whenever an input of its own cannot be read: the
+    advisories then keep their host wording. A container level whose usage cannot
+    be read is left out, as the memory figure leaves it out. The headroom comes
+    from the same reader the memory figure uses
+    (``subagent._agents_slice_available_gb``), so the two agree on what the slice
+    has left. It is a second read, taken after the figure, so when host and slice
+    headroom sit within what moved between the reads it can name either one; it
+    only words the advisory. Never raises.
     """
     if not platform_compat.IS_LINUX:
         return None
@@ -92,7 +94,10 @@ def read_agent_ceiling() -> AgentCeiling | None:
         host_gb = host_mib / 1024
         if slice_gb >= host_gb:
             return None
-        container_gb = _container_cgroup_available_gb()
+        # Measured levels only: a level whose usage cannot be read is left out of
+        # the posture's figure (``resource_status._read_posture_available_gb``),
+        # so the 0.0 GB the plain reading charges it never bound that figure.
+        container_gb = _container_cgroup_available_gb(measured_only=True)
         if 0 <= container_gb < slice_gb:
             return None
         slice_dir = sandbox._agents_slice_cgroup_dir()

@@ -97,6 +97,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "remote_crew_chat",
     "session_environments",
     "session_harness",
+    # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
+    # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
+    "usage_limit_windows",
     "visual_refresh",
     "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on

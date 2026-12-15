@@ -927,6 +927,12 @@ an invalid credential still gets `401 invalid_token` with the Bearer challenge.
 `crew_api.bots.list`; its handler asks for the machine owner only when the request
 carries no verified app credential. The two routes under `/v1/crew/bots/{bot_id}`
 do the same, under `crew_api.bots.goals.read` and `crew_api.bots.reports.resolve`.
+`GET /v1/crew/chats/{chat_id}/items` (`crew_api_chat_items`) is in `OWNER_ONLY_PUBLIC_ROUTES`
+under `crew_api.chats.items.list` and in no key of `APP_SERVED_ROUTES`, and passes no
+`app_route`: every app credential, whatever it holds (`chats:list` included), gets
+`403 owner_only` before the handler, and the handler then asks for the machine owner
+(`_host_owner_refusal`), so a person the owner let into a Shared Crew is refused too.
+Its scope-table row names no scope.
 `GET /v1/crew/grant` is the one Public route not behind `owner_route`: its handler
 calls `crew_api_scopes.require_scope` with its own key, reads the grant named by the
 verified credential, and answers a first-party session `404 not_found`.
@@ -1301,9 +1307,30 @@ their own peer. Two consequences follow, and both are accepted:
   origin (for example an alias-scoped tunnel allowlist), because the link alone is
   a bearer credential for those 5 minutes.
 
-Making the link single-use is a live option, but it is a **behaviour change with
-known breakage** (iframe re-navigation, self-nudge polling) and needs an owner
-decision, not a silent tightening. `try_consume` is the primitive it would use.
+The browser auto-open hand-off is one local channel inside this residual. On
+Linux, each auto-open (the gateway's startup link, the LTS sign-in screen, and
+`kirocrew cloud connect`, which `kirocrew cloud launch` ends in) passes the link
+to Python's `webbrowser.open`, which starts a launcher such as `xdg-open`, or the
+browser itself, with the link as a command-line argument. The link is then in the
+launcher's process arguments, and, when that open is what started the browser, in
+the browser's for as long as it runs. Other accounts on the host can read process
+arguments unless `/proc` is mounted with `hidepid`. The same 5-minute window
+bounds it. A gateway or `cloud connect` link redeemed this way is a full owner
+session with its refresh chain; the sign-in screen's link reaches only that
+screen, and its session ends when the screen's process exits (the `boot` claim).
+The switches that turn auto-open off are `--no-open` and
+`dashboard.auto_open_browser` for the gateway and the sign-in screen, and
+`KIROCREW_NO_BROWSER` (or `cloud connect --no-browser`) for `kirocrew cloud`;
+the desktop app's sign-in fallback opens the browser whatever they say. How to
+avoid it on a shared host is in the security model's
+[posture guide](../../../src/kiro_crew/docs/security-model.md#choosing-a-posture-for-your-host).
+
+Making the link single-use was considered and not adopted (a maintainer
+decision). Besides the breakage above (iframe re-navigation, self-nudge polling),
+it would not stop a reader who redeems the link first: the owner's own browser
+would be the one refused. No hand-off that keeps the link off the launcher's
+command line was found that works with a snap-confined browser and adds no step
+for the user. `try_consume` is the primitive a single-use link would use.
 
 #### Liveness / readiness probes (rec #6)
 
@@ -1528,7 +1555,7 @@ change local (non-installed) grants.
 
 An **app token** (payload carries a non-empty `app` claim, minted by the `X-App-Secret` exchange at `POST /api/apps/<name>/token`) must not have the same reach as a dashboard-user token. `_enforce_app_scope(request, app_name, path)` applies least privilege, **deny-by-default**:
 
-- An app token may access **only** (1) its **own namespace** — `/apps/<name>/...` and `/api/apps/<name>/...`, matched on a path boundary so app `foo` cannot reach app `foo-bar` — and (2) the API path prefixes the app declared in its manifest `permissions.api` allowlist (`_app_api_allowlist`, cached ~30s; any load failure returns an empty tuple → confined to its own namespace only; entries an update added stay out until the owner approves them, see `approved-grants.json` in app-kit-platform §13). Everything else is a 403 with an `app_scope_check` SEL audit event.
+- An app token may access **only** (1) its **own namespace** — `/apps/<name>/...` and `/api/apps/<name>/...`, matched on a path boundary so app `foo` cannot reach app `foo-bar`, less any exact entry the app's host-grants row holds for its owner (`builtin_host_grants.held_api_entries`, the live row's `owner_held_api_entries` or a pin row's), which `app_token_path_allowed` refuses ahead of that admit until the allowlist read below shows the owner's approval, and refuses when that read fails; while the pin rows cannot be read, an app a pin row could name keeps only the paths of its namespace that allowlist names ([app-kit-platform](app-kit-platform.md) § 34) — and (2) the API path prefixes the app declared in its manifest `permissions.api` allowlist (`_app_api_allowlist`, cached ~30s; any load failure returns an empty tuple → confined to its own namespace only; entries an update added stay out until the owner approves them, see `approved-grants.json` in app-kit-platform §13). Everything else is a 403 with an `app_scope_check` SEL audit event.
 - On an `/api/` path the 403 body says why and what clears it (`app_scope_refusal.py`): `code` is `app_disabled` when the owner-enable marker is gone (the prime and the allowlist read both record it, and it outranks every other cause), `app_permission_not_approved` when a declared entry the owner has not approved covers the path, `app_permission_not_declared` when no declared entry covers it, and `app_permission_unavailable` when the grant could not be read or an update is swapping the app's files. `error` holds the cause and the steps in text the app can log; for the first three codes that includes the app's page (`/apps/detail/<name>`) where the owner clicks "Enable" or "Approve new permissions", and `pending_approval` lists the held-back entries that cover the path. The wording reads only what the allowlist read stored beside its entry under the same timestamp (`_app_grant_facts`, filled by `_read_grant_facts` through `apps.manager.held_back_app_grants`), so the refusal path reads no disk, and a failure there never changes the allowlist. Any other path keeps `_deny`'s sign-in page with its fixed reason, because that page quotes the reason unescaped.
 - It is enforced in **every** middleware branch that admits a token (the normal cookie/query-param flow and the cross-app `/apps/<other>/api` reverse-proxy re-check) — otherwise an app token could reach a mixed internal path (e.g. `/api/chat`, `/api/spawn`) with no app identity set and be mistaken for the dashboard user (privilege escalation).
 - It is a **no-op for dashboard-user tokens** (empty `app` claim), which bypass the gate entirely.
@@ -2325,5 +2352,5 @@ already names where to sign in.
 8. Static assets bypass auth — error pages render correctly
 9. Bounded concurrent nonces (`TokenStateManager`) — prevents unbounded memory growth while allowing active link nonces to refresh their eviction position
 10. Explicit revocation via `kirocrew logout` — clears all nonces, IP bindings, and consumed tokens, and bumps the persisted revocation generation, ending every outstanding access cookie and refresh chain
-11. App-token scope confinement (CWE-269) — an `app`-claim token is confined deny-by-default to its own namespace (`/apps/<name>`, `/api/apps/<name>`) + its manifest `permissions.api` allowlist, enforced at every grant point; no-op for dashboard-user tokens
+11. App-token scope confinement (CWE-269) — an `app`-claim token is confined deny-by-default to its own namespace (`/apps/<name>`, `/api/apps/<name>`), less the entries its host-grants row holds for the owner until the owner approves them, + its manifest `permissions.api` allowlist, enforced at every grant point; no-op for dashboard-user tokens
 12. Headless (`--slack-only`) auth parity — `start_api_server()` serves the same MCP route surface as the dashboard and mounts the same `make_route_latency_middleware → relay_ingress → deny_audit → host_validation → csrf → token_auth → sel_audit → slot_ownership` chain (then `_workflow_ready`) against the shared `_STRICT_INTERNAL_API_PATHS`/`_MIXED_INTERNAL_API_PATHS` sets. Internal MCP routes require loopback **plus** `X-Internal-Secret` (loopback alone is not sufficient for these paths — port forwarders can spoof `127.0.0.1`); `sel_audit_middleware` alone only logs and is never a substitute for the token-auth chain

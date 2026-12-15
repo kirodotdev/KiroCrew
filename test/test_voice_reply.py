@@ -13,6 +13,7 @@ import asyncio
 import base64
 import os
 import re
+import subprocess
 import threading
 from unittest.mock import AsyncMock, patch
 
@@ -448,11 +449,59 @@ class TestResolveSystemTts:
         # and throws in pwsh 7, so resolving anything else would report a
         # provider as available that fails on every call.
         ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-        with patch("kiro_crew.voice_reply.IS_MACOS", False), patch(
-            "kiro_crew.voice_reply.IS_WINDOWS", True
-        ), patch("kiro_crew.voice_reply.trusted_system_bin", return_value=ps) as probe:
+        with (
+            patch("kiro_crew.voice_reply.IS_MACOS", False),
+            patch("kiro_crew.voice_reply.IS_WINDOWS", True),
+            patch("kiro_crew.voice_reply.trusted_system_bin", return_value=ps) as probe,
+            patch(
+                "kiro_crew.voice_reply._powershell_full_language", return_value=True, create=True
+            ) as mode,
+        ):
             assert resolve_system_tts() == (SYSTEM_ENGINE_SAPI, ps)
         probe.assert_called_once_with("powershell")
+        mode.assert_called_once_with(ps)
+
+    @pytest.mark.parametrize(
+        ("answer", "engine"),
+        [
+            (subprocess.CompletedProcess([], 0, b"FullLanguage\r\n", b""), True),
+            (subprocess.CompletedProcess([], 0, b"ConstrainedLanguage\r\n", b""), False),
+            (subprocess.CompletedProcess([], 1, b"", b"refused"), True),
+            (subprocess.TimeoutExpired("powershell", 15), True),
+        ],
+        ids=["full", "constrained", "probe-exit-1", "probe-timeout"],
+    )
+    def test_windows_language_mode_decides_sapi(self, monkeypatch, answer, engine) -> None:
+        """Constrained Language Mode refuses Add-Type, so SAPI there is no engine.
+
+        Only a mode the probe printed takes the engine away; a probe that fails
+        to answer leaves it reported. Either answer is read once per process.
+        """
+        ps = r"C:\language-mode-probe\powershell.exe"
+        calls: list[list[str]] = []
+
+        def run(argv, **_kwargs):
+            calls.append(argv)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setattr("kiro_crew.voice_reply.IS_MACOS", False)
+        monkeypatch.setattr("kiro_crew.voice_reply.IS_WINDOWS", True)
+        monkeypatch.setattr("kiro_crew.voice_reply.trusted_system_bin", lambda _name: ps)
+        assert resolve_system_tts() == ((SYSTEM_ENGINE_SAPI, ps) if engine else None)
+        assert resolve_system_tts() == ((SYSTEM_ENGINE_SAPI, ps) if engine else None)
+        assert calls == [
+            [
+                ps,
+                "-NoProfile",
+                "-NonInteractive",
+                "-NoLogo",
+                "-Command",
+                "$ExecutionContext.SessionState.LanguageMode",
+            ]
+        ]
 
     def test_linux_prefers_espeak_ng_then_espeak(self) -> None:
         calls: list[str] = []

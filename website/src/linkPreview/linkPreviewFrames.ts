@@ -222,6 +222,11 @@ export class FrameHost {
     return Boolean(frame && frame.visible && !frame.overlay)
   }
 
+  /** Something of the provider's hover frame is on screen: its card, or an overlay's windows. */
+  isVisible(key: string): boolean {
+    return Boolean(this.hover.get(key)?.visible)
+  }
+
   /** A once-pinned card the app unpinned is still on screen: it belongs to an
    *  earlier hover, not the latest one. */
   hasUnpinnedDetached(): boolean {

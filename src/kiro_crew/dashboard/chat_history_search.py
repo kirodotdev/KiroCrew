@@ -56,6 +56,7 @@ from kiro_crew.messaging.outbound_files import (
     is_remote_destination,
     iter_local_refs,
     local_destination,
+    local_path,
     strip_url_syntax,
 )
 from kiro_crew.search_shown_text import shown_text
@@ -225,11 +226,13 @@ def row_images(msg: dict, files: list[str]) -> list[str]:
     """Local pictures *msg* shows: attached image files, then inline images."""
     # Absolute local paths only: a URL here would make the panel load a remote
     # picture with no consent, so a "file" that is a link is never a thumbnail.
+    # An attached file is a raw path, not a markdown destination: its `#` and
+    # `?` name the file, as the chat's own renderer reads them.
     images = [
         str(path)
         for f in files
         if _IMAGE_EXT_RE.search(f)
-        and (path := local_destination(f)) is not None
+        and (path := local_path(f)) is not None
         and not is_remote_destination(str(path))
     ]
     content = msg.get("content")

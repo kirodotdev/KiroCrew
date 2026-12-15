@@ -389,6 +389,26 @@ Notable terminal (non-retryable) classes:
   usage limit: a short-term rate limit clears on its own, so it stays a retryable
   throttle — it is the named-window wording, not the 429, that marks a spent
   allowance a retry cannot recover.
+  Every field name and value Kiro Crew ASSUMES about a Kiro limit that names its
+  window (5-hour, weekly, monthly) lives in one module,
+  `src/kiro_crew/usage_limit_contract.py`: the `UsageWindow` enum, the frozen
+  `LimitWindow(window, percent, reset_at)`, the Kiro engine's limit `errorType`s,
+  the assumed 402 `data` keys for the reason and the reset, and the assumed
+  GetUsageLimits window keys. A reader imports it and never spells a wire name
+  itself, so the real contract is an edit to that file alone. Every user-visible
+  use sits behind the `usage_limit_windows` Feature Preview, default off.
+  With it on, `acp/usage_limit_window.kiro_window_limit` reads a frame from the Kiro
+  family only (`kiro`, `kas`, and `""`, the Kiro id), named one by one, so a Claude
+  seat's "5-hour limit" never gets a Kiro window. Such a frame is a spent limit when
+  `data.errorType` is a limit type (KAS sends `UsageLimitReachedError` for every
+  HTTP 402), when `_RE_USAGE_LIMIT` matches, or when it is one of the two Kiro
+  sentences that pattern misses (an hourly limit, a "5-hour usage limit"); it is
+  then terminal and takes the usage-limit wording and card. Its window comes from
+  the assumed `data` reason, else the sentence, else `unknown`; its reset from the
+  assumed `data` reset, else the sentence's clause. `AcpError.usage_limit_window`
+  carries it, the row's meta carries `window` (an `unknown` one is left out), and
+  the card's reset line names it. Off, the raise path is exactly what it was; on,
+  a frame the pattern already matched keeps its message word for word.
 
 The auth family has exactly ONE transient member, **credential propagation**.
 Bedrock refuses a freshly minted credential with "The security token included in
@@ -542,13 +562,17 @@ pins the card cases.
 A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame
-`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`) or a
-connector dispatch failure, with no throttle, usage limit, auth or
+`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`), a
+connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError` or
+`NetworkUnreachableError` (`_RE_KAS_NETWORK_ERROR` in
+`acp/structured_error_data.py`), with no throttle, usage limit, auth or
 session-expiry rejection, or model-availability answer outranking it. The
 formatter checks the same connector patterns before the 5xx family, so a
 dispatch failure shows the "Could not reach the model backend" card rather than
-the generic 5xx prose; the verdict still travels as a tag so the retry layer
-never reads it back from the message. On an
+the generic 5xx prose; a KAS network error keeps KAS's own sentence. KAS's
+`ServerConnectionResetError` stays a 5xx: its sentence carries a retry hint,
+and its card and fallback row name a server error. The verdict still travels as
+a tag so the retry layer never reads it back from the message. On an
 interactive dashboard turn
 (`chat_runner`'s pre-stream transient branch) a connection failure keeps
 re-prompting the same live session past `TRANSIENT_RETRIES` until

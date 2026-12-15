@@ -2,7 +2,7 @@
 
 The duplicate and silent paths, the dashboard tab and bell, the channel the job was
 scheduled from, and the Slack post with its uploads; the dedup anchor advances only
-on a confirmed delivery.
+on a confirmed delivery, except that a silent run records its result hash.
 
 Orchestrator fields read: ``dashboard_state``, ``sessions``, ``slack``.
 Orchestrator fields written: none.
@@ -82,7 +82,8 @@ async def _deliver_cron_agent_result(
             mcp_report=provider_mcp_payload(client) if mcp_report is None else mcp_report,
             quiet_end=quiet_end,
         )
-    if rh == job.last_posted_hash:
+    # A silent job posts nothing, so it has no repeat to hold back and no reminder to send.
+    if rh == job.last_posted_hash and not job.silent:
         job.consecutive_dupes += 1
         # Time-based reminder: re-post after 24h so persistent identical
         # results don't go unnoticed indefinitely.
@@ -159,6 +160,11 @@ async def _deliver_cron_agent_result(
                 context_reading=_ctx_reading,
                 turn_stats=_turn_stats,
             )
+        # Delivered nowhere, but the next run's changed-result check above reads
+        # this hash. No post time goes with it: should the job stop being silent,
+        # a repeat of this unposted result is posted as a reminder, never held back.
+        job.last_posted_hash = rh
+        job.last_posted_at = 0.0
         return result_text
 
     # A one-shot is removed after a run that did not fail, so its notes offer Done:

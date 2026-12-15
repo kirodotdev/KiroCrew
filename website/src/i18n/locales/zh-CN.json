@@ -342,7 +342,10 @@
     "relay_remote_control_off_waits": "重新开启后，此页面会自动重新连接。",
     "terminal_owner_only": "只有 Crew 所有者可以使用终端。",
     "do_not_disturb_manual": "勿扰模式已开启，直到你关闭",
-    "do_not_disturb_until_off_short": "直到关闭"
+    "do_not_disturb_until_off_short": "直到关闭",
+    "kiro_usage_window_short_five_hour": "5小时",
+    "kiro_usage_window_short_weekly": "周",
+    "kiro_usage_window_short_monthly": "月"
   },
   "appSdk": {
     "chatSession": {
@@ -2236,7 +2239,12 @@
       "credit_usage_not_ready": "你的余额还没准备好。",
       "crew_runs_on_account": "此 Crew 使用这个 Kiro 账户运行，对所有使用它的人都一样。",
       "owner_check_failed": "无法确认这是你的 Crew，因此这个 Kiro 账户可能不是你自己的。",
-      "teammate_name_failed": "无法加载你在此 Crew 中的名字，因此账户图标不显示你的姓名首字母。"
+      "teammate_name_failed": "无法加载你在此 Crew 中的名字，因此账户图标不显示你的姓名首字母。",
+      "usage_window_five_hour": "5 小时限额",
+      "usage_window_weekly": "每周限额",
+      "usage_window_monthly": "每月限额",
+      "usage_window_pack": "附加包",
+      "usage_window_used": "已用 {{percent}}"
     },
     "agentDropdownList": {
       "active_in_this_session": "在此会话中使用",
@@ -5365,6 +5373,7 @@
       "registry_host_not_found": "找不到 {{host}}，因此无法获取 {{names}}。请连接 VPN 或检查网络，然后重试。",
       "registry_unreachable": "无法连接 {{names}}。请检查网络、VPN 或代理，然后重试。",
       "registry_host_key_untrusted": "这台机器不信任 {{host}} 的 SSH 主机密钥，因此无法获取 {{names}}。请在终端中运行一次 ssh {{host}}，添加或修正它在 ~/.ssh/known_hosts 中的条目，然后重试。",
+      "registry_no_access": "这台机器访问 {{host}} 所用账号没有 {{names}} 的读取权限。请申请读取权限，然后重试。",
       "registry_gh_missing": "{{names}} 位于私有 GitHub 仓库 {{repo}}。请在运行 {{productName}} 的电脑上安装 GitHub CLI（gh），并用能读取 {{repo}} 的账号登录，然后重试。{{productName}} 使用那台电脑上的 GitHub 登录。",
       "registry_gh_signed_out": "请在运行 {{productName}} 的电脑上登录 GitHub CLI（gh），使用能读取 {{repo}} 的账号，然后重试。{{names}} 位于这个私有仓库，{{productName}} 使用那台电脑上的 GitHub 登录。",
       "registry_gh_no_access": "运行 {{productName}} 的电脑上的 GitHub CLI（gh）登录无法读取 {{repo}}，因此无法获取 {{names}}。请在那台电脑上用有权限的账号登录，然后重试。",
@@ -5447,7 +5456,7 @@
     },
     "restartButton": {
       "apply_restart": "应用并重启",
-      "apply_restart_hint": "重新启动每个已打开聊天背后的 agent 进程，以应用已保存的更改。你的聊天及其历史都会保留；正在生成的回复会中断，下一条消息将以新状态开始。新聊天从不需要此操作。",
+      "apply_restart_hint": "重启每个已打开聊天背后的代理，以应用已保存的更改。聊天及其历史都会保留；正在生成的回复或正在运行的定时任务会先完成；频道中的代理会立即重启。新聊天从不需要此操作。",
       "restart_failed": "重启失败",
       "restarting": "正在重启…",
       "sessions_restarted_config_applied": "会话已重启 — 配置已应用。",
@@ -5456,8 +5465,8 @@
       "sessions_restarted_but_mcp_broker_failed_unnamed": "会话已重启，但共享 MCP 服务器未重启 — 请检查 gateway 日志",
       "sessions_restarted_but_mcp_sync_and_broker_failed": "会话已重启，但 MCP 同步失败，共享 MCP 服务器也未重启（{{names}}）— 请检查 gateway 日志",
       "sessions_restarted_but_mcp_sync_and_broker_failed_unnamed": "会话已重启，但 MCP 同步失败，共享 MCP 服务器也未重启 — 请检查 gateway 日志",
-      "confirm": "重启每个已打开聊天背后的智能体，让它用上已保存的更改？聊天及其历史都会保留；正在进行的回复会停止，下一条消息重新开始。",
-      "beside_hint": "重启每个已打开对话背后的代理，让保存的更改生效。对话和历史记录会保留；正在进行的回复会停止。",
+      "confirm": "重启每个已打开聊天背后的代理，让它用上已保存的更改？聊天及其历史都会保留；正在生成的回复或正在运行的定时任务会先完成。频道中的代理会立即重启，未完成的共享 MCP 服务器调用会失败。",
+      "beside_hint": "重启每个已打开聊天背后的代理，让已保存的更改生效。聊天及其历史都会保留；正在生成的回复或正在运行的定时任务会先完成；频道中的代理会立即重启，未完成的共享 MCP 服务器调用会失败。",
       "restart_failed_because": "无法重启 — {{reason}}。稍等片刻，再点一次“应用并重启”。"
     },
     "runInTerminalBtn": {
@@ -9923,6 +9932,9 @@
         "feature_request_form": "打开 GitHub 表单（不消耗本月用量）",
         "feature_request_form_hint": "本月用量已用完 — 可以改为通过此表单在 GitHub 上提交请求。此表单不经过代理：它会打开 GitHub 的 Issue 表单，由你自行填写，不消耗本月用量。",
         "limit_resets_at": "额度将于 {{time}} 重置。",
+        "limit_resets_at_five_hour": "5 小时额度将于 {{time}} 重置。",
+        "limit_resets_at_weekly": "每周额度将于 {{time}} 重置。",
+        "limit_resets_at_monthly": "每月额度将于 {{time}} 重置。",
         "limit_continue": "在 {{time}} 之后自动继续",
         "limit_continue_armed": "此对话将在 {{time}} 自动继续一次。在此之前发送消息会取消。",
         "limit_continue_cancel": "取消自动继续",
@@ -10399,6 +10411,7 @@
         "replying": "{{name}} 正在回复…",
         "reply_placeholder": "在话题中回复…",
         "reply_after_retry": "按“重试”加载话题，然后再回复。",
+        "read_only_note": "{{name}} 不能在话题里做更改，因为话题没有审批提示。这不是一项设置。需要更改时，到主对话里提出吧。",
         "send_reply": "发送回复",
         "err_replying": "{{name}} 还在回复中，等它回复完。",
         "err_parent_gone": "这条消息已不在此对话中。",
@@ -12934,6 +12947,7 @@
         "decisions_provider_saved_unavailable": "已保存，暂不可用",
         "decisions_entry_saved_unavailable": "不会向 {{name}} 发送任何内容：它仍保存在你的设置中，但现在不可用。清除它只会从设置中移除 {{name}}，之后不再选定任何决策模型；你也可以在下方选择其他模型。",
         "decisions_entry_unavailable": "现在不可用。",
+        "decisions_provider_glibc_too_old": "需要 glibc {{required}} 或更高版本。本机是 {{found}}。",
         "decisions_provider_use_named": "使用 {{name}}",
         "decisions_provider_use_none": "不使用模型",
         "decisions_admin_disabled": "管理员的策略在本面板关闭了决策模型，因此这里不显示相关设置。",
@@ -13020,6 +13034,8 @@
         "visual_refresh_desc": "正在制作的仪表板新外观。目前还没有任何变化。",
         "worker_grill": "难选的事，先让 worker 快速过一遍",
         "worker_grill_desc": "遇到难以撤销的选择前，conductor 可以让两三个执行者核实事实，再交给你一份简短结论。",
+        "usage_limit_windows": "用量上限时段",
+        "usage_limit_windows_desc": "当 Kiro 用量上限标明时段（5 小时、每周或每月）时，错误卡片会说明用完的是哪一个以及何时重置，用量徽标及其弹窗会为每个时段显示一条进度条。",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "在“设置 > 远程 Crew”的“添加 Crew”里加入由 Kiro 管理的远程机器。使用它们的公司登录期间，无法在这台电脑上与代理聊天。",
         "app_browser_sdk": "应用浏览器访问",
@@ -20314,11 +20330,13 @@
       "profile_starters_save": "保存",
       "profile_starters_failed": "无法保存开场提示。请重试。",
       "profile_starters_changed_elsewhere": "已保存的开场提示在其他地方发生了变化。此处的修改会保留，点击保存将替换已保存的列表。",
-      "profile_starters_left_out_other": "已保存 {{count}} 条。未保留的每一行都附有原因。",
+      "profile_starters_left_out_other": "已保存 {{count}} 条。未保留或移除了控制字符、连接符或双向控制字符的每一行都附有原因。",
       "profile_starters_reason_too_long": "太长，超过 {{chars}} 个字符：{{line}}",
       "profile_starters_reason_repeated": "重复：{{line}}",
       "profile_starters_reason_over_limit": "超出 {{max}} 条上限：{{line}}",
       "profile_starters_reason_credential": "看起来像密码或密钥：{{line}}",
+      "profile_starters_reason_dropped_characters": "已移除{{dropped}}：{{line}}",
+      "profile_starters_dropped_invisible": "不可见字符（{{code}}）",
       "dashboard_send_failed": "无法发送回复，已改为填入聊天框。",
       "dashboard_send_unsure": "“{{reply}}”可能未发送。再次发送前请先查看会话。",
       "dashboard_card_send_badge": "回复按钮会立即发送 — 在个人资料中更改",

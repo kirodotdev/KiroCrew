@@ -59,15 +59,17 @@ import errno
 import hashlib
 import logging
 import os
+import re
+import stat
 import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import Callable
+from typing import Callable, Iterable
 
-from kiro_crew import asset_downloader
+from kiro_crew import asset_downloader, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import config_dir
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
@@ -95,8 +97,9 @@ SKIP_DOWNLOAD_ENV = "KIROCREW_SKIP_MODEL_DOWNLOAD"
 _CHUNK_BYTES = 1 << 20
 
 #: ``0`` where the platform has no such flag, so one ``open`` call covers both.
-#: ``O_NOFOLLOW`` is POSIX-only and ``O_BINARY`` is Windows-only.
+#: ``O_NOFOLLOW`` and ``O_NONBLOCK`` are POSIX-only and ``O_BINARY`` is Windows-only.
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _O_BINARY = getattr(os, "O_BINARY", 0)
 
 #: The ``stt.model`` value that selects a user-supplied model instead of a catalog
@@ -117,6 +120,12 @@ _CUSTOM_PATH_MAX_CHARS = 1024
 #: under the system temp dir can land on a different device, where the rename
 #: degrades into a copy that a reader can observe half-finished.
 _STAGING_SUFFIX = ".part"
+
+#: How long a staging file goes without a write before :func:`remove_stale_staging` may
+#: delete it. A transfer holds no lock on its file between its create and its lock, or
+#: between its close and its rename, so a suspend or a clock jump of this length landing
+#: inside one of those moments can let a sweep delete the file.
+_STALE_STAGING_SECS = 6 * 60 * 60
 
 #: Per-socket-operation ceiling on the model download, NOT a ceiling on the whole
 #: transfer: the connection's timeout bounds each individual read, so a 1.6 GB model on a
@@ -776,6 +785,62 @@ def stream_pinned_payload(
         )
 
 
+def remove_stale_staging(folder: Path, names: Iterable[str], suffix: str) -> None:
+    """Delete what transfers of *names* that ended mid-way (killed, stopped past their
+    budget, restarted) left staged in *folder*, which their own cleanup never removed.
+
+    Matches only the names ``mkstemp(dir=folder, prefix=f"{name}.", suffix=suffix)`` gives --
+    one of *names*, a dot, mkstemp's eight random characters, *suffix* -- so no target can
+    match. A name goes only when the check finds a regular file there older than
+    `_STALE_STAGING_SECS` and this call can then take its lock, which a live transfer holds,
+    where it can, from just after its create until its close; a filesystem that cannot lock
+    keeps every file, and over NFS on Linux a lock is the process's, so there this process's
+    own transfers rest on the age alone. A symlink or a directory is left alone, a name changed
+    after the check may go in its place, and a removal unlinks only that name.
+    """
+    pattern = re.compile(
+        "(?:" + "|".join(map(re.escape, names)) + r")\.[a-z0-9_]{8}" + re.escape(suffix)
+    )
+    cutoff = time.time() - _STALE_STAGING_SECS
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        logger.debug("Could not list %s for stale staging files", folder, exc_info=True)
+        return
+    for entry in entries:
+        if not pattern.fullmatch(entry.name):
+            continue
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except OSError:
+            logger.debug("Could not stat staging file %s", entry.path, exc_info=True)
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_mtime >= cutoff:
+            continue
+        try:
+            # Opened for writing, which an exclusive lock over NFS needs; non-blocking,
+            # so a FIFO swapped in after the stat cannot hang the open.
+            fd = os.open(entry.path, os.O_RDWR | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY)
+            try:
+                held = not platform_compat.try_acquire_lock(fd, exclusive=True)
+            finally:
+                os.close(fd)  # closing releases the probe's own lock
+            if held:
+                continue
+            os.unlink(entry.path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.warning("Could not remove stale staging file %s: %s", entry.path, exc)
+            continue
+        logger.info("Removed stale staging file %s (%d bytes)", entry.path, info.st_size)
+
+
+def _remove_stale_model_staging() -> None:
+    """:func:`remove_stale_staging` for every catalog model, which share one folder."""
+    remove_stale_staging(models_dir(), _CATALOG_FILENAMES, _STAGING_SUFFIX)
+
+
 def _download_blocking(
     model: WhisperModel,
     on_progress: ProgressFn | None = None,
@@ -798,6 +863,8 @@ def _download_blocking(
     target = model_path(model)
     target.parent.mkdir(parents=True, exist_ok=True)
     url = _model_url(model)
+    # A process that ends mid-transfer never runs the `finally` below.
+    _remove_stale_model_staging()
 
     # `mkstemp`, not a name this function composes. Two properties matter and neither
     # is available from `open(path, "wb")`:
@@ -834,6 +901,8 @@ def _download_blocking(
         # name: reopening would reintroduce the very race the exclusive create
         # closed, since the path is public the moment it exists.
         with os.fdopen(staging_fd, "wb") as fh:
+            # The lock `remove_stale_staging` probes for; see its docstring.
+            platform_compat.try_acquire_lock(fh.fileno(), exclusive=True)
             stream_pinned_payload(
                 url,
                 label=model.name,
@@ -1150,7 +1219,7 @@ class ModelStore:
     async def _accept_custom(self, model: WhisperModel) -> Path | None:
         """The vetted path of the custom model file, or ``None`` with the reason in status.
 
-        Never downloads and never deletes. The path check and the hash both run on
+        Never downloads and never deletes this file. The path check and the hash both run on
         every call, for the reason ``_verified_on_disk`` gives for catalog weights: a
         file that passed once proves nothing about the next load. A refusal leaves the
         file alone, because it is the user's own file and not one this store fetched.
@@ -1199,6 +1268,8 @@ class ModelStore:
                 error="The model file does not match its SHA-256, so it was not loaded.",
             )
             return None
+        # A catalog download cut off before the switch to this file left its own.
+        await asyncio.to_thread(_remove_stale_model_staging)
         size = await asyncio.to_thread(lambda: path.stat().st_size)
         self._set(step="ready", model=model.name, total=size)
         return path
@@ -1231,6 +1302,9 @@ class ModelStore:
         if not await self._verified_on_disk(model):
             logger.warning("Re-downloading whisper model %s after a failed check", model.name)
             return None
+        # Here as well as before a download: a retry soon after a transfer was cut
+        # off keeps its young staging file, and no download follows a file accepted.
+        await asyncio.to_thread(_remove_stale_model_staging)
         self._set(step="ready", model=model.name, total=model.size_bytes)
         return model_path(model)
 

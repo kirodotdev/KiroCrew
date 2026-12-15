@@ -132,6 +132,10 @@ _UNLIMITED_MESSAGE = 0
 #: Grace for the websocket close handshake when the relay shuts down.
 _CLOSE_TIMEOUT_SECS = 5.0
 
+#: What ``receive()`` answers once a daemon client's connection is over without a
+#: close frame of its own: the transport ended, or an error closed it.
+_CLIENT_GONE = frozenset({aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED})
+
 #: The events ``Target.setDiscoverTargets`` turns on. The relay enables discovery
 #: for itself, so these reach a daemon client only if that client asked too.
 _DISCOVERY_EVENTS = frozenset(
@@ -280,8 +284,10 @@ class CdpRelay:
         #: Called once when the upstream connection closes for any reason.
         self.on_upstream_closed: Callable[[], Awaitable[None]] | None = None
         #: Called each time the last daemon client leaves an open relay (a keepalive
-        #: timeout closes the daemon's one link, and its CDP client does not reconnect).
-        self.on_clients_gone: Callable[[], Coroutine[Any, Any, None]] | None = None
+        #: timeout closes the daemon's one link, and its CDP client does not reconnect),
+        #: with that client's close code and reason; the code is ``None`` when the
+        #: connection ended without a close frame.
+        self.on_clients_gone: Callable[[int | None, str], Coroutine[Any, Any, None]] | None = None
         #: Called with ``(target_id, session_id)`` once the relay holds its own
         #: session on an agent tab, and with ``(target_id, session_id, msg)`` for each
         #: event on it: the sign-in guard (``browser_harness.sign_in_guard``).
@@ -847,16 +853,30 @@ class CdpRelay:
         ws = web.WebSocketResponse(max_msg_size=_UNLIMITED_MESSAGE, autoping=True)
         await ws.prepare(request)
         self._clients.add(ws)
+        # ``receive()`` rather than ``async for``: the iterator ends on the client's
+        # close frame without returning it, and the reason is only on that frame.
+        code: int | None = None
+        reason = ""
         try:
-            async for msg in ws:
-                if msg.type is not aiohttp.WSMsgType.TEXT:
+            while True:
+                try:
+                    msg = await ws.receive()
+                except ConnectionError:
+                    # The pong to a ping read after the client hung up; its close
+                    # frame, when it sent one, is the next message.
                     continue
-                await self._forward_client_message(ws, msg.data)
+                if msg.type is aiohttp.WSMsgType.TEXT:
+                    await self._forward_client_message(ws, msg.data)
+                elif msg.type is aiohttp.WSMsgType.CLOSE:
+                    code, reason = msg.data, str(msg.extra or "")
+                    break
+                elif msg.type in _CLIENT_GONE:
+                    break
         finally:
             self._clients.discard(ws)
             self._routes = {gid: r for gid, r in self._routes.items() if r[0] is not ws}
             if not self._clients and not self._closed and self.on_clients_gone is not None:
-                self._spawn_callback(self.on_clients_gone(), "relay-clients-gone")
+                self._spawn_callback(self.on_clients_gone(code, reason), "relay-clients-gone")
         return ws
 
     async def _forward_client_message(self, ws: web.WebSocketResponse, raw: str) -> None:

@@ -117,8 +117,8 @@ def build_claim_frame(
     (``platform_compat.get_process_start_id``) — gatewayd compares it against
     the token it recorded at register time so a claim can never land on a
     connection whose PID was recycled to a different process. ``None`` means
-    "identity unknown" (Windows, unreadable /proc) and is treated by gatewayd
-    as a match, preserving legacy behavior.
+    the token could not be read (the process record was unreadable, or the
+    platform has no reader); gatewayd then checks the PID alone.
 
     ``stub_session_token`` names ONE of the ACP sessions the runtime hosts
     (:func:`mint_stub_session_token`), so gatewayd re-targets only that
@@ -763,13 +763,31 @@ async def replay_agent_bindings(socket_path: Optional[str]) -> int:
     declared env. Re-sending every live binding at once closes that window
     without waiting for the next turn's ``reclaim``. The runtime pids are the
     stubs' own, unchanged by a gatewayd restart. Returns how many were sent.
+
+    A binding cached with no process start token names no agents here: gatewayd
+    takes a missing token as a match, so it would hand the agents' declared env to
+    whatever process holds the pid number now. Only its confinement is sent again,
+    which can fence a recycled pid but never serve it. It stays cached, so the
+    session's next turn, which runs in that runtime, binds its agents again.
     """
     if not socket_path:
         return 0
     sent = 0
     for token, (pid, start_id, agents) in list(_BOUND_AGENTS.items()):
-        if await send_agent_binding(socket_path, pid, token, agents, pid_start_id=start_id):
-            sent += 1
+        if start_id is not None:
+            if await send_agent_binding(socket_path, pid, token, agents, pid_start_id=start_id):
+                sent += 1
+            continue
+        if token not in _CONFINED_BINDINGS:
+            continue
+        try:
+            if await asyncio.wait_for(
+                _send_agent_binding_inner(socket_path, pid, token, frozenset(), None, True),
+                timeout=_CLAIM_TIMEOUT_SECS,
+            ):
+                sent += 1
+        except (OSError, asyncio.TimeoutError, ValueError) as exc:
+            logger.warning("agent binding replay failed: pid=%d: %s", pid, exc)
     return sent
 
 

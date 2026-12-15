@@ -85,6 +85,22 @@ describe('registryRefreshFailureMessage names the remedy for every classified ca
   })
 })
 
+describe('a registry whose host refused the account read access', () => {
+  it('names the host and asks for read access, and drops a host-less refusal', () => {
+    expect(registryListingFailureMessage([
+      { name: 'internal', cause: 'no_access', host: 'git.example.com', cached: false },
+      { name: 'other', cause: 'no_access', cached: false },
+    ])).toBe([
+      'registry_no_access {"host":"git.example.com","names":"internal"}',
+      'registry_apps_missing {"names":"internal, other"}',
+    ].join('\n'))
+    const text = i18next.t('components.registryManager.registry_no_access', { host: 'git.example.com', names: 'internal' })
+    expect(text).toContain('git.example.com')
+    expect(text).toContain('read access')
+    expect(text.toLowerCase()).not.toContain('vpn')
+  })
+})
+
 describe('registryRefreshFailureMessage tells missing apps from last-synced ones', () => {
   it('names a failed registry with no cached index as missing, not as last synced', () => {
     expect(registryRefreshFailureMessage({

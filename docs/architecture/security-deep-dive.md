@@ -56,6 +56,7 @@ DNS rebinding, unauthenticated remote access, and the rest) is in
 | Agent output ↔ any human or external service | nothing | all agent-derived text | `redact_credentials` / `redact_exfiltration_urls` / `StreamRedactor` |
 | Browser ↔ dashboard | authenticated session | any other origin or host | token auth, CSRF Origin check, Host allowlist |
 | Slack workspace ↔ gateway | owner, plus `slack.shared_access` users when the owner turns it on (off by default; they act as the owner) | every other Slack sender | owner lock, `is_allowed_user` / `is_shared_user`, Enterprise Grid check |
+| Telegram, Teams, Webex and Discord ↔ gateway | every identity on the channel's allow-list, for their own turns, which run the operator's tools under `agent.approval_mode`; `/yolo`, tool approvals, Trust and the owner's own sessions stay with the channel's owner | every other sender | the channel's allow-list (`allowed_user_ids` / `allowed_emails`), owner check `messaging/commands.py:is_channel_owner` |
 | Remote gateway ↔ a connected computer (preview `connected_computers`) | the local user's native consent and the one folder it picked | every request the remote gateway sends | local grant store + OS fence per command (`bwrap` + seccomp on Linux; none, so unavailable, on macOS and Windows), scoped credential proof-of-possession (bearer never sent) plus nonce-bound, directional sequenced MACs on every frame after `hello` on its own connect route (exempt from the dashboard gate only while the preview is on; off, that path meets the gate and then 404s like any unserved path), and authenticated heartbeats so a relay dropping the tail cannot hold a connection open (a missed deadline interrupts, never refuses); only an authenticated `admitted` resets back-off and only an authenticated `refusal` naming an explicit end (revoked, removed, replaced, another computer) ends a grant (close codes and upgrade statuses are relay-forgeable and never read); sharing renews automatically over SSH, before or after expiry, presenting the old credential, accepted iff the device record is still active at that credential's `cgen`; Disconnect, Remove and a local Off's queued forget write the revocation on the record at once, and a dashboard logout neither accepts, revokes nor ends a connector credential (every dashboard sink refuses its audience); terminal states persist on the grant, a failed write retried while it stays stopped ([providers](../system-specs/modules/providers.md#connected-computers-handshake-and-confinement)) |
 
 The single most important structural property: **the PreToolUse gate is
@@ -800,6 +801,22 @@ abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
 signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
 covered by this control.
 
+**Windows interop stays on inside the sandbox under WSL 2.** WSL 2 lets a Linux
+program start a Windows program (`explorer.exe`, `clip.exe`, `code`, any `.exe`
+under `/mnt/c`), and a Linux install of Kiro Crew inside WSL 2 does not turn
+that off in any `agent.sandbox` tier: the launcher's env scrub keeps
+`WSL_INTEROP` and `WSL_DISTRO_NAME`, and it neither masks `/run/WSL` nor touches
+the binfmt handler WSL registers for Windows binaries. A Windows program started
+from an agent shell runs as the Windows user, outside the Linux sandbox, so the
+sandbox's hidden and read-only paths do not bind it. This is untested on a WSL 2
+host: what has been checked is that the launcher leaves those variables and
+`/run/WSL` in place. Removing interop in the sandbox would also take Windows
+programs, a Windows Git credential manager included, away from every agent in a
+WSL install, so it is an open decision, not an oversight. Until then an operator
+turns interop off for the whole distro, as
+[Windows interop in the WSL install](../guides/windows-install.md#windows-interop-in-the-wsl-install)
+describes.
+
 **No audit dashboard.** SEL events are queryable over the API
 (`/api/sel/events`, `/api/sel/verify`) but there is no UI to browse, filter or
 alert on them, so tamper detection and anomaly spotting are manual.
@@ -930,16 +947,26 @@ launcher unshares only the user and mount namespaces. It deliberately adds no
 PID namespace: an earlier PID-namespace version broke session identity, which is
 keyed on host pids, and seccomp denies the host-wide `kill(-1)` broadcast
 instead. A process that detaches from a sandboxed command, such as a build
-daemon (the Gradle or Kotlin daemon, `mvnd`, the Bazel server), keeps running
+daemon (the Gradle or Kotlin daemon, `mvnd`, the Bazel server) or a terminal
+multiplexer server (`tmux`, GNU `screen`), keeps running
 after the command and can outlive its agent runtime's teardown, under the
 confinement it was spawned with (on Linux, inside the sandbox's mount
 namespace). A later `agent.sandbox` change does not re-confine it. On Linux
 with systemd, the agent-scope reaper keeps an intentional detached server left
 after its agent runtime exits
 ([session.md § Reaping abandoned agent scopes](../system-specs/modules/session.md#reaping-abandoned-agent-scopes)).
-A later build that connects to it runs under that confinement, not its own.
+A later build that connects to it, or a window or command that a later `tmux`
+or `screen` call opens in it, runs under that confinement, not its own.
 Only Gradle has a guard, on Linux: the launcher adds
 `-Dorg.gradle.daemon=false` to `GRADLE_OPTS`. No other tool has one and the
 macOS path has none, because each guard covers one tool and the class is
-open-ended. Stopping the daemon (`gradle --stop`, `mvnd --stop`,
-`bazel shutdown`) ends it. **Status: ACCEPTED.**
+open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
+`mvnd --stop`, `bazel shutdown`, `tmux -L <socket-name> kill-server`,
+`screen -S <session> -X quit`) ends it, with no reboot. To find a multiplexer
+server, `tmux -L <socket-name> display -p '#{pid}'` prints a tmux server's pid
+(the socket names are the files in tmux's socket directory, `/tmp/tmux-<uid>/`
+by default) and `screen -ls` lists screen's sessions. On Linux with systemd,
+the `kept scopes:` row of `kirocrew doctor` names each runtime scope the reaper
+keeps, with the `systemctl --user stop <unit>` command that ends everything
+left in it ([cli.md](../system-specs/modules/cli.md) doctor item 24).
+**Status: ACCEPTED.**

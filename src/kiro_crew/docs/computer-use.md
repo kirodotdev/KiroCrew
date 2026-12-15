@@ -184,6 +184,12 @@ app you have in front still get the shortcut. A shortcut the agent does send to 
 app in the background goes as a key press whose release carries no Cmd, because an
 iPad-style app that is not in front would otherwise keep repeating it.
 
+Keys follow your keyboard layout: a shortcut such as Cmd+A is pressed as your
+current keyboard layout types it, so on a French layout it is the key marked A, not
+the key where A sits on a US keyboard. A character your layout does not type with
+or without Shift, or any letter, digit or punctuation key when Kiro Crew cannot read
+the layout, is refused and nothing is sent. Typed text is not affected.
+
 A single click on a row or cell of a list, such as a file in a Finder window,
 selects it, as your own click would, and does not open it; a double click opens it.
 When the app does not take the selection, the row reports that it is disabled, or the

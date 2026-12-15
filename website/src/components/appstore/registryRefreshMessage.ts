@@ -8,7 +8,8 @@
  * configured URL. A cause the user can fix gets a leading sentence per remedy
  * and host: a host name that did not resolve (connect to the VPN), an SSH host
  * key this machine does not trust (known_hosts), a refused sign-in (renew the
- * credentials; restarting the gateway does nothing), a host that could not
+ * credentials; restarting the gateway does nothing), an account the host
+ * refused read access (ask for it), a host that could not
  * be reached, and a private GitHub repository the GitHub CLI on the gateway's
  * computer could not read (`gh_missing`, `gh_signed_out`, `gh_no_access`, which
  * come with `repo` as `owner/repo`). Every failure keeps the plain line after them.
@@ -38,7 +39,7 @@ export interface RegistryFetchFailure {
   cached?: boolean
 }
 
-type Remedy = 'auth' | 'host_not_found' | 'unreachable' | 'host_key' | 'gh_missing' | 'gh_signed_out' | 'gh_no_access' | 'gh_strict_mode'
+type Remedy = 'auth' | 'host_not_found' | 'unreachable' | 'host_key' | 'no_access' | 'gh_missing' | 'gh_signed_out' | 'gh_no_access' | 'gh_strict_mode'
 
 /** Registry names joined the way the reader language joins a list. */
 function nameList(names: readonly unknown[]): string {
@@ -47,8 +48,8 @@ function nameList(names: readonly unknown[]): string {
 
 /**
  * The remedy a cause gets, and the host (or, for a `gh_*` cause, the `owner/repo`)
- * its sentence names (`''` for none). `other`, an unknown cause, a host key without
- * a host and a `gh_*` cause without a repo get none.
+ * its sentence names (`''` for none). `other`, an unknown cause, a host key or
+ * `no_access` without a host and a `gh_*` cause without a repo get none.
  */
 function remedyOf(cause: string | undefined, host: string, repo: string): { remedy: Remedy; host: string } | null {
   switch (cause) {
@@ -61,6 +62,7 @@ function remedyOf(cause: string | undefined, host: string, repo: string): { reme
     case 'network':
     case 'timeout': return { remedy: 'unreachable', host: '' }
     case 'host_key': return host ? { remedy: 'host_key', host } : null
+    case 'no_access': return host ? { remedy: 'no_access', host } : null
     default: return null
   }
 }
@@ -73,6 +75,7 @@ function remedySentence(remedy: Remedy, host: string, names: string): string {
     case 'host_not_found': return i18nT('components.registryManager.registry_host_not_found', { host, names })
     case 'unreachable': return i18nT('components.registryManager.registry_unreachable', { names })
     case 'host_key': return i18nT('components.registryManager.registry_host_key_untrusted', { host, names })
+    case 'no_access': return i18nT('components.registryManager.registry_no_access', { host, names })
     case 'gh_missing': return i18nT('components.registryManager.registry_gh_missing', { repo: host, names })
     case 'gh_signed_out': return i18nT('components.registryManager.registry_gh_signed_out', { repo: host, names })
     case 'gh_no_access': return i18nT('components.registryManager.registry_gh_no_access', { repo: host, names })

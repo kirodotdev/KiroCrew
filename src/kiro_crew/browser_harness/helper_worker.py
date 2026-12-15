@@ -30,6 +30,7 @@ import base64
 import contextlib
 import functools
 import gzip
+import ipaddress
 import json
 import re
 import socket
@@ -152,12 +153,64 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+#: ``host_vet``'s inward answers, kept equal by a test: NAT64's prefix, ``0.0.0.0/8``
+#: and the cloud metadata addresses outside the link-local ranges.
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+_THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
+_METADATA = frozenset(
+    ipaddress.ip_address(a) for a in ("fd00:ec2::254", "100.100.100.200", "fd20:ce::254")
+)
+
+
+def _answer_is_inward(address: str) -> bool:
+    """``host_vet._answer_is_inward``, kept equal by a test."""
+    try:
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(
+            address.strip("[]").split("%", 1)[0]
+        )
+    except ValueError:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip in _NAT64:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    if ip in _METADATA:
+        return True
+    if isinstance(ip, ipaddress.IPv4Address):
+        return ip in _THIS_NETWORK or ip.is_loopback or ip.is_link_local
+    return ip.is_loopback or ip.is_unspecified
+
+
+class _InwardAnswer(OSError):
+    """This process's own lookup of a name answered an address the gateway refuses."""
+
+
+def _checked_answers(host: str) -> list[str]:
+    """*host*'s addresses from one lookup here, when none of them is inward.
+
+    For a name the gateway could not resolve: the same rule its own answers meet,
+    with an IPv6 scope kept as its interface index.
+    """
+    answers = []
+    for *_, sockaddr in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM):
+        address, scope = str(sockaddr[0]), sockaddr[3] if len(sockaddr) >= 4 else 0
+        answers.append(f"{address}%{scope}" if scope and "%" not in address else address)
+    if any(_answer_is_inward(a) for a in answers):
+        raise _InwardAnswer(f"{host} resolved to an address http_get does not open")
+    return list(dict.fromkeys(answers))
+
+
 def _pinned_connect(addresses: list[str]) -> Callable[..., socket.socket]:
-    """``HTTPConnection._create_connection`` dialing only *addresses*, in order."""
+    """``HTTPConnection._create_connection`` dialing only *addresses*, in order.
+
+    With none (the gateway's lookup failed), the host is looked up here once and
+    only its checked answers are dialed (:func:`_checked_answers`).
+    """
 
     def connect(address: tuple[str, int], *args: Any, **kwargs: Any) -> socket.socket:
         last: OSError = OSError(f"{address[0]} did not resolve to an approved address")
-        for ip in addresses:
+        for ip in addresses or _checked_answers(address[0]):
             try:
                 return socket.create_connection((ip, address[1]), *args, **kwargs)
             except OSError as exc:
@@ -171,7 +224,8 @@ class _PinnedOpen:
     """A handler whose DIRECT connection goes only to the addresses the gateway approved.
 
     The gateway resolved the URL's host name and vetted every answer; dialing those
-    addresses, not the name, keeps a second lookup from landing somewhere else. The
+    addresses, not the name, keeps a second lookup from landing somewhere else. With
+    none approved, the connection makes its own one lookup and checks it. The
     TLS name check still uses the host name. A request through a proxy
     (``HTTP(S)_PROXY``) is left alone: the proxy, not this process, reaches the host.
     """
@@ -213,7 +267,9 @@ def _local_http_get(
     gzip), so a huge response cannot fill this process; the gateway cuts far below
     that. Harness's hosted fetch proxy is not used. *addresses*, when given, are the
     only ones a direct connection may dial (:class:`_PinnedOpen`); an empty list
-    means the name did not resolve, so no direct connection is made.
+    means the gateway could not resolve the name, so a direct connection dials only
+    this process's own answers, and an inward one is answered ``{"inward": true}``
+    for the gateway to refuse.
     """
     del helpers
     h = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}
@@ -235,6 +291,10 @@ def _local_http_get(
             location = exc.headers.get("Location", "")
             exc.close()
             return {"status": exc.code, "location": location}
+        raise
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, _InwardAnswer):
+            return {"inward": True}
         raise
     return data.decode("utf-8", errors="replace")
 

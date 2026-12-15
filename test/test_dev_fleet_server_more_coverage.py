@@ -3,16 +3,19 @@
 Complements ``test_dev_fleet_server_coverage.py`` by driving the branches that
 need a *spawn* double rather than a plain helper stub: the sandboxed
 ``_run_cmd`` chokepoint, the ``_start_run`` streaming worker, the gh/git PR
-query layer, trusted-binary resolution, live-checkout resolution, and the
-restart-gateway backends.
+query layer, trusted-binary resolution, path comparison, and the service facts the
+fleet view reads from the pointer read. It also keeps Kiro Crew's own cutover cases
+(``kiro_crew.gateway_cutover``, patched through ``gateway_cutover_facade``): the live
+checkout it resolves, its systemd drop-in path and its service drivability.
 
 No real subprocess, no git, no gh, no network, no sleeps beyond a single 10 ms
 ``wait_for`` deadline, and no writes outside ``tmp_path``. Every spawn is
-intercepted at BOTH chokepoints the product uses -- ``sandboxed_spawn_argv``
-(which raises on a runner with no sandbox backend) and
+intercepted at EACH chokepoint the product uses -- the SDK's git hook-name scan and
+``sandboxed_argv_async`` (which raise on a runner with no sandbox backend) and
 ``create_subprocess_limited`` -- so nothing here depends on the host having a
 sandbox, a service manager, or POSIX process groups.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -22,8 +25,9 @@ import os
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import gateway_cutover_facade as cutover_mod
 import pytest
-from dev_fleet_app_helpers import _checkout
+from dev_fleet_cutover_helpers import _checkout
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.builtins.dev_fleet import (
@@ -110,12 +114,13 @@ def _spawn_raises(monkeypatch, exc: BaseException) -> None:
 
 
 def _passthrough_sandbox(monkeypatch, cleanup: str | None = None) -> None:
-    """``sandboxed_spawn_argv`` double: identity argv, no OS isolation."""
-    monkeypatch.setattr(
-        runtime,
-        "sandboxed_spawn_argv",
-        lambda argv, tier, env=None: (list(argv), dict(env or {}), cleanup),
-    )
+    """Spawn-preparation double: identity argv, no OS isolation, and no hook names."""
+
+    async def _prepare(argv, *, mode, env=None):
+        return list(argv), dict(env or {}), cleanup
+
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", _prepare)
+    monkeypatch.setattr(runtime, "git_hook_disable_args", lambda *_a, **_kw: [])
 
 
 def _run_cmd_queue(monkeypatch, results: list[tuple[int, str, str]]) -> list[list[str]]:
@@ -150,9 +155,10 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(fleet_state, "_OWNER_REPO_RETRY_AT", 0.0)
     monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
     monkeypatch.setattr(runtime, "_GIT_TRUSTED_HELPERS", None)
-    monkeypatch.setattr(live, "_LIVE_WORKTREE", None)
-    monkeypatch.setattr(live, "_LIVE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", False)
+    # Kiro Crew's cutover caches, which the cutover tests below read.
+    monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", None)
+    monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", 0.0)
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_COMMITTED", False)
     monkeypatch.setattr(live, "_MAKE_LIVE_LOCK", asyncio.Lock())
     # Shutdown admission state: each test starts with a clean (non-shutdown) process.
     monkeypatch.setattr(runtime, "_SHUTDOWN_IN_PROGRESS", False)
@@ -249,6 +255,7 @@ async def test_run_cmd_success_removes_cleanup_file(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_kill_tree_swallows_process_lookup_error(monkeypatch):
     """A pid that vanished between enumeration and signalling is not an error."""
+
     def _boom(pid: int) -> None:
         raise ProcessLookupError(pid)
 
@@ -600,7 +607,7 @@ def test_trusted_bin_rejects_self_writable_target(monkeypatch, tmp_path):
     monkeypatch.delenv(runtime._bin_override_var("git"), raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "elsewhere"))
-    monkeypatch.setattr(platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(runtime, "IS_POSIX", True)
     monkeypatch.setattr(runtime, "_TRUSTED_BIN_DIRS", (str(binder),))
 
     assert runtime._trusted_bin("git") is None
@@ -694,7 +701,7 @@ async def test_load_trusted_helpers_empty_when_no_config(monkeypatch):
     assert runtime._GIT_TRUSTED_HELPERS == {}
 
 
-# live-checkout resolution
+# path comparison
 def test_same_path_false_on_oserror(monkeypatch):
     """An unresolvable path compares unequal instead of raising."""
     real_resolve = Path.resolve
@@ -708,6 +715,7 @@ def test_same_path_false_on_oserror(monkeypatch):
     assert repository._same_path("/tmp/explodes", "/tmp/explodes") is False
 
 
+# Kiro Crew's cutover: the live checkout it resolves (gateway_cutover.service)
 def test_launchd_live_worktree_none_when_exec_is_not_a_venv_binary(monkeypatch, tmp_path):
     """A launcher pointed at a system kirocrew names no worktree."""
     script = tmp_path / "live-gateway"
@@ -717,7 +725,7 @@ def test_launchd_live_worktree_none_when_exec_is_not_a_venv_binary(monkeypatch, 
     monkeypatch.setattr(
         gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: script)
     )
-    assert live._launchd_live_worktree() is None
+    assert cutover_mod._launchd_live_worktree() is None
 
 
 def test_launchd_live_worktree_none_without_exec_line(monkeypatch, tmp_path):
@@ -726,7 +734,7 @@ def test_launchd_live_worktree_none_without_exec_line(monkeypatch, tmp_path):
     monkeypatch.setattr(
         gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: script)
     )
-    assert live._launchd_live_worktree() is None
+    assert cutover_mod._launchd_live_worktree() is None
 
 
 def test_launchd_live_worktree_resolves_venv_grandparent(monkeypatch, tmp_path):
@@ -737,29 +745,29 @@ def test_launchd_live_worktree_resolves_venv_grandparent(monkeypatch, tmp_path):
     monkeypatch.setattr(
         gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: script)
     )
-    assert live._launchd_live_worktree() == str(checkout.resolve())
+    assert cutover_mod._launchd_live_worktree() == str(checkout.resolve())
 
 
 @pytest.mark.asyncio
 async def test_live_worktree_path_uses_launchd_on_darwin(monkeypatch):
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-    monkeypatch.setattr(live.sys, "platform", "darwin")
-    monkeypatch.setattr(live.shutil, "which", lambda name: "/bin/launchctl")
-    monkeypatch.setattr(live, "_launchd_live_worktree", lambda: "/checkouts/wt")
+    monkeypatch.setattr(cutover_mod.live_target, "read_target", lambda: None)
+    monkeypatch.setattr(cutover_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(cutover_mod.shutil, "which", lambda name: "/bin/launchctl")
+    monkeypatch.setattr(cutover_mod, "_launchd_live_worktree", lambda: "/checkouts/wt")
 
-    assert await live._live_worktree_path(fresh=True) == "/checkouts/wt"
+    assert await cutover_mod._live_worktree_path(fresh=True) == "/checkouts/wt"
 
 
 @pytest.mark.asyncio
 async def test_live_worktree_path_none_without_systemd(monkeypatch):
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-    monkeypatch.setattr(live.sys, "platform", "win32")
-    monkeypatch.setattr(live.shutil, "which", lambda name: None)
+    monkeypatch.setattr(cutover_mod.live_target, "read_target", lambda: None)
+    monkeypatch.setattr(cutover_mod.sys, "platform", "win32")
+    monkeypatch.setattr(cutover_mod.shutil, "which", lambda name: None)
     monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(side_effect=RuntimeError))
     # A packaged install: no checkout to fall back on either.
-    monkeypatch.setattr(live, "_running_checkout", lambda: None)
+    monkeypatch.setattr(cutover_mod, "_running_checkout", lambda: None)
 
-    assert await live._live_worktree_path(fresh=True) is None
+    assert await cutover_mod._live_worktree_path(fresh=True) is None
 
 
 @pytest.mark.asyncio
@@ -767,9 +775,9 @@ async def test_live_worktree_path_falls_back_to_execstart(monkeypatch, tmp_path)
     """An older unit with no WorkingDirectory is read off ExecStart's path=."""
     checkout = _checkout(tmp_path / "co")
     exe = checkout / ".venv" / "bin" / "kirocrew"
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-    monkeypatch.setattr(live.sys, "platform", "linux")
-    monkeypatch.setattr(live.shutil, "which", lambda name: "/bin/systemctl")
+    monkeypatch.setattr(cutover_mod.live_target, "read_target", lambda: None)
+    monkeypatch.setattr(cutover_mod.sys, "platform", "linux")
+    monkeypatch.setattr(cutover_mod.shutil, "which", lambda name: "/bin/systemctl")
     _run_cmd_queue(
         monkeypatch,
         [
@@ -778,18 +786,18 @@ async def test_live_worktree_path_falls_back_to_execstart(monkeypatch, tmp_path)
         ],
     )
 
-    assert await live._live_worktree_path(fresh=True) == str(checkout.resolve())
+    assert await cutover_mod._live_worktree_path(fresh=True) == str(checkout.resolve())
 
 
 @pytest.mark.asyncio
 async def test_live_worktree_path_prefers_working_directory(monkeypatch, tmp_path):
     checkout = _checkout(tmp_path / "co")
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-    monkeypatch.setattr(live.sys, "platform", "linux")
-    monkeypatch.setattr(live.shutil, "which", lambda name: "/bin/systemctl")
+    monkeypatch.setattr(cutover_mod.live_target, "read_target", lambda: None)
+    monkeypatch.setattr(cutover_mod.sys, "platform", "linux")
+    monkeypatch.setattr(cutover_mod.shutil, "which", lambda name: "/bin/systemctl")
     seen = _run_cmd_queue(monkeypatch, [(0, f"{checkout}\n", "")])
 
-    assert await live._live_worktree_path(fresh=True) == str(checkout.resolve())
+    assert await cutover_mod._live_worktree_path(fresh=True) == str(checkout.resolve())
     # The ExecStart fallback is not consulted when WorkingDirectory answers.
     assert len(seen) == 1
 
@@ -797,12 +805,12 @@ async def test_live_worktree_path_prefers_working_directory(monkeypatch, tmp_pat
 @pytest.mark.asyncio
 async def test_live_worktree_path_serves_cache_until_ttl(monkeypatch):
     """Only ``fresh=True`` bypasses the display cache."""
-    monkeypatch.setattr(live, "_LIVE_WORKTREE", "/cached")
-    monkeypatch.setattr(live, "_LIVE_CHECK_AT", live.time.monotonic())
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
+    monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", "/cached")
+    monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", cutover_mod.time.monotonic())
+    monkeypatch.setattr(cutover_mod.live_target, "read_target", lambda: None)
     monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(side_effect=RuntimeError))
 
-    assert await live._live_worktree_path() == "/cached"
+    assert await cutover_mod._live_worktree_path() == "/cached"
 
 
 # _find_worktree_by_path
@@ -842,12 +850,12 @@ async def test_find_worktree_by_path_refuses_unknown_path(monkeypatch, tmp_path)
     assert err is not None and err.startswith("path is not a known worktree:")
 
 
-# _dropin_path
+# Kiro Crew's cutover: _dropin_path (gateway_cutover.service)
 def test_dropin_path_honours_xdg_config_home(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    got = live._dropin_path()
+    got = cutover_mod._dropin_path()
     assert got.name == "make-live.conf"
-    assert got.parent.name == f"{live._live_gateway_unit()}.d"
+    assert got.parent.name == f"{cutover_mod._live_gateway_unit()}.d"
     assert got.is_relative_to(tmp_path / "xdg")
 
 
@@ -856,8 +864,13 @@ def test_dropin_path_falls_back_to_home_config(monkeypatch, tmp_path):
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    assert live._dropin_path() == (
-        home / ".config" / "systemd" / "user" / f"{live._live_gateway_unit()}.d" / "make-live.conf"
+    assert cutover_mod._dropin_path() == (
+        home
+        / ".config"
+        / "systemd"
+        / "user"
+        / f"{cutover_mod._live_gateway_unit()}.d"
+        / "make-live.conf"
     )
 
 
@@ -883,7 +896,7 @@ class _FakeBackend:
 
 
 class _NullSel:
-    def log_tool_invocation(self, **kw) -> None:  # pragma: no cover - sink
+    def record(self, *a, **kw) -> None:  # pragma: no cover - sink
         pass
 
 
@@ -907,9 +920,9 @@ async def test_make_live_refuses_missing_worktree_path(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cutover_target, "verify_cutover_target", AsyncMock(return_value=(gone, "", ""))
     )
-    monkeypatch.setattr(live, "_in_pod", lambda: pytest.fail("checked too late"))
+    monkeypatch.setattr(cutover_mod, "_in_pod", lambda: pytest.fail("checked too late"))
 
-    out = await live.make_live(str(gone))
+    out = await cutover_mod.make_live(str(gone))
 
     assert out["ok"] is False
     assert out["code"] == "missing_path"
@@ -955,15 +968,14 @@ def test_kill_tree_sync_tolerates_primary_kill_failure(monkeypatch):
 
 # pod config + request-body validation
 def test_load_cfg_none_when_pod_config_unloadable(monkeypatch):
-    """A pod config that will not load degrades to None, never an exception."""
+    """A pod env-file location that cannot be worked out degrades to None, never an
+    exception."""
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
 
-    class _Boom:
-        @staticmethod
-        def load():
-            raise RuntimeError("no pods dir")
+    def _boom():
+        raise RuntimeError("no home directory")
 
-    monkeypatch.setattr(runtime, "PodConfig", _Boom, raising=False)
+    monkeypatch.setattr(runtime, "pod_env_files", _boom)
     assert runtime._load_cfg() is None
 
 
@@ -974,7 +986,7 @@ def test_load_cfg_none_when_pods_unavailable(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_worktree_remove_handler_rejects_unparseable_body(monkeypatch):
-    monkeypatch.setattr(runtime, "_sel", lambda: _NullSel())
+    monkeypatch.setattr(runtime, "_audit", lambda: _NullSel())
     monkeypatch.setattr(worktree_ops, "_worktree_remove", AsyncMock(side_effect=RuntimeError))
 
     resp = await http_api.api_dev_fleet_worktree_remove(_body_request(b"[1, 2]"))
@@ -1007,64 +1019,89 @@ async def test_pod_name_action_requires_known_worktree(monkeypatch):
     action.assert_not_awaited()
 
 
-# service drivability probes
-@pytest.mark.asyncio
-async def test_gateway_service_reason_none_when_drivable(monkeypatch):
-    monkeypatch.setattr(live, "_gateway_service_active", AsyncMock(return_value=True))
-    assert await live._gateway_service_reason() is None
-
-
-@pytest.mark.asyncio
-async def test_gateway_service_reason_appends_unknown_checkout_hint(monkeypatch):
-    """An unattributable gateway gets the extra Pull+Build caveat."""
-    monkeypatch.setattr(live, "_gateway_service_active", AsyncMock(return_value=False))
-    monkeypatch.setattr(live, "_live_user_unit_status", AsyncMock(return_value="no_agent"))
-    monkeypatch.setattr(live, "_live_worktree_path", AsyncMock(return_value=None))
-
-    reason = await live._gateway_service_reason()
-
-    assert reason is not None
-    assert "does not belong to any known worktree" in reason
-
-
-@pytest.mark.asyncio
-async def test_gateway_service_reason_omits_hint_for_known_checkout(monkeypatch):
-    monkeypatch.setattr(live, "_gateway_service_active", AsyncMock(return_value=False))
-    monkeypatch.setattr(
-        live, "_live_user_unit_status", AsyncMock(return_value="user_unit_inactive")
+# the service facts, from the pointer read
+def _pointer(*, live_path: str | None, service: live.GatewayService | None) -> live.PointerState:
+    return live.PointerState(
+        live=live_path, staged=None, staged_cancel_available=False, service=service
     )
-    monkeypatch.setattr(live, "_live_worktree_path", AsyncMock(return_value="/co"))
-
-    reason = await live._gateway_service_reason()
-
-    assert reason is not None
-    assert "does not belong to any known worktree" not in reason
 
 
+def _service(*, active: bool, reason: str | None = None) -> live.GatewayService:
+    return live.GatewayService(
+        manager="foreground" if active else None,
+        active=active,
+        start_id="4242",
+        reason=reason,
+        manual_restart_command="kirocrew restart",
+    )
+
+
+def test_gateway_service_reason_none_when_drivable():
+    pointer = _pointer(live_path=None, service=_service(active=True))
+    assert live._gateway_service_active(pointer) is True
+    assert live._gateway_service_reason(pointer) is None
+
+
+def test_gateway_service_reason_appends_unknown_checkout_hint():
+    """An unattributable gateway gets the extra Pull+Build caveat, on every manual reason."""
+    pointer = _pointer(live_path=None, service=_service(active=False, reason="it is manual"))
+
+    assert live._gateway_service_active(pointer) is False
+    assert live._gateway_service_reason(pointer) == (
+        "it is manual. The running gateway does not belong to any known worktree, so "
+        "restarting it would not apply a Pull+Build of the main checkout"
+    )
+
+
+def test_gateway_service_reason_omits_hint_for_known_checkout():
+    pointer = _pointer(live_path="/co", service=_service(active=False, reason="it is manual"))
+
+    assert live._gateway_service_reason(pointer) == "it is manual"
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    [None, _pointer(live_path=None, service=None), _pointer(live_path="/co", service=None)],
+    ids=["outage", "unread-service-no-live", "unread-service-live"],
+)
+def test_an_unknown_service_is_manual_with_its_own_reason_and_no_hint(pointer):
+    assert live._gateway_service_active(pointer) is False
+    assert live._gateway_service_reason(pointer) == (
+        "the gateway's service state could not be read, so Dev Fleet cannot restart it for you"
+    )
+    assert live._manual_restart_command(pointer) is None
+
+
+def test_the_manual_restart_command_is_the_gateways_own():
+    pointer = _pointer(live_path="/co", service=_service(active=False, reason="it is manual"))
+    assert live._manual_restart_command(pointer) == "kirocrew restart"
+
+
+# Kiro Crew's cutover: service drivability (gateway_cutover.service)
 @pytest.mark.asyncio
 async def test_gateway_service_active_accepts_foreground_backend(monkeypatch):
     """With no drivable manager, an unconfined foreground backend still counts."""
-    monkeypatch.setattr(live, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live, "_gateway_backend", lambda: None)
-    monkeypatch.setattr(live, "_live_user_unit_status", AsyncMock(return_value="no_systemd"))
-    monkeypatch.setattr(live, "_foreground_backend", lambda: _FakeBackend())
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_ACTIVE", None)
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
+    monkeypatch.setattr(cutover_mod, "_gateway_backend", lambda: None)
+    monkeypatch.setattr(cutover_mod, "_live_user_unit_status", AsyncMock(return_value="no_systemd"))
+    monkeypatch.setattr(cutover_mod, "_foreground_backend", lambda: _FakeBackend())
 
-    assert await live._gateway_service_active() is True
-    assert live._GATEWAY_SERVICE_ACTIVE is True
+    assert await cutover_mod._gateway_service_active() is True
+    assert cutover_mod._GATEWAY_SERVICE_ACTIVE is True
 
 
 @pytest.mark.asyncio
 async def test_gateway_service_active_false_when_foreground_confined(monkeypatch):
-    monkeypatch.setattr(live, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live, "_gateway_backend", lambda: _FakeBackend(active=False))
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_ACTIVE", None)
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
+    monkeypatch.setattr(cutover_mod, "_gateway_backend", lambda: _FakeBackend(active=False))
     monkeypatch.setattr(
-        live, "_live_user_unit_status", AsyncMock(return_value="user_unit_inactive")
+        cutover_mod, "_live_user_unit_status", AsyncMock(return_value="user_unit_inactive")
     )
-    monkeypatch.setattr(live, "_foreground_backend", lambda: pytest.fail("not eligible"))
+    monkeypatch.setattr(cutover_mod, "_foreground_backend", lambda: pytest.fail("not eligible"))
 
-    assert await live._gateway_service_active() is False
+    assert await cutover_mod._gateway_service_active() is False
 
 
 # --- stale sync lock race ---
@@ -1334,7 +1371,9 @@ async def test_fetch_pr_head_oid_merged_after_branch_deleted(monkeypatch):
 @pytest.mark.asyncio
 async def test_fetch_pr_head_oid_none_when_no_merged_pr(monkeypatch):
     """No MERGED PR on the head -> None (contract (c): nothing to authorize)."""
-    _run_cmd_queue(monkeypatch, [(0, json.dumps([{"state": "CLOSED", "headRefOid": "c" * 40}]), "")])
+    _run_cmd_queue(
+        monkeypatch, [(0, json.dumps([{"state": "CLOSED", "headRefOid": "c" * 40}]), "")]
+    )
     assert await fleet_state._fetch_pr_head_oid("feat/x", repo="o/r") is None
 
 
@@ -1437,7 +1476,9 @@ async def test_prunable_merged_deleted_branch_becomes_candidate(monkeypatch, tmp
     """
     head = "a" * 40
     monkeypatch.setattr(
-        fleet_state, "_pr_status_cached", AsyncMock(return_value={"state": "MERGED", "_repo": "o/r"})
+        fleet_state,
+        "_pr_status_cached",
+        AsyncMock(return_value={"state": "MERGED", "_repo": "o/r"}),
     )
     monkeypatch.setattr(repository, "_own_commits_count", AsyncMock(return_value=2))
     monkeypatch.setattr(repository, "_real_dirty", AsyncMock(return_value=False))
