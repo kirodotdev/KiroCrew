@@ -403,7 +403,7 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
                 })()}
                 {/* Last, like every gated menu: the dimmed rows say something is
                     unavailable, this says why. */}
-                <OfflineMenuReason testId="new-menu-offline-reason" />
+                <OfflineMenuReason testId="new-menu-offline-reason" connecting={gatewayConnecting} />
               </DropdownMenuContent>
             </DropdownMenu>
           </div>

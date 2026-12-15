@@ -267,7 +267,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     if (isMateManaged(folder, folders)) {
       return (
         <>
-          <Item className="text-danger focus:text-danger" data-testid={tid('delete')} {...offlineMenuRow(connected, i18nT('utils.offline.delete_folders'), i18nT('pages.chatSidebar.delete_folder'), () => { deleteFolderWithConfirm(folder) }, gatewayConnecting)}><X size={13} /> {i18nT('pages.chatSidebar.delete_folder')}</Item>
+          <Item className="text-danger focus:text-danger" data-testid={tid('delete')} {...offlineMenuRow(connected, i18nT('utils.offline.delete_folders'), i18nT('pages.chatSidebar.delete_folder'), () => { deleteFolderWithConfirm(folder) })}><X size={13} /> {i18nT('pages.chatSidebar.delete_folder')}</Item>
           <OfflineMenuReason testId={columnId === undefined ? (ctx ? 'folder-offline-reason-ctx' : 'folder-offline-reason') : (ctx ? 'col-folder-offline-reason-ctx' : 'col-folder-offline-reason')} />
         </>
       )
@@ -278,10 +278,10 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
          *  scoped out): a menu closes on select, and Radix keyboard
          *  activation synthesizes a modifier-free click, so the
          *  gesture would be mouse-only and undiscoverable. */}
-        <Item className="items-start" data-testid={tid('new-incognito')} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_incognito_chat'), () => { createChatInFolder(folder.id, { columnId, memoryMode: 'incognito' }) }, gatewayConnecting)}>
+        <Item className="items-start" data-testid={tid('new-incognito')} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_incognito_chat'), () => { createChatInFolder(folder.id, { columnId, memoryMode: 'incognito' }) })}>
           <PrivateChatRow kind="incognito" />
         </Item>
-        <Item className="items-start" data-testid={tid('new-temporary')} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_temporary_chat'), () => { createChatInFolder(folder.id, { columnId, memoryMode: 'temporary' }) }, gatewayConnecting)}>
+        <Item className="items-start" data-testid={tid('new-temporary')} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_temporary_chat'), () => { createChatInFolder(folder.id, { columnId, memoryMode: 'temporary' }) })}>
           <PrivateChatRow kind="temporary" />
         </Item>
       </>
@@ -332,8 +332,8 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
             <span className="truncate">{i18nT('pages.chatSidebar.chat_with_folder', { folder: folderNameText(folder) })}</span>
           </Item>
         )}
-        <Item data-testid={tid('rename')} {...offlineMenuRow(connected, i18nT('utils.offline.rename_folders'), i18nT('pages.chatSidebar.rename'), () => { suppressMenuRestore(); setEditingId(folder.id); setEditScope(columnId ?? 'list'); setEditName(folder.name) }, gatewayConnecting)}><Pencil size={13} /> {i18nT('pages.chatSidebar.rename')}</Item>
-        <Item data-testid={tid('new-subfolder')} {...offlineMenuRow(connected, i18nT('utils.offline.create_folders'), i18nT('pages.chatSidebar.new_subfolder'), () => { setFolderModal({ mode: 'create', parentId: folder.id }) }, gatewayConnecting)}><FolderPlus size={13} /> {i18nT('pages.chatSidebar.new_subfolder')}</Item>
+        <Item data-testid={tid('rename')} {...offlineMenuRow(connected, i18nT('utils.offline.rename_folders'), i18nT('pages.chatSidebar.rename'), () => { suppressMenuRestore(); setEditingId(folder.id); setEditScope(columnId ?? 'list'); setEditName(folder.name) })}><Pencil size={13} /> {i18nT('pages.chatSidebar.rename')}</Item>
+        <Item data-testid={tid('new-subfolder')} {...offlineMenuRow(connected, i18nT('utils.offline.create_folders'), i18nT('pages.chatSidebar.new_subfolder'), () => { setFolderModal({ mode: 'create', parentId: folder.id }) })}><FolderPlus size={13} /> {i18nT('pages.chatSidebar.new_subfolder')}</Item>
         {/* The two private modes are listed flat, each naming its own action
          *  and what it does with memory. A grouping caption read as a button
          *  at phone width and named the pair with a word no other surface
@@ -354,7 +354,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
           currentFolderId={folder.parent_id || null}
           // Dimmed with its siblings; `moveFolderTo` refuses the pick at the sink.
           onPick={pid => moveFolderTo(folder.id, pid)} />
-        <Item data-testid={tid('settings')} {...offlineMenuRow(connected, i18nT('utils.offline.change_folder_settings'), i18nT('components.folderConfigModal.folder_settings'), () => { setFolderModal({ mode: 'edit', folderId: folder.id }) }, gatewayConnecting)}><Settings size={13} /> {i18nT('components.folderConfigModal.folder_settings')}</Item>
+        <Item data-testid={tid('settings')} {...offlineMenuRow(connected, i18nT('utils.offline.change_folder_settings'), i18nT('components.folderConfigModal.folder_settings'), () => { setFolderModal({ mode: 'edit', folderId: folder.id }) })}><Settings size={13} /> {i18nT('components.folderConfigModal.folder_settings')}</Item>
         {/* Pin this folder: its sessions (subfolders included) stay listed while
          *  the status chips, the tag chips or the folder checkboxes narrow the
          *  list. Server-stored on the folder, next to the session pin, so it
@@ -369,7 +369,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
           <Item data-testid={tid('pin')} title={i18nT('pages.chatSidebar.pin_folder_title')}
             {...offlineMenuRow(connected, i18nT('utils.offline.change_folder_settings'), folder.pinned ? i18nT('pages.chatSidebar.unpin_folder') : i18nT('pages.chatSidebar.pin_folder'), () => {
               updateFolderMutation.mutate({ id: folder.id, body: { pinned: !folder.pinned } })
-            }, gatewayConnecting)}>
+            })}>
             {folder.pinned
               ? <><PinOff size={13} /> {i18nT('pages.chatSidebar.unpin_folder')}</>
               : <><Pin size={13} /> {i18nT('pages.chatSidebar.pin_folder')}</>}
@@ -402,12 +402,12 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
           </Item>
         )}
         {columnId === undefined && folderOffersHide(folder, foldersWithActiveSubtree) && (
-          <Item data-testid={tid('hide')} {...offlineMenuRow(connected, i18nT('utils.offline.hide_folders'), i18nT('pages.chatSidebar.hide_when_empty'), () => { updateFolderMutation.mutate({ id: folder.id, body: { hidden: true } }) }, gatewayConnecting)}><EyeOff size={13} /> {i18nT('pages.chatSidebar.hide_when_empty')}</Item>
+          <Item data-testid={tid('hide')} {...offlineMenuRow(connected, i18nT('utils.offline.hide_folders'), i18nT('pages.chatSidebar.hide_when_empty'), () => { updateFolderMutation.mutate({ id: folder.id, body: { hidden: true } }) })}><EyeOff size={13} /> {i18nT('pages.chatSidebar.hide_when_empty')}</Item>
         )}
         <Separator />
-        <Item className="text-danger focus:text-danger" data-testid={tid('close-all-sessions')} {...offlineMenuRow(connected, i18nT('utils.offline.close_sessions'), i18nT('pages.chatSidebar.close_all_sessions'), () => { setFolderCloseAllRoot(folder) }, gatewayConnecting)}><XCircle size={13} /> {i18nT('pages.chatSidebar.close_all_sessions')}</Item>
-        <Item className="text-danger focus:text-danger" data-testid={tid('delete')} {...offlineMenuRow(connected, i18nT('utils.offline.delete_folders'), i18nT('pages.chatSidebar.delete_folder'), () => { deleteFolderWithConfirm(folder) }, gatewayConnecting)}><X size={13} /> {i18nT('pages.chatSidebar.delete_folder')}</Item>
-        <Item className="text-danger focus:text-danger" data-testid={tid('close-and-delete')} {...offlineMenuRow(connected, i18nT('utils.offline.delete_folders'), i18nT('pages.chatSidebar.close_sessions_and_delete_menu'), () => { setFolderCleanupRoot(folder) }, gatewayConnecting)}><FolderX size={13} /> {i18nT('pages.chatSidebar.close_sessions_and_delete_menu')}</Item>
+        <Item className="text-danger focus:text-danger" data-testid={tid('close-all-sessions')} {...offlineMenuRow(connected, i18nT('utils.offline.close_sessions'), i18nT('pages.chatSidebar.close_all_sessions'), () => { setFolderCloseAllRoot(folder) })}><XCircle size={13} /> {i18nT('pages.chatSidebar.close_all_sessions')}</Item>
+        <Item className="text-danger focus:text-danger" data-testid={tid('delete')} {...offlineMenuRow(connected, i18nT('utils.offline.delete_folders'), i18nT('pages.chatSidebar.delete_folder'), () => { deleteFolderWithConfirm(folder) })}><X size={13} /> {i18nT('pages.chatSidebar.delete_folder')}</Item>
+        <Item className="text-danger focus:text-danger" data-testid={tid('close-and-delete')} {...offlineMenuRow(connected, i18nT('utils.offline.delete_folders'), i18nT('pages.chatSidebar.close_sessions_and_delete_menu'), () => { setFolderCleanupRoot(folder) })}><FolderX size={13} /> {i18nT('pages.chatSidebar.close_sessions_and_delete_menu')}</Item>
         {/* Last, so its mount on disconnect shifts no row under the pointer. */}
         <OfflineMenuReason testId={columnId === undefined ? (ctx ? 'folder-offline-reason-ctx' : 'folder-offline-reason') : (ctx ? 'col-folder-offline-reason-ctx' : 'col-folder-offline-reason')} />
       </>

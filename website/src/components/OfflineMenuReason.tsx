@@ -1,4 +1,4 @@
-import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
+import { useConnected } from '../hooks/useConnected'
 
 import { i18nT } from '../i18n/t'
 
@@ -13,12 +13,12 @@ export const REASON_ROW_WIDTH = 'w-0 min-w-full'
  * The string lives under `utils.offline`, not under any one menu's namespace: this
  * row renders in the session-actions, folder and create menus, so a key named for
  * the first of those is a trap for the next locale edit, which would read the
- * namespace and miss two callers. While the page's first socket is still opening
- * nothing has failed, so it says what the top bar says.
+ * namespace and miss two callers. A menu passes `connecting` only when every
+ * refused row in it, submenu triggers included, takes the first-socket phase too
+ * (`offlineMenuRow(…, connecting)`), so the reason never disagrees with a row.
  */
-export default function OfflineMenuReason({ testId = 'menu-offline-reason' }: { readonly testId?: string }) {
+export default function OfflineMenuReason({ testId = 'menu-offline-reason', connecting = false }: { readonly testId?: string; readonly connecting?: boolean }) {
   const connected = useConnected()
-  const connecting = useGatewayConnecting()
   if (connected) return null
   return (
     <div role="status" data-testid={testId} className={`${REASON_ROW_WIDTH} px-2 py-1 text-[11px] text-muted`}>

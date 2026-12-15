@@ -5,7 +5,7 @@
  * socket opens; a first socket that fails, and any later drop, read as before.
  */
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
-import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -40,7 +40,7 @@ function renderSidebar() {
   expect(booted.firstSocketPending).toBe(true)
   const store = createTestStore({
     dashboard: { ...booted, slots, slotsLoaded: true } as RootState['dashboard'],
-    chat: { activeSlot: null, creatingSlot: false, history, historyHasMore: false } as unknown as RootState['chat'],
+    chat: { activeSlot: null, creatingSlot: false, history, historyHasMore: false, slotActivity: {} } as unknown as RootState['chat'],
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false } } })
   qc.setQueryData(['chat-folders'], folders)
@@ -60,6 +60,12 @@ function renderSidebar() {
 
 const newChat = (name: string) => screen.getByLabelText(name, { selector: 'button' })
 const notice = () => screen.getByTestId('folder-action-offline').textContent
+/** The open menu holding reason row `id`: the title of each refused row in it, and the reason. */
+function refusals(id: string) {
+  const reason = screen.getByTestId(id)
+  const rows = within(reason.closest('[role="menu"]') as HTMLElement).getAllByRole('menuitem').filter(r => r.getAttribute('aria-disabled') === 'true')
+  return { titles: rows.map(r => r.getAttribute('title')), reason: reason.textContent }
+}
 
 beforeEach(() => { localStorage.setItem('mc-session-stale-collapse-ms', '0') })
 afterAll(async () => { await i18next.changeLanguage('en') })
@@ -88,7 +94,28 @@ describe('ChatSidebar – while the first socket opens (#52479)', () => {
     fireEvent.keyDown(screen.getByLabelText('More create options'), { key: 'Enter' })
     expect(screen.getByTestId('new-folder')).toHaveAccessibleName('New folder')
     expect(screen.getByTestId('new-folder')).toHaveAttribute('title', CONNECTING)
-    expect(screen.getByTestId('new-menu-offline-reason').textContent).toBe(CONNECTING)
+    const create = refusals('new-menu-offline-reason')
+    expect(create.titles.length).toBeGreaterThan(1)
+    expect(new Set([...create.titles, create.reason])).toEqual(new Set([CONNECTING]))
+  })
+
+  it('a folder menu, whose Move and Recently closed rows still say offline, says offline throughout', () => {
+    renderSidebar()
+    fireEvent.keyDown(screen.getByTestId('folder-menu-f1'), { key: 'Enter' })
+    const folder = refusals('folder-offline-reason')
+    expect(folder.titles).toEqual(expect.arrayContaining(['Gateway offline — reconnect to rename folders', 'Gateway offline — reconnect to move folders', 'Gateway offline — reconnect to resume sessions']))
+    expect(folder.titles.filter(t => !t?.startsWith('Gateway offline — reconnect to '))).toEqual([])
+    expect(folder.reason).toBe(en.utils.offline.menu_reason)
+  })
+
+  it('a menu whose rows still say offline keeps the offline reason beside them', () => {
+    renderSidebar()
+    const row = screen.getByText('Session 1').closest('[data-session-row]') as HTMLElement
+    fireEvent.keyDown(within(row).getByLabelText('More options'), { key: 'Enter' })
+    expect(screen.getByRole('menuitem', { name: 'Pin disabled — gateway offline' })).toHaveAttribute('title', 'Gateway offline — reconnect to change pinning')
+    const session = refusals('menu-offline-reason')
+    expect(session.titles).not.toContain(CONNECTING)
+    expect(session.reason).toBe(en.utils.offline.menu_reason)
   })
 
   it('a session rename refused while connecting says the same', async () => {
