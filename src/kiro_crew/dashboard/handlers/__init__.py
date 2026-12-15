@@ -228,6 +228,9 @@ from kiro_crew.dashboard.handlers.files import (  # noqa: E402, F401
     api_workspaces_delete,
     api_workspaces_update,
 )
+from kiro_crew.dashboard.handlers.job_deny_rules import (  # noqa: E402, F401
+    api_cron_deny_rules,
+)
 from kiro_crew.dashboard.handlers.kiro_prerequisite import (  # noqa: E402, F401
     api_kiro_prerequisite_repair_specs,
     api_kiro_prerequisite_status,
@@ -465,6 +468,7 @@ from kiro_crew.dashboard.handlers.prompts import (  # noqa: E402, F401
     api_skill_pending_detail,
     api_skill_pending_dismiss,
     api_skill_pin,
+    api_skill_restore_builtin,
     api_skill_tree,
     api_skills,
     api_skills_create,
@@ -473,6 +477,7 @@ from kiro_crew.dashboard.handlers.prompts import (  # noqa: E402, F401
     api_skills_trust,
     api_skills_trust_grant,
     api_skills_trust_revoke,
+    api_skills_uninstalled,
 )
 
 # ── Session work ledger (handlers/session_ledger.py) ──
@@ -683,6 +688,7 @@ from kiro_crew.dashboard.handlers.usage import (  # noqa: E402, F401
     api_usage,
 )
 from kiro_crew.dashboard.handlers.usage_series import api_usage_series  # noqa: E402, F401
+from kiro_crew.dashboard.handlers.usage_wrapped import api_usage_wrapped  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.wakatime import (  # noqa: E402, F401
     api_wakatime_export,
     api_wakatime_oauth_authorize,
@@ -1066,6 +1072,13 @@ from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_config_save,
     api_computer_use_frame,
     api_computer_use_invoke,
+)
+
+# The owner's Computer Use live stream: the panel's visibility and frame acks.
+from kiro_crew.dashboard.handlers.computer_use_live import (  # noqa: E402, F401
+    api_computer_use_live_ack,
+    api_computer_use_live_visibility,
+    bind_computer_use_live_hub,
 )
 
 # Computer use setup (the first-use dialog and the Settings status card).

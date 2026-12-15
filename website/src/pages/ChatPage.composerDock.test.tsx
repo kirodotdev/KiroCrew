@@ -282,3 +282,21 @@ describe('ComposerDockView', () => {
     expect(seen.chatInput!.onFollowUpNote).toEqual(expect.any(Function))
   })
 })
+
+describe('ComposerDockView app composer spots', () => {
+  it("hands the main chat page's composer the region for the session it shows", () => {
+    render(<ComposerDockView {...dockProps()} />)
+    const appSpots = seen.chatInput!.appSpots as (s: { empty: boolean; canSend: boolean }) => { props: Record<string, unknown> }
+
+    expect(appSpots({ empty: true, canSend: true }).props).toMatchObject({ sessionKey: 'slot-a', empty: true, canSend: true })
+  })
+
+  it.each([
+    ['embedded', { embedded: true, forkUnavailable: true }],
+    ['pop-out', { embedded: true, forkUnavailable: false }],
+  ] as const)('gives an %s chat page no region', (_kind, over) => {
+    render(<ComposerDockView {...dockProps(over)} />)
+
+    expect(seen.chatInput!.appSpots).toBeUndefined()
+  })
+})

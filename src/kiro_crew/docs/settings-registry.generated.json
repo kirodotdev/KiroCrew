@@ -1752,6 +1752,23 @@
       "guidable": false
     },
     {
+      "id": "computer-use.live-view-of-the-agent-s-window",
+      "label": "Live view of the agent's window",
+      "tab": "computer-use",
+      "route": "/settings/computer-use?highlight=key%3Acomputer_use.live.enabled",
+      "description": "Teammates never see it.",
+      "configKey": "computer_use.live.enabled",
+      "guidable": false
+    },
+    {
+      "id": "computer-use.max-frame-rate",
+      "label": "Max frame rate",
+      "tab": "computer-use",
+      "route": "/settings/computer-use?highlight=key%3Acomputer_use.live.max_fps",
+      "configKey": "computer_use.live.max_fps",
+      "guidable": false
+    },
+    {
       "id": "computer-use.max-tree-nodes",
       "label": "Max tree nodes",
       "tab": "computer-use",

@@ -567,7 +567,8 @@ class SessionCatalogProjection:
         return self._list_sessions_status(keys=keys)[0]
 
     def list_sessions_status(self) -> tuple[list[dict], bool]:
-        """Return sessions plus whether the directory listing was complete."""
+        """Return sessions plus whether the listing was complete: not if the directory could not
+        be read, or a transcript's stat or read raised an I/O error other than a missing file."""
         sessions, complete, _error = self._list_sessions_status()
         return sessions, complete
 
@@ -649,7 +650,8 @@ class SessionCatalogProjection:
                 entries.append((os.fspath(p), p.stem, None))
         for path, key, entry in entries:
             read = self._listing_row(path, key, entry)
-            if read.status == "unreadable":
+            # A transcript whose stat or read failed may hold what its row lacks.
+            if read.status == "unreadable" or read.volatile:
                 complete = False
             # A listing that holds a row whose read raised is not reused.
             reusable = reusable and read.reusable

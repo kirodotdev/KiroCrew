@@ -19,7 +19,7 @@ import tempfile
 import wave
 from typing import TYPE_CHECKING
 
-from kiro_crew import stt
+from kiro_crew import platform_compat, stt
 from kiro_crew.transcribe_ffmpeg import (
     _close_ffmpeg_for_execution,
     _create_ffmpeg_subprocess,
@@ -95,9 +95,17 @@ def _pcm_from_wav(audio_path: str, max_audio_secs: int = _MAX_AUDIO_SECS) -> np.
     other rate or sample width returns None so the caller hands it to ffmpeg,
     because resampling correctly is ffmpeg's job and a naive stride would change
     the pitch the model hears.
+
+    The clip is opened with delete sharing: a cancelled request stops awaiting
+    this read at once while the worker thread still holds the file, and on
+    Windows a plain open would make the caller's cleanup delete fail with
+    ``WinError 32`` and leave the temp file behind.
     """
     try:
-        with wave.open(audio_path, "rb") as wav:
+        with (
+            os.fdopen(platform_compat.open_file_for_shared_read(audio_path), "rb") as clip,
+            wave.open(clip, "rb") as wav,
+        ):
             channels = wav.getnchannels()
             if wav.getframerate() != stt.SAMPLE_RATE_HZ or wav.getsampwidth() != 2 or channels < 1:
                 return None

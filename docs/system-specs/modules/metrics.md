@@ -1899,7 +1899,9 @@ ints are accepted directly because `math.isfinite` would overflow on an
 oversized int; a non-finite float is dropped).
 
 **Per-turn usage rows for one session.** `usage.slot_turn_usage(slot, days)` is
-the per-turn drill-down under `slot_spend`'s aggregate: one row per turn with
+the per-turn drill-down under `slot_spend`'s aggregate: one row per turn, oldest
+first by `ts` (whatever order the directory lists the daily shards in, and when a
+change of the host's time zone puts a later turn in an earlier day's shard), with
 `ts`, `model`, and the numeric fields named by `usage.TURN_USAGE_FIELDS`
 (tokens in/out, cache create/read, `credits`, `cost`, `duration_ms`, and the
 context meter pair), plus `delivered` when the row carries a boolean one (the
@@ -1961,10 +1963,18 @@ file's mtime and reread at most once a minute while the file keeps changing) and
 `prs`, and for the owner `merged`, `unchecked` and `per_merged`. `outcome_scan` on the cost
 block says how many rows were read; a window that delivered nothing returns the block
 unchanged. A row's command is the `command` argument in its `meta.input`, or its title when
-there is none, since a long title can arrive cut short. A commit counts when a shell tool
-row ran `git commit` and its `meta.output` holds git's `[branch sha]` summary line (the line
-after it gives the changed lines). A `git commit -q` prints no summary line, so a quiet
-commit is not counted: nothing else in the row says which commit, if any, that call made.
+there is none, since a long title can arrive cut short; a command that is only the shell
+line that ran a script (`<shell> -c|-lc <script>` for `sh`, `bash` or `zsh`, as codex
+records `/bin/zsh -lc '...'`) is read as that script when the script is quoted so that
+the shell passes it on as written (single quotes, or double quotes holding no `$`,
+backtick or backslash). A commit counts when a shell tool
+row ran `git commit` and its `meta.output` holds git's `[branch sha]` summary line (the
+statistics line under it gives the changed lines, read past any ` Author:` and ` Date:`
+lines and, when git guessed who commits, its ` Committer:` line and the advice under it,
+whose last line, `git commit --amend --reset-author`, is among the first 16 lines after
+` Committer:`, comes below a `git config --global` command and is followed by one blank
+line). A `git commit -q` prints no summary line, so a quiet commit is not counted: nothing
+else in the row says which commit, if any, that call made.
 An amend, a preview (`--dry-run` and the
 formats that imply it: `--short`, `--porcelain`, `--long`, `-z`/`--null`) or any other
 output does not count. Commands are read by the shared shell reader
@@ -2444,7 +2454,11 @@ taken once the item's `closed_at` is at or before the current round's `round_sta
 round's anchor links to the previous round's. `bind_turn` finds the anchor by reading
 the board header (the worker's through its binding) on a worker thread, so nothing is
 kept open and a restart re-derives the same ids; a turn a delivered run joins (a
-sub-agent completion) keeps that join. Anchors are written only by the ledger write
+sub-agent or workflow completion) keeps that join, and its spend goes to the round's
+or item's roll-up all the same, the one roll-up that sums it (a conductor turn that
+ends after its round advanced finds the round's roll-up closed, as any turn does).
+Anchors are written
+only by the ledger write
 that brings their key into being, so nothing is written twice: the board's first
 write, a goal write that changes the goal key or the round (it re-emits each item
 still open under the new round, and ends the old round `conductor_mode outcome advanced`), and
@@ -2576,13 +2590,16 @@ event, first model output (text, thought or tool call), the longest silence whil
 no tool runs and no user ask is open, and the end. A normal turn writes nothing. A
 turn logs one WARNING line, `turn-anomaly <json>`, when its first
 output took over `FIRST_OUTPUT_SLOW_SECS` (30 s) or never came on a turn that ran
-that long, its longest model silence was over `MODEL_GAP_SLOW_SECS` (60 s), the
+that long, its first output came in time but its first visible output (a text chunk
+with more than whitespace, or a tool call; a thought does not count) took over that
+or never came on a turn that ran that long (`slow_first_visible`), its longest model silence was over `MODEL_GAP_SLOW_SECS` (60 s), the
 stream carried a `retry_wait` status, a model fallback or an MCP start failure, it
 stopped on `timeout`, `stale_recover` or an `error:` reason, or the stream raised.
 A watchdog completion carrying `stale_idle_secs` adds `stale_turn_end` to the
 reasons and records the idle duration, without changing its `end_turn` stop reason. A
 line holds the session key, backend, model, the reasons, the timings in seconds,
-event and tool-call counts, notice counts, the stop reason and the exception class
+event and tool-call counts (`first_output_s` counts a thought, `first_visible_s`
+does not), notice counts, the stop reason and the exception class
 name; never prompt text, tool data or an exception message. The line goes through
 the normal logger, so in the gateway it lands in `gateway.log` (`grep turn-anomaly`
 finds it), and that log's own rollover and owner-only mode bound and guard it; the

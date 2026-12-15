@@ -4407,6 +4407,15 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   `time.monotonic()`, so the gap between two timers quantizes too. Two wall-clock stamps
   taken back to back are a tie, not an order: see
   [class 7](#7-data-order-and-timestamp-ties).
+- **Mint an app token the way production mints it.** Creating an install record sets
+  the app's token cutoff to no earlier than `time.time()`, and the auth check admits
+  only `iat > cutoff`. A test that writes the record and then mints with a bare
+  `generate_token(name, app=name)` stamps `iat` from the same ~15.6 ms clock, so on
+  Windows the two often tie and the request is refused as `invalid signature`. Pass
+  `iat_floor=kiro_crew.apps.manager.app_token_iat_floor(name)` (read off the loop), as
+  the exchange route does (`test_app_token_app_name_segment.py`), or drive the record
+  and the mint from one injected clock that the test steps past the cutoff before it
+  mints (`test_app_token_disabled_app.py`).
 - **A console child brings a console host.** A child started with `CREATE_NO_WINDOW`
   gets its own `conhost.exe`, which Toolhelp lists as that child's child, so a
   process-tree discovery from it can return a member the test never spawned. Whether
@@ -5812,6 +5821,36 @@ refused it: `memory '8G' is above this host's pod cap of 5734M`. It failed shard
 and 07:22 PST. #50723 pins a 64 GiB, 16 CPU host in `_isolate_pod_host_state`
 (`test/pod_helpers.py`), the autouse fixture every pod test module imports.
 
+### A full disk or a file-size limit, faked portably
+
+`RLIMIT_FSIZE` is a Linux-only way to make a write fail partway. Linux checks the
+limit against the end of the file, so a limit just past the current size lets a
+short write land and then fails the rest with `EFBIG`. macOS checks it against the
+descriptor's own offset, which is 0 for a fresh `O_APPEND` descriptor, so a limit
+past the current size never trips. A smaller limit trips at once, and macOS also
+refuses the take-back `ftruncate` (its length is above the limit), which defeats the
+cleanup code the test is for.
+
+A test that needs a write to fail partway:
+
+* fails it in Python on every platform, or at least on macOS: patch the module's
+  own write helper (for `sel_append`, `_write_all`) to write a short prefix with
+  `os.write` and then raise `OSError(errno.EFBIG, ...)` or `OSError(errno.ENOSPC, ...)`;
+* keeps the real `RLIMIT_FSIZE` only on a branch macOS does not take (the fix below
+  uses `if sys.platform == "darwin": ... else:`), in a child process, with
+  `SIGXFSZ` set to `SIG_IGN` so the kernel returns `EFBIG` instead of killing the
+  child;
+* asserts the same things on both branches, so the platform split never hides a
+  missing check.
+
+MEASURED: `test/test_sel_disk_full_append.py::test_a_failed_append_leaves_no_partial_record`
+(added by [#52972](https://github.com/kirodotdev/KiroCrew/pull/52972), with the macOS
+lane skipped) set a 2000-byte limit on a 1000-byte file. On macOS all three appends
+succeeded and the child saw `errno` `None`. It failed the macOS backend shard on six
+pull requests between 14:08 and 17:36 PST on 2026-12-14.
+[#53164](https://github.com/kirodotdev/KiroCrew/pull/53164) fails the write in Python on
+macOS and keeps the real limit on Linux.
+
 ### A test that says "every host" but was never run on Windows
 
 `test/test_app_script_cron_sibling_import.py` claimed its recorder cases run "on every
@@ -5855,7 +5894,15 @@ A path in a tool's output is a path too: `git worktree list`, plain or `--porcel
 `C:/...` with forward slashes, so `str(path) in output` is false on Windows and
 `not in` passes without checking anything. Ask `lists_worktree(porcelain, path)`
 from `test/path_identity.py`, which compares each `worktree` line with `same_path`
-(`test/test_taskrunner_retry_worktree.py`).
+(`test/test_taskrunner_retry_worktree.py`). For other git output, compare each
+printed path with `same_path` (`path.as_posix()` matches only while the drive letter's
+case agrees).
+`test/test_path_text_in_git_output_ratchet.py` fails on an `in` / `not in` whose
+left side spells a path (`str(p)`, `os.fspath(p)`, `p / "x"`, an f-string of one,
+or a name such as `dest`) and whose right side is git's text: a git helper's
+result, `subprocess.run` of a `git` argv, or a name or local helper bound to one.
+A site git cannot reshape says so with `# path-text-ok: <reason>` on one of its
+lines; other tools that print a path are held to this rule by review.
 `shutil` is one module for the whole process, so a fake installed for a plain
 `shutil.rmtree` caller is also what `rmtree_force` reaches: fold in every `rmtree`
 fake, not only in the ones whose caller uses `rmtree_force` today.

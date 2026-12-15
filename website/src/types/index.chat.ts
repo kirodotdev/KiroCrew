@@ -914,6 +914,9 @@ export interface Notification {
    *  `slot` then names its conductor, whose approval card is the only place it is
    *  decided, so the note offers no Approve or Reject of its own. Client-made. */
   crew_member?: string
+  /** A sub-agent's deny-rule override card: only the session's own override
+   *  choices answer it, so the note offers no Approve or Reject. Client-made. */
+  deny_override?: boolean
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps

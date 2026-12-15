@@ -158,16 +158,41 @@ _SET_ASIDE_SUFFIX = ".deleteme"
 def windows_exe_stub() -> bytes | None:
     """pip's console launcher stub from THIS interpreter's prefix, else ``None``.
 
-    Read from ``<sys.prefix>\\Lib\\site-packages`` only, never through ``sys.path``,
-    so a ``pip`` package in the working directory or on ``PYTHONPATH`` cannot
-    become the binary every agent's ``kirocrew`` runs.
+    Read from ``<sys.prefix>\\Lib\\site-packages``, then from the shared
+    ``site-packages`` that prefix's ``pipx_shared.pth`` names by absolute path (pipx
+    makes its venvs without pip and reaches a shared pip that way), never through
+    ``sys.path``, so a ``pip`` package in the working directory or on ``PYTHONPATH``
+    cannot become the binary every agent's ``kirocrew`` runs.
     """
     name = "t64-arm.exe" if platform_compat.is_windows_on_arm() else "t64.exe"
-    stub = Path(sys.prefix, "Lib", "site-packages", "pip", "_vendor", "distlib", name)
+    site_packages = Path(sys.prefix, "Lib", "site-packages")
+    for root in (site_packages, *_pipx_shared_dirs(site_packages)):
+        try:
+            return Path(root, "pip", "_vendor", "distlib", name).read_bytes()
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _pipx_shared_dirs(site_packages: Path) -> list[Path]:
+    """The absolute directories *site_packages*'s ``pipx_shared.pth`` names.
+
+    Only that file, the one pipx writes, and only absolute lines: a relative line
+    would resolve against the working directory. An ``import`` line is skipped,
+    never run.
+    """
     try:
-        return stub.read_bytes()
-    except OSError:
-        return None
+        lines = (site_packages / "pipx_shared.pth").read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, ValueError):
+        return []
+    dirs: list[Path] = []
+    for line in lines:
+        if not line.strip() or line.startswith(("#", "import ", "import\t")):
+            continue
+        path = Path(line.rstrip())
+        if path.is_absolute():
+            dirs.append(path)
+    return dirs
 
 
 def windows_exe(stub: bytes, interpreter: str, child_argv: list[str]) -> bytes:

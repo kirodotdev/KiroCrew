@@ -22,6 +22,7 @@ from kiro_crew.tool_call_title_shell_parse import (
     ENV_ASSIGN_RE,
     ToolAction,
     _at,
+    _split_at_double_dash,
     _split_value_bundles,
     awk_data_file_operand,
     cd_target,
@@ -613,6 +614,23 @@ _RG_VALUE_FLAGS = (
 )
 
 
+def _rg_pattern_option(words: list[str]) -> int:
+    """Index of the first ``-e`` or ``--regexp`` that is an option, else ``-1``.
+
+    The word after a value option is that option's value, so the ``-e`` of
+    ``-g -e`` is a glob.
+    """
+    is_value = False
+    for i, a in enumerate(words):
+        if is_value:
+            is_value = False
+        elif a in ("-e", "--regexp"):
+            return i
+        else:
+            is_value = a in _RG_VALUE_FLAGS
+    return -1
+
+
 def summarize_segment(segment: list[str], single: bool) -> ToolAction:
     """Classify one pipeline segment. ``single`` is True when the whole script
     is this one segment (gates the Print rule: a chained ``echo`` is noise, a
@@ -646,17 +664,20 @@ def summarize_segment(segment: list[str], single: bool) -> ToolAction:
         # ``--pre <cmd>`` runs a command over every file; the search title would hide it.
         if rg_has_preprocessor(tail):
             return unknown(tokens)
+        # The words after ``--`` are operands whatever they look like: they are kept
+        # whole and are never read as options.
+        tail, operands = _split_at_double_dash(tail, _RG_VALUE_FLAGS)
         # ``-nC 3`` reads as ``-n -C 3``, and ``-ne PATTERN`` as ``-n -e PATTERN``.
         tail = _split_value_bundles(tail, _RG_VALUE_FLAGS)
-        has_files = "--files" in tail
-        non_flags = [
-            a for a in skip_flag_values(tail, list(_RG_VALUE_FLAGS)) if not a.startswith("-")
-        ]
+        words = skip_flag_values(tail, list(_RG_VALUE_FLAGS))
+        # ``--files`` as an option's value (``-e --files``) is a pattern, not the option.
+        has_files = "--files" in words
+        non_flags = [a for a in words if not a.startswith("-")] + operands
         if has_files:
             first = _at(non_flags, 0)
             return list_action(short_display_path(first) if first else None)
         # ``-e PATTERN`` is the pattern; otherwise the first operand is.
-        e_idx = next((i for i, a in enumerate(tail) if a in ("-e", "--regexp")), -1)
+        e_idx = _rg_pattern_option(tail)
         query = _at(tail, e_idx + 1) if e_idx >= 0 else _at(non_flags, 0)
         path = _at(non_flags, 0) if e_idx >= 0 else _at(non_flags, 1)
         return search_action(query, short_display_path(path) if path else None, tokens)

@@ -2628,6 +2628,25 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1
   },
   {
+    "id": "computer-use.live-view-of-the-agent-s-window",
+    "label": "Live view of the agent's window",
+    "labelKey": "pages.settings.computerUsePanel.live_view",
+    "description": "Teammates never see it.",
+    "tab": "computer-use",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "computer_use.live.enabled"
+  },
+  {
+    "id": "computer-use.max-frame-rate",
+    "label": "Max frame rate",
+    "labelKey": "pages.settings.browserPanel.max_fps_label",
+    "tab": "computer-use",
+    "type": "select",
+    "occurrence": 1,
+    "configKey": "computer_use.live.max_fps"
+  },
+  {
     "id": "computer-use.max-tree-nodes",
     "label": "Max tree nodes",
     "labelKey": "pages.settings.computerUsePanel.max_tree_nodes",

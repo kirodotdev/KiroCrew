@@ -168,9 +168,10 @@ Onto that base:
    one the store has since dropped is removed, so a tool switched back on in the
    MCP tab is on for the agent again. A store entry declaring a server under a
    name without a `/` that no app and no scope global declares (a stub that only
-   turns tools off declares nothing) has its `command`, `args` and `env` projected
-   the same way: deleting the last argument or variable in the MCP tab's editor,
-   or switching to another program or to a URL, reaches the agent too. A name
+   turns tools off declares nothing) has its `command`, `args`, `env`, `url` and
+   `headers` projected the same way: deleting the last argument or variable in the
+   MCP tab's editor, or switching to another program, to a URL or back to a
+   command, reaches the agent too. A name
    with a `/` whose launch was edited is mounted afresh instead (*A raw store
    key adopts its own rendering* below).
    Edition-supplied names are skipped, and so is every name in a pass where a

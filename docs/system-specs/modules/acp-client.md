@@ -6032,7 +6032,9 @@ of one permit, ordered by start priority like the user gate. Priority alone
 cannot keep them off a person's path: a title fires on the first send and reaches
 the gate before the sender's own start has finished spawning, so in a burst the
 titles take the user permits first and hold each one while they wait inside the
-`_bg` process. Pinned by `test/test_bg_runtime_session_start_gate.py`.
+`_bg` process. A `_bg` start also records no adaptive-controller start sample:
+it carries no user work, so its latency or timeout must not cut the agent cap for
+the chats people wait on. Pinned by `test/test_bg_runtime_session_start_gate.py`.
 
 **Start priority: a start a person is waiting on is served ahead of background
 starts.** Three in-process queues bound a start, and all three are one primitive,
@@ -6393,7 +6395,7 @@ timeout names its own silent servers; two live collectors never claim each
 other's frames; `subagent_manager/turn_session.py` (`acquire_session`) never calls `get_or_create` on
 congestion and continues on a session `subagent_manager/run_start.py` adopted late.
 
-**Adaptive-controller sample.** Every `session/new` outcome is one `AdaptiveController.record_start(duration_ms, ok, attributable_timeout, key="acp:session/new")` when a controller is registered (`adaptive.controller.current()`; a no-op otherwise): duration is measured from gate EXIT (the queue wait is admission's cost), `ok=True` on an answer, `ok=False, attributable_timeout=True` on `AcpRequestTimeout` (the congestion signal the controller's decrease keys on), `ok=False` on any other failure. `test_runloop_integration.py` pins the three shapes.
+**Adaptive-controller sample.** Every `session/new` outcome except a `bg_runtime_start` one (which records none) is one `AdaptiveController.record_start(duration_ms, ok, attributable_timeout, key="acp:session/new")` when a controller is registered (`adaptive.controller.current()`; a no-op otherwise): duration is measured from gate EXIT (the queue wait is admission's cost), `ok=True` on an answer, `ok=False, attributable_timeout=True` on `AcpRequestTimeout` (the congestion signal the controller's decrease keys on), `ok=False` on any other failure. `test_runloop_integration.py` pins the three shapes.
 
 ### Tool audit for non-chat clients (`AcpClient(audit_source=…)`)
 
@@ -6648,13 +6650,14 @@ length of a turn. On a parked queue the reader loop calls
 between the check and the frame landing, so a turn that begins sees the queue
 only after both: a new
 `config_option_update` removes the unread one before it,
-and a new `_kiro/mcp/status` removes the nearest unread status before it when
+a new `_kiro/tools/didChange`, sent right after each status, removes the nearest unread one
+before it, and a new `_kiro/mcp/status` removes the nearest unread status before it when
 the two agree on everything except each server's `tools`, `prompts`, `resources`
 and `resourceTemplates`. A nearest status that differs is a state the reader
 must still pass through, so it and everything older stay. The search stops at
 the first frame of any other kind, so no frame moves past another. Only the pre-turn drain reads a parked queue, and
 it feeds status frames to the sign-in tracker, which reads only the fields the
-comparison keeps, and absorbs no options; the MCP report already folded each
+comparison keeps, and absorbs no options and no tools snapshot; the MCP report already folded each
 frame on arrival. So an idle session's queue stays bounded however long it
 idles, and a turn or a start, which count frames by queue length, never sees a
 frame leave.

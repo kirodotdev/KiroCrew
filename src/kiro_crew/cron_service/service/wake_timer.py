@@ -161,6 +161,24 @@ def _tick_scan_locked(self: CronService) -> list[CronJob]:
     return list(self._jobs)
 
 
+def _reread_store(service: CronService) -> None:
+    """Refresh ``service._jobs`` from the store after the admission await. WORKER-THREAD ONLY.
+
+    Every fault keeps the cached jobs and the tick goes on, as the scan's does.
+    """
+    try:
+        service._synced_snapshot(True)
+    except CronStoreBusy:
+        logger.debug("Cron timer tick: store busy at the re-read, using in-memory snapshot")
+    except CronStoreMigrationError:
+        logger.warning(
+            "Cron timer tick: the old-location store is not moved yet at the re-read, "
+            "using the in-memory snapshot"
+        )
+    except OSError as exc:
+        logger.warning("Cron timer tick: store re-read failed, using in-memory snapshot: %s", exc)
+
+
 async def _on_timer(self: CronService) -> None:
     """Fire due jobs as independent tasks (non-blocking).
 
@@ -173,8 +191,8 @@ async def _on_timer(self: CronService) -> None:
     against the returned snapshot.
 
     Brackets the whole body with ``self._on_timer_running`` so a job
-    completing during either ``to_thread`` await below (the scan, and the
-    admission check) cannot have its ``_arm_timer()`` call cancel
+    completing during any ``to_thread`` await below (the scan, the
+    admission check and the store re-read after it) cannot have its ``_arm_timer()`` call cancel
     ``self._timer_task`` out from under this sweep — see ``_arm_timer``.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
@@ -208,6 +226,14 @@ async def _on_timer(self: CronService) -> None:
         # it runs anyway. Manual runs skip this scan. Fails open on unknown
         # posture; the INFO log fires once per episode, then every 15 minutes.
         decision = await asyncio.to_thread(seams.admission_check)
+
+        # Another process (the CLI) may have removed, paused or rescheduled a
+        # due job in the store during that await, and self._jobs sees it only
+        # at a store read. Re-read the store off the loop before the re-check
+        # below. A store that cannot be read leaves the cached jobs, as the
+        # tick scan above does.
+        if due:
+            await asyncio.to_thread(_reread_store, self)
 
         # The await yielded the loop: a manual run may have claimed or finished
         # a job, and a job may have been edited or disabled. Rebuild the due

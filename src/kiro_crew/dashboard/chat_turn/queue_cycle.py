@@ -815,6 +815,16 @@ def _end_browser_live_turn(slot: _ChatSlot) -> None:
         logger.debug("browser live turn_ended failed", exc_info=True)
 
 
+def _end_computer_use_live_turn(slot: _ChatSlot) -> None:
+    """End the turn the Computer Use live stream reads, so the stream stops with it."""
+    try:
+        from kiro_crew.computer_use.live_source import driving
+
+        driving().turn_ended(slot.key)
+    except Exception:  # noqa: BLE001 - the stream never fails the turn's hand-off
+        logger.debug("computer use live turn_ended failed", exc_info=True)
+
+
 async def _end_turn_tail(
     state: DashboardState,
     slot: _ChatSlot,
@@ -896,6 +906,7 @@ async def _end_turn_tail(
         # with the turn; the next turn's provenance is its own opener's.
         # Outermost frame only: the depth-1 re-entry's exit is not the turn's end.
         slot._turn_channel_narrowed = False
+        slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
@@ -940,6 +951,9 @@ async def _end_turn_tail(
     # refused: it ran nothing, so it ended no turn.
     if not turn_exit.monitor_wake or turn_exit.reached_provider or turn_exit.depth == 0:
         _end_browser_live_turn(slot)
+        # The Computer Use live stream reads the same end: a session drives only
+        # while its turn is open.
+        _end_computer_use_live_turn(slot)
     # A monitor wake ends its turn too, once it reached the provider: a wake its
     # gates refused ran nothing and must not replace a report already pending.
     if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):
@@ -984,6 +998,7 @@ async def _end_turn_tail(
         # Queued here, in turn order, and written off the loop: turn N's event is
         # on the Crew API's streams before turn N+1's, and nothing here can stop
         # the hand-off below.
+        # It first opens a chat the list events have not opened yet.
         from kiro_crew.dashboard import crew_api_chat_turn_events
 
         crew_api_chat_turn_events.publish_chat_turn_end(state, slot, turn_exit.turn_no, result)

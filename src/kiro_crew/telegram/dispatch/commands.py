@@ -660,8 +660,12 @@ async def _handle_link(
     # binding is DURABLE and re-read on the next inbound turn, so writing it
     # against a generation the idle window has retired would leave the very
     # next message unlinked again.
+    # Off the loop: the batched write rewrites the whole session map, and on
+    # the loop ``replace_with_retry`` skips its rename retry, so a short
+    # Windows file hold would fail the write and lose the change on disk.
     try:
-        reply = rebind_conversation_location(
+        reply = await asyncio.to_thread(
+            rebind_conversation_location,
             self.sessions,
             key=self._rotated_session_key(route),
             location=self._origin_mirror_link(route, chat_id),
@@ -700,15 +704,23 @@ async def _handle_unlink(self: TelegramDispatcher, route: tuple[str, str], chat_
     # inbound turn, so a release alone would be undone by the user's next
     # message. Batched with the release so the pair is one whole-map write
     # instead of four. No dashboard nudge here: a swept slot's link chip is
-    # refreshed by the periodic channel_slot_reconciler push.
-    with self.sessions.batched_save():
-        self.sessions.set_mirror_opt_out(key, True)
-        reply, _swept = release_conversation_location(
-            self.sessions,
-            key=key,
-            location=self._origin_mirror_link(route, chat_id),
-            channel="telegram",
-        )
+    # refreshed by the periodic channel_slot_reconciler push. Off the loop, as
+    # for /link: on the loop the whole-map write skips its rename retry, so a
+    # short Windows file hold would lose the opt-out on disk.
+    location = self._origin_mirror_link(route, chat_id)
+
+    def _unbind() -> str:
+        with self.sessions.batched_save():
+            self.sessions.set_mirror_opt_out(key, True)
+            reply, _swept = release_conversation_location(
+                self.sessions,
+                key=key,
+                location=location,
+                channel="telegram",
+            )
+        return reply
+
+    reply = await asyncio.to_thread(_unbind)
     await self._reply(chat_id, reply, thread=self._route_thread(route))
 
 

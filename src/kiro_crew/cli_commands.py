@@ -1004,10 +1004,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _internal_secret,
         _peer_refusal,
         _refusal_text,
+        _RunStopper,
         _spawn,
         _spawn_done_status,
         _spawn_row_text,
         _spawn_run,
+        _stop_cron_run,
     )
     from kiro_crew.cli_commands_learn import (  # noqa: F401
         _LEARN_DEDUP_NOTE,

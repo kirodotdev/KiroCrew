@@ -88,6 +88,7 @@ from kiro_crew.subagent_persistence_layout import (
 from kiro_crew.subagent_persistence_state import (
     RetentionPromotionResult,
     _acquire_retention_locks,
+    _read_state_at,
     _read_tombstone_at,
     _release_retention_locks,
     bind_session_memory_mode,
@@ -644,6 +645,9 @@ _UNRECLAIMABLE_MEMO: dict[str, tuple[tuple[object, ...], float]] = {}
 #: Not-yet-due runs: agent id -> (tombstone identity, death time, delivered).
 _NOT_DUE_MEMO: dict[str, tuple[tuple[int, int, int], int | float, bool]] = {}
 
+#: Sessions each run folder records: agent id -> (its evidence, ``_run_sessions``).
+_RUN_SESSIONS: dict[str, tuple[tuple[object, ...], list[tuple[str, bool | None]]]] = {}
+
 #: Runs whose folder a prune kept because their scratch binding's parent could not
 #: be recorded; each is warned about once.
 _BACKFILL_HELD: set[str] = set()
@@ -734,6 +738,38 @@ def _identity_cleanup_has_route(provider: str, codex_home: str = "") -> bool:
     return _provider_cleanup_has_route(provider)
 
 
+def _run_sessions(run: Path, reader: _CleanupIdentitySweepReader) -> list[tuple[str, bool | None]]:
+    """(session id, trusted) for each KAS session run folder *run* records. Blocking.
+
+    Trusted: one its protected record names; None: one only this process published, or any while
+    that record cannot be read (read again next sweep, a read one once its sample changes). An
+    ended run, which gains no session, is sampled once a sweep (``reader.ended``) and counts,
+    untrusted, by a session only its ``state.json`` names (a live run publishes first): the run
+    can write that file, even in place, so it only delays a cleanup."""
+    if (known := reader.ended.get(run.name)) is not None:
+        return known
+    evidence = _unreclaimable_evidence(run, reader)
+    ended = evidence[0] is not None  # its tombstone was there
+    by_state = (_read_state_at(run) or {}).get("session_id") if ended else None
+    state_sid = by_state if isinstance(by_state, str) else ""
+    sampled = (*evidence, state_sid)
+    if (memo := _RUN_SESSIONS.get(run.name)) is not None and memo[0] == sampled:
+        return reader.ended.setdefault(run.name, memo[1]) if ended else memo[1]
+    durable: list[dict[str, object]] | None
+    try:
+        durable = reader.read_once(run.name, evidence) if evidence[2] is not None else []
+    except (OSError, ValueError, RecursionError):
+        durable = None
+    named = _tombstone_cleanup_identities(run.name, durable or [])
+    recorded = dict.fromkeys((r.get("session_id") for r in durable or []), True)
+    found = [(s, recorded.get(s)) for s, p, *_ in named if p == ACP_BACKEND_KAS]
+    if state_sid and all(s != state_sid for s, *_ in named):
+        found.append((state_sid, None if durable is None else False))
+    if durable is not None:
+        _RUN_SESSIONS[run.name] = (sampled, found)
+    return reader.ended.setdefault(run.name, found) if ended else found
+
+
 def prune_stale_tombstones(
     max_age_days: int = 7,
     delivered_ttl_secs: int = 3600,
@@ -767,6 +803,13 @@ def prune_stale_tombstones(
         identity_reader = _CleanupIdentitySweepReader(subagents_root)
     except (FileNotFoundError, OSError):
         return 0
+
+    def held_elsewhere(session_id: str, run_dir: Path) -> set[bool | None]:
+        # How other folders, listed afresh per decision, hold *session_id* if still there once read.
+        others = (o for o in subagents_root.iterdir() if o != run_dir)
+        sessions = ((o, s, t) for o in others for s, t in _run_sessions(o, identity_reader))
+        return {t for o, s, t in sessions if s == session_id and o.is_dir()}
+
     seen: set[str] = set()
     for d in dirs:
         if not d.is_dir():
@@ -811,7 +854,7 @@ def prune_stale_tombstones(
                 retry_until = died + _UNRECLAIMABLE_LOOKUP_MAX_AGE_SECS
                 tombstone_session_id = ts.get("session_id", "")
                 # One read serves every decision below; an invalid record raises.
-                durable = identity_reader.read(d.name)
+                durable = identity_reader.read_once(d.name, evidence)
                 state_hint = read_state(d.name)
                 claim_hint = d.name
                 hinted_key = ""
@@ -956,6 +999,14 @@ def prune_stale_tombstones(
                             # as a record or a publication, which the evidence sees.
                             _UNRECLAIMABLE_MEMO[d.name] = (evidence, retry_until)
                         continue
+                    # Any folder recording a KAS session can be continued: the last one cleans it.
+                    kas = [i[0] for i in cleanup_identities if i[1] == ACP_BACKEND_KAS]
+                    holders = {sid: held_elsewhere(sid, d) for sid in kas}
+                    # It waits only if its record names all it has: a restart forgets the rest.
+                    own = {r.get("session_id") for r in durable}
+                    waits = [*holders.values()] if own >= {i[0] for i in cleanup_identities} else []
+                    if within_retry_window and any(None in h or h == {False} for h in waits):
+                        continue  # held by state alone, or by a record unread or unwritten
                     cleanup_succeeded = True
                     for (
                         cleanup_sid,
@@ -963,6 +1014,8 @@ def prune_stale_tombstones(
                         cleanup_cwd,
                         cleanup_codex_home,
                     ) in cleanup_identities:
+                        if True in holders.get(cleanup_sid, set()):
+                            continue
                         # Only a Codex generation records a store. Other calls keep their shape.
                         store = {"codex_home": cleanup_codex_home} if cleanup_codex_home else {}
                         try:
@@ -1048,6 +1101,8 @@ def prune_stale_tombstones(
         del _UNRECLAIMABLE_MEMO[gone]
     for gone in _NOT_DUE_MEMO.keys() - seen:
         del _NOT_DUE_MEMO[gone]
+    for gone in _RUN_SESSIONS.keys() - seen:
+        del _RUN_SESSIONS[gone]
     return pruned
 
 
@@ -1202,7 +1257,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _lock_for_agent,
         _lock_for_registry,
         _on_event_loop,
-        _read_state_at,
         _replace_in_run_folder,
         _retention_lock_for_agent,
         _try_acquire_registry_lock,

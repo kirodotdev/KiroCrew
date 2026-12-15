@@ -12,6 +12,7 @@ from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
     EVENT_TOOL_RESULT,
     AcpEvent,
@@ -94,6 +95,15 @@ def _run(source, clock, steps, raise_exc=None):
 
 def _text(text=PROMPT_TEXT):
     return AcpEvent(kind=EVENT_TEXT_CHUNK, text=text)
+
+
+def _think(text="weighing it"):
+    return AcpEvent(kind=EVENT_THINKING_CHUNK, text=text)
+
+
+def _thinking_for(seconds, every=10):
+    """Thoughts every *every* seconds for *seconds*: no model gap, nothing visible."""
+    return [(every, _think()) for _ in range(seconds // every)]
 
 
 def _done(reason="end_turn"):
@@ -281,3 +291,65 @@ def test_a_stream_closed_before_complete_is_not_an_error(log):
     (line,) = _lines(path)
     assert line["reasons"] == ["slow_first_output"]
     assert line["error"] == ""
+
+
+def test_a_long_think_before_text_is_a_slow_first_visible(log):
+    path, clock = log
+    _run(_Source(), clock, [(2, _think()), *_thinking_for(200), (1, _text()), (1, _done())])
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_first_visible"]
+    assert line["first_output_s"] == 2.0
+    assert line["first_visible_s"] == 203.0
+
+
+def test_a_tool_call_is_visible_output(log):
+    path, clock = log
+    call = AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="t1")
+    result = AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="t1", tool_final=True)
+    _run(
+        _Source(), clock, [(2, _think()), *_thinking_for(40), (1, call), (1, result), (1, _done())]
+    )
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_first_visible"]
+    assert line["first_visible_s"] == 43.0
+
+
+@pytest.mark.parametrize("blank", ["", " \n\t "])
+def test_a_blank_text_chunk_is_not_visible_output(log, blank):
+    path, clock = log
+    _run(_Source(), clock, [(2, _text(blank)), *_thinking_for(40), (1, _text()), (1, _done())])
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_first_visible"]
+    assert line["first_output_s"] == 2.0
+    assert line["first_visible_s"] == 43.0
+
+
+def test_a_turn_that_only_thinks_fires_slow_first_visible(log):
+    path, clock = log
+    _run(_Source(), clock, [(2, _think()), *_thinking_for(40), (1, _done())])
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_first_visible"]
+    assert line["first_visible_s"] is None
+
+
+def test_thinking_after_text_keeps_a_normal_turn_quiet(log):
+    path, clock = log
+    _run(_Source(), clock, [(2, _text()), *_thinking_for(40), (1, _text()), (1, _done())])
+    assert not path.exists()
+
+
+def test_a_short_think_only_turn_writes_nothing(log):
+    path, clock = log
+    _run(_Source(), clock, [(2, _think()), (5, _done())])
+    assert not path.exists()
+
+
+def test_slow_first_output_and_no_output_are_not_also_slow_first_visible(log):
+    path, clock = log
+    _run(_Source("a"), clock, [(45, _think()), (1, _text()), (1, _done())])
+    _run(_Source("b"), clock, [(45, _done())])
+    slow, silent = _lines(path)
+    assert slow["reasons"] == ["slow_first_output"]
+    assert slow["first_visible_s"] == 46.0
+    assert silent["reasons"] == ["no_output"]
+    assert silent["first_visible_s"] is None

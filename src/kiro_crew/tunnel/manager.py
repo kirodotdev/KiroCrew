@@ -62,6 +62,9 @@ class TunnelStatus:
     reconnect_attempt: int = 0
     #: The error is a wait on this Crew's own eligibility, not a fault on the way.
     cannot_host_yet: bool = False
+    #: Set while relayed requests are refused because the issuer key set their
+    #: tokens are checked against cannot be fetched (the provider's ``access_check``).
+    access_check: Optional[Dict[str, Any]] = None
 
 
 class TunnelManager:
@@ -165,6 +168,9 @@ class TunnelManager:
         ):
             if field in snap:
                 setattr(status, field, snap[field])
+        access_check = snap.get("access_check")
+        if isinstance(access_check, dict):
+            status.access_check = dict(access_check)
         return status
 
     @property

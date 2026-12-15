@@ -9,6 +9,7 @@ token here is an obvious placeholder.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from collections.abc import Iterator
@@ -115,6 +116,53 @@ def test_an_unreadable_vault_fails_closed(home: Path, caplog: pytest.LogCaptureF
     assert "SLACK_APP_TOKEN" not in resolved
     assert "the secrets vault could not be read" in caplog.text
     assert _PLACEHOLDER not in caplog.text
+
+
+def _seal_under_another_key(home: Path, tmp_path: Path, name: str) -> None:
+    """Put *name* into *home*'s vault as another install's vault sealed it."""
+    other = tmp_path / "other-install"
+    _store(other, name, "sealed-elsewhere")
+    foreign = json.loads((other / ".vault" / "secrets.enc").read_text(encoding="utf-8"))
+    store = home / ".vault" / "secrets.enc"
+    envelope = json.loads(store.read_text(encoding="utf-8"))
+    envelope["entries"][name] = foreign["entries"][name]
+    store.write_text(json.dumps(envelope), encoding="utf-8")
+
+
+_THREE_REFS = {
+    "WECOM_SECRET": "secret://wecom",
+    "MICROSOFT_APP_ID": "secret://msid",
+    "KIROCREW_OWNER_ID": "secret://damaged-entry",
+}
+
+
+def test_an_entry_that_fails_to_decrypt_fails_only_its_own_key(
+    home: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _store(home, "wecom", "wecom-placeholder")
+    _store(home, "msid", "msid-placeholder")
+    _seal_under_another_key(home, tmp_path, "damaged-entry")
+    with caplog.at_level(logging.WARNING, logger=loader.logger.name):
+        resolved = loader.resolve_env_credentials(_THREE_REFS, home=home)
+    assert resolved == {"WECOM_SECRET": "wecom-placeholder", "MICROSOFT_APP_ID": "msid-placeholder"}
+    warned = [r.getMessage() for r in caplog.records if r.name == loader.logger.name]
+    assert len(warned) == 1
+    assert warned[0].startswith("KIROCREW_OWNER_ID (the vault entry could not be decrypted)")
+    assert "damaged-entry" not in caplog.text
+    assert "sealed-elsewhere" not in caplog.text
+
+
+def test_a_vault_key_that_opens_no_entry_fails_every_key(
+    home: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _store(home, "wecom", "wecom-placeholder")
+    _store(home, "msid", "msid-placeholder")
+    _store(home, "damaged-entry", "owner-placeholder")
+    (home / ".vault" / ".vault_key").write_bytes(bytes(range(32)))
+    with caplog.at_level(logging.WARNING, logger=loader.logger.name):
+        resolved = loader.resolve_env_credentials(_THREE_REFS, home=home)
+    assert resolved == {}
+    assert caplog.text.count("(the secrets vault could not be read)") == 3
 
 
 def test_an_unresolvable_reference_logs_once_until_it_resolves(

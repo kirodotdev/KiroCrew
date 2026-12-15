@@ -1510,7 +1510,8 @@ def _memory_verb(args: argparse.Namespace) -> None:
                     if not rows:
                         print("No episodes were superseded by a semantic write.")
                     for row in rows:
-                        print(f"  {row['id']}  superseded by {row['superseded_by']}")
+                        winner = row["superseded_by"] or "a fact change (key not recorded)"
+                        print(f"  {row['id']}  superseded by {winner}")
                         print(f"    {row['text'][:120]}")
 
             elif action == "forget":
