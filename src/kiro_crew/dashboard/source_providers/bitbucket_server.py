@@ -51,7 +51,6 @@ GLOBAL_TOKEN_NAME = contract.BITBUCKET_SERVER_TOKEN_NAME
 _PAGE_LIMIT = projection._SECONDARY_PAGE_SIZE
 _CHANGES_PAGE_LIMIT = 500
 _MAX_COMMENTS = 300
-_MAX_REPLY_DEPTH = 8
 _SHA_RE = re.compile(r"[0-9a-fA-F]{7,64}")
 _STATE_MAP = {"OPEN": "OPEN", "MERGED": "MERGED", "DECLINED": "CLOSED"}
 _CHECK_BUCKETS = {
@@ -404,12 +403,22 @@ def _comment_rows(
     rows: list[dict[str, Any]] = []
     verdicts: dict[str, list[dict[str, Any]]] = {}
 
-    def add_comment(
-        comment: dict[str, Any], thread: str, anchor: dict[str, Any], depth: int
-    ) -> None:
-        if len(rows) >= _MAX_COMMENTS:
-            projection._mark_partial(partial, "review discussions")
-            return
+    def add_thread(root: dict[str, Any], thread: str, anchor: dict[str, Any]) -> None:
+        # Each reply nests inside the one it answers, so a back-and-forth grows a
+        # level per message. The walk keeps its own stack, in the order a
+        # recursive walk takes, so depth costs no interpreter stack and needs no
+        # cap: the row cap stops it, and marks the section partial when it drops
+        # a reply.
+        pending = [root]
+        while pending:
+            if len(rows) >= _MAX_COMMENTS:
+                projection._mark_partial(partial, "review discussions")
+                return
+            comment = pending.pop()
+            add_comment(comment, thread, anchor)
+            pending.extend(reversed(projection._as_list(comment.get("comments"))))
+
+    def add_comment(comment: dict[str, Any], thread: str, anchor: dict[str, Any]) -> None:
         comment_id = str(comment.get("id") or "")
         path = str(anchor.get("path") or "")
         line = anchor.get("line")
@@ -429,21 +438,16 @@ def _comment_rows(
                 "resolved": False,
             }
         )
-        if depth >= _MAX_REPLY_DEPTH:
-            return
-        for reply in projection._as_list(comment.get("comments")):
-            add_comment(reply, thread, anchor, depth + 1)
 
     for activity in reversed(projection._as_list(page.get("values"))):
         action = str(activity.get("action") or "")
         if action == "COMMENTED":
             comment = projection._as_dict(activity.get("comment"))
             if comment:
-                add_comment(
+                add_thread(
                     comment,
                     str(comment.get("id") or ""),
                     projection._as_dict(activity.get("commentAnchor")),
-                    0,
                 )
         elif action == "UNAPPROVED":
             # A withdrawal leaves the reviewer with no verdict, so their earlier
