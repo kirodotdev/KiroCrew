@@ -1,5 +1,9 @@
 """``kirocrew grants``: the machine owner answers an app's grant request in a terminal.
 
+The commands for a grant that exists (``list``, ``pause``, ``resume``, ``revoke``) are
+in :mod:`kiro_crew.cli_grants_held`; they use this module's credential, its calls and
+its checks.
+
 An app on this machine asks for a grant through local authorization
 (``GET /oauth/authorize``) and waits. The owner answers on the Owner routes of the
 Crew API. These commands are a terminal's way to those routes:
@@ -207,9 +211,18 @@ def _call_with(
         ) from exc
 
 
+def _is_id(value: Any) -> bool:
+    """Whether *value* is one path segment that can add nothing to a URL."""
+    return (
+        isinstance(value, str)
+        and value.isascii()
+        and value.replace("_", "").replace("-", "").isalnum()
+    )
+
+
 def _request_path(request_id: str) -> str:
     # The id is one path segment of the owner's own typing: nothing in it may add one.
-    if not request_id.isascii() or not request_id.replace("_", "").replace("-", "").isalnum():
+    if not _is_id(request_id):
         raise _Refused("that is not a grant request id", "bad-request-id")
     return f"{_REQUESTS}/{request_id}"
 
@@ -343,17 +356,20 @@ def _audit_text(value: str) -> str:
     return "".join(c for c in value if " " <= c <= "~")[:_AUDIT_TEXT_MAX]
 
 
-def _audit_refused(request_id: str, reason: str) -> None:
-    """Record an approval that was asked for here and not given."""
+def _audit_refused(
+    target_id: str, reason: str, verb: str = "approve", kind: str = "request"
+) -> None:
+    """Record a *verb* that was asked for here and not done: an approval of a request,
+    or a pause, a resume or a revoke of a grant."""
     try:
         from kiro_crew.sel import sel
 
         sel().log_api_access(
             caller="cli",
-            operation=f"{OPERATION}.approve",
+            operation=f"{OPERATION}.{verb}",
             outcome="denied",
             source="cli",
-            resources=f"request={_audit_text(request_id)}",
+            resources=f"{kind}={_audit_text(target_id)}",
             error=reason,
         )
     except Exception:  # noqa: BLE001 -- the audit row must never change the outcome
@@ -364,21 +380,24 @@ def _interactive_terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def _refuse_approve_without_a_person() -> None:
-    """Stop ``approve`` where no person is at the keyboard, before anything is sent."""
+def _refuse_without_a_person(verb: str, why: str, nothing: str) -> None:
+    """Stop *verb* where no person is at the keyboard, before anything is sent.
+
+    *why* is what the verb needs the terminal for and *nothing* is what did not
+    happen, both as the refusal says them.
+    """
     from kiro_crew.mcp_caller import resolve_own_identity
 
     identity = resolve_own_identity()
     if identity.session_key or identity.failed:
         raise _Refused(
-            "`kirocrew grants approve` does not run from an agent session's shell; "
-            "nothing was approved. Run it in your own terminal.",
+            f"`kirocrew grants {verb}` does not run from an agent session's shell; "
+            f"{nothing}. Run it in your own terminal.",
             "agent-session",
         )
     if not _interactive_terminal():
         raise _Refused(
-            "`kirocrew grants approve` asks you to type the code the app shows, so it "
-            "needs an interactive terminal; nothing was approved.",
+            f"`kirocrew grants {verb}` {why}, so it needs an interactive terminal; {nothing}.",
             "no-terminal",
         )
 
@@ -457,7 +476,9 @@ def _approve(args: argparse.Namespace, port: int) -> int:
 def _confirmed(args: argparse.Namespace, port: int) -> tuple[str, dict[str, Any], str]:
     """All of an approval before it is sent: the path, the decision body, and the
     credential that sends it. Raises when the approval is not to be sent."""
-    _refuse_approve_without_a_person()
+    _refuse_without_a_person(
+        "approve", "asks you to type the code the app shows", "nothing was approved"
+    )
     path = _request_path(args.request_id)
     row = _call(port, "GET", path)
     if row.get("status") != "pending":
@@ -504,8 +525,15 @@ _COMMANDS: Final = {"requests": _requests, "show": _show, "approve": _approve, "
 def run(args: argparse.Namespace) -> int:
     """Run one ``kirocrew grants`` command: 0 when it did what was asked, else 1."""
     as_json = bool(getattr(args, "json", False))
+    command = _COMMANDS.get(args.grants_command)
+    if command is None:
+        # The grants that exist: list, pause, resume, revoke. Imported here: circular
+        # import, that module uses this one's credential, calls and checks.
+        from kiro_crew import cli_grants_held
+
+        command = cli_grants_held.COMMANDS[args.grants_command]
     try:
-        return _COMMANDS[args.grants_command](args, resolve_client_port(args.port))
+        return command(args, resolve_client_port(args.port))
     except _Refused as refused:
         if as_json:
             print(json.dumps({"error": str(refused)}))

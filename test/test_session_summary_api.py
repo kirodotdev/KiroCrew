@@ -743,7 +743,7 @@ class TestPanelGateDrift:
         cases.append(("too_few_turns", _cfg(), short))
 
         for reason, cfg, slot in cases:
-            panel = chat_handlers._generate_state(cfg, slot)
+            panel = await chat_handlers._generate_state(cfg, slot)
             turns = count_user_turns_in_records(slot.messages)
             gate = chat_summary._should_summarize(cfg, slot, turns, force=True)
             assert panel != "ready", f"{reason}: panel offered a button"
@@ -766,7 +766,7 @@ class TestPanelGateDrift:
         ]
         slot._last_stop_reason = "end_turn"
 
-        assert chat_handlers._generate_state(cfg, slot) == "ready"
+        assert await chat_handlers._generate_state(cfg, slot) == "ready"
         gate = chat_summary._should_summarize(
             cfg, slot, count_user_turns_in_records(slot.messages), force=True
         )
@@ -790,14 +790,14 @@ class TestGenerateState:
             {"role": "assistant", "content": "reply"},
             {"role": "user", "content": "two"},
         ]
-        assert chat_handlers._generate_state(cfg, slot) == "ready"
+        assert await chat_handlers._generate_state(cfg, slot) == "ready"
 
     async def test_too_few_turns_below_the_minimum(self):
         cfg = KiroCrewConfig()
         cfg.session_summary = SessionSummaryConfig(enabled=True, min_user_turns=2)
         slot = _ChatSlot("s1")
         slot.messages = [{"role": "user", "content": "only one"}]
-        assert chat_handlers._generate_state(cfg, slot) == "too_few_turns"
+        assert await chat_handlers._generate_state(cfg, slot) == "too_few_turns"
 
     async def test_injected_rows_do_not_make_a_session_look_long_enough(self):
         """Automation posts under role "user"; counting it would offer a button
@@ -810,7 +810,7 @@ class TestGenerateState:
             {"role": "user", "content": "[Subagent completion event] done"},
             {"role": "user", "content": '[Cron notification from "x"] fired'},
         ]
-        assert chat_handlers._generate_state(cfg, slot) == "too_few_turns"
+        assert await chat_handlers._generate_state(cfg, slot) == "too_few_turns"
 
     async def test_unavailable_when_the_feature_is_off(self):
         cfg = KiroCrewConfig()  # enabled defaults to False
@@ -819,7 +819,7 @@ class TestGenerateState:
             {"role": "user", "content": "one"},
             {"role": "user", "content": "two"},
         ]
-        assert chat_handlers._generate_state(cfg, slot) == "unavailable"
+        assert await chat_handlers._generate_state(cfg, slot) == "unavailable"
 
     async def test_unavailable_while_a_pass_is_in_flight(self):
         cfg = KiroCrewConfig()
@@ -830,7 +830,7 @@ class TestGenerateState:
             {"role": "user", "content": "two"},
         ]
         slot._summary_in_flight = True
-        assert chat_handlers._generate_state(cfg, slot) == "unavailable"
+        assert await chat_handlers._generate_state(cfg, slot) == "unavailable"
 
     async def test_unavailable_for_an_incognito_or_temporary_slot(self):
         cfg = KiroCrewConfig()
@@ -842,7 +842,7 @@ class TestGenerateState:
                 {"role": "user", "content": "one"},
                 {"role": "user", "content": "two"},
             ]
-            assert chat_handlers._generate_state(cfg, slot) == "unavailable"
+            assert await chat_handlers._generate_state(cfg, slot) == "unavailable"
 
     async def test_a_turn_in_flight_is_still_reported_ready(self):
         """Mid-turn is deliberately NOT a value of this field.
@@ -863,7 +863,7 @@ class TestGenerateState:
         # way production makes it true: a task that has not finished.
         slot.task = asyncio.get_running_loop().create_future()  # type: ignore[assignment]
         assert slot.running is True
-        assert chat_handlers._generate_state(cfg, slot) == "ready"
+        assert await chat_handlers._generate_state(cfg, slot) == "ready"
 
 
 class TestGetReportsGenerateState:

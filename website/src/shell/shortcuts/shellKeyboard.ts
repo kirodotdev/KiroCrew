@@ -145,10 +145,10 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
     window.addEventListener(SESSION_FOLDER_UNAVAILABLE_EVENT, onFolderUnavailable)
     return () => window.removeEventListener(SESSION_FOLDER_UNAVAILABLE_EVENT, onFolderUnavailable)
   }, [dispatch])
-  // The owner's stored Reads start mode did not apply to a new chat: the policy
-  // keeps it on Normal (lib/defaultModeNotice). Nothing failed, so it is status.
+  // The owner's stored Reads or Trust start mode did not apply to a new chat: the
+  // policy keeps it on Normal (lib/defaultModeNotice). Nothing failed, so it is status.
   useEffect(() => {
-    const onDefaultModeRefused = () => dispatch(setAgentSwitchNotice({ message: i18nT('store.chatSlice.default_mode_refused') }))
+    const onDefaultModeRefused = () => dispatch(setAgentSwitchNotice({ message: i18nT('store.chatSlice.default_start_mode_refused') }))
     window.addEventListener(DEFAULT_MODE_REFUSED_EVENT, onDefaultModeRefused)
     return () => window.removeEventListener(DEFAULT_MODE_REFUSED_EVENT, onDefaultModeRefused)
   }, [dispatch])

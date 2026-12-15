@@ -44,6 +44,18 @@ not exist.
 > python3 "${KIROCREW_HOME:-$HOME/.kiro/crew}/skills/web-verify/scripts/downscale_image.py" "/abs/path/shot.png"
 > ```
 >
+> PowerShell has no `${VAR:-default}`, so its form names the default folder. If
+> `$env:KIROCREW_HOME` is set, `echo` it in its own command and put the printed
+> path in place of `$HOME/.kiro/crew`. `KIROCREW_RUNTIME_PYTHON` is Kiro Crew's
+> own Python, set in every agent shell:
+>
+> ```powershell
+> & $env:KIROCREW_RUNTIME_PYTHON "$HOME/.kiro/crew/skills/web-verify/scripts/downscale_image.py" "C:\abs\path\shot.png"
+> ```
+>
+> The `py` or `python` launcher in the next paragraph is for a shell outside an
+> agent, where `KIROCREW_RUNTIME_PYTHON` is not set.
+>
 > On native Windows, run the same script with that machine's launcher (`py` or
 > `python`); the script itself is OS-agnostic. It takes paths as arguments (so a
 > path with an apostrophe or a space is the shell's problem, not the script's),

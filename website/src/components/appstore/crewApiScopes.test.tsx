@@ -10,7 +10,7 @@ import { CrewApiScopeList, crewApiScopeLine } from './crewApiScopes'
 
 const INSTALLED_SCOPES = [
   'responses:write', 'conversations:read', 'instance:read', 'bots:chat', 'bots:read',
-  'artifacts:read', 'artifacts:write',
+  'artifacts:read', 'artifacts:write', 'github:run',
 ]
 
 describe('Crew API scope lines', () => {
@@ -21,6 +21,46 @@ describe('Crew API scope lines', () => {
       expect(line, scope).not.toMatch(/crew_api_scope_/)
     }
     expect(crewApiScopeLine('bots:chat')).toBe(i18nT('components.appstore.trustAppModal.crew_api_scope_bots_chat'))
+  })
+
+  it('says what an unattended built-in does, in plain words', () => {
+    const line = crewApiScopeLine('turns.unattended:fs_read')
+    const action = i18nT('components.appstore.trustAppModal.crew_api_unattended_fs_read')
+    expect(line).toBe(i18nT('components.appstore.trustAppModal.crew_api_unattended_line', { action }))
+    expect(line).toContain(action)
+    expect(line).not.toMatch(/crew_api_unattended_/)
+    expect(crewApiScopeLine('turns.unattended:')).toBe('turns.unattended:')
+  })
+
+  it('names an MCP tool and the add-on it comes from', () => {
+    const line = crewApiScopeLine('turns.unattended:@tracker/list_issues')
+    expect(line).toBe(i18nT('components.appstore.trustAppModal.crew_api_unattended_line', {
+      action: i18nT('components.appstore.trustAppModal.crew_api_unattended_mcp', { tool: 'list_issues', server: 'tracker' }),
+    }))
+    expect(line).toContain('list_issues')
+    expect(line).toContain('tracker')
+  })
+
+  it('names a built-in it has no words for by its id', () => {
+    const line = crewApiScopeLine('turns.unattended:introspect')
+    expect(line).toContain('introspect')
+    expect(line).not.toMatch(/crew_api_unattended_/)
+  })
+
+  it('has words for every built-in the gateway accepts', () => {
+    for (const tool of ['fs_read', 'fs_write', 'execute_bash', 'grep', 'glob', 'web_fetch', 'web_search', 'use_aws', 'code', 'use_subagent', 'knowledge']) {
+      const fallback = i18nT('components.appstore.trustAppModal.crew_api_unattended_line', {
+        action: i18nT('components.appstore.trustAppModal.crew_api_unattended_other', { tool }),
+      })
+      expect(crewApiScopeLine(`turns.unattended:${tool}`), tool).not.toBe(fallback)
+    }
+  })
+
+  it('says without asking you once per row', () => {
+    for (const tool of ['fs_read', 'execute_bash', '@tracker/list_issues', 'introspect']) {
+      const line = crewApiScopeLine(`turns.unattended:${tool}`)
+      expect(line.split('without asking you').length - 1, tool).toBe(1)
+    }
   })
 
   it('shows an unknown scope as written', () => {

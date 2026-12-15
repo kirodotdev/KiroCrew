@@ -773,6 +773,9 @@ class TestDoctor:
         monkeypatch.setattr(shutil, "which", fake_which)
         monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
         monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_installed", lambda: True)
+        # The plugin line's gateway check runs the gateway's own sweep, which looks
+        # aws up by name; this test is about the aws line's probe.
+        monkeypatch.setattr(cli_cloud, "_plugin_left_off_without_install_dirs", lambda: None)
         monkeypatch.setattr(
             cli_cloud.iam,
             "reachability_check",

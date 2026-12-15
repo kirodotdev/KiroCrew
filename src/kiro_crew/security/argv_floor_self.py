@@ -22,6 +22,7 @@ shared name vocabulary below it, and imports no other part of the argv floor.
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 from typing import TYPE_CHECKING, NamedTuple
@@ -30,6 +31,7 @@ from typing import TYPE_CHECKING, NamedTuple
 # the reader module rather than bound here at import: the facade mirrors a patch
 # onto the owning module's namespace, so a name bound into THIS namespace would
 # keep resolving the unpatched object and the instrument would count nothing.
+from . import inline_payload as _inline_payload
 from . import shell_normalizer as _shell_normalizer
 from .argv_floor_self_python import (  # noqa: F401  (served under these names from here too)
     _PYTHON_ACCEPTED_NAMES,
@@ -75,12 +77,48 @@ from .shell_normalizer import (
     _substitution_bodies,
     _substitution_depth_delta,
 )
+from .shell_normalizer_escapes import reads_escapes
 from .vocabulary import _KILL_BY_NAME_PROGRAMS, _SELF_NAME_RE
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from .shell_commands import ShellCommand
+
+
+def reads_quoted_separators(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
+    """*predicate* judged on the text as given, then on the text with quoted separators masked.
+
+    The masked reading keeps a quoted ``;``, ``&``, ``|`` or newline as data
+    (``X='1;echo' <cmd>`` is one assignment, not two commands), so it refuses argv the
+    first reading cuts apart. Like ``_git_tar_read``, it masks the WHOLE command once
+    with the ssh floor's ``_mask_quoted_separators``, so quotes pair across the whole
+    line; each double-quoted ``$( )`` or backtick body is masked on its own, as the
+    command line bash runs it as (``_masked_script``), and :func:`_self_tokens`
+    restores each separator inside its word. A text the
+    mask leaves unchanged is judged once. The first reading is judged first, so nothing
+    it refuses is allowed.
+    """
+
+    @functools.wraps(predicate)
+    def wrapper(text_lower: str, *args: object, **kwargs: object) -> bool:
+        if predicate(text_lower, *args, **kwargs):
+            return True
+        if _shell_normalizer._MASK_SEPARATORS.get():
+            return False
+        flag = _shell_normalizer._MASK_SEPARATORS.set(True)
+        try:
+            masked = _shell_normalizer._masked_script(text_lower)
+            if masked == text_lower:
+                return False
+            if isinstance(raw := kwargs.get("raw_text"), str):
+                kwargs["raw_text"] = _shell_normalizer._masked_script(raw)
+            return bool(predicate(masked, *args, **kwargs))
+        finally:
+            _shell_normalizer._MASK_SEPARATORS.reset(flag)
+
+    return wrapper
+
 
 # ── Self-protection floor (argv-structural, not a regex) ──
 # The two self-protection rules below are enforced by TOKENIZING the command
@@ -261,7 +299,7 @@ def _quoted_assignment_scripts(text_lower: str) -> "list[str]":
     from .shell_commands import _CALL_VIEWS  # local: the facade serves every module name
 
     memo = _CALL_VIEWS.get()
-    key = ("quoted_assignment_scripts", text_lower)
+    key = ("quoted_assignment_scripts", text_lower, _shell_normalizer._MASK_SEPARATORS.get())
     if memo is not None and key in memo:
         return list(memo[key])
     n = _shell_normalizer
@@ -294,7 +332,8 @@ def _self_frames(
     from .shell_commands import _CALL_VIEWS  # local: the facade serves every module name
 
     memo = _CALL_VIEWS.get()
-    key = ("self_frames", text_lower, literal_single_quotes)
+    masked = _shell_normalizer._MASK_SEPARATORS.get()
+    key = ("self_frames", text_lower, literal_single_quotes, masked)
     frames = None if memo is None else memo.get(key)
     if frames is None:
         frames = _shell_payload_walk(text_lower, literal_single_quotes=literal_single_quotes)
@@ -337,11 +376,16 @@ def _powershell_assignment(tokens: "list[str]", idx: int) -> "re.Match[str] | No
     return _shell_normalizer._LOCAL_ASSIGN_RE.match(word[1:])
 
 
-def _powershell_tokens(text_lower: str) -> "list[str] | None":
+def _powershell_tokens(text_lower: str, *, fill: bool = False) -> "list[str] | None":
     """*text_lower* as PowerShell reads its variables, or ``None`` when it assigns none.
 
     ``$name = '<literal>'`` or ``$name = $other`` binds the name and a later word that is
     exactly ``$name`` / ``${name}`` reads it; bash's ``NAME=value`` is a command there.
+    With *fill*, a ``( )`` or ``$( )`` value that only prints literal words (``echo`` or
+    ``write-output`` of them with no bare ``-word``, or one quoted literal) stores them; any
+    other group or command value unbinds the name; that reading is ``None`` unless a print did.
+    With *fill*, a bare use reads each word as its own argument, ``"$name"`` reads them as
+    one, joined by a space, and ``'$name'`` stays literal.
     """
     if "$" not in text_lower or "=" not in text_lower:
         return None
@@ -353,16 +397,49 @@ def _powershell_tokens(text_lower: str) -> "list[str] | None":
         for step in n._iter_shell_chars(text_lower)
     )
     tokens = n._split_shell_words(spaced)
-    values: dict[str, str] = {}
+    values: dict[str, list[str]] = {}
+    filled = False
     out: list[str] = []
     for idx, token in enumerate(tokens):
         word = n._dequote_token(token)
-        use = n._VAR_USE_RE.fullmatch(word)
+        # With *fill*, ``'$name'`` stays literal and ``"$name"`` joins its words into one.
+        quote = token[:1] if fill and len(token) > 1 and token[:1] == token[-1:] else ""
+        use = n._VAR_USE_RE.fullmatch(word) if quote != "'" else None
         opens = not idx or tokens[idx - 1].endswith((";", "&", "|", "{", "("))
         # An assignment's destination is written, never read, whatever its value.
+        words = [word]
         if use and not (opens and "".join(tokens[idx + 1 : idx + 2]).startswith("=")):
-            word = values.get(use.group(1) or use.group(2), word)
-        out.append(word)
+            words = values.get(use.group(1) or use.group(2), words)
+        words = [" ".join(words)] if quote == '"' else words
+        # A print's words are separate arguments; no reading outgrows a word per character.
+        out += words if len(words) == 1 or len(out) + len(words) <= len(text_lower) else [word]
+        head, eq, _ = " ".join(tokens[idx : idx + 3] if fill and opens else ()).partition("=")
+        bound = n._VAR_USE_RE.fullmatch(head.rstrip()) if eq else None
+        if bound:
+            # The value ends with its statement or just past a ``$name``, which no print holds.
+            end = next(
+                (
+                    j
+                    for j in range(idx + 1, len(tokens))
+                    if tokens[j][:1] in ";#}"
+                    or (j > idx + 1 and tokens[j - 1][:1] == "$" and tokens[j - 1][1:2] != "(")
+                ),
+                len(tokens),
+            )
+            value = " ".join(tokens[idx:end]).partition("=")[2].strip()
+            opener = 2 if value.startswith("$(") else int(value.startswith("("))
+            body = n._split_shell_words(value[opener:-1]) if opener and value.endswith(")") else []
+            # A bare word led by a dash names a parameter, and the word after it can be its operand.
+            body = [] if set("-\u2013\u2014\u2015") & {w[:1] for w in body} else body
+            verb = body[:1] in (["echo"], ["write-output"])
+            core = [w[1:-1] if len(w) > 1 and w[0] == w[-1] in "'\"" else w for w in body[verb:]]
+            literal = core and not set("".join(core)) & set("$`\\(){},;|&<>@'\"")
+            # With no print verb the group prints only as one quoted literal.
+            if literal and (verb or len(body) == 1 and core[0] != body[0]):
+                values[bound.group(1) or bound.group(2)] = core
+                filled = True
+            else:
+                values.pop(bound.group(1) or bound.group(2), None)
         spoken = _powershell_assignment(tokens, idx) if opens else None
         if spoken is None:
             continue
@@ -371,10 +448,10 @@ def _powershell_tokens(text_lower: str) -> "list[str] | None":
         other = (copy.group(1) or copy.group(2)) if copy else ""
         # Only a quoted literal holds a string; a bare word after ``=`` runs a command.
         if len(raw) > 2 and raw[0] in "\"'" and raw[-1] == raw[0] and "$" not in raw:
-            values[spoken.group(1)] = n._dequote_token(raw)
+            values[spoken.group(1)] = [n._dequote_token(raw)]
         elif other in values:
             values[spoken.group(1)] = values[other]
-    return out if values else None
+    return out if (filled if fill else values) else None
 
 
 def _shell_payload_sources(text_lower: str) -> "list[str]":
@@ -436,7 +513,7 @@ def _shell_payload_sources(text_lower: str) -> "list[str]":
 _SELF_FLOOR_NAME_HINT_RE = re.compile(r"kiro[-._]?crew")
 
 
-_SELF_FLOOR_MACHINERY_RE = re.compile(r"[?*\[\]{}$`~]|\\x[0-9a-f]|\\0?[0-7]{1,3}")
+_SELF_FLOOR_MACHINERY_RE = re.compile(r"[?*\[\]{}$`~]|\\x[0-9a-f]|\\0?[0-7]{1,3}|\\u")
 
 
 _SELF_FLOOR_QUOTE_JUNK_RE = re.compile(r"[\"'\\\\]")
@@ -468,7 +545,7 @@ def _self_floor_can_fire(text_lower: str) -> bool:
     return bool(_INLINE_DYNAMIC_EXEC_RE.search(stripped))
 
 
-def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bool:
+def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* invokes the ``kirocrew token`` credential mint.
 
     The mint prints a signed dashboard access URL, so it is the escalation path
@@ -484,6 +561,16 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     argv whose PROGRAM is the CLI, and ``kirocrew doctor | grep token`` puts the
     word in ``grep``'s argv, not the CLI's.
     """
+    # CPython NFKC-normalizes identifiers, so ``import \uff4biro_crew.cli`` imports the
+    # product: judge the text as Python reads its names too. The reading is a different
+    # string only when it holds a non-ASCII name character, so ASCII verdicts are unchanged.
+    # The reading is judged by this undecorated body: ``_is_credential_mint`` reads the
+    # escapes once, so a reading whose names fold into a new escape gets no extra rounds.
+    read_text = _inline_payload.identifier_view(text_lower)
+    if read_text != text_lower:
+        read_raw = _inline_payload.identifier_view(raw_text) if raw_text is not None else None
+        if _credential_mint_reading(read_text, raw_text=read_raw):
+            return True
     # Perf short-circuit: the tokenize-and-descend below is the deny
     # scan's dominant cost, and it cannot produce a hit when the gate says the
     # input carries neither a self name nor the machinery to synthesize one.
@@ -505,9 +592,9 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     # -c $p`` binds the payload), the same pair the verb scan below walks.
     real_readings = _self_token_frames(text_lower)
     for source, _tokens in _self_frames(text_lower):
-        spoken = _powershell_tokens(source)
-        if spoken is not None:
-            real_readings.append(spoken)
+        for spoken in (_powershell_tokens(source), _powershell_tokens(source, fill=True)):
+            if spoken is not None:
+                real_readings.append(spoken)
     if any(
         _has_self_importing_inline_program(frame, i, decoded_literals)
         for frame in real_readings
@@ -542,9 +629,9 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     # PowerShell's reading of each source is judged BESIDE the bash one, never in its
     # place: bash runs ``$T = v`` as a command and ``[ $T = v ]`` as a test.
     for source, _tokens in _self_frames(view):
-        spoken = _powershell_tokens(source)
-        if spoken is not None:
-            readings.append(spoken)
+        for spoken in (_powershell_tokens(source), _powershell_tokens(source, fill=True)):
+            if spoken is not None:
+                readings.append(spoken)
     for tokens in readings:
         programs = _argv_programs(tokens)
         # The command-level half of ``_data_consumer_exempt`` reads only *tokens*, so its
@@ -621,6 +708,9 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
                     break
                 depth = max(depth, 0)
     return False
+
+
+_is_credential_mint = reads_escapes(reads_quoted_separators(_credential_mint_reading))
 
 
 def _static_substitution_output(body: str) -> str:
@@ -1076,6 +1166,8 @@ def _bare_kill_raw_bodies(source: str) -> "list[str]":
     return bodies
 
 
+@reads_escapes
+@reads_quoted_separators
 def _is_self_kill(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* terminates a Kiro Crew process.
 
@@ -1718,6 +1810,7 @@ def _self_subcommand_frames(text_lower: str) -> "list[list[str]]":
     return frames
 
 
+@reads_quoted_separators
 def _matches_self_subcommand(
     text_lower: str,
     spec: "tuple[object, ...]",

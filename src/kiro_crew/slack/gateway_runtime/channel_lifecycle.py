@@ -261,6 +261,15 @@ async def _connect_slack(self: GatewayOrchestrator) -> bool:
     later reconnect it. Default build (no ``channels`` policy) permits, so the
     connect path is byte-identical to today.
     """
+    if getattr(self, "_slack_relay_door", None) is not None:
+        # Relay mode: no socket; the same governance gate decides whether the
+        # relay's Slack door takes events.
+        from kiro_crew.slack.relay_inbound import connect_relay_door
+
+        permitted = await asyncio.get_running_loop().run_in_executor(
+            maintenance_executor(), _channel_transport_permitted, "slack"
+        )
+        return connect_relay_door(self, permitted)
     if not self._socket_client:
         return False
     loop = asyncio.get_running_loop()

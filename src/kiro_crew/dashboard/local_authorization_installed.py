@@ -31,7 +31,15 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from kiro_crew.apps.crew_api_grant import INSTALLED_SCOPES, installed_scopes, same_install_digest
+from kiro_crew.apps.crew_api_grant import (
+    INSTALLED_ONLY_SCOPES,
+    INSTALLED_SCOPES,
+    UNATTENDED_ENTITLEMENT,
+    installed_scopes,
+    same_install_digest,
+    unattended_entries,
+    unattended_tools,
+)
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.sel import sel
 
@@ -85,11 +93,28 @@ def _audit(operation: str, caller: str, grant_id: str, app: str, outcome: str) -
     )
 
 
+#: Every entitlement only an installed App's grant holds, in the order a grant lists them.
+_INSTALLED_ONLY_ENTITLEMENTS: Final = (*INSTALLED_ONLY_SCOPES.values(), UNATTENDED_ENTITLEMENT)
+
+
+def _entitled_by(entitlement: object, approved: Iterable[str]) -> bool:
+    """Whether the *approved* ``permissions.crewApi`` entries give *entitlement*: the
+    installed-only scope it goes with, or for ``turns.unattended`` at least one tool."""
+    approved = list(approved)
+    if entitlement == UNATTENDED_ENTITLEMENT:
+        return bool(unattended_tools(approved))
+    return any(INSTALLED_ONLY_SCOPES.get(s) == entitlement for s in approved)
+
+
 def _apply(grant: dict[str, Any], terms: InstalledTerms) -> None:
     """Set *grant*'s scopes, name and Bots to *terms*, with the meanings the install showed."""
     scopes = installed_scopes(terms.scopes)
     grant["client_name"] = terms.display_name[: la.CLIENT_NAME_MAX]
     grant["scopes"] = scopes
+    # An installed-only scope's entitlement is held exactly while the scope is, and
+    # ``turns.unattended`` while the owner approved a tool for it.
+    approved = scopes + unattended_entries(terms.scopes)
+    grant["entitlements"] = [e for e in _INSTALLED_ONLY_ENTITLEMENTS if _entitled_by(e, approved)]
     grant["install"] = terms.install
     # The install showed what bots:chat means; the memory default is local
     # authorization's own.
@@ -164,7 +189,8 @@ def turn_off(store: la.LocalAuthorization, app: str, *, caller: str) -> str | No
     grant already paused."""
     la._require_subject(caller)
     now = store._clock()
-    with la._LOCK:
+    # A pause revokes nothing, but its write may drop an expired grant whose stream goes.
+    with store._revocations(announce=False), la._LOCK:
         state = store._load()
         live = _live_of(state, app)
         if not live:
@@ -182,20 +208,31 @@ def turn_off(store: la.LocalAuthorization, app: str, *, caller: str) -> str | No
 
 def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, caller: str) -> None:
     """Keep only *scopes* on *app*'s grant: never adds one, never resumes it. A grant
-    left with no scope is revoked."""
+    left with no scope is revoked; one left with no unattended tool loses
+    ``turns.unattended``."""
     la._require_subject(caller)
     allowed = set(scopes)
+    tools = unattended_entries(sorted(allowed))
     now = store._clock()
+
+    def narrower(grant: Mapping[str, Any]) -> bool:
+        return not set(grant.get("scopes", ())) <= allowed or (
+            UNATTENDED_ENTITLEMENT in grant.get("entitlements", ()) and not tools
+        )
+
     with store._revocations() as revoked, la._LOCK:
         state = store._load()
         live = _live_of(state, app)
-        changed = [(gid, g) for gid, g in live if not set(g.get("scopes", ())) <= allowed]
+        changed = [(gid, g) for gid, g in live if narrower(g)]
         if not changed:
             return
         for grant_id, grant in changed:
             kept = [s for s in grant["scopes"] if s in allowed]
             if kept:
                 grant["scopes"] = kept
+                grant["entitlements"] = [
+                    e for e in grant.get("entitlements", ()) if _entitled_by(e, kept + tools)
+                ]
             else:
                 la._revoke(grant, now)
         serialized = store._encode(state, now)

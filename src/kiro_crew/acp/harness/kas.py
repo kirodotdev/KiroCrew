@@ -103,6 +103,7 @@ from kiro_crew.acp.kas_settings_mcp import (
     declared_servers,
     excluded_whole,
     include_mcp_json,
+    inherited_servers,
     stamp_settings_mcp,
 )
 from kiro_crew.acp.kas_shell_refused import shell_refused_notice, worker_shell_refused_notice
@@ -1504,7 +1505,15 @@ class KasHarness(MembershipHarness):
                 withheld_servers=held_servers,
                 withheld_credentials_notice=withheld_notice,
                 shipped_helper_parent=helper_parent,
-                mcp_prereg_clients=kas_client_secret.declared_clients(built, agent, prereg_clients),
+                mcp_prereg_clients=await asyncio.to_thread(
+                    kas_client_secret.declared_clients,
+                    built,
+                    agent,
+                    prereg_clients,
+                    kas_client_secret.stored_secret_reader(engine_features),
+                    lambda entry: inherited_servers(entry, session_cwd or work_dir),
+                    kas_client_secret.row_issuer,
+                ),
             )
         except ForkGovernanceUnresolved as exc:
             raise AcpRuntimeError(str(exc)) from exc

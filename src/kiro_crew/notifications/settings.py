@@ -43,6 +43,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from kiro_crew.atomic_write import atomic_write
@@ -132,13 +133,15 @@ def _with_route(
     return entry
 
 
-def _read_stored_strict() -> dict[str, dict[str, Any]]:
+def _read_stored_strict(path: Path | None = None) -> dict[str, dict[str, Any]]:
     """The stored mapping; ``{}`` only when the file is absent or holds none.
 
     Raises when the file exists but cannot be read or parsed, so a caller that
     already holds a good mapping can tell "read, and empty" from "not read".
+    *path* defaults to the settings file; a worker thread is handed the path its
+    caller resolved, since :func:`config_dir` can resolve per thread.
     """
-    path = _settings_path()
+    path = path or _settings_path()
     if not path.exists():
         return {}
     data = loads_user_json(path.read_text(encoding="utf-8"))
@@ -176,15 +179,22 @@ def _with_bool_mute(channel: str, entry: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
+#: Shortest gap between two re-reads of a file that could not be read at boot
+#: (see ChannelSettings._current).
+_RELOAD_INTERVAL_S = 1.0
+
+
 def _read_stored() -> dict[str, dict[str, Any]] | None:
     """The stored mapping, or ``None`` when the file exists but is unusable."""
     path = _settings_path()
     try:
         return _read_stored_strict()
     except Exception:
-        # Corrupt settings must not take down the gateway; the caller falls
-        # back to defaults (everything unmuted, producer priorities honored).
-        logger.warning("Failed to load %s; using defaults", path, exc_info=True)
+        # Corrupt or held settings must not take down the gateway; the caller
+        # falls back to defaults until the file reads (see ChannelSettings._current).
+        logger.warning(
+            "Failed to load %s; using defaults until it can be read", path, exc_info=True
+        )
     return None
 
 
@@ -325,8 +335,14 @@ class ChannelSettings:
         self._settings: dict[str, dict[str, Any]] = {}
         # Whether memory matches the file. False after a boot read that failed,
         # so update() reads the file again (and keeps it aside if it still
-        # cannot) before its first write, instead of writing defaults over it.
+        # cannot) before its first write, instead of writing defaults over it,
+        # and get() / all_settings() have it read again on a worker thread
+        # (see _current), so the stored mutes apply once the file can be read.
         self._loaded = False
+        self._next_reload = 0.0
+        # Held while a re-read thread is in flight, so at most one runs.
+        self._reload_guard = threading.Lock()
+        self._reload_thread: threading.Thread | None = None
         self._load()
 
     def _load(self) -> None:
@@ -408,12 +424,55 @@ class ChannelSettings:
         therefore never block on a worker-thread writer holding the lock
         across the file write.
         """
-        settings = self._settings
+        settings = self._current()
         return {ch: dict(entry) for ch, entry in settings.items() if entry}
 
     def get(self, channel: str) -> dict[str, Any]:
         """One channel's stored settings (lock-free; see all_settings)."""
-        return dict(self._settings.get(channel, {}))
+        return dict(self._current().get(channel, {}))
+
+    def _current(self) -> dict[str, dict[str, Any]]:
+        """The mapping readers use; starts a re-read of a file the boot read could not.
+
+        Without the re-read, a file held open at boot (on Windows, a sync client, a
+        virus scanner or a backup tool opened without read sharing)
+        leaves every stored mute off until the next :meth:`update`. Readers run on
+        the gateway's event loop, so they only ever return memory: the file is read
+        on a worker thread, at most one at a time and at most once per
+        :data:`_RELOAD_INTERVAL_S`, and the mapping it reads applies from the next
+        read on.
+        """
+        if not self._loaded and time.monotonic() >= self._next_reload:
+            if self._reload_guard.acquire(blocking=False):
+                self._next_reload = time.monotonic() + _RELOAD_INTERVAL_S
+                self._reload_thread = threading.Thread(
+                    target=self._reload_quietly,
+                    args=(_settings_path(),),
+                    name="notification-settings-reload",
+                    daemon=True,
+                )
+                self._reload_thread.start()
+        return self._settings
+
+    def _reload_quietly(self, path: Path) -> None:
+        """Bind memory to *path* if it reads now; keep the current mapping if not.
+
+        Runs on the re-read thread, under :data:`_lock`, so it never binds a
+        mapping older than one :meth:`update` just committed.
+        """
+        try:
+            with _lock:
+                if self._loaded:
+                    return
+                try:
+                    stored = _read_stored_strict(path)
+                except Exception:
+                    return  # The boot read already logged why; this retries silently.
+                self._settings = _seeded(stored)
+                self._loaded = True
+            logger.info("Loaded %s after it could not be read at boot", path)
+        finally:
+            self._reload_guard.release()
 
     def update(
         self,

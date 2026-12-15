@@ -839,8 +839,16 @@ async def _steer_via_steering_request(self: AcpClient, text: str) -> bool:
     ):
         return False
     if held or self._active_tool_calls.possibly_open:
+        if not held:
+            self._steers_held_since = time.monotonic()
         held.append((aimed_at, text))
         self._last_steer_monotonic = time.monotonic()
+        logger.info(
+            "steer held: turn %s, %d tool call(s) open, %d held",
+            aimed_at,
+            len(self._active_tool_calls),
+            len(held),
+        )
         self._release_held_steers()
         return True
     # Registered before the write, as for a held steer: a turn that ends while the
@@ -855,7 +863,12 @@ async def _steer_via_steering_request(self: AcpClient, text: str) -> bool:
         raise
     if delivered is not None:
         possibly_delivered.discard(text)
+    logger.info("steer sent: turn %s, %s", aimed_at, _STEER_OUTCOMES.get(delivered, "unknown"))
     return delivered is True
+
+
+#: How a log line names what ``_send_steering_request`` answered.
+_STEER_OUTCOMES = {True: "injected", False: "not written or refused", None: "no answer"}
 
 
 def _held_steers(self: AcpClient) -> list[tuple[int, str]]:
@@ -933,6 +946,12 @@ async def _send_held_steers(self: AcpClient) -> None:
             or self._cancelled
             or getattr(self, "_stdin_stalled", False)
         ):
+            logger.info(
+                "%d held steer(s) dropped unsent: turn %s, oldest held %.1fs",
+                len(held),
+                aimed_at,
+                time.monotonic() - self._steers_held_since,
+            )
             self._held_steer_unsent().update(text for _, text in held)
             held.clear()
             return
@@ -947,11 +966,22 @@ async def _send_held_steers(self: AcpClient) -> None:
         except Exception as exc:
             # The frame may sit in the pipe already, so it is not sent again;
             # the caller queues the text at the turn's end, at least once.
-            logger.debug("held steer not sent: %s", type(exc).__name__)
+            logger.info(
+                "held steer not sent: turn %s, oldest held %.1fs, %s",
+                aimed_at,
+                time.monotonic() - self._steers_held_since,
+                type(exc).__name__,
+            )
             if getattr(exc, "ambiguous_delivery", False) is not True:
                 possibly_delivered.discard(text)
                 self._held_steer_unsent().add(text)
         else:
+            logger.info(
+                "held steer sent: turn %s, %s, oldest held %.1fs",
+                aimed_at,
+                _STEER_OUTCOMES.get(delivered, "unknown"),
+                time.monotonic() - self._steers_held_since,
+            )
             if delivered is not None:
                 possibly_delivered.discard(text)
             if delivered is False:
@@ -1080,9 +1110,17 @@ def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal:
         wrapped for aimed_at, wrapped in accepted if aimed_at == req_id
     )
     unresolved = self._held_steer_writes()
-    self._held_steer_unsent().update(
-        text for _, text in self._held_steers() if text not in unresolved
-    )
+    unsent = [text for _, text in self._held_steers() if text not in unresolved]
+    if unsent:
+        # The caller queues each as the next turn (``held_steers_unsent``).
+        logger.info(
+            "%d held steer(s) unsent at the end of turn %s: oldest held %.1fs, %d tool call(s) open",
+            len(unsent),
+            req_id,
+            time.monotonic() - self._steers_held_since,
+            len(self._active_tool_calls),
+        )
+    self._held_steer_unsent().update(unsent)
     self._steers_held = []
     if self._steering_turn_req == req_id:
         self._steering_turn_req = None

@@ -20,6 +20,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import conductor_patrol, session_ledger
+from kiro_crew.dashboard import ready_worker
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_control_queue as scq
 from kiro_crew.dashboard import session_control_replay
@@ -528,37 +529,49 @@ async def _create(request: web.Request) -> web.Response:
         first_message = _first_message(body)
         if first_message is not None:
             await _refuse_unprompted_seed(state, _read_session_key(request))
-        # Warmed AFTER the body read, which suspends: a config edit landing in that
-        # window would change the fingerprint and leave `create_session`'s own
-        # synchronous gate re-reading the file on the loop. Nothing suspends between
-        # here and that gate, which is the first thing `create_session` does.
-        await sc.prewarm_enabled_check()
-        result = await sc.create_session(
-            state,
-            caller_session_key=_read_session_key(request),
-            title=str(body.get("title") or ""),
-            agent=str(body.get("agent") or ""),
-            agent_kind=agent_kind,
-            folder_id=str(body.get("folder_id") or ""),
-            folder_inherited=folder_inherited,
-            model=str(body.get("model") or ""),
-            reasoning_effort=effort,
+        title = str(body.get("title") or "")
+        asked: dict[str, Any] = {
+            "agent": str(body.get("agent") or ""),
+            "agent_kind": agent_kind,
+            "folder_id": str(body.get("folder_id") or ""),
+            "folder_inherited": folder_inherited,
+            "model": str(body.get("model") or ""),
+            "reasoning_effort": effort,
             # Typed by `create_session`, which refuses a non-number (a bool
             # included) with `invalid_field_type`.
-            autocompact_pct=body.get("autocompact_pct"),
-            dry_run=dry_run,
+            "autocompact_pct": body.get("autocompact_pct"),
             # The fence verdict this request's admission already settled, for the
             # same reason every other route forwards it as
             # `precomputed_ownership_fenced`: `create_session` consults it after
             # many suspensions, and the inline predicate re-derives member status
             # from the mutable config record. Here it decides whether the child
             # may be bound to a member's private store.
-            caller_fenced=_carried_fence(request),
-            backend=backend,
+            "caller_fenced": _carried_fence(request),
+            "backend": backend,
             # Typed and checked against the child's scope by `create_session`.
-            trigger_skills=body.get("skills"),
-            context_withheld=context_withheld,
+            "trigger_skills": body.get("skills"),
+            "context_withheld": context_withheld,
+        }
+        # A conductor that recorded its goal may hold a ready worker: a create that
+        # asks for exactly that session takes it, and any other create closes it.
+        result = (
+            None
+            if dry_run
+            else await ready_worker.take(state, _read_session_key(request), title, asked)
         )
+        if result is None:
+            # Warmed AFTER the body read, which suspends: a config edit landing in that
+            # window would change the fingerprint and leave `create_session`'s own
+            # synchronous gate re-reading the file on the loop. Nothing suspends between
+            # here and that gate, which is the first thing `create_session` does.
+            await sc.prewarm_enabled_check()
+            result = await sc.create_session(
+                state,
+                caller_session_key=_read_session_key(request),
+                title=title,
+                dry_run=dry_run,
+                **asked,
+            )
     except sc.SessionControlError as exc:
         return _refusal(exc)
     if not dry_run and isinstance(result, dict):

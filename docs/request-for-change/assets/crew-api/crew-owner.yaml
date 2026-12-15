@@ -316,7 +316,7 @@ paths:
         403 owner_only; every access and refresh token under the grant is refused from the next request; a second call
         answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell.
         For such a grant, grant.revoked is sent on the owner's instance stream once the revocation is stored, and
-        no app reads an instance stream yet (proposed in the instance stream amendments of `GET /v1/crew/events`,
+        not on the grant's own (proposed in the instance stream amendments of `GET /v1/crew/events`,
         2026-12-04).
   /v1/crew/owner/grants/{grant_id}/resume:
     post:
@@ -1338,13 +1338,17 @@ components:
           type: object
           additionalProperties:
             type: string
-          description: 'What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat and chats:list when
-            the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits
+          description: 'What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and
+            knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits
             for the owner''s answer, that the Bot replies and does not act when nobody answers, and what each memory
             setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the
             app sees each chat''s title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a
             title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else
-            written in a chat is shown (amendment, 2026-12-06, proposed).'
+            written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads
+            the title and a short excerpt of each match and changes nothing, that each search also queries every remote
+            source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the
+            cloud account the source uses, and that how often an app searches is not limited yet (amendment,
+            2026-12-14, proposed).'
         granted_memory:
           enum:
           - read
@@ -1502,13 +1506,27 @@ components:
           description: Redacted and cut short.
         arguments:
           type: object
+          description: 'input: the tool call''s input; length: the whole input''s length; truncated: whether input is
+            cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not
+            accepted.'
           required:
           - input
+          - length
+          - truncated
           properties:
             input:
               type: string
-              maxLength: 2000
-              description: The tool call's input as the approval card shows it, redacted and cut short.
+              description: The tool call's input as the approval card shows it, redacted. While the approval is
+                pending, its first 1,000,000 characters (the whole input for every input shorter than that); once it
+                has ended, its first 2,000 characters. Proposed, not accepted.
+            length:
+              type: integer
+              minimum: 0
+              description: The whole input's length in characters. Proposed, not accepted.
+            truncated:
+              type: boolean
+              description: Whether input is shorter than the whole input. A client shows a pending approval whose
+                input is truncated as cut before it offers allow. Proposed, not accepted.
         state:
           $ref: '#/components/schemas/OwnerApprovalState'
         created_at:

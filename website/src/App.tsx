@@ -6,6 +6,7 @@ import { useAppSelector } from './store'
 import './surfaces/builtins'
 import { surfaceLabel } from './surfaces/registry'
 import AgentSwitchNoticeBanner from './components/AgentSwitchNoticeBanner'
+import ConnectionBanner from './components/ConnectionBanner'
 import { GuideProvider } from './guide/GuideContext'
 import { metricColor } from './utils/metricColor'
 import { railWidthFor } from './hooks/useRailWidth'
@@ -24,7 +25,6 @@ import ChatPage from './pages/ChatPage'
 import PopoutFrame from './pages/PopoutFrame'
 import ArtifactPopoutFrame from './pages/ArtifactPopoutFrame'
 import TerminalPopoutFrame from './pages/TerminalPopoutFrame'
-import FilePopoutFrame from './pages/FilePopoutFrame'
 import CrewPopoutFrame from './pages/CrewPopoutFrame'
 import { CREW_POPOUT_ROUTE } from './lib/crewPopout'
 import AppPopoutFrame, { AppPopoutHardExit } from './pages/AppPopoutFrame'
@@ -90,6 +90,7 @@ const RelayCrewPaneHost = lazy(() => import('./components/RelayCrewPaneHost'))
 import KiroSignInNoticeFallback from './components/KiroSignInNoticeFallback'
 import { ImportSessionOutcomeNotice } from './components/ImportSessionItem'
 import { FileMenuResultToastFrame } from './components/notifications/FileMenuResultToast'
+import WrappedHost, { WrappedBanner } from './pages/wrapped/WrappedHost'
 import BuiltinAppRoute from './apps/BuiltinAppRoute'
 import { MobileNavRailContext, MobileRosterBarContext, type MobileNavRailOptions } from './components/MobileNavRailContext'
 import ShortcutsModal from './components/ShortcutsModal'
@@ -134,6 +135,9 @@ const LibraryPage = lazy(() => import('./pages/apps/LibraryPage'))
 // first load. Pages another eager module imports statically stay eager above
 // (LogsPage via the chat ActivityViewer, ArtifactDetailPage via the artifact
 // popout frame): a lazy boundary there would not move their code.
+// A file popout window's frame: it holds the side panel's file tab body, which
+// the dashboard's first load does not draw.
+const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'))
@@ -789,6 +793,7 @@ export default function App() {
           {/* Inert does not reach what main portals out (the guide pill, a
               link preview, a page's Modal): take those off screen with it. */}
           <OffScreenOverlayScope offScreen={contentCovered || relayActive !== null}>
+          <ConnectionBanner covered={contentCovered} />
           <MigrationCheck />
           {/* Route-independent, unlike MigrationCheck: "you crashed" is true of
               the app, not of the page, and the launch after a crash rarely lands
@@ -836,6 +841,8 @@ export default function App() {
               (useKeepAlive) keeps running, hidden, on every other page. */}
           <KeptAppPagesProvider>
           <MainRoutes />
+          <WrappedHost />
+          <WrappedBanner />
           </KeptAppPagesProvider>
           </GuideProvider>
           </MobileRosterBarContext.Provider>

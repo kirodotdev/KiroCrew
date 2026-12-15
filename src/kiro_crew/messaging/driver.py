@@ -31,6 +31,7 @@ from kiro_crew.acp.types import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPACTION_STATUS,
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_PERMISSION_REQUEST,
     EVENT_STEER_CONSUMED,
     EVENT_SUBAGENT_ACTIVITY,
@@ -80,6 +81,8 @@ from kiro_crew.messaging.renderer import (
     COMPACTION,
     DONE,
     PROMPT_CHOICE,
+    REFUSAL_HOP,
+    REFUSAL_KEPT,
     STEER_CONSUMED,
     TEXT_CHUNK,
     THINKING,
@@ -650,8 +653,14 @@ class TurnDriver:
         script_hooks: ScriptHookTurn | None = None,
         hook_agent: str = "",
         is_new_session: bool = False,
+        soft_confirm_yolo: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
+        # A surface a person drives passes its own YOLO check: a cloud command
+        # that cannot be undone then waits for its decider unless that YOLO is on
+        # (``security.soft_confirm``). None (a background wake) runs it as before
+        # and audits it.
+        self.soft_confirm_yolo = soft_confirm_yolo
         # The turn the Hooks page's hooks that cannot refuse a call, and the user's
         # standalone hook files on those events, run for
         # (:mod:`kiro_crew.messaging.script_hooks`). None runs none of those; the
@@ -744,6 +753,12 @@ class TurnDriver:
         ):
             return await self._drive(message)
 
+    def _soft_confirm_asks(self) -> bool:
+        """Whether a cloud command that cannot be undone waits for this turn's person."""
+        if self.decider is None or self.soft_confirm_yolo is None:
+            return False
+        return not self.soft_confirm_yolo()
+
     def _trace_channel(self) -> str:
         """The channel this turn's message arrived on, from a closed vocabulary.
 
@@ -815,6 +830,9 @@ class TurnDriver:
         # How much raw text had been fed when ``segment_tail`` was taken: a
         # second call before any MORE text keeps the run the first one saw.
         tail_fed_at = 0
+        # ``RefusalHopText``'s state on ``accumulated``: where the text since the last call starts.
+        refused_start = 0
+        refusal_kept = ""
         pending_steer_events = 0
         unmatched_marker_events = 0
         # The last compaction status this turn was ``started``, and its notice
@@ -935,7 +953,9 @@ class TurnDriver:
             the rest comes, so the run is handed over whole. ``final`` closes a
             pending tail even when nothing is left.
             """
-            nonlocal accumulated, segment_tail, tail_released
+            nonlocal accumulated, segment_tail, tail_released, refused_start, refusal_kept
+            if refusal_kept and safe.strip():
+                refusal_kept = ""  # a model answered after the hop
             if segment_tail is not None and (safe or final):
                 if safe.startswith(segment_tail):
                     cut = len(segment_tail)
@@ -953,6 +973,7 @@ class TurnDriver:
                 safe = safe[cut:]
                 segment_tail, tail_released = None, ""
                 accumulated += head
+                refused_start = len(accumulated)
                 self.partial_text = accumulated
                 await self.renderer.dispatch(
                     OutputEvent(
@@ -1006,6 +1027,37 @@ class TurnDriver:
             if fed_raw:
                 await emit_text("\n")
                 await flush_redactor()
+
+        async def drain_filters() -> None:
+            """Release what the compaction, quoted-marker and steering filters hold, in order."""
+            pending = quoted_marker_filter.feed(compaction_filter.flush())
+            pending += quoted_marker_filter.flush()
+            if pending:
+                await dispatch_frames(steering_filter.feed(pending))
+            await dispatch_frames(steering_filter.flush())
+
+        async def take_back_refused() -> None:
+            """Cut the refused text since the last tool call, here and on the renderer.
+
+            What the filters and the redactor hold is released first, ended as at a
+            steer boundary, so none of the run comes out later in front of the answer.
+            """
+            nonlocal accumulated, refusal_kept
+            await drain_filters()
+            await settle_echo_hold()
+            if stream_redactor.held or segment_tail is not None:
+                await emit_text("\n")
+                await flush_redactor()
+            run = accumulated[refused_start:]
+            if not run.strip():
+                return
+            # Its leading whitespace (the tool-call break) stays.
+            cut = refused_start + len(run) - len(run.lstrip())
+            refused = accumulated[cut:]
+            refusal_kept = refused
+            accumulated = accumulated[:cut]
+            self.partial_text = accumulated
+            await self.renderer.dispatch(OutputEvent(kind=REFUSAL_HOP, text=refused))
 
         async def dispatch_frames(frames: list[tuple[str, str]]) -> None:
             nonlocal pending_steer_events, unmatched_marker_events
@@ -1069,6 +1121,8 @@ class TurnDriver:
             self.script_hooks or ScriptHookTurn(self.audit_session_key, message, store_hooks=False),
             admits_tools=not self.deny_all_tools,
         )
+        if self.is_new_session:
+            await self._notice_held_settings(hooks.spec.lost)
         message = await with_hook_context(
             message, await hooks.prompt_context(is_new=self.is_new_session)
         )
@@ -1185,6 +1239,8 @@ class TurnDriver:
                 if segment_tail is None and stream_redactor.held:
                     segment_tail = stream_redactor.held
                     tail_fed_at = len(fed_raw)
+                if segment_tail is None:
+                    refused_start = len(accumulated)
                 if refines_titles and event.tool_call_id:
                     card_titles[str(event.tool_call_id)] = (
                         _title,
@@ -1411,7 +1467,7 @@ class TurnDriver:
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 from kiro_crew.mate_held_rules import held_for
-                from kiro_crew.person_ask import held_phrases
+                from kiro_crew.person_ask import held_phrases, soft_card_line
 
                 # A held Bot limit (``mate_held_rules``), or a call only a person
                 # may approve (``person_ask``): only a person
@@ -1420,7 +1476,16 @@ class TurnDriver:
                     await asyncio.to_thread(
                         held_for, event, session_key=self.audit_session_key, agent=self.audit_agent
                     )
-                ) + await held_phrases(event)
+                ) + await held_phrases(event, soft_confirm=self._soft_confirm_asks())
+                if not self._soft_confirm_asks():
+                    from kiro_crew.security import soft_confirm
+
+                    await soft_confirm.audit_unattended(
+                        event,
+                        session_key=self.audit_session_key,
+                        agent=self.audit_agent,
+                        surface="channel",
+                    )
                 if _gate == "auto_approve" and not _held:
                     # The gate's hook granted this by NAME (the
                     # `auto_approve_tools` globs, or the read-only
@@ -1552,6 +1617,8 @@ class TurnDriver:
                             tool_input=_redact(getattr(event, "tool_input", "") or ""),
                             mcp_server=_redact(_mcp_server),
                             tool_name=_redact(_mcp_tool),
+                            # A held irreversible cloud command's high-risk line.
+                            notice=await soft_card_line(_held, event),
                         )
                     )
                 approved = await self._approve(event, asked=_asked, held=_held)
@@ -1577,6 +1644,10 @@ class TurnDriver:
                     source="messaging",
                     resources=f"request_id={event.request_id} mode={self.approval_mode}",
                 )
+            elif kind == EVENT_MODEL_FALLBACK:
+                notice = event.model_fallback
+                if notice is not None and not notice.promoted and notice.cause == "refused":
+                    await take_back_refused()
             elif kind == EVENT_COMPACTION_STATUS:
                 # Before the dispatch, so a renderer that raises cannot lose it.
                 if event.text == "completed":
@@ -1611,13 +1682,15 @@ class TurnDriver:
                             "monitor turn completion callback failed",
                             exc_info=True,
                         )
-                pending = quoted_marker_filter.feed(compaction_filter.flush())
-                pending += quoted_marker_filter.flush()
-                if pending:
-                    await dispatch_frames(steering_filter.feed(pending))
-                await dispatch_frames(steering_filter.flush())
+                await drain_filters()
                 await settle_echo_hold()
                 await flush_redactor()
+                if refusal_kept and event.stop_reason == STOP_REASON_REFUSAL:
+                    # Nothing answered the hop: the refused text is the reply.
+                    accumulated += refusal_kept
+                    self.partial_text = accumulated
+                    await self.renderer.dispatch(OutputEvent(kind=REFUSAL_KEPT, text=refusal_kept))
+                    refusal_kept = ""
                 # After the flushes: ``accumulated`` is final only now, and the
                 # verdict must read the same text the renderer was handed. A
                 # turn that ended on a terminal directive AND closed cleanly
@@ -1717,6 +1790,21 @@ class TurnDriver:
             # it abandoned, or one that ended on a refusal or an error.
             await hooks.stop(accumulated)
         return accumulated
+
+    async def _notice_held_settings(self, lost: tuple[str, ...]) -> None:
+        """Show, once per new session, the folders whose Claude settings this run holds.
+
+        Shown in the thread only, never in the reply the turn returns.
+        """
+        from kiro_crew.agent_sdk.claude_project_settings_gate import (
+            held_settings_notice,
+            split_held_settings,
+        )
+
+        held, _rest = split_held_settings(list(lost))
+        if held:
+            notice = _redact(held_settings_notice(held))
+            await self.renderer.dispatch(OutputEvent(kind=TEXT_CHUNK, text=f"{notice}\n\n"))
 
     def _end_sender_grants(self, reason: str) -> None:
         """Drop the grants senders made for their own turns on this session, audited."""

@@ -322,11 +322,18 @@ async def _run_app_build(
     for cmd in build_cmds:
         log_lines.append(f"Running {' '.join(cmd)} in {build_dir}...")
         # The build runs third-party hooks (npm lifecycle scripts, a pip source build).
+        # ``npm install`` and ``pip install .`` write into the checkout, which sits under
+        # the read-only ``app-sources`` root: re-open that one checkout, never the root.
+        from kiro_crew.apps.registry_pipeline import recovery as _recovery
+
         sandboxed_cmd, _cleanup = await wrap_argv_async(
             cmd,
             mode="standard",
             _prepare=wrap_argv,
             extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
+            extra_writable_dirs=await asyncio.to_thread(
+                _recovery.checkout_write_carveout, build_dir
+            ),
         )
         sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
         proc = await create_subprocess_limited(
@@ -742,6 +749,8 @@ if _typing.TYPE_CHECKING:
         _STRICT_SSH_ROUTE_REGISTRY_ERROR,
         Callable,
         _append_git_config_pairs,
+        _clone_carveout,
+        _clone_carveout_settled,
         _clone_origin_matches,
         _clone_origin_url,
         _communicate_with_timeout,
@@ -908,17 +917,21 @@ if _typing.TYPE_CHECKING:
     )
     from kiro_crew.apps.registry_pipeline.install_desktop_gate import (  # noqa: F401
         _DESKTOP_BUILD_REFUSAL,
+        REQUIREMENTS_TXT_MAX_BYTES,
         Iterator,
         _absent,
         _desktop_build_refusal,
         _installed_tree_preview,
+        _packaging_file_refusal,
         _provisioning_declared,
         _requirements_owned_by_the_runtime,
+        _unreadable_requirements_refusal,
         contextmanager,
         copy_app_tree_as_installed,
         is_module_style_entry_point,
         preserved_data_awaits,
         requirements_in_tree,
+        requirements_verdict,
         runtime_provisions_requirements,
         spawn_launches_entry_point_as_python,
     )
@@ -958,6 +971,7 @@ if _typing.TYPE_CHECKING:
         _sweep_stale_checkouts,
         _sweep_stale_checkouts_sync,
         app_source_dir,
+        checkout_write_carveout,
         uuid,
     )
     from kiro_crew.apps.registry_pipeline.sources import (  # noqa: F401

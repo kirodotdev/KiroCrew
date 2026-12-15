@@ -1408,6 +1408,18 @@ SUSPICIOUS_BASH_PATTERNS: list[str] = [
     "curl -F file=@",
     "wget --post-file",
     "nc * < ",
+    # PowerShell and cmd forms of several actions above, checked on every platform.
+    "| iex",
+    "| invoke-expression",
+    "remove-item*-recurse",
+    "rd /s /q",
+    "certutil -decode",
+    "-encodedcommand",
+    "icacls*/grant*everyone",
+    "setx aws_secret",
+    "setx aws_access",
+    " -infile",
+    "vssadmin delete shadows",
 ]
 
 

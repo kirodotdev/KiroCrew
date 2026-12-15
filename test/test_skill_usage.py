@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import json
 import os
 import threading
 import time
 import weakref
+from unittest.mock import Mock
 
 import pytest
+from platform_compat_coverage_helpers import _FakeMsvcrt
 
 from kiro_crew import platform_compat, skill_usage
 from kiro_crew.skill_usage import (
     _MAX_AGE_SECS,
     SkillUsageLedger,
 )
+from kiro_crew.testing.clock import ManualClock
 
 
 def _ledger(tmp_path):
@@ -99,6 +103,32 @@ class TestSkillUsageLedger:
         assert led.score("old")[0] == 0.0  # dropped by TTL
         assert led.score("new")[0] == 1.0
 
+    def test_last_use_outlives_the_ranking_ttl(self, tmp_path):
+        # An old-format file: the 45-day entry leaves ranking but last_use keeps it.
+        old_ts = time.time() - 45 * 24 * 60 * 60
+        (tmp_path / "skill-usage.json").write_text(
+            json.dumps({"version": 1, "keys": {"old": {"hits": 3, "last_seen": old_ts}}})
+        )
+        led = _ledger(tmp_path)
+        assert led.score("old")[0] == 0.0
+        assert led.last_use("old") == old_ts
+        led._last_flush = time.time()
+        led.record("other")
+        assert led.flush() is True
+        data = json.loads((tmp_path / "skill-usage.json").read_text())
+        assert "old" not in data["keys"]
+        assert data["last_used"]["old"] == old_ts
+        assert _ledger(tmp_path).last_use("old") == old_ts
+
+    def test_last_use_past_retention_is_dropped(self, tmp_path):
+        gone_ts = time.time() - skill_usage._LAST_USE_RETAIN_SECS - 100
+        (tmp_path / "skill-usage.json").write_text(
+            json.dumps({"version": 1, "keys": {}, "last_used": {"gone": gone_ts, "bad": "x"}})
+        )
+        led = _ledger(tmp_path)
+        assert led.last_use("gone") == 0.0
+        assert led.last_use("bad") == 0.0
+
     @pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
     def test_a_non_finite_time_is_dropped_on_load(self, tmp_path, literal):
         # No TTL can expire a NaN or Infinity time, so the load drops the entry.
@@ -149,6 +179,8 @@ class TestPersistenceWithoutPosixFchmod:
         assert not hasattr(os, "fchmod"), "precondition: os.fchmod must be hidden"
         monkeypatch.setattr(platform_compat, "IS_POSIX", False)
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        # The flush's file lock then takes the msvcrt branch, which this host lacks.
+        monkeypatch.setattr(platform_compat, "msvcrt", _FakeMsvcrt([]), raising=False)
 
     def test_flush_persists_when_os_fchmod_is_absent(self, tmp_path, monkeypatch):
         self._as_windows(monkeypatch)
@@ -194,7 +226,7 @@ def _inside_window(led: SkillUsageLedger) -> SkillUsageLedger:
     Unlike ``_quiet`` this does not depend on how much wall time passes between
     two lines: every ``record`` lands inside the window however slow the runner.
     """
-    led._last_flush = time.time() + 3600
+    led._last_flush = float("inf")
     return led
 
 
@@ -309,3 +341,141 @@ class TestShutdownFlush:
         assert calls == [{"a"}, {"a", "b"}]
         saved = json.loads((tmp_path / "skill-usage.json").read_text())
         assert set(saved["keys"]) == {"a", "b"}
+
+
+@pytest.fixture
+def clock(monkeypatch) -> ManualClock:
+    """The ledger's own clock, frozen, so each use has a known time."""
+    frozen = ManualClock()
+    frozen.install(monkeypatch, skill_usage)
+    return frozen
+
+
+def _writers(tmp_path, n: int = 2) -> list[SkillUsageLedger]:
+    """Ledgers over one file, as the gateway and ``kirocrew run`` hold; only flushes write."""
+    return [_inside_window(_ledger(tmp_path)) for _ in range(n)]
+
+
+def _saved(tmp_path) -> dict:
+    return json.loads((tmp_path / "skill-usage.json").read_text(encoding="utf-8"))
+
+
+class TestTwoWritersOnOneFile:
+    """A flush merges with the file: no writer erases another's uses."""
+
+    @pytest.mark.parametrize("last", [0, 1])
+    def test_neither_writer_erases_the_other(self, tmp_path, clock, last):
+        writers = _writers(tmp_path)
+        writers[0].record("gateway-used")
+        writers[1].record("cli-used")
+        assert writers[1 - last].flush() is True
+        assert writers[last].flush() is True
+
+        saved = _saved(tmp_path)
+        assert set(saved["keys"]) == set(saved["last_used"]) == {"gateway-used", "cli-used"}
+        assert [_ledger(tmp_path).score(k)[0] for k in ("cli-used", "gateway-used")] == [1, 1]
+
+    def test_a_shared_skill_counts_each_hit_once_and_later_use(self, tmp_path, clock, monkeypatch):
+        gateway, cli = _writers(tmp_path)
+        gateway.record("shared")
+        gateway.record("shared")
+        clock.advance(60)
+        cli.record("shared")
+        assert cli.flush() is True
+        assert gateway.flush() is True  # the older use is the one written last
+
+        assert _saved(tmp_path)["keys"]["shared"] == {"hits": 3, "last_seen": clock.time()}
+        assert _saved(tmp_path)["last_used"]["shared"] == clock.time()
+        # Each side's next hit is added once, a retried write's too: none is counted twice.
+        gateway.record("shared")
+        cli.record("shared")
+        with monkeypatch.context() as m:  # the gateway's write fails; the other one lands first
+            m.setattr(skill_usage, "atomic_write", Mock(side_effect=OSError("disk full")))
+            assert gateway.flush() is False
+        assert cli.flush() is True
+        assert gateway.flush() is True
+        assert _saved(tmp_path)["keys"]["shared"]["hits"] == 5
+
+    def test_a_flush_that_cannot_read_the_file_writes_nothing(self, tmp_path, clock, monkeypatch):
+        gateway, cli = _writers(tmp_path)
+        cli.record("cli-used")
+        assert cli.flush() is True
+        gateway.record("gateway-used")
+        with monkeypatch.context() as m:  # EIO: a new ledger starts empty; a flush writes nothing
+            m.setattr(skill_usage.Path, "read_text", Mock(side_effect=OSError("EIO")))
+            assert gateway.flush() is False and gateway.dirty and not _ledger(tmp_path).snapshot()
+        assert gateway.flush() is True
+        assert set(_saved(tmp_path)["keys"]) == {"cli-used", "gateway-used"}
+
+    @pytest.mark.parametrize(
+        "damage",
+        [None, b"", b"{ not json ]", b"[1, 2]", b"\xff\xfe\x00"],
+        ids=["missing", "empty", "not-json", "not-an-object", "not-utf8"],
+    )
+    def test_a_missing_or_damaged_file_at_flush_is_rewritten(self, tmp_path, clock, damage):
+        (led,) = _writers(tmp_path, 1)
+        led.record("kept")
+        assert led.flush() is True
+        led.record("kept")
+        if damage is None:
+            (tmp_path / "skill-usage.json").unlink()
+        else:
+            (tmp_path / "skill-usage.json").write_bytes(damage)
+
+        assert led.flush() is True
+        assert _saved(tmp_path)["keys"] == {"kept": {"hits": 2, "last_seen": clock.time()}}
+
+    def test_a_row_the_merge_cannot_read_is_dropped_and_the_rest_kept(self, tmp_path, clock):
+        (led,) = _writers(tmp_path, 1)
+        now = clock.time()
+        other = {"bad": {"hits": "x"}, "theirs": {"hits": 2, "last_seen": now}}
+        doc = {"keys": other, "last_used": {"theirs": now, "junk": "x"}}
+        (tmp_path / "skill-usage.json").write_text(json.dumps(doc))
+        led.record("mine")
+
+        assert led.flush() is True
+        saved = _saved(tmp_path)
+        assert saved["keys"] == {"mine": {"hits": 1, "last_seen": now}, "theirs": other["theirs"]}
+        assert saved["last_used"] == {"mine": now, "theirs": now}
+
+    def test_a_skill_one_side_dropped_as_stale_keeps_its_last_use_only(self, tmp_path, clock):
+        (gateway,) = _writers(tmp_path, 1)
+        gateway.record("idle")
+        used_at = clock.time()
+        assert gateway.flush() is True
+        clock.advance(_MAX_AGE_SECS + 60)
+        (cli,) = _writers(tmp_path, 1)  # loaded past the ranking TTL: "idle" is not ranked
+        assert cli.score("idle")[0] == 0.0
+        cli.record("fresh")
+        assert cli.flush() is True
+        gateway.record("other")  # the gateway still holds "idle" in memory
+
+        assert gateway.flush() is True
+        saved = _saved(tmp_path)
+        assert set(saved["keys"]) == {"fresh", "other"}  # the stale "idle" is not ranked again
+        assert saved["last_used"] == {"idle": used_at, "fresh": clock.time(), "other": clock.time()}
+
+    def test_the_merge_runs_inside_the_file_lock_or_not_at_all(self, tmp_path, monkeypatch):
+        (led,) = _writers(tmp_path, 1)
+        led.record("a")
+        events: list[str] = []
+        lock, load = skill_usage.file_lock, SkillUsageLedger._load
+
+        @contextlib.contextmanager
+        def _seen(fd, **kw):
+            with lock(fd, **kw):
+                events.append(f"lock {kw['timeout']}s")  # each waits SHUTDOWN_FLUSH_SECS at most
+                yield
+                events.append("unlock")
+
+        monkeypatch.setattr(skill_usage, "file_lock", Mock(side_effect=OSError("not taken")))
+        assert led.flush() is False
+        led.refresh()  # a lock not taken: nothing is read, and nothing raises
+        assert led.dirty and not (tmp_path / "skill-usage.json").exists()
+        monkeypatch.setattr(skill_usage, "file_lock", _seen)
+        monkeypatch.setattr(SkillUsageLedger, "_load", lambda s: events.append("read") or load(s))
+        monkeypatch.setattr(skill_usage, "atomic_write", lambda *a, **k: events.append("write"))
+
+        assert led.flush() is True
+        led.refresh()
+        assert events == ["lock 2.0s", "read", "write", "unlock", "lock 2.0s", "read", "unlock"]

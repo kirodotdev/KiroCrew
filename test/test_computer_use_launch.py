@@ -1695,7 +1695,8 @@ class TestLaunchDispatch:
         # actual goal (a window to drive) is already met.
         out = _launch(FAKE_FILES_APP.name)
         assert out.startswith(ERROR_PREFIX)
-        assert TOOL_GET_STATE in out
+        assert "NOT launched again" in out
+        assert "\n\nCurrent state:\n" in out
 
     def test_a_process_with_no_window_yet_is_a_SUCCESS(self, fake_computer_backend):
         # The branch that stops a model launching twice. Reporting failure for "the
@@ -1904,10 +1905,14 @@ class TestLaunchDispatch:
 
 def test_the_already_running_refusal_names_get_state():
     # A refusal a model cannot act on costs it a turn and teaches it nothing, and the
-    # useful move here is specifically get_state rather than a retry.
-    assert TOOL_GET_STATE in ERR_LAUNCH_ALREADY_RUNNING.format(
-        app="A", title="T", tool=TOOL_GET_STATE
+    # useful move here is specifically get_state rather than a retry. The reply that
+    # reads the window itself drops the instruction (``fact``).
+    refusal = cu_backend.running_refusal(
+        "A", AppRef(name="A", pid=1, bundle_id="a", window_title="T")
     )
+    assert TOOL_GET_STATE in refusal.text
+    assert refusal.fact == ERR_LAUNCH_ALREADY_RUNNING.format(app="A", title="T")
+    assert TOOL_GET_STATE not in refusal.fact
 
 
 def test_the_denylist_probe_shape_reaches_the_self_target_rule():

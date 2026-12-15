@@ -504,7 +504,7 @@ single run.
 | cron route to Trust | read in code (§4.2), never exercised by a bench; creating a script cron in the eval home is itself a guarded step |
 | kiro-cli and Codex stream frames | event names for asks and denials are from `--help` and vendor docs, not from a captured run |
 | #37609 | open; until it merges the conductor arm still gates its plan |
-| Crew headless CLI | `kirocrew chat --headless` is built; sign-in and sandbox failures are read from the reply text, not a typed code; starting a gateway, `--on-ask` and `--effort` are later; a later run continues an open chat with `--keep-open` and `--continue-slot` (§12.2) |
+| Crew headless CLI | `kirocrew chat --headless` is built; sign-in and sandbox failures are read from the reply text, not a typed code; starting a gateway, `--on-ask` and `--effort` are later; a later run continues an open chat with `--keep-open` and `--continue-slot`, and `--detach` starts a run the gateway keeps (§12.2) |
 | harvested cases on this repository | building this repository at an old base offline, and running only the PRs' own tests there, is not yet tried; nor is the seed-blindness probe (§13.3) |
 
 ## 12. Crew headless CLI
@@ -540,6 +540,7 @@ without it, `kirocrew chat` is unchanged.
 | `--cwd DIR` | the session's project directory: set on the run's chat (`POST /api/chat/slots/{slot}/project`; absolute, existing), so no folder is left behind |
 | `--timeout SECS` | wall cap; the run's chats are stopped (exit 4). Default 6 hours, so a run that waits on an ask the CLI does not recognise still ends; `0` turns the cap off |
 | `--budget CREDITS` | spend cap over settled usage: the credits of the run's chats' turns from the per-turn usage store (`usage/tokens`, which also holds a turn that ended with no reply and so carries no `turn_stats` footer) plus the credits of finished background agents they started (`GET /api/spawn`); a turn or agent counts when it ends, so a run can pass the cap by what is still running; the run's chats are stopped (exit 5) |
+| `--detach` | wait only until the seed's turn has started, print the result (`status: detached`, exit 0) and exit without stopping or closing anything: the run is the gateway's, as a dashboard chat is. A refused seed, a turn not started within 180 s, or a Ctrl-C before it starts still closes the chat. Refused with `--until-done`, `--idle-grace`, `--timeout`, `--budget`, `--keep-open` and `--continue-slot`, a supplied `0` included. For long unattended runs started from a script; an eval keeps the watched run |
 | `--keep-open` | on a `done` run, disarm and stop the chats but do not close them, so a later run can continue the root chat |
 | `--continue-slot KEY` | send the seed as the next turn of that open chat (the `slot` a `--keep-open` run printed) instead of opening one; it keeps its agent, project, model and Trust (`--agent`, `--cwd`, `--model`, `--approval-mode` refused). Only a turn after the newest user row carrying this run's marker counts as its answer, spend counts from this run's start with every already-finished background agent set aside, and a conductor is done only once this turn added or reopened an item and none is open. The eval runner sends a case's `followups` this way |
 | `--json` | one JSON object on stdout at exit (§12.4); human text goes to stderr |
@@ -580,7 +581,7 @@ without it, `kirocrew chat` is unchanged.
 
 ```json
 {
-  "status": "done | asked | timeout | budget | not_signed_in | sandbox_refused | no_gateway | incomplete | interrupted | error",
+  "status": "done | detached | asked | timeout | budget | not_signed_in | sandbox_refused | no_gateway | incomplete | interrupted | error",
   "exit_code": 0, "completed": true,
   "asks": 0, "ask_events": [{"kind": "approval | question | options | needs_human", "slot": "...", "text": "...", "t_s": "..."}],
   "wall_s": 0, "credits": 0.0,
@@ -609,7 +610,7 @@ when the configured name was used, `fallback` when `set_unusable` replaced it
 
 | code | meaning |
 |---|---|
-| 0 | done: completed, no ask |
+| 0 | done: completed, no ask; or detached: started and left to the gateway (`--detach`) |
 | 1 | other error (gateway or runtime failure, unreadable result) |
 | 2 | usage error |
 | 3 | asked a person; the run stopped at the first ask |
@@ -738,7 +739,7 @@ less than, or differs from, the sections above:
 
 | point | v1 |
 |---|---|
-| flags (§3.4) | `--suite tasks\|DIR --tier --harness --case --repeat --eval-home --out --model --json --check`. `--suite` also takes a suite directory. No `scenarios` / `skills` suites, `--baseline`, `--junit`, `--detach`, `--budget-week`; no `report`, `harvest`, `admit` |
+| flags (§3.4) | `--suite tasks\|DIR --tier --harness --case --repeat --eval-home --out --crew-model --claude-model --effort --json --check`. `--suite` also takes a suite directory. No `scenarios` / `skills` suites, `--baseline`, `--junit`, `--detach`, `--budget-week`; no `report`, `harvest`, `admit` |
 | eval user (§4.1, §4.4) | refused unless the running user's home holds none of the sandbox's credential paths (`security.paths.sensitive_home_dirs` plus `~/.config/gh` and `~/.kube`; only an empty directory under Crew's own data home, which running the CLI may create, is let through) and the user cannot list any other login user's home. With `HOME` set to the run home, the strict tier masks the empty run home, not the eval user's real home, so for the unsandboxed paths (the hidden check, the Claude Code arm) this credential-free user is the whole fence, which is less than §4.4 item 1 says. Under `--use-operator-credentials` there is no eval user and this fence does not hold: the arms and the hidden check run as the operator (§4.3). No mount-namespace fallback. Linux and macOS only |
 | network, MCP, memory (§4.1) | no allowlisting proxy. A fresh data home and `HOME` per run, so no user MCP server or memory is present; Claude Code gets `--strict-mcp-config` and no config. Under `--use-operator-credentials` (§4.3) the real `HOME` is kept, so a Crew arm also loads the operator's user-level kiro-cli MCP servers (`~/.kiro/settings/mcp.json`); the `~/.kiro/hooks/*.sh` script auto-import is off (`kiro_hooks_autoimport: false` in the run's config), but the operator's standalone `~/.kiro/hooks/*.json` hook files still run |
 | task branch (§7.1) | `trunk`. A `code` case's seed asks the agent only to commit on it; no arm pushes. After the last round ends, the runner fetches the repo's `trunk` into the local origin (hooks off), and the hidden check judges that origin |
@@ -751,7 +752,7 @@ less than, or differs from, the sections above:
 | Claude Code fence (§4.2, §11) | as designed: the eval home and the dedicated OS user are its fence; the runner does not wrap it in Crew's sandbox |
 | `--use-operator-credentials` (§4.3) | built: every arm as the operator with their own sign-ins, checked first with `kiro-cli whoami` and `claude -p "say ok"`; no eval-user fence; `credentials` in each run record |
 | continue budget (§3.2) | none beyond the case's own script: the seed, then each of `case.json`'s `followups` (`rounds` minus one) once the round before ended `done`, after its `prepare` script wrote that round's input into the repo. Crew arms continue the chat (`--keep-open`, then `--continue-slot`), Claude Code its session (`--resume <session_id>`). Every round shares the run's wall and spend caps; Claude Code's `total_cost_usd` is a running total across `--resume`, so its run cost is the last round's and each round is capped by the whole run's cap |
-| model pin (§3.2) | `--model` is passed to every arm and recorded as `model`; `served_models` records what each arm reported serving (Crew: every turn footer's `turn_stats.model` in the copied transcripts; Claude Code: its stream-json `model` fields). A run is not voided for an unpinned model |
+| model pin (§3.2) | every arm is pinned to one model, spelled as its harness names it: `--crew-model` (default `claude-opus-5.5`) for both Crew arms, passed as `--model` and written as the run config's `agent.model`, so a conductor's workers run on it too; `--claude-model` (default `claude-opus-5-5`) for Claude Code. `--effort` (default `xhigh`) is every arm's reasoning effort: the Crew config's `agent.reasoning_effort`, Claude Code's `--effort`. Each run records `model` and `effort`; `served_models` records what each arm reported serving (Crew: every turn footer's `turn_stats.model` in the copied transcripts, `""` for a footer with none; Claude Code: its stream-json `model` fields). A run is VOID when what it served is not its pin: no model on record, `auto`, a turn with no model, or any other model (a Bedrock `<prefix>.anthropic.<pin>` id is the pin, and a `[1m]` suffix on either side is ignored; served `auto` never matches). A Crew run is VOID too when its gateway or CLI logged that a config file on disk is not the gateway's own write: the config it was given was not the one in effect. `--model` is refused with `eval run`, and so is `auto` as a pin |
 | idle after done (§10) | no sampling: `done_s` is `commit_done_s` (code) or the newest declared output's last write minus the arm's start (report), and `idle_after_done_s` is the arm's end minus that, only when the final check passed. The agent sets both times, so they are measures, never verdicts |
 | Crew gateway (§12.3) | the runner starts one per run in the run's data home (`--port auto --no-open --no-tunnel`; the port from its run marker, ready when `/api/health` answers), and stops it, and the arm's process group, only after the final hidden check, so a server the agent started is still up while it is judged |
 

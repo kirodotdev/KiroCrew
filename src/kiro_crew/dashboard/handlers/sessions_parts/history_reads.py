@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 # call time, which also keeps tests' patches of ``handlers.<name>`` effective.
 import kiro_crew.dashboard.handlers as _h
 from kiro_crew.context import RECALL_ROLES
+from kiro_crew.cron_service.identity import is_stateless_cron_run_key
 from kiro_crew.dashboard.handlers._shared import (
     SESSION_SEARCH_TEXT_FIELDS,
     guard_owner_surface_routes,
@@ -211,9 +212,17 @@ def _is_user_listed_row(
     from ``list_sessions_indexed``, so both read the same answer. *hidden* is
     :func:`user_hidden_modes` of the same rows: a chat whose mode names an app that
     keeps its chats out of the lists is not shown.
+
+    Nor is one fire of a stateless cron job: such a job writes a transcript per fire
+    and the residue prune keeps each job's newest 20, so newest first they would bury
+    the person's conversations. Session search leaves them out the same way
+    (``history_search._searchable``) and keeps a ``new_chat_per_run`` run tagged
+    ``cron_run="tab"``; the row carries that tag.
     """
     key = row.get("key", "")
     if row.get("mode") in hidden:
+        return False
+    if is_stateless_cron_run_key(key) and row.get("cron_run") != "tab":
         return False
     return not _is_machine_only_session(key) and _has_user_content(log, row, indexed=indexed)
 
@@ -289,6 +298,8 @@ async def api_sessions(request: web.Request) -> web.Response:
         its metadata line. That is a tab opened and closed without a message
         (for example the blank tab the chat page opens when no tab is left).
         It has nothing to resume, and it too would show its storage key.
+        It also drops a stateless cron job's finished run
+        (:func:`_is_user_listed_row`).
       - ``name``: a dashboard session's SHORT name (``chat-7``). Keeps only the
         dashboard transcripts minted under that name, open or closed, oldest
         first by the mint time in the key. A slot number is reused across
@@ -776,6 +787,8 @@ async def api_session_detail(request: web.Request) -> web.Response:
             )
         except TranscriptWithheld:
             return web.json_response([], headers={INCOGNITO_EXCLUDED_HEADER: "1"})
+        except UnicodeDecodeError:
+            return _detail_corpus_unreadable(key)
         return web.json_response(guarded, headers={INCOGNITO_EXCLUDED_HEADER: "1"})
     if request_app:
         # Re-judged with the read under one lock hold: the check above is a
@@ -784,6 +797,8 @@ async def api_session_detail(request: web.Request) -> web.Response:
             messages = await asyncio.to_thread(_app_owned_messages, log, request_app, key)
         except HistoryLockTimeout:
             return _app_transcript_busy()
+        except UnicodeDecodeError:
+            return _detail_corpus_unreadable(key)
         if messages is None:
             return _app_not_found(
                 request_app, "session_detail", f"session={key}", _NOT_TRANSCRIPT_OWNER
@@ -795,8 +810,20 @@ async def api_session_detail(request: web.Request) -> web.Response:
     # blocking file IO — on the event loop, stalling every other request. Off the
     # loop, like every other conversation_log read of the session routes
     # (list_sessions, get_metadata, session_mtime, search_sessions, delete_session).
-    messages = await asyncio.to_thread(state.conversation_log.read_messages, key)
+    try:
+        messages = await asyncio.to_thread(state.conversation_log.read_messages, key)
+    except UnicodeDecodeError:
+        return _detail_corpus_unreadable(key)
     return web.json_response(messages)
+
+
+def _detail_corpus_unreadable(key: str) -> web.Response:
+    """The 503 for a transcript that is not valid UTF-8, so no shorter list is served."""
+    # Imported here so the sessions facade does not mirror one more public name.
+    from kiro_crew.dashboard.chat_utils import history_corpus_unreadable
+
+    logger.warning("session detail: transcript %s is not valid UTF-8", key)
+    return history_corpus_unreadable()
 
 
 def _session_meta_row(log: ConversationLog, request_app: str, key: str) -> dict | None:

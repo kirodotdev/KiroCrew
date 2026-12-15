@@ -426,6 +426,47 @@ describe('useTipTrigger', () => {
     expect(localStorage.getItem('kirocrew.tips.lastShownAt')).toBeNull()
   })
 
+  function ErrorHarness() {
+    const { tip, error } = useTipTrigger(true, false, 'slot-a')
+    return <div data-testid="tip-out">{tip ? tip.title : 'none'}|{error ?? 'no-error'}</div>
+  }
+
+  it('names a failed tips read instead of showing nothing', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockRejectedValue(Object.assign(new Error('tips are down'), { status: 500 }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <ErrorHarness />
+      </QueryClientProvider>,
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe('none|tips are down')
+  })
+
+  it('does not name a 404, a gateway that predates the route', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <ErrorHarness />
+      </QueryClientProvider>,
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe('none|no-error')
+  })
+
   it('10s running gate before fetching', async () => {
     const { api: mockApi } = await import('../api/client')
     ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockResolvedValue({ tip: mockTip, glow: true })

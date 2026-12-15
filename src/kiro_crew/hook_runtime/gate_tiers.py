@@ -66,6 +66,7 @@ if TYPE_CHECKING:
         mcp_identity_ref,
         policy_alias_split,
         policy_aliases,
+        raw_shell_commands,
         security,
         sensitive_path_refusal,
         sensitive_write_path_refusal,
@@ -208,18 +209,9 @@ class GateFacts:
         ``command`` argument is checked too.
         """
 
-        def compute() -> list[str]:
-            call = self.call
-            raw_params = call.raw_params
-            commands: list[str] = []
-            if not call.command and not call.mcp_server and isinstance(raw_params, dict):
-                for key in ("command", "cmd"):
-                    raw_command = raw_params.get(key)
-                    if isinstance(raw_command, str) and raw_command and raw_command not in commands:
-                        commands.append(raw_command)
-            return commands
-
-        return self._once("raw_shell_commands", compute)  # type: ignore[no-any-return]
+        return self._once(  # type: ignore[no-any-return]
+            "raw_shell_commands", lambda: raw_shell_commands(self.call)
+        )
 
     def snapshot(self) -> None:
         """Take the gate's ONE context snapshot and the enabled rule ids it yields.
@@ -1236,7 +1228,9 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
             if identity_grant:
                 observe_granted_call(facts.call, facts.agent, "pattern")
             return ToolHookResult.auto_approve(identity_grant=identity_grant)
-    if identity_ref and identity_grant_approves(facts.config, call, facts.agent, identity_ref):
+    if identity_ref and identity_grant_approves(
+        facts.config, call, facts.agent, identity_ref, facts.session_key
+    ):
         return ToolHookResult.auto_approve(identity_grant=True)
     if identity_ref:
         # Runtime breadcrumb for the deliberate title-match exclusion: a pattern

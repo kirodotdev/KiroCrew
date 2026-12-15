@@ -2,8 +2,8 @@
 
 An app backend that needs a host control with no ``ctx`` seam (a sensitive-path
 check, the file path gate, a no-follow read of a whole file or its first bytes or a
-no-follow copy of it into a private file, outbound
-and local-path redaction, a
+no-follow copy of it into a private file, outbound,
+log-line and local-path redaction, a
 credential or exfiltration-URL check on text it holds, an audit row, a sandboxed child
 and the environment, hidden paths and git hook overrides it runs with, a process or
 file-lock helper, a Windows sharing-violation retry, an owner-only lockdown or create,
@@ -24,7 +24,8 @@ install's own tier, where the running package is with the argv of a locked
 frontend build, a resource-limited start of a prepared sandboxed child with a
 stop of its whole tree, git in a repository it does not trust, at the strict tier
 only, whether a nested repository names a driver its git call would run, and the gateway's
-write-only tier with the harness permission files a mask of it leaves out) otherwise looks
+write-only tier with the harness permission files a mask of it leaves out, and the check of
+an MCP tool call's arguments against the schema its own server lists) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -41,7 +42,8 @@ release reaches the app with the wheel. Nothing here is a copy, and no name adds
 reach: a spawn is wrapped in the same OS sandbox and can only keep or tighten its
 tier, a read or a pinned copy refuses exactly what the private one refuses, the URL
 check only refuses (it opens no connection), the content checks only answer about
-text the caller already holds, a tool lookup or the executable check only stops a
+text the caller already holds, the log-line pass only masks text the caller already
+holds, a tool lookup or the executable check only stops a
 ``PATH``-planted binary, a provider CLI's search list only lists and its bus pin only sets
 one variable on an environment the caller builds,
 a verified download writes only into the app's own data directory, a retry or a
@@ -55,8 +57,10 @@ in the caller's own process, an install argv only builds a list the caller's own
 spawn runs, a limited spawn starts only a plan the chokepoint issued, under a ceiling
 never above the caller's own, and stops only a child it started, the strict git runner
 runs only at the strict tier and refuses where it cannot, the nested-repo probe only
-reads config with sandboxed git and only refuses, a write-tier read only lists what the
-write gate already refuses, and an audit row is
+reads config with sandboxed git and only refuses, the two git names for a git the caller
+runs itself run only read-only git in the caller's own process, which that process could
+run anyway, and only turn hooks off or refuse, a write-tier read only lists what the
+write gate already refuses, the MCP argument check only refuses, and an audit row is
 attributed to the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
@@ -144,6 +148,10 @@ if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.git_scope import (  # noqa: F401
         worktree_probe_failure_is_empty_scope,
     )
+    from kiro_crew.apps.backend_sdk.git_unsandboxed import (  # noqa: F401
+        git_hook_disable_args_unsandboxed,
+        nested_repo_driver_reason_unsandboxed,
+    )
     from kiro_crew.apps.backend_sdk.host_data_errors import (  # noqa: F401
         ArtifactNotFoundError,
         ArtifactValidationError,
@@ -163,6 +171,7 @@ if TYPE_CHECKING:
         pid_identity_alive,
     )
     from kiro_crew.apps.backend_sdk.markdown import iter_fence_spans  # noqa: F401
+    from kiro_crew.apps.backend_sdk.mcp_arguments import check_mcp_tool_arguments  # noqa: F401
     from kiro_crew.apps.backend_sdk.mcp_server import serve_mcp_tools  # noqa: F401
     from kiro_crew.apps.backend_sdk.media import RASTER_SNIFF_BYTES, sniff_raster_mime  # noqa: F401
     from kiro_crew.apps.backend_sdk.paths import (  # noqa: F401
@@ -206,6 +215,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.redaction import (  # noqa: F401
         ScrubResult,
         redact_local_paths,
+        redact_log_line,
         scrub_outbound,
     )
     from kiro_crew.apps.backend_sdk.sealed_record import (  # noqa: F401
@@ -310,6 +320,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "nested_repo_driver_reason": "git_nested",
     "reap_stale_tmp_packs": "git_packs",
     "worktree_probe_failure_is_empty_scope": "git_scope",
+    "git_hook_disable_args_unsandboxed": "git_unsandboxed",
+    "nested_repo_driver_reason_unsandboxed": "git_unsandboxed",
     "ArtifactNotFoundError": "host_data_errors",
     "ArtifactValidationError": "host_data_errors",
     "frontend_build_argv": "host_install",
@@ -321,6 +333,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "current_process_identity": "liveness",
     "pid_identity_alive": "liveness",
     "iter_fence_spans": "markdown",
+    "check_mcp_tool_arguments": "mcp_arguments",
     "serve_mcp_tools": "mcp_server",
     "RASTER_SNIFF_BYTES": "media",
     "sniff_raster_mime": "media",
@@ -356,6 +369,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "spawn_python": "python_spawn",
     "ScrubResult": "redaction",
     "redact_local_paths": "redaction",
+    "redact_log_line": "redaction",
     "scrub_outbound": "redaction",
     "INSTALL_SANDBOX_MODE": "spawn",
     "OutputLimitExceeded": "spawn",
@@ -504,12 +518,16 @@ _EXPORT_LEVELS: dict[str, int] = {
     "spawn_python": 87,
     "harness_permission_leaves": 89,
     "write_tier_home_paths": 89,
+    "check_mcp_tool_arguments": 92,
+    "redact_log_line": 96,
+    "git_hook_disable_args_unsandboxed": 98,
+    "nested_repo_driver_reason_unsandboxed": 98,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
 #: after the name itself: ``max_output_bytes`` and ``reap_group`` on
-#: ``run_sandboxed_async``, ``extra_hidden_dirs``, ``hide_data_home_secrets`` and
-#: ``hide_data_home`` on the four spawn names (``hide_data_home`` on
+#: ``run_sandboxed_async``, ``extra_hidden_dirs``, ``hide_data_home_secrets``,
+#: ``hide_data_home`` and ``hide_kiro_home`` on the four spawn names (the last two on
 #: ``start_sandboxed_child`` too), and ``parent_dir_fd`` on ``atomic_write``. A
 #: keyword is not an attribute of the package, so it is not in ``__all__``; the adoption
 #: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name. ``git``
@@ -532,6 +550,7 @@ _KEYWORD_LEVELS: dict[str, int] = {
     "parent_dir_fd": 27,
     "hide_data_home": 71,
     "reap_group": 82,
+    "hide_kiro_home": 94,
 }
 
 __all__ = sorted({"SDK_LEVEL", "BACKEND_SDK_LEVEL", *_LAZY_EXPORTS})

@@ -1895,10 +1895,17 @@ STS in the chosen Region while the same read-only call succeeds in `us-east-1`. 
 does not prove the Region is disabled (an enabled opt-in Region also rejects a session
 token valid only in Regions enabled by default), so the note names both causes and
 their fixes. With no Region, or `us-east-1`, it stays a credentials failure. The setup form leads the
-credentials row with that sentence and shows `detail` under it. `cloud doctor` prints
-`note`, a launch job's pre-flight failure leads with it, `cloud list` prints the same
-sentence in place of `tag:GetResources failed: ...`,
-and both name the one AWS CLI install guide (`aws.AWS_CLI_INSTALL_URL`).
+credentials row with that sentence and folds `detail` behind a collapsed Details toggle
+under it, as it does under the missing-helper and env-credentials sentences; the row's
+agent hand-off still carries `detail`. `cloud doctor` prints
+`note`, a launch job's pre-flight failure leads with it, and `cloud list` prints the same
+sentence in place of `tag:GetResources failed: ...`; so do `stop`, `start` and the
+dispatch safety net behind the `status`, `connect`, `login`, `logout` and `destroy`
+lookups, in place of `could not query stack ...`. When the CLI error reads like a
+security token the Region rejects or a program the CLI could not start, the verb runs
+doctor's check and prints the cause it names, or the missing-helper fix; any other error
+prints at once. Doctor and these verbs name the one AWS CLI install guide
+(`aws.AWS_CLI_INSTALL_URL`).
 
 | Method and path | Purpose |
 |---|---|
@@ -2911,7 +2918,7 @@ existing session, on either side. Consequences worth stating:
 
 | Field | Travels? | Why |
 |---|---|---|
-| transcript (`user` / `assistant` turns) | yes | Layer A — the portable display copy. Tool and system frames are dropped from it: they reference local tool state. |
+| transcript (`user` / `assistant` turns) | yes | Layer A — the portable display copy. Tool and system frames are dropped from it: they reference local tool state. An `inject` row that opened a turn (`TURN_OPENING_INJECT_KINDS`: `cron`, `mcp_app`, `resource`, `synthesis`, `automation_notice`, `workflow`, `heartbeat`) travels as the `user` prompt the model received, with an additive `injected: <kind>` key, in a sent copy and in both export formats (§14.7). An importer stores it as a `user` turn marked `personAuthorityWithheld`, so a Regenerate there does not lend the cron's or app's text the person's authority over session directives, and `textInjected`, so that Regenerate runs it as injected text, not as the person's words; it also carries `importedInjected`, so a re-export sends it as `injected: "injected"` again and the next import withholds the person's authority too; an older importer drops the key. |
 | **`layer_b`** (kiro-cli context: envelope + events) | **yes (v2)** | Layer B — the real context window, so the session RESUMES rather than replaying a lossy ~8K prefix. Only host-naming fields are rewritten on arrival (fresh `sid`, cleared `cwd`/`allowed_*_paths`, target agent); the conversation payload travels **byte-exact and unredacted**, because its thinking-block signatures are validated on replay. Optional, and best-effort on import. |
 | **`layer_b_kas`** (a KAS session: `session.json` + `messages.jsonl`) | **yes (v2)** | The same, for the default engine's session store (§14.1a). `messages.jsonl` is byte-exact; `session.json` drops `_meta` and `description` before it leaves, and gets a fresh `sess_` id, an empty title and this host's default workspace on arrival. |
 | sub-agent conversations | no | Their results are already inside Layer B as injected context. Only `spawn_continue` on one specific sub-agent is lost. |
@@ -3624,7 +3631,9 @@ rendered text is never resident, and both formats are reclaimed by one sweep.
 only `session_transfer._VISIBLE_ROLES` (`user`, `assistant`), and the transcript's
 `tool` rows are filtered out before the bundle exists. Rendering them means
 widening the egress boundary with its own redaction pass over tool inputs, which
-is its own change.
+is its own change. A `user` message marked `injected` (§14.3) is headed by its
+sender (`## Cron`, `## App`, `## Workflow`, else `## Injected`) rather than
+`## User`.
 
 ### 14.8 The `source` provenance record — recorded, never applied
 

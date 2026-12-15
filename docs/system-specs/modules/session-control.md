@@ -248,7 +248,10 @@ DURABLE and gateway-attested but receives its creator edge only when the first
 turn opens; persisted transcript metadata records `created_by` at birth, before
 that edge can exist, but is a weaker, agent-editable source. The union is the
 answer, and every row names the sources that placed it (`crew_log`, `history`,
-`live`, joined with `+`).
+`live`, joined with `+`). The history source skips a birth record with no title
+and no message, the never-used test Older Sessions applies
+(`history_search._has_user_content`): such a session is listed only while a live
+slot or a crew log edge places it.
 
 A live row also carries `process`: `live` while the session manager holds its
 process (`SessionManager.has_session` on the slot's effective key), `released`
@@ -882,7 +885,9 @@ folder into it, or edit or delete a folder inside it (`home_owner_of`,
 folder inside the home, never the home itself (`delete_empty_bot_subfolder`), from the person's browser only: no child folder, no live session and
 no saved cron job filing into it, checked inside the folder-store callback that
 removes the row, and no archived session, counted first; anything else is
-`folder_not_empty` (409). An app or member caller, and any internal request (an
+`folder_not_empty` (409). A cron store that cannot be read (503 `cron_unreadable`), or a
+session store not listed in full whose listed chats show none there (503
+`history_unreadable`), leaves the folder: its jobs or closed chats are unknown. An app or member caller, and any internal request (an
 agent tool call, even in the person's own session), is still `mate_home_locked`.
 The sidebar offers Delete folder on such a folder only while it shows it empty. Every writer of the folder tree applies this: the shared
 create (`create_folder_record`, so the folder scaffold too) refuses it under the
@@ -1106,6 +1111,54 @@ difference from `spawn_run`: an unset `include_memory` keeps memory here, where
 `spawn_run` hands it to `agent.subagent_memory`, a setting about sub-agent runs.
 What the switches do at each turn is in
 [context-management](../../architecture/context-management.md).
+
+### A conductor's ready worker
+
+A conductor records its goal, then dispatches. When a goal write is recorded
+(`POST /api/work-ledger/record`, `action=goal`) the gateway opens one
+`kirocrew-worker` session for that conductor in the background and starts it with
+no wait, so the session's start overlaps the conductor's next model step
+(`dashboard/ready_worker.py`). The conductor's next create on
+`POST /api/session-control/create`, which is `work_dispatch`'s second step, takes
+that session when it asks for exactly the same create: `kirocrew-worker` with
+`agent_kind: "template"`, no other field, and the conductor still in the workspace
+and project it was in. It then gets the create's title, its edge in the
+conductor's crew log, the patrol arm and the dispatch notice, as any created
+session does. Any other create closes the ready worker and opens its own.
+
+A ready worker has run nothing, holds no work item and does not count against
+its creator's session cap until taken. The bound that follows: while one is
+open, a fork, revive or handoff can leave its creator one session over
+`session.max_per_creator`, and never more than one. It is handed over once,
+and only while it has no message, no turn and no bound item. Until then it is in
+no session list, the Board does not show or count it, the open-tab snapshot
+leaves it out so a restart does not reopen it, and it closes with its conductor.
+Its conductor's `session_status` has no row for it either, while it is open and
+after it is closed untaken: it has no title and no message, no crew log edge,
+and the live source leaves it out.
+The create's gates are asked again at the take, as a dry run, so a paused crew
+or a switched-off surface refuses the dispatch as before. The conductor's
+workspace and project are compared after those gates, right before the claim,
+so a switch that lands while they wait closes the ready worker too.
+
+None is opened when pre-starts are off (`session.eager_spawn` off, or fair
+admission on a Shared Crew), for a code channel's conductor, or for a caller the
+record route cannot verify as the owner or a Global session: a Bot's creates are
+judged by the session-control gate, which that route does not run. A Bot's thread
+gets none on any store. None is opened either unless the caller's own
+`session_create` would run right now with no prompt
+(`ready_worker._creates_unprompted`, two halves that both fail closed): its spec
+surely grants the verb (`agent_sdk.mcp_refs.entry_grants` over the grants
+`_caller_auto_approvals` reads), and the current verdict lets that grant skip the
+gate (`governance.may_skip_gate_now`, which folds in the ceiling,
+`hooks.confirm_tools` and `hooks.auto_deny_tools`). A spec that cannot be read,
+or an error while asking, opens none. Where the create asks a person first or is
+refused, no session is opened ahead of it. One opened while allowed stays until
+its conductor's next create takes or closes it, its conductor closes, or the
+session idle sweep ends it, whichever a later rule leaves reachable. A broadcast to all of a conductor's sessions leaves an
+untaken ready worker out. A host short
+of memory refuses the early start itself, and the dispatch then starts the
+session as before.
 
 ### `session_fork`: a created child that carries a transcript
 
@@ -2765,7 +2818,8 @@ is a code channel's. Every other caller meets exactly the refusals above.
   overlay path that is not a readable file both record);
 - *channel state* -- not archived or Stop-fenced, workspace admitted, admitted by the
   per-channel policy ceiling (`channel_policy.channel_refusal`, audited), and confirmed neither
-  archived nor shared outside the workspace from a `conversations.info` reading at most five
+  archived nor shared with another organisation (Slack Connect or a pending invitation; a share
+  only between workspaces of the same Enterprise org does not count) from a `conversations.info` reading at most five
   minutes old (Slack's own `is_archived`, since an archive made while the gateway was offline
   sent no event to stamp)
   (`slack/code_channels/audience.py`; missing, stale or failed readings refuse and start one
@@ -2795,7 +2849,11 @@ the conductor checks the worker's `session_status`, its item (`work_ledger_read`
 and CI on the forge (`gh pr list --head <branch>`, or `--state all --search` by issue or title
 when no branch is known, then `gh pr checks`), then states what it found; `last_status=(none
 yet)` or an empty `pr`/`branch` only means no report arrived, and a quiet worker may have
-finished and failed to report. It never claims a worker "stopped
+finished and failed to report. The wake also carries `worker=closed` or `worker=idle`, and for
+an idle worker whose harness launched background work (a backgrounded command)
+`background_launched=<N>m_ago` (`ledger_wake.stall_brief`), so a worker parked on its own
+command reads apart from one that died; that is the newest launch's age, not proof it still
+runs, and it never changes whether the wake fires. It never claims a worker "stopped
 without telling me why", nor "PR: none yet" unless `gh` found none. The checks use only verbs
 the exemption admits; `read`/`summary` stay refused.
 A worker is one level deep: `code_channel_root` reads the worker record `create_session`
@@ -3342,7 +3400,7 @@ A remote row adds `worker_instance_id`, `crew_state`, `crew_down_since`, `pendin
 
 With the switch on, `session_create(work_item=)` without `crew` places the item (`dashboard/handlers/remote_placement.py`). The caller passes the same owner checks as `crew=`. A registered crew is eligible when its tunnel is `connected`, its version can be read (a `major.minor` skew only warns), and a fresh `GET api/chat/headroom` shows `mem_free_gb` and `disk_free_gb` of at least one estimate each (`work_ledger.remote_dispatch_memory_gb`, default 5, and `remote_dispatch_disk_gb`, default 5; see Wave 6) and `load_per_cpu` under 1.0. A crew whose route answers 404, whose memory or disk reading is missing, or whose version and headroom reads take over 5 s is skipped; a missing `load_per_cpu` does not skip it, as the peer gate also passes an unknown load. On Windows that reading is always missing (`resource_status._read_load_per_cpu` reads `os.getloadavg`, which Windows lacks), so no Windows crew is skipped or refused for CPU load: the peer gate's one `cpu` refusal there is the execution cap (running agents at or above `adaptive_exec_cap()`). The item is checked open and unbound on the caller's ledger before any crew is probed (`unknown_item`, `item_closed`, `already_bound`).
 
-Requires (audit D2): the create may carry `requires: {"tags": [...], "logins": [...]}`, parsed by `remote_placement.parse_requires` before any crew is probed. Each name is 1-32 of `a-z0-9_-`, not starting with `_` or `-`, with a letter, at most 16 per list, logins only a tool `git_gateway.readiness_tool` names (`az`, `gh`, `glab`); anything else, or another key, is `requires_invalid` (400). A crew whose headroom lacks a required word in `tags`, or does not report exactly `valid` for a required login in `logins`, is filtered out before ranking, whatever its room. When no crew that answered meets `requires` and none that meets it was only short on room, the reply is `crew_requirements_unmet` (503) naming what each crew lacked, and the item stays open and unbound. When a crew meets it but has no room, the reply stays `crew_none_available`, and its message adds what the other crews lacked. A named `crew=` create with `requires` reads that crew's headroom first (`remote_placement.check_crew_requires`) and is refused `crew_requirements_unmet` when it lacks any, or when its headroom cannot be read. `requires` is never forwarded to the peer. The peer's headroom carries `tags` (`work_ledger.remote_dispatch_tags`, same word shape, others dropped, and a tag the credential redactor would change dropped too) and, on `GET api/chat/headroom` only, `logins` (left out, with no login check run, when the read carries `logins=0`: the hub sends `logins=1` for an item whose `requires.logins` is set and for a `crew_list` call with `logins: true`, and `logins=0` for every other placement and `crew_list` read, so a hub that predates the query still gets `logins` and a peer that predates it ignores it; `remote_dispatch_headroom.peer_logins`: `git_gateway.login_status` per host, the probe `git_readiness` runs, keyed by `git_gateway.readiness_tool`; `signed_in` is `valid`, `not_signed_in` is `expired`, other answers absent, `unknown` while a first check runs; none while `git_gateway.lending_refusal` answers, a gate read on every request; each host cached 120 s, refreshed on its own, at most 3 s wait). A required login reported `unknown` is named `still checking; retry shortly` in the refusal. The redaction sink row "Crew tags a peer advertises to a dispatching hub" covers the tags. `crew_list` (`remote_crew_list._tags`, `_logins`) shows both per row: `tags` re-held to the same word shape (`work_vocab.coerce_dispatch_tags`, which stops at 16 so a long peer list costs one pass), and, only when called with `logins: true`, `logins` as a known tool mapped to `valid`, `expired` or `unknown`, any other key or word dropped; `logins` is `null` otherwise, and a peer whose reply carries no `logins` object is named `logins` in `unread`.
+Requires (audit D2): the create may carry `requires: {"tags": [...], "logins": [...]}`, parsed by `remote_placement.parse_requires` before any crew is probed. Each name is 1-32 of `a-z0-9_-`, not starting with `_` or `-`, with a letter, at most 16 per list, logins only a tool `git_gateway.readiness_tool` names (`az`, `gh`, `glab`); anything else, or another key, is `requires_invalid` (400). A crew whose headroom lacks a required word in `tags`, or does not report exactly `valid` for a required login in `logins`, is filtered out before ranking, whatever its room. When no crew that answered meets `requires` and none that meets it was only short on room, the reply is `crew_requirements_unmet` (503) naming what each crew lacked, and the item stays open and unbound. When a crew meets it but has no room, the reply stays `crew_none_available`, and its message adds what the other crews lacked. A named `crew=` create with `requires` reads that crew's headroom first (`remote_placement.check_crew_requires`) and is refused `crew_requirements_unmet` when it lacks any, or when its headroom cannot be read. `requires` is never forwarded to the peer. The peer's headroom carries `tags` (`work_ledger.remote_dispatch_tags`, same word shape, others dropped, and a tag the credential redactor would change dropped too) and, on `GET api/chat/headroom` only, `logins` (left out, with no login check run, when the read carries `logins=0`: the hub sends `logins=1` for an item whose `requires.logins` is set and for a `crew_list` call with `logins: true`, and `logins=0` for every other placement and `crew_list` read, so a hub that predates the query still gets `logins` and a peer that predates it ignores it; `remote_dispatch_headroom.peer_logins`: `git_gateway.login_status` per host, the probe `git_readiness` runs, keyed by `git_gateway.readiness_tool`; `signed_in` is `valid`, `not_signed_in` is `expired`, other answers absent, `unknown` while a first check runs; none while `git_gateway.lending_refusal` answers, a gate read on every request; each host cached 120 s, refreshed on its own, at most 3 s wait). A required login reported `unknown` is named `still checking; retry shortly` in the refusal. The redaction sink row "Crew tags a peer advertises to a dispatching hub" covers the tags. `crew_list` (`remote_crew_list._tags`, `_logins`) shows both per row: `tags` re-held to the same word shape (`work_vocab.coerce_dispatch_tags`, which stops at 16 so a long peer list costs one pass), and, only when called with `logins: true`, `logins` as a known tool mapped to `valid`, `expired` or `unknown`, any other key or word dropped; `logins` is `null` otherwise, and a peer whose reply carries no `logins` object is named `logins` in `unread`. Every `crew_list` headroom read also sends `setup=1`, which placement never sends, and the peer answers `skills` and `mcp_servers` (`remote_dispatch_headroom.setup_names`): the keys of the skills `skill_search` serves with no project that `SkillsLoader._is_user_authored` calls the user's, and the switched-on servers `mcp_discovery.list_servers` lists that are neither Kiro Crew's own (`crew_owned_mcp_servers`, a granted opt-in server included) nor an app's (`_app_owned_mcp_servers`), names only, sorted, a name `redact` would change dropped; `skills` is left out while the skill catalog is still building. With `mcp: true` the read adds `mcp=1` and the peer answers `mcp`, each listed server mapped to `connected` (probe status `ok`), `failed` (`error`, `needs_auth`) or `unknown` (any other); when the MCP Servers page's probe is older than its 10-minute freshness (`_MCP_PROBE_CACHE_SECS`) the peer starts that probe (`_bg_mcp_probe`, single-flight) and waits for it at most 3 s (`MCP_WAIT_S`), alongside the login wait. The hub (`remote_crew_list._peer_names`, `_mcp_states`) keeps at most 500 names per list and counts the rest (`skills_omitted`, `mcp_servers_omitted`, `0` by default, said on the `skills:` / `mcp:` line), drops a name `_cap_str` would change or that is not printable on one line (`str.isprintable`: a line break, a tab), as it drops such an agent or model name and blanks such a default agent or version text, and shows a state only for a name it kept; a reply without `skills` or `mcp_servers`, or without `mcp` when asked, names the field in `unread`, and the field stays `null`.
 
 Unread crews (audit D2): a placement refusal `crew_requirements_unmet` also names each connected crew whose version or headroom read failed, timed out or answered non-2xx (or not an object), as `<name> could not be checked`, after what the others lacked (`remote_placement._candidate` answers `_UNREAD` for it). Such a crew counts as lacking nothing, so it never changes which refusal is given: a qualifying crew short on room still answers `crew_none_available`, whose text D2 leaves unchanged. A crew that is not connected is not named, and a named `crew=` create keeps its own refusal (`check_crew_requires`).
 

@@ -284,6 +284,8 @@ Resources:
 
   # --- Security group: no ingress by default (SSM is outbound-only). Egress all
   #     so the box can pull packages, reach SSM, and the kiro-cli/LLM endpoints.
+  #     Both address families: a declared egress list replaces the group's
+  #     default rules, and on a dual-stack subnet the OS tries IPv6 first.
   InstanceSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -293,6 +295,9 @@ Resources:
         - IpProtocol: "-1"
           CidrIp: 0.0.0.0/0
           Description: Allow all outbound
+        - IpProtocol: "-1"
+          CidrIpv6: "::/0"
+          Description: Allow all outbound IPv6
       Tags:
         - { Key: "kirocrew:managed", Value: "true" }
         - { Key: "kirocrew:instance", Value: !Ref StackTag }
@@ -454,6 +459,13 @@ Resources:
       #   suppression) -- just cheap insurance so first boot degrades to swap
       #   instead of a kill under a transient spike. Unused headroom on every
       #   tier is harmless. Best-effort: never fails on swap.
+      # "IPv4 first": the launcher checks only the subnet's IPv4 default route,
+      #   but a dual-stack subnet also gives the box an IPv6 address, and glibc
+      #   then sorts a host's IPv6 addresses first. With no IPv6 route each one
+      #   stalls in SYN-SENT until the kernel gives up (about 2 minutes), and
+      #   Python's urllib (the engine download) tries them one by one. One
+      #   gai.conf precedence line sorts IPv4 first for the box's life (glibc
+      #   keeps ::/0 below it); appended only when absent.
       # "System packages": install.sh needs Python >= 3.12; AL2023's default
       #   python3 is 3.9, so python3.12 is installed explicitly (install.sh's
       #   _find_python prefers python3.12 over the bare python3). That install
@@ -643,6 +655,10 @@ Resources:
           else
             echo "swap already present or /swapfile exists - skipping"
           fi
+
+          # Sort IPv4 first: see "IPv4 first" above.
+          grep -qs '^precedence ::ffff:0:0/96' /etc/gai.conf \
+            || echo 'precedence ::ffff:0:0/96  100' >> /etc/gai.conf
 
           echo "--- installing system packages ---"
           dnf install -y git tmux python3 python3-pip \

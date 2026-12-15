@@ -40,9 +40,15 @@ export function useSortableTable<T>(
     // returns to defaultSort (or unsorted), and only the default column
     // flips both ways.
     bidirectional?: boolean
+    // When true, a saved key with no comparator (a column removed since the
+    // sort was saved) sorts by defaultSort instead of leaving the rows
+    // unsorted with no header marked. Opt-in: a caller that passes no
+    // comparators and orders its rows itself from the returned `sort` has
+    // no comparator for any key.
+    resetUnknownKey?: boolean
   },
 ) {
-  const { initialDirs, bidirectional } = options ?? {}
+  const { initialDirs, bidirectional, resetUnknownKey } = options ?? {}
   const [sort, setSort] = useState<SortState>(() => {
     try {
       const raw = localStorage.getItem(`sort:${tableId}`)
@@ -51,8 +57,12 @@ export function useSortableTable<T>(
     return defaultSort ?? { key: null, dir: null }
   })
 
+  const resolve = (s: SortState): SortState =>
+    resetUnknownKey && s.key && !comparators[s.key] ? defaultSort ?? { key: null, dir: null } : s
+
   const toggle = (key: string) => {
-    setSort(prev => {
+    setSort(stored => {
+      const prev = resolve(stored)
       const next: SortState =
         prev.key !== key ? { key, dir: initialDirs?.[key] ?? 'asc' }
         : bidirectional ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
@@ -73,7 +83,16 @@ export function useSortableTable<T>(
     try { safeSetItem(`sort:${tableId}`, JSON.stringify(next)) } catch { /* ignore */ }
   }
 
-  const sorted = useMemo(() => applySort(data, sort, comparators), [data, sort, comparators])
+  // Resolved per render (`resetUnknownKey`), so a comparator that appears
+  // later still takes the saved key.
+  const resolved = resolve(sort)
+  // Keyed on the key and direction, not the object: a fallback to a caller's
+  // inline `defaultSort` is a new object every render.
+  const effective = useMemo<SortState>(
+    () => ({ key: resolved.key, dir: resolved.dir }),
+    [resolved.key, resolved.dir],
+  )
+  const sorted = useMemo(() => applySort(data, effective, comparators), [data, effective, comparators])
 
-  return { sorted, sort, toggle, set }
+  return { sorted, sort: effective, toggle, set }
 }

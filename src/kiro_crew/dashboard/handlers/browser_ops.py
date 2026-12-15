@@ -1409,7 +1409,8 @@ async def run_browser_op(
     # session key -- the identity the gate samples and governance binds on, not the
     # card's slot key. They ask the gate first and run the op exactly as written
     # whenever it answers no.
-    ctx.decisions = BrowserDecisions(session_key)
+    # The state resolves the chat's memory mode and store for the site notes.
+    ctx.decisions = BrowserDecisions(session_key, state)
     # Plus the decision hooks' and the change report's own ceilings, so neither ever
     # eats into the op's time.
     budget = _op_budget(op, ctx)

@@ -337,7 +337,8 @@ function createManagedLane({
   // the run in flight instead, mirroring the feed lane's `checking` guard while
   // still resolving only when that run has finished.
   let checkInFlight = null;
-  function managedCheck() {
+  let checkInFlightInstalledOnly = false;
+  function managedCheck({ installedOnly = false } = {}) {
     // Policy stand-down: if a security policy provider governs this install,
     // the managed lane's own check/apply must not run — both would otherwise
     // try to apply updates on the same install.
@@ -355,13 +356,21 @@ function createManagedLane({
       emit("installing", { version: foundVersion });
       return Promise.resolve();
     }
+    // A full check that arrives while an installed-only look runs cannot take
+    // that look's local-only verdict: it runs once the look settles. Callers
+    // of the same scope share one run.
+    if (checkInFlight && checkInFlightInstalledOnly && !installedOnly) {
+      const full = () => managedCheck();
+      return checkInFlight.then(full, full);
+    }
     if (!checkInFlight) {
-      checkInFlight = runManagedCheck().finally(() => { checkInFlight = null; });
+      checkInFlightInstalledOnly = installedOnly;
+      checkInFlight = runManagedCheck({ installedOnly }).finally(() => { checkInFlight = null; });
     }
     return checkInFlight;
   }
 
-  async function runManagedCheck() {
+  async function runManagedCheck({ installedOnly = false } = {}) {
     // The ready dialog renders only while the state is "downloaded", so a
     // "checking" here would close it for the whole run (and swallow an Install
     // click) even when the check then re-surfaces the same version. With a
@@ -392,6 +401,7 @@ function createManagedLane({
     }
     const { code, stdout, failed } = await runManagedCommand(managed.checkCommand, {
       timeout: MANAGED_CHECK_TIMEOUT_MS,
+      installedOnly,
     });
     // A check already running when Install was clicked (the launch timer, the
     // poll) must not replace "installing" with its verdict, nor change the
@@ -568,7 +578,7 @@ function createManagedLane({
   if (typeof managedPollTimer.unref === "function") managedPollTimer.unref();
 
   return {
-    check: () => managedCheck(),
+    check: (options) => managedCheck(options),
     download: () => managedDownload(),
     install: () => managedInstall(),
     relaunch: () => managedRelaunch(),

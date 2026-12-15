@@ -391,10 +391,10 @@ _CREW_SECRET_LEAVES: list[str] = [
     "browser-harness",
     # The optional channel SDKs the gateway imports (``sdk_extras``). Same fences.
     "extras",
-    # The computer-use driver runtime (``computer_use.driver_runtime.install.RUNTIME_LEAF``):
-    # the pinned desktop driver the gateway EXECUTES, its install record and private
-    # home, and the setup progress file. Same class as ``browser-harness``: READONLY
-    # in-sandbox, fenced from file tools so the driver and its record cannot be swapped.
+    # ``computer_use.driver_runtime.install.RUNTIME_LEAF``: the pinned driver the gateway EXECUTES,
+    # its install record and private home, setup progress and the desktop check record
+    # (``computer_use.check_record``). As ``browser-harness``: READONLY in-sandbox and fenced from
+    # file tools, so nothing sandboxed can swap the driver or a record, or record a check as passed.
     "computer-use",
     # The Harness daemon's runtime directory: its IPC socket (the Windows port file
     # carries the IPC token), pid file and log (``browser_harness.supervisor``).
@@ -1316,8 +1316,8 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # dashboard file viewer lists ``app-sources`` as a browsable root
     # (``apps.builtins.file_explorer.server``), knowledge indexing walks it, and
     # reading an installed app's code is how anyone debugs one. Classifying it
-    # read+write sensitive would break those. Shell writes sit on the same footing
-    # as ``config.json``'s, with the file-edit tool gate as the enforcement point.
+    # read+write sensitive would break those. Shell writes are refused by the OS
+    # sandbox, which seals the root read-only (``sandbox._CREW_READONLY_LEAVES``).
     #
     # The gateway's own installer is unaffected: ``_clone_build_app`` clones,
     # builds and prunes through direct Python/subprocess calls, which are not

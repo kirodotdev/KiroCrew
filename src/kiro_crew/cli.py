@@ -89,6 +89,7 @@ from kiro_crew.platform import (  # noqa: F401
     current_context,
 )
 from kiro_crew.platform_compat_offloop_spawn import gateway_loop_factory
+from kiro_crew.port_env import refuse_unusable_port
 from kiro_crew.preflight import run_preflight_checks
 from kiro_crew.project_dir import PROJECT_MARKERS, detect_project_dir
 from kiro_crew.seed import seed_cmd
@@ -491,24 +492,7 @@ def main() -> None:
     # unbindable port into a service definition and report success, leaving a
     # gateway that dies on every start. Rejecting here keeps ONE policy for
     # every entry point rather than a second one per consumer.
-    _raw_port = os.environ.get("KIROCREW_PORT")
-    if _raw_port is not None:
-        try:
-            _port_val = int(_raw_port)
-        except ValueError:
-            print(
-                f"❌ KIROCREW_PORT={_raw_port!r} is not a valid integer.\n"
-                f"   Unset it or provide a numeric port (e.g. KIROCREW_PORT=6777).",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        if not 1 <= _port_val <= 65535:
-            print(
-                f"❌ KIROCREW_PORT={_raw_port!r} is outside the valid port range 1-65535.\n"
-                f"   Unset it or provide a bindable port (e.g. KIROCREW_PORT=6777).",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+    refuse_unusable_port()
 
     parser = argparse.ArgumentParser(
         prog="kirocrew",
@@ -592,6 +576,9 @@ def main() -> None:
 
     _register_remote_control(sub)
     cli_parser_admin.register_telemetry_parser(sub)
+    from kiro_crew.project_settings_cli import register_parser as _register_project_settings
+
+    _register_project_settings(sub)
     cli_parser_admin.register_policy_parser(sub)
 
     register_perf_parser(sub)
@@ -1147,9 +1134,14 @@ def main() -> None:
 
         _learn(args)
     elif args.command == "trace":
-        from kiro_crew.tracing.render import trace_show
+        if args.trace_action == "list":
+            from kiro_crew.tracing.render import trace_list
 
-        trace_show(args)
+            trace_list(args)
+        else:
+            from kiro_crew.tracing.render import trace_show
+
+            trace_show(args)
     elif args.command == "skills":
         from kiro_crew.cli_skills import _skills
 
@@ -1257,6 +1249,10 @@ def main() -> None:
         from kiro_crew.cli_commands import _tailnet
 
         _tailnet(args)
+    elif args.command == "project-settings":
+        from kiro_crew.project_settings_cli import run as _project_settings
+
+        _project_settings(args)
     elif args.command == "remote-control":
         from kiro_crew.remote_control.cli import run as _remote_control
 

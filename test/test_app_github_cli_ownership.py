@@ -5,8 +5,9 @@ approved ``branches <prefix>*`` entry; an open's body names a head branch under 
 prefix in the same repository and a base outside it; mark ready and re-request review
 run only after the gateway's own read of the pull request shows a head branch under the
 prefix in the pull request's own repository; a prefix trick, a fork head or a failed read
-refuses; and every refusal is one denial row while the read and the write are audited
-under the write's command id.
+refuses; an app with an approved prefix edits only its own pull requests the same way;
+and every refusal is one denial row while the read and the write are audited under the
+write's command id.
 """
 
 from __future__ import annotations
@@ -41,6 +42,8 @@ REVIEW_ARGS = [
     "-",
 ]
 READY_ARGS = ["api", "graphql", "-f", "query=" + catalog._MARK_READY, "-F", "pr=PR_kwDOAbc"]
+EDIT_PULL = "PATCH repos/{owner}/{repo}/pulls/{number}"
+EDIT_ARGS = ["api", "--method", "PATCH", "repos/o/r/pulls/7", "--input", "-"]
 
 
 def _body(**fields: Any) -> str:
@@ -388,6 +391,26 @@ def test_someone_elses_pull_request_is_read_and_left_alone(
         assert result.refused == refused
         assert len(gh["calls"]) == 1 and "--jq" in gh["calls"][0]
     assert [r["error"] for r in rows if r.get("outcome") == "denied"] == [refused, refused]
+
+
+@pytest.mark.parametrize(
+    "pull, refused",
+    [
+        (_pull(), ""),
+        (_pull(head_ref="someone-else/x"), own.BRANCH_NOT_OWNED),
+        (_pull(head_repo="fork/r"), own.BRANCH_NOT_OWNED),
+    ],
+)
+def test_an_app_that_owns_branches_edits_only_its_own_pull_requests(
+    granted, rows, gh, pull, refused
+) -> None:
+    granted["declared"] = [*DECLARED, EDIT_PULL]
+    gh["pull"] = pull
+    result = _sdk().run(EDIT_ARGS, input_text='{"title": "t"}')
+    assert (result.refused, result.command) == (refused, EDIT_PULL)
+    read = [_FAKE_GH, "api", "repos/o/r/pulls/7", "--jq", own._REST_OWNER_JQ]
+    writes = [] if refused else [[_FAKE_GH, *EDIT_ARGS]]
+    assert gh["calls"] == [read, *writes]
 
 
 def test_the_install_summary_lists_the_prefix_with_the_commands() -> None:

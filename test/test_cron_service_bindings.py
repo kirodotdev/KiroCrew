@@ -175,7 +175,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "clear_active_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "count_enabled_from_disk": ("function", False, "fa6cfecd5574", "store_sync"),
     "create": ("classmethod", True, "44ceb0ae7bd2", "service_lifecycle"),
-    "defer_removal": ("function", False, "7b49b266082c", "job_removal"),
+    "defer_removal": ("function", False, "5b173dabdb37", "job_removal"),
     "discard_finished_run": ("function", False, "3da177de389d", "run_registry"),
     "enable_job": ("function", False, "871892528f47", "job_writes"),
     "enable_job_async": ("function", True, "871892528f47", "job_writes"),

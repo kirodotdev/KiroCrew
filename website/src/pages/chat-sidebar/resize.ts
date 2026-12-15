@@ -1,7 +1,7 @@
 /** The sidebar's persisted width and its resize handle (pointer drag and arrow keys). */
 import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
 import { SIDEBAR_MIN, SIDEBAR_MAX, sidebarRoomWidth, parseStoredSidebarWidth, sidebarPaintWidth } from '../chat/sidebarWidth'
-import { CHAT_PANE_MIN_W } from '../chat/SidePanel'
+import { CHAT_PANE_MIN_W } from '../chat/LazySidePanel'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { useWindowWidth } from '../../hooks/useWindowWidth'
 import { usePointerDrag } from '../../hooks/usePointerDrag'

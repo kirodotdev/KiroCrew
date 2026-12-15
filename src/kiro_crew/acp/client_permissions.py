@@ -73,6 +73,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_ANTIGRAVITY,
+    ACP_BACKEND_CODEX,
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_OPENCODE,
@@ -380,11 +381,7 @@ async def approve_tool(
         # switch let through, so the session would be killed for the operator's
         # own choice. Crew's side of the grant is unaffected.
         or bool(getattr(self, "_unasked_shell_tripwire", False))
-        # opencode's allow-always stops it asking about every later call the
-        # approved pattern covers, and goose's stops it asking about that tool for
-        # the rest of the process; Crew's spec allowlist rows judge only a call
-        # that asks.
-        or getattr(self, "backend", None) in (ACP_BACKEND_OPENCODE, ACP_BACKEND_GOOSE)
+        or answered_once(getattr(self, "backend", None))
     )
     offered = (self._permission_options.get(request_id) or {}) if once_only else {}
     if resolved_id is None:
@@ -476,6 +473,20 @@ def _bridged_servers(client: AcpClient) -> tuple[str, ...]:
         for n in client._placed_mcp_server_names()
         if crew_oauth_proxy.is_connection_server(session_key, n)
     )
+
+
+def answered_once(backend: str | None) -> bool:
+    """Whether Crew answers *backend* allow-once even when allow-always was chosen.
+
+    Crew keeps its own approval memory. opencode's allow-always stops it asking about
+    every later call the approved pattern covers, and goose's stops it asking about that
+    tool for the rest of the process; Crew's spec allowlist rows judge only a call that
+    asks. codex's writes an exec-policy ``allow`` rule to ``$CODEX_HOME/rules``
+    (``accept_execpolicy_amendment``), or an ``approve`` mode for an MCP tool to its
+    ``config.toml``, so a later call that rule covers runs in every session with no
+    request, past the floors and the denied commands.
+    """
+    return backend in (ACP_BACKEND_OPENCODE, ACP_BACKEND_GOOSE, ACP_BACKEND_CODEX)
 
 
 def once_for_always(resolved_id: str, offered: dict[str, str]) -> str:
@@ -1611,8 +1622,8 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
     ).get(event.tool_call_id):
         event.mcp_identity_unreadable = True
     if _is_child_permission_frame(msg, getattr(self, "_session_id", "") or ""):
-        # A native sub-agent's request: the dashboard keeps the parent's deny
-        # overrides away from it (``dashboard.deny_override.slot_may_override``).
+        # A native sub-agent's request: "Trust all tools" does not answer its deny
+        # override card (``dashboard.grant_answers.override_answered_by``).
         event.native_child_call = True
         # And a Stop on that child's card settles it (``client_native_children``).
         self._note_native_child_request(msg)

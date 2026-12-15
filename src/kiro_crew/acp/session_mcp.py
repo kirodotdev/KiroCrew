@@ -601,7 +601,7 @@ def _session_spec_and_snapshot_for(
     The array is where an array-backed host gets its MCP servers, so this is the
     read that applies :func:`_project_mcp_trusted` to them. Crew-fired spec hooks
     apply the same verdict through :func:`trusted_project_agent_spec`; the
-    unresolved-ref diagnostic on every host keeps the plain resolution.
+    unresolved-ref diagnostic keeps the plain resolution, except on KAS (``user_level_ref_spec``).
     *default_crew_servers* is :func:`session_mcp_projection`'s.
     """
     spec, snapshot = _agent_spec_and_snapshot_for(
@@ -1256,7 +1256,8 @@ def _managed_element_env(declared: Any) -> dict[str, str]:
     ``agent`` rather than restated here, and the regression test derives its
     withheld set from those same frozensets, so the two cannot drift apart.
     """
-    env = sanitize_spec_env(declared.items()) if isinstance(declared, dict) else {}
+    pins = _agent_mod._managed_mcp_env()
+    env = sanitize_spec_env(declared.items(), pinned=pins) if isinstance(declared, dict) else {}
     for home_key in [k for k in env if k.upper() in _agent_mod._HOME_DERIVING_ENV_KEYS]:
         env.pop(home_key, None)
         logger.warning(
@@ -1272,8 +1273,7 @@ def _managed_element_env(declared: Any) -> dict[str, str]:
             " agent._LAUNCHER_EXEC_ENV_KEYS)",
             exec_key,
         )
-    env.update(_agent_mod._managed_mcp_env())
-    return env
+    return {**env, **pins}
 
 
 def builtin_app_identity_launches() -> dict[str, dict[str, Any]]:

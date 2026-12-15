@@ -29,6 +29,14 @@ outcome, so a flood of made-up key IDs costs one fetch per interval. Concurrent
 lookups share one fetch. A failed fetch keeps the keys already held; a
 successful one replaces them.
 
+A token whose key is not held is refused ``key_set_unreachable`` when the last
+fetch of the key set failed, and ``unknown_key`` when it succeeded: a Crew that
+cannot fetch its issuer's key set (egress, DNS, TLS, a timeout, a non-200 answer,
+a document that does not parse) refuses every token it holds no key for, and the
+code says why. The key set records the failure's exception class and time, never
+a response body, and :meth:`AccessTokenVerifier.access_check` reports it for the
+relay status.
+
 A token is never logged and never part of a ``repr``; a refusal names only its
 reason code.
 """
@@ -236,17 +244,37 @@ class KeySet:
         *,
         fetch: KeySetFetch = fetch_key_set,
         monotonic: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = time.time,
         min_interval: float = KEY_SET_MIN_FETCH_INTERVAL_SECONDS,
     ) -> None:
         self.url = url
         self._fetch = fetch
         self._monotonic = monotonic
+        self._clock = clock
         self._min_interval = min_interval
         self._keys: Dict[str, ec.EllipticCurvePublicKey] = {}
         self._last_attempt: Optional[float] = None
         self._in_flight: Optional[asyncio.Future[None]] = None
+        self._ever_fetched = False
+        self._last_error = ""
+        self._last_error_at = 0.0
         #: Fetch attempts made, failed or not.
         self.fetches = 0
+
+    @property
+    def ever_fetched(self) -> bool:
+        """Whether any fetch of this key set has succeeded."""
+        return self._ever_fetched
+
+    @property
+    def last_error(self) -> str:
+        """The exception class name of the last fetch when it failed, else ``""``."""
+        return self._last_error
+
+    @property
+    def last_error_at(self) -> float:
+        """When the last fetch failed, in :func:`time.time` seconds; 0 when it did not."""
+        return self._last_error_at
 
     async def key(self, kid: str) -> Optional[ec.EllipticCurvePublicKey]:
         """The key named *kid*, fetching the set once more when it is not held."""
@@ -267,7 +295,15 @@ class KeySet:
         try:
             self._keys = parse_key_set(await self._fetch(self.url))
         except Exception as exc:  # any failure keeps the keys already held
-            logger.warning("relay issuer key set fetch failed (%s)", type(exc).__name__)
+            self._last_error = type(exc).__name__
+            self._last_error_at = self._clock()
+            # The URL is the issuer's public key set, so naming it tells the operator
+            # which host the Crew must reach; the response body stays out.
+            logger.warning("relay issuer key set fetch failed: %s (%s)", self.url, self._last_error)
+        else:
+            self._ever_fetched = True
+            self._last_error = ""
+            self._last_error_at = 0.0
         finally:
             self._in_flight = None
 
@@ -291,8 +327,28 @@ class AccessTokenVerifier:
         url = scope.key_set_url
         held = self._key_sets.get(url)
         if held is None:
-            held = self._key_sets[url] = KeySet(url, fetch=self._fetch, monotonic=self._monotonic)
+            held = self._key_sets[url] = KeySet(
+                url, fetch=self._fetch, monotonic=self._monotonic, clock=self._clock
+            )
         return held
+
+    def access_check(self, scope: AccessScope) -> Optional[Dict[str, Any]]:
+        """Why tokens for *scope* may go unchecked now, or ``None`` when nothing is wrong.
+
+        Set only while the last fetch of the scope's key set failed: ``key_set_url``,
+        ``key_set_error`` (the failure's exception class name), ``key_set_error_at``
+        (:func:`time.time` seconds) and ``key_set_ever_fetched`` (whether an earlier
+        fetch succeeded, so the keys it returned are still held).
+        """
+        held = self._key_sets.get(scope.key_set_url)
+        if held is None or not held.last_error:
+            return None
+        return {
+            "key_set_url": held.url,
+            "key_set_error": held.last_error,
+            "key_set_error_at": held.last_error_at,
+            "key_set_ever_fetched": held.ever_fetched,
+        }
 
     async def verify(self, token: object, *, scope: AccessScope, user: str) -> str:
         """The verified ``sub`` of *token*; raises :class:`AccessTokenRefused` otherwise."""
@@ -316,9 +372,12 @@ class AccessTokenVerifier:
         signature = _b64url(parts[2])
         if len(signature) != 64:
             raise AccessTokenRefused("signature")
-        key = await self.key_set(scope).key(kid)
+        key_set = self.key_set(scope)
+        key = await key_set.key(kid)
         if key is None:
-            raise AccessTokenRefused("unknown_key")
+            # A key set the Crew could not fetch explains the miss; one it fetched
+            # without this key ID means the token names a key the issuer does not list.
+            raise AccessTokenRefused("key_set_unreachable" if key_set.last_error else "unknown_key")
         der = encode_dss_signature(
             int.from_bytes(signature[:32], "big"), int.from_bytes(signature[32:], "big")
         )

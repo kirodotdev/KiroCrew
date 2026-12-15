@@ -31,13 +31,13 @@ vi.mock('../pages/aidlc/DagView', async (importOriginal) => ({
 vi.mock('../pages/aidlc/PhasedView', () => ({ default: () => <div data-testid="phased-view" /> }))
 vi.mock('../components/AgentSelector', () => ({ default: () => <div /> }))
 
-const runs = vi.hoisted(() => ({ list: [] as unknown[], planContext: (() => Promise.resolve({ ok: true })) as () => Promise<unknown> }))
+const runs = vi.hoisted(() => ({ list: [] as unknown[], toChat: (() => Promise.resolve({ ok: true, slot: 'task-review-1' })) as () => Promise<unknown> }))
 vi.mock('../api/client', () => ({
   api: new Proxy({} as Record<string, unknown>, {
     get: (_t, prop: string) => {
       if (prop === 'taskRunnerStatus') return vi.fn(async () => ({ running: false, available: true, runs: runs.list }))
       if (prop === 'approvals') return vi.fn(async () => [])
-      if (prop === 'planContext') return () => runs.planContext()
+      if (prop === 'taskRunToChat') return () => runs.toChat()
       return vi.fn().mockResolvedValue({ ok: true })
     },
   }),
@@ -129,7 +129,7 @@ async function editAlphaTaskOne() {
 
 beforeEach(() => {
   runs.list = [run('run-a', 'Alpha'), run('run-b', 'Beta')]
-  runs.planContext = () => Promise.resolve({ ok: true })
+  runs.toChat = () => Promise.resolve({ ok: true, slot: 'task-review-1' })
 })
 
 describe('ProjectsPage keeps unsaved task edits until the person agrees to leave the run', () => {
@@ -220,8 +220,8 @@ describe('ProjectsPage keeps unsaved task edits until the person agrees to leave
   })
 
   it('asks before Chat leaves when the edit was typed while its request ran', async () => {
-    let answerPlanContext: (body: unknown) => void = () => {}
-    runs.planContext = () => new Promise(resolve => { answerPlanContext = resolve })
+    let answerToChat: (body: unknown) => void = () => {}
+    runs.toChat = () => new Promise(resolve => { answerToChat = resolve })
     renderPage()
     await openRun('Alpha')
     fireEvent.click(await screen.findByRole('button', { name: 'pick-1' }, PANEL_READY()))
@@ -229,7 +229,7 @@ describe('ProjectsPage keeps unsaved task edits until the person agrees to leave
     fireEvent.click(screen.getByRole('button', { name: i18nT('pages.projectsPage.chat') }))
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.change(descriptionBox(), { target: { value: TYPED } })
-    answerPlanContext({ ok: true, context: 'the plan' })
+    answerToChat({ ok: true, slot: 'task-review-1' })
     expect(await screen.findByText(DISCARD, undefined, DIALOG_OPEN())).toBeInTheDocument()
     await answer(CANCEL)
     expect(descriptionBox().value).toBe(TYPED)

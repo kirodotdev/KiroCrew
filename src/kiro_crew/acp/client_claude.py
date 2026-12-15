@@ -85,6 +85,15 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_held_project_servers: tuple[str, ...] = ()
         # Whether that file exists but cannot be read, so the session runs strictMcpConfig.
         self._claude_project_mcp_unreadable = False
+        # Whether a settings file keeps this session's commands in Claude Code's own
+        # sandbox, recorded at spawn. True until then, so an unread answer never
+        # turns that sandbox off (_claude_session_meta).
+        self._claude_keeps_commands_in_own_sandbox = True
+        # The folder's own .claude settings files left out until the owner says
+        # yes, read off-loop before each envelope (claude_project_settings_gate).
+        self._claude_project_settings_hold: Any = None
+        # Crew's own seed, carried inline when that hold leaves the local tier out.
+        self._claude_project_settings_seed: dict[str, Any] | None = None
         # True once this session has CREATED <work_dir>/.claude/settings.local.json
         # itself. Only then does reset remove it, and only then does a re-seed
         # overwrite it. The writer refuses a path that already holds a file it did
@@ -103,6 +112,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # Whether the last session envelope sent left the project tier in, so
         # Claude Code loads the project's own memory files (_claude_session_meta).
         self._claude_project_memory_loaded = False
+        # Whether that envelope left the held local source out, so Crew carries
+        # CLAUDE.local.md; None until an envelope is built (_claude_session_meta).
+        self._claude_local_memory_held: bool | None = None
         # The chat notice when the exclusion runs a requested ``auto`` in
         # ``default`` (_exclude_foreign_local_settings); "" otherwise.
         self.claude_mode_pinned_notice = ""
@@ -290,12 +302,45 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         ClaudeAcpClient._restore_aside_without_clobber(aside, path, moved_ident)
         return None
 
+    def project_settings_excluded_cause(self) -> str:
+        """Why this session leaves every project settings tier out, or ``""``.
+
+        Non-empty when the session took the exclusion path for a ``settings.local.json``
+        Crew does not own (``_exclude_foreign_local_settings``, or a shared-runtime
+        session's ``_session_mcp_excludes_local``): no owner's yes makes the folder's
+        own settings load then. A str, so the shared runtime's harness-state read
+        (``AcpSessionProvider._harness_state_text``) forwards it.
+        """
+        if getattr(self, "_claude_local_settings_excluded", False) is True or (
+            getattr(self, "_session_mcp_excludes_local", False) is True
+        ):
+            return "settings.local.json is not Crew's"
+        return ""
+
+    def project_memory_source(self) -> str:
+        """``"project"`` while :attr:`loads_project_memory` holds, else ``""``. A str, so
+        the shared runtime's harness-state read forwards it (``AcpProvider``)."""
+        return "project" if self.loads_project_memory else ""
+
     @property
     def loads_project_memory(self) -> bool:
         """Whether the last ``session/new`` or ``session/load`` envelope sent carried no
         ``settingSources``, so the adapter's default user, project and local sources
         apply and Claude Code loads the project's ``CLAUDE.md`` files itself."""
         return getattr(self, "_claude_project_memory_loaded", False)
+
+    def local_memory_state(self) -> str:
+        """``"held"`` / ``"loaded"`` per :attr:`local_memory_held`, else ``""``. A str,
+        so the shared runtime's harness-state read forwards it (``AcpProvider``)."""
+        held = self.local_memory_held
+        return "" if held is None else ("held" if held else "loaded")
+
+    @property
+    def local_memory_held(self) -> bool | None:
+        """Whether the last envelope sent left the folder's held ``local`` source out,
+        as the hold read for this session said; ``None`` before one is built."""
+        held = getattr(self, "_claude_local_memory_held", None)
+        return held if isinstance(held, bool) else None
 
     @property
     def _permission_surface_governed(self) -> bool:

@@ -423,7 +423,8 @@ def register_logs_parser(sub: _Commands) -> None:
 
 
 def register_grants_parser(sub: _Commands) -> None:
-    """``kirocrew grants``: answer an app's grant request from a terminal (``cli_grants``)."""
+    """``kirocrew grants``: answer an app's grant request and manage the grants apps
+    hold, from a terminal (``cli_grants``, ``cli_grants_held``)."""
     from kiro_crew.cli_grants import MEMORY_SETTINGS
 
     # No flag abbreviations here or on a verb: the deny floor reads these words, and an
@@ -483,6 +484,38 @@ def register_grants_parser(sub: _Commands) -> None:
     deny = verbs.add_parser("deny", help="Deny one request", allow_abbrev=False)
     deny.add_argument("request_id", help="The request's id (greq_...)")
     deny.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+    held = verbs.add_parser(
+        "list", help="List the grants apps hold: active and paused", allow_abbrev=False
+    )
+    held.add_argument("--status", choices=("active", "paused"), help="List only these grants")
+    held.add_argument("--json", action="store_true", help="Print JSON instead of a table")
+    person = "It needs an interactive terminal and does not run from an agent session."
+    pause = verbs.add_parser(
+        "pause",
+        help="Pause one grant: its credential is refused until you resume it",
+        description=f"Pause one grant. {person}",
+        allow_abbrev=False,
+    )
+    pause.add_argument("grant_id", help="The grant's id (grt_...)")
+    resume = verbs.add_parser(
+        "resume",
+        help="Resume one paused grant; shows it and asks first",
+        description=f"Resume one paused grant. {person} --yes skips only the question.",
+        allow_abbrev=False,
+    )
+    resume.add_argument("grant_id", help="The grant's id (grt_...)")
+    resume.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+    revoke = verbs.add_parser(
+        "revoke",
+        help="Revoke one grant for good; shows it and asks first",
+        description=(
+            f"Revoke one grant and every token under it. It cannot be undone. {person} "
+            "--yes skips only the question."
+        ),
+        allow_abbrev=False,
+    )
+    revoke.add_argument("grant_id", help="The grant's id (grt_...)")
+    revoke.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
 
 
 def register_token_parser(sub: _Commands) -> None:
@@ -494,7 +527,17 @@ def register_token_parser(sub: _Commands) -> None:
         default=None,
         help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config)",
     )
-    token_parser.add_argument("--ttl", default="20h", help="Token TTL, e.g. 1h, 30m (default: 20h)")
+    token_parser.add_argument(
+        "--ttl",
+        default="20h",
+        help=(
+            "Lifetime of the credential, e.g. 1h, 30m (default: 20h). Not a "
+            "sign-in limit: a browser that opened the link keeps renewing its "
+            "session, and stays signed in until `kirocrew logout` unless it "
+            "goes unused for 30 days. A printed link must itself be opened "
+            "within 5 minutes"
+        ),
+    )
     token_parser.add_argument(
         "--bearer",
         action="store_true",
@@ -594,6 +637,8 @@ Examples:
   kirocrew usage --by effort         # one row per reasoning effort the turns asked for
   kirocrew usage --since 2026-11-01  # from that local day through today
   kirocrew usage --days 1 --json     # today, as one JSON document
+  kirocrew usage --days 30 models    # sub-agent runs per model, credits per clean run
+  kirocrew usage models --by-effort  # the same, one row per model and reasoning effort
 """,
     )
     window = usage_parser.add_mutually_exclusive_group()
@@ -618,6 +663,28 @@ Examples:
     )
     usage_parser.add_argument(
         "--json", action="store_true", help="Print one JSON document instead of a table"
+    )
+    views = usage_parser.add_subparsers(dest="usage_view", metavar="{models}")
+    models = views.add_parser(
+        "models",
+        help="Sub-agent runs per model: how they ended, credits per clean run, median time",
+        description=(
+            "Sub-agent runs per model over the window: runs, clean, partial and error "
+            "endings, credits, credits per clean run and the median run time."
+        ),
+    )
+    # The window stays on the parent, so --days and --since stay one either-or pair.
+    # SUPPRESS: --json given before the view name keeps its value.
+    models.add_argument(
+        "--json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print one JSON document instead of a table",
+    )
+    models.add_argument(
+        "--by-effort",
+        action="store_true",
+        help="One row per model and reasoning effort instead of one per model",
     )
 
 

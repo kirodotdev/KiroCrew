@@ -138,7 +138,11 @@ async def test_the_start_pins_the_checkout_it_checked(fleet, monkeypatch):
     pinned: list[tuple[str, str]] = []
     monkeypatch.setattr(repository, "MAIN_REPO_INFERRED", False)
     monkeypatch.setattr(runtime, "_load_cfg", lambda: object())
-    monkeypatch.setattr(live, "running_in_backend", lambda: True)
+    # Starts run in the gateway, which mints the pod's token; that mint is not under test.
+    monkeypatch.setattr(live, "running_in_backend", lambda: False)
+    monkeypatch.setattr(
+        worktree_ops, "_mint_pod_token_locked", lambda cfg, name, checkout: {"ok": True}
+    )
     monkeypatch.setattr(
         runtime.rt, "pin_checkout", lambda cfg, name, path: pinned.append((name, str(path)))
     )

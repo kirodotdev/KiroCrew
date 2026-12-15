@@ -335,11 +335,10 @@ def test_the_main_prompt_sends_kiro_crew_questions_to_the_guide_first() -> None:
     _require(caps, *_GUIDE_FIRST)
 
 
-@pytest.mark.parametrize("key", ["conductor.crew_log_section", "conductor.crew_log_section_manual"])
-def test_the_bot_prompt_sends_kiro_crew_questions_to_the_guide_first(key: str) -> None:
+def test_the_bot_prompt_sends_kiro_crew_questions_to_the_guide_first() -> None:
     from kiro_crew import crewmate_prompts
 
-    _require(crewmate_prompts.text(key), *_GUIDE_FIRST)
+    _require(crewmate_prompts.text("conductor.crew_log_section"), *_GUIDE_FIRST)
 
 
 def test_the_guide_servers_instructions_route_a_guide_ref_to_guide_start() -> None:
@@ -436,7 +435,11 @@ def test_computer_use_keeps_opt_in_and_cursor_password_refusals() -> None:
     _require(
         COMPUTER,
         r"every platform.*real cursor.*keyboard focus.*says so.*pass that on",
-        r"Windows.*no per-process input.*keyboard focus.*real cursor",
+        r"Windows.*no per-process input.*keyboard focus"
+        r".*coordinate click presses the control under the point or is refused",
+        r"Linux driver.*keystroke.*keyboard focus"
+        r".*coordinate click reaches the window without moving the pointer"
+        r".*Wayland desktop only element-addressed actions run",
         r'"disabled" or "not supported" refusal is final',
         r"computer_get_state.*before any action",
         r"password field is refused by its index",
@@ -445,6 +448,13 @@ def test_computer_use_keeps_opt_in_and_cursor_password_refusals() -> None:
         r"own dashboard is refused, for reading as well as typing",
     )
     assert "## Computer Use" not in _resolved(mounted=True)
+
+
+def test_computer_use_summary_names_what_the_linux_default_drives() -> None:
+    # The line a harness lists the server by. Linux `auto` runs the built-in
+    # driver, which drives X11 and reaches a Wayland desktop by element only.
+    summary = COMPUTER.partition("\n")[0]
+    _require(summary, r"macOS, Windows and Linux \(X11, and a Wayland desktop by element only\)")
 
 
 def test_computer_use_pointer_names_the_setting_and_the_skill() -> None:

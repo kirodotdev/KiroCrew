@@ -426,6 +426,33 @@ _BROWSER_VERB_WORDS = {
 }
 
 
+#: What each built-in an App may list for unattended turns does
+#: (``crew_api_grant.UNATTENDED_BUILTINS``), as the trust prompt says it
+#: (``website/src/components/appstore/crewApiScopes.tsx``).
+_UNATTENDED_TOOL_WORDS = {
+    "fs_read": "read files on this computer",
+    "fs_write": "create and change files on this computer",
+    "execute_bash": "run any command on this computer",
+    "grep": "search inside files on this computer",
+    "glob": "find files on this computer by name",
+    "web_fetch": "open web pages",
+    "web_search": "search the web",
+    "use_aws": "run AWS commands with your AWS sign-in",
+    "code": "look up definitions and references in code on this computer",
+    "use_subagent": "hand parts of the work to helper agents",
+    "knowledge": "search and add to your knowledge bases",
+}
+
+
+def _unattended_tool_words(tool: str) -> str:
+    """*tool* with what it does: a listable built-in's words, or an MCP tool's add-on."""
+    if tool.startswith("@") and "/" in tool:
+        server, _, name = tool[1:].partition("/")
+        return f"{tool} (use \u201c{name}\u201d from the add-on \u201c{server}\u201d)"
+    words = _UNATTENDED_TOOL_WORDS.get(tool, f"use the built-in tool \u201c{tool}\u201d")
+    return f"{tool} ({words})"
+
+
 def format_permissions_summary(manifest: AppManifest) -> str:
     """Format a human-readable permissions summary for display during install."""
     perms = manifest.permissions
@@ -485,9 +512,16 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("             the app gets their redacted output, never your token:")
         lines.extend(f"             {command}" for command in perms.githubCli)
     if perms.crewApi:
-        lines.append("  Crew API:  calls the Crew API as itself with these scopes, from its")
-        lines.append("             backend; it reaches only what its own grant made:")
-        lines.extend(f"             {scope}" for scope in perms.crewApi)
+        from kiro_crew.apps.crew_api_grant import installed_scopes, unattended_tools
+
+        if crew_scopes := installed_scopes(perms.crewApi):
+            lines.append("  Crew API:  calls the Crew API as itself with these scopes, from its")
+            lines.append("             backend; it reaches only what its own grant made:")
+            lines.extend(f"             {scope}" for scope in crew_scopes)
+        if crew_tools := unattended_tools(perms.crewApi):
+            lines.append("  Unasked:   in the chats it starts, it may do these without asking you;")
+            lines.append("             every other tool waits for your approval:")
+            lines.extend(f"             {_unattended_tool_words(tool)}" for tool in crew_tools)
     if perms.awsCli:
         lines.append("  AWS:       runs these AWS commands with your AWS profiles; a command")
         lines.append("             that costs money runs only after you confirm that service")
@@ -515,6 +549,9 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  Pods:      reads a running pod's API, and gives you a pod's sign-in link")
         lines.append("             when you open it, only for a pod running the checkout it")
         lines.append("             names; never another clone's pod")
+    if perms.pullRequests:
+        lines.append("  Pull requests: reads a pull request your code site sign-in can see,")
+        lines.append("             with its checks and review comments; never changes one")
     host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]
     if host_data:
         lines.append("  Your data: the gateway, for it:")

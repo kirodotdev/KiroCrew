@@ -428,15 +428,17 @@ describe('RemoteCrewPanel env-var AWS credentials', () => {
     return (await screen.findByText('AWS credentials', { selector: ANSWERED })).closest('li') as HTMLElement
   }
 
-  it('leads with the profile to create and puts the CLI’s own error under it', async () => {
+  it('leads with the profile to create and folds the CLI’s own error behind Details', async () => {
     const row = await credentialsRow(failed({ env_credentials: true }))
     const lead = within(row).getByText(envCredentialsSentence())
     expect(lead).toHaveTextContent(/^Create an AWS profile: run aws configure sso or aws configure in a terminal/)
     expect(lead).not.toHaveTextContent(/Partial credentials/)
     const notice = lead.closest('[role="alert"]') as HTMLElement
     expect(notice).not.toBeNull()
-    const raw = within(notice).getByText(PARTIAL)
-    expect(raw.className).toMatch(/\bfont-mono\b/)
+    expect(within(row).queryByText(PARTIAL)).toBeNull()
+    await userEvent.setup().click(within(row).getByRole('button', { name: 'Details' }))
+    // Under the sentence, outside the alert: the step leads and the raw text reads as a detail.
+    expect(notice.contains(within(row).getByText(PARTIAL))).toBe(false)
   })
 
   it('still shows the CLI’s error as the failure when the credentials are not env vars', async () => {

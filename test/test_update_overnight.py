@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
@@ -475,6 +476,125 @@ class TestRelaunchFirst:
         assert update_overnight.relaunch_first("1.0.0") == ""
 
 
+class TestHeadlessWindowsDesktop:
+    """The Windows desktop bundle with no desktop app hosting its gateway."""
+
+    @pytest.fixture
+    def desktop(self, monkeypatch):
+        from kiro_crew.dashboard.handlers import updates_verdict
+        from kiro_crew.platform import desktop_installer_update, update_capability
+
+        knobs = SimpleNamespace(
+            headless=True, provider=False, overridden=False, unattended=True, app=False
+        )
+        for key, value in {
+            "check_status": "succeeded",
+            "update_available": True,
+            "channel_move_pending": False,
+            "latest_version": "9.9.9",
+        }.items():
+            monkeypatch.setitem(updates_verdict._update_info, key, value)
+        # What this install derives: a person's Update only, on no route.
+        monkeypatch.setattr(
+            update_capability,
+            "auto_update_effect",
+            lambda: SimpleNamespace(effect=update_capability.AUTO_EFFECT_NOTIFY, route=None),
+        )
+        monkeypatch.setattr(
+            desktop_installer_update, "headless_desktop_install", lambda: knobs.headless
+        )
+        monkeypatch.setattr(
+            desktop_installer_update, "provider_owns_updates", lambda: knobs.provider
+        )
+        monkeypatch.setattr(desktop_installer_update, "source_overridden", lambda: knobs.overridden)
+        monkeypatch.setattr(desktop_installer_update, "desktop_app_running", lambda: knobs.app)
+        knobs.local_refusal = None
+
+        def local_checks(running):
+            if knobs.local_refusal:
+                raise desktop_installer_update.DesktopUpdateError(knobs.local_refusal, "refused")
+            return None
+
+        monkeypatch.setattr(desktop_installer_update, "local_checks", local_checks)
+        monkeypatch.setattr(
+            "kiro_crew.platform.update_governance.unattended_apply_allowed",
+            lambda: knobs.unattended,
+        )
+        monkeypatch.setattr(
+            "kiro_crew.platform.context.current_context",
+            lambda: SimpleNamespace(
+                gateway_lifecycle=SimpleNamespace(overnight_supported=lambda: False)
+            ),
+        )
+        return knobs
+
+    def test_the_night_arms_the_offered_installer_and_the_switch_applies(self, desktop):
+        assert update_overnight.relaunch_first("1.0.0") == "9.9.9"
+        assert update_overnight.applies() is True
+
+    @pytest.mark.parametrize(
+        "knob",
+        [
+            "provider",  # a policy provider owns this host's updates
+            "overridden",  # KIROCREW_CDN_BASE: the host's own `kirocrew update` approves it
+        ],
+    )
+    def test_an_install_the_night_may_not_update_arms_nothing(self, desktop, knob):
+        setattr(desktop, knob, True)
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_a_policy_that_turned_unattended_applies_off_arms_nothing(self, desktop):
+        desktop.unattended = False
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_an_install_its_next_start_would_refuse_arms_nothing(self, desktop):
+        # An all-users install under an account that is not an administrator: the
+        # boot hand-off's own checks refuse it, so the night must not restart for it.
+        from kiro_crew.platform import desktop_installer_update
+
+        desktop.local_refusal = desktop_installer_update.ERR_ELEVATION
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_the_local_checks_refuse_an_all_users_install_without_admin_rights(self, monkeypatch):
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        root = Path("C:/Programs/KiroCrew")
+        monkeypatch.setattr(desktop, "_on_windows", lambda: True)
+        monkeypatch.setattr(desktop, "install_dir", lambda: root)
+        monkeypatch.setattr(desktop, "externally_managed", lambda r: False)
+        monkeypatch.setattr(desktop, "source_refusal", lambda: None)
+        monkeypatch.setattr(desktop, "desktop_channel", lambda v: "insider")
+        monkeypatch.setattr(desktop, "pinned_publishers", lambda r: ("Signer",))
+        monkeypatch.setattr(desktop, "install_scope", lambda r, entries: desktop.SCOPE_ALL_USERS)
+        with pytest.raises(desktop.DesktopUpdateError) as caught:
+            desktop.local_checks("1.0.0", is_admin=lambda: False)
+        assert caught.value.code == desktop.ERR_ELEVATION
+        assert desktop.local_checks("1.0.0", is_admin=lambda: True) == (
+            root,
+            "insider",
+            ("Signer",),
+            desktop.SCOPE_ALL_USERS,
+        )
+
+    def test_a_bundle_the_desktop_app_hosts_is_not_this_path(self, desktop):
+        desktop.headless = False
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_while_the_desktop_app_runs_the_night_arms_nothing(self, desktop):
+        desktop.app = True
+        assert update_overnight.relaunch_first("1.0.0") == ""
+
+    def test_an_update_the_last_check_does_not_offer_arms_nothing(self, desktop, monkeypatch):
+        from kiro_crew.dashboard.handlers import updates_verdict
+
+        monkeypatch.setitem(updates_verdict._update_info, "channel_move_pending", True)
+        assert update_overnight.relaunch_first("1.0.0") == ""
+
+
 # ── run_night ────────────────────────────────────────────────────────────────
 
 
@@ -594,22 +714,17 @@ class TestRunNight:
         assert _run() == "refused"
         assert disarmed == [42.0]
 
-    def test_a_channel_turn_nothing_resumes_is_waited_for(self, night, tokyo_clock):
-        # A Slack thread nobody opened here: the restart waits for it, not cuts it.
-        counts = [1, 1, 0]
-        start = tokyo_clock.now
-        outcome = _run_until(
-            _ts(2026, 12, 9, 6, 0, tz=TOKYO),
-            unresumable=lambda: counts.pop(0) if len(counts) > 1 else counts[0],
-        )
+    def test_a_channel_turn_nothing_resumes_is_not_waited_for(self, night, tokyo_clock, caplog):
+        # The night waits for nothing (the maintainer's ruling). A Slack thread nobody
+        # opened here is cut, and the log says how much such work there was.
+        with caplog.at_level("WARNING", logger=update_overnight.logger.name):
+            outcome = _run_until(_ts(2026, 12, 9, 6, 0, tz=TOKYO), unresumable=lambda: 2)
         assert outcome == "restarted"
-        assert tokyo_clock.now - start == 2 * update_overnight._GRACE_POLL_SECS
+        assert tokyo_clock.sleeps == []
+        assert "2 running item(s) no restart record resumes" in caplog.text
 
-    def test_work_that_starts_before_admission_closes_is_waited_for(self, night):
-        # A workflow run starts after the wait and the window checks read zero:
-        # the count taken once admission is closed sees it, so the night
-        # releases and ends.
-        counts = [0, 0, 1]
+    def test_work_that_starts_before_admission_closes_does_not_hold_the_restart(self, night):
+        counts = [1]
         events: list[str] = []
         state = _state()
 
@@ -624,12 +739,12 @@ class TestRunNight:
         state._restart_release = release
         outcome = _run_until(
             _ts(2026, 12, 9, 6, 0, tz=TOKYO),
-            unresumable=lambda: counts.pop(0) if len(counts) > 1 else counts[0],
+            unresumable=lambda: counts[0],
             state=state,
         )
-        assert outcome == "channel_turns"
-        assert events == ["admit force=True", "release"]
-        night.restart.assert_not_awaited()
+        assert outcome == "restarted"
+        assert events == ["admit force=True"]
+        night.restart.assert_awaited_once_with(state, force=True, admission_held=True)
 
     def test_the_restart_runs_on_the_admission_the_night_took(self, night):
         state = _state()
@@ -654,13 +769,11 @@ class TestRunNight:
         night.restart.assert_not_awaited()
         assert "to" not in json.loads(night.record.read_text())
 
-    def test_a_channel_turn_still_running_at_the_window_end_leaves_the_night(
-        self, night, tokyo_clock
-    ):
-        outcome = _run_until(_ts(2026, 12, 9, 6, 0, tz=TOKYO), unresumable=lambda: 1)
-        assert outcome == "channel_turns"
-        night.restart.assert_not_awaited()
-        assert not night.record.exists(), "the next night tries again"
+    def test_an_unreadable_unresumable_count_does_not_hold_the_restart(self, night):
+        def count() -> int:
+            raise RuntimeError("census gone")
+
+        assert _run_until(_ts(2026, 12, 9, 6, 0, tz=TOKYO), unresumable=count) == "restarted"
 
     def test_a_zone_changed_before_the_night_ran_is_still_checked(self, night, zone_name):
         # The zone moved during the check, before run_night read it: 00:10 in
@@ -672,23 +785,24 @@ class TestRunNight:
     @pytest.mark.parametrize(
         ("new_zone", "outcome"), [("UTC", "window_closed"), ("Asia/Seoul", "restarted")]
     )
-    def test_a_timezone_changed_during_the_wait_rechecks_the_window(
-        self, night, tokyo_clock, zone_name, new_zone, outcome
+    def test_a_timezone_changed_during_the_checks_rechecks_the_window(
+        self, night, tokyo_clock, zone_name, monkeypatch, new_zone, outcome
     ):
-        # 00:30 in Tokyo; a channel turn holds the restart while the person moves
-        # the zone. 15:30 UTC is daytime there; Seoul shares Tokyo's night.
+        # 00:30 in Tokyo; the person moves the zone while the night reads the
+        # census. 15:30 UTC is daytime there; Seoul shares Tokyo's night.
         tokyo_clock.now = _ts(2026, 12, 9, 0, 30, tz=TOKYO)
-        counts = [1, 0]
 
-        def unresumable() -> int:
+        def busy(_state) -> str:
             zone_name["zone"] = (new_zone, ZoneInfo(new_zone))
-            return counts.pop(0) if len(counts) > 1 else counts[0]
+            return "turns 1"
 
-        assert _run_until(_ts(2026, 12, 9, 6, 0, tz=TOKYO), unresumable=unresumable) == outcome
+        monkeypatch.setattr(update_overnight, "_busy", busy)
+        assert _run_until(_ts(2026, 12, 9, 6, 0, tz=TOKYO)) == outcome
         assert night.restart.await_count == (outcome == "restarted")
 
-    def test_an_offer_withdrawn_during_the_grace_does_not_restart(self, night, monkeypatch):
-        # A channel switch while work settles: the check stops offering the staged build.
+    def test_an_offer_withdrawn_during_the_checks_does_not_restart(self, night, monkeypatch):
+        # A channel switch while the night reads the census: the check stops
+        # offering the staged build.
         def busy(_state):
             night.waiting = ""
             return "turns 1"
@@ -703,19 +817,13 @@ class TestRunNight:
         night.restart.assert_awaited_once()
         assert tokyo_clock.sleeps == []
 
-    def test_a_busy_gateway_restarts_after_the_grace_forced(self, night, tokyo_clock):
+    def test_a_busy_gateway_restarts_at_once_forced(self, night, tokyo_clock):
+        # No grace (the maintainer's ruling): the resume carries the running work.
         night.busy = ["turns 1"]
-        start = tokyo_clock.now
         assert _run() == "restarted"
         night.restart.assert_awaited_once()
         assert night.restart.await_args.kwargs["force"] is True
-        assert tokyo_clock.now - start == update_overnight.GRACE_SECS
-
-    def test_work_that_settles_inside_the_grace_stops_the_wait(self, night, tokyo_clock):
-        night.busy = ["turns 1", "turns 1", ""]
-        start = tokyo_clock.now
-        assert _run() == "restarted"
-        assert tokyo_clock.now - start == 2 * update_overnight._GRACE_POLL_SECS
+        assert tokyo_clock.sleeps == []
 
     def test_a_refused_restart_spends_the_night_and_leaves_nothing_to_settle(self, night):
         night.restart.return_value = False
@@ -736,17 +844,16 @@ class TestRunNight:
         assert _run() == "refused"
         night.restart.assert_not_awaited()
 
-    def test_turned_off_during_the_grace_does_not_restart(self, night, monkeypatch):
+    def test_turned_off_during_the_checks_does_not_restart(self, night, monkeypatch):
         night.busy = ["turns 1"]
         answers = iter([True, False])
         monkeypatch.setattr(update_overnight, "overnight_enabled", lambda: next(answers))
         assert _run() == "off"
         night.restart.assert_not_awaited()
 
-    def test_a_window_that_closed_during_the_grace_does_not_restart(self, night, tokyo_clock):
+    def test_a_wake_past_the_windows_end_does_not_restart(self, night, tokyo_clock):
         night.busy = ["turns 1"]
-        # The window ends 30 s into the 60 s grace.
-        out = _run_until(tokyo_clock.now + 30)
+        out = _run_until(tokyo_clock.now)
         assert out == "window_closed"
         night.restart.assert_not_awaited()
 
@@ -783,10 +890,12 @@ class TestRunNight:
         assert _run() == "done_tonight"
         night.restart.assert_not_awaited()
 
-    def test_a_version_that_did_not_come_in_is_not_tried_again(self, night):
+    def test_a_version_that_did_not_come_in_is_tried_again_the_next_night(self, night):
+        # The night skips nothing it can do (the maintainer's ruling).
         night.record.write_text(json.dumps({"night": "2026-12-08", "failed": ["9.9.9"]}))
-        assert _run() == "failed_before"
-        night.restart.assert_not_awaited()
+        assert _run() == "restarted"
+        night.restart.assert_awaited_once()
+        assert json.loads(night.record.read_text())["failed"] == ["9.9.9"]
 
 
 class TestSettleLastNight:
@@ -796,12 +905,21 @@ class TestSettleLastNight:
         monkeypatch.setattr(update_overnight, "_record_path", lambda: tmp_path / "r.json")
         (tmp_path / "r.json").write_text(json.dumps({"night": "n", "from": "1.0", "to": "2.0"}))
         notes: list[tuple] = []
-        state = SimpleNamespace(notify=lambda *a: notes.append(a))
+        state = SimpleNamespace(notify=lambda *a, **kw: notes.append((*a, kw)))
         with patch("kiro_crew.__version__", "1.0"):
             assert asyncio.run(update_overnight.settle_last_night(state)) == "2.0"
             assert asyncio.run(update_overnight.settle_last_night(state)) == ""
         assert len(notes) == 1 and notes[0][0] == "update"
         assert json.loads((tmp_path / "r.json").read_text())["failed"] == ["2.0"]
+        # The bell reads it in the dashboard's language: the copy's English is the stored note.
+        _, title, body, kw = notes[0]
+        assert kw["i18n"] == {"id": "overnight_update_not_installed", "params": {"version": "2.0"}}
+        catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+        notes_copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+        for part, stored in (("title", title), ("body", body)):
+            english = notes_copy["systemNote"][f"overnight_update_not_installed_{part}"]
+            english = english.replace("{{productName}}", "Kiro Crew")
+            assert english.replace("{{version}}", "2.0") == stored
 
     def test_a_restart_that_brought_the_version_in_is_not_a_failure(self, tmp_path, monkeypatch):
         monkeypatch.setattr(update_overnight, "_record_path", lambda: tmp_path / "r.json")
@@ -811,7 +929,7 @@ class TestSettleLastNight:
             assert (
                 asyncio.run(
                     update_overnight.settle_last_night(
-                        SimpleNamespace(notify=lambda *a: notes.append(a))
+                        SimpleNamespace(notify=lambda *a, **kw: notes.append(a))
                     )
                 )
                 == ""
@@ -879,7 +997,9 @@ def test_a_staging_build_put_off_in_the_night_keeps_that_night_for_its_retry():
 
     async def retry(delay, window_end):
         order.append(f"retry:{delay}")
-        return window_end
+        # The deferred build's short retry keeps the window; the look the night
+        # takes after it finds nothing again meets the window's end.
+        return window_end if delay == orch._UPDATE_BUSY_RETRY_SECS else None
 
     sleeps = []
 
@@ -904,6 +1024,7 @@ def test_a_staging_build_put_off_in_the_night_keeps_that_night_for_its_retry():
         f"retry:{retry_delay}",
         "check",
         "night:123.0",
+        f"retry:{update_overnight.RECHECK_SECS}",
         "check",
     ]
     # The night counts as handled only after the check that was not put off.
@@ -1004,12 +1125,99 @@ def test_only_chat_turns_the_record_resumes_are_left_out():
         work_holders.Holder(work_holders.SCRIPT, "nightly"),
         work_holders.Holder(work_holders.TASK_RUNNER),
         work_holders.Holder(work_holders.UPDATE_BUILD, count=1),
+        # Running sub-agent work: cut, then resumed or announced as interrupted.
         work_holders.Holder(work_holders.SUBAGENT, count=3),
         work_holders.Holder(work_holders.UNREADABLE, "provider"),
     ]
     # An agent cron run still going: the restart cancels it, nothing reruns it.
     orch = _orch(slots=slots, census=census, cron_runs=[_task(False), _task(True)])
-    assert _unresumable(orch) == 1 + 1 + 1 + 1 + 1 + 1 + 3 + 1 + 1
+    assert _unresumable(orch) == 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+
+def test_a_running_subagent_does_not_hold_the_night():
+    from kiro_crew import work_holders
+
+    # Its manager's pending work and its own session's turn (``subagent:<id>``).
+    census = [
+        work_holders.Holder(work_holders.SUBAGENT, count=1),
+        work_holders.Holder(work_holders.SUBAGENT, turn=True),
+    ]
+    orch = _orch(census=census)
+    orch.subagent_mgr = SimpleNamespace(restart_unresumable_count=0)
+    assert _unresumable(orch) == 0
+
+
+def test_sub_agent_work_only_this_process_holds_waits():
+    orch = _orch()
+    orch.subagent_mgr = SimpleNamespace(restart_unresumable_count=2)
+    assert _unresumable(orch) == 2
+
+
+def test_an_unreadable_subagent_count_waits():
+    class _Broken:
+        @property
+        def restart_unresumable_count(self) -> int:
+            raise RuntimeError("no state")
+
+    orch = _orch()
+    orch.subagent_mgr = _Broken()
+    assert _unresumable(orch) == 1
+
+
+def test_the_subagent_restart_count_leaves_out_only_the_running_runs():
+    from kiro_crew.subagent import SubagentManager
+
+    def _run(*, done=False, started=None, parent="dashboard:chat", memory="persistent"):
+        return SimpleNamespace(
+            done=done, _exec_started=started, parent_session_key=parent, memory_mode=memory
+        )
+
+    def _mgr(agents, tasks, *, running=0, queue=(), reports=(), watchers=None, writers=None):
+        return SimpleNamespace(
+            _agents=agents,
+            _tasks=tasks,
+            _running_count=running,
+            _queue=list(queue),
+            _report_tasks=list(reports),
+            _followup_watchers=watchers or {},
+            _reconcile_task=None,
+            _abandoned_state_writers=writers or {},
+        )
+
+    # A run executing its turn: cut, then resumed or announced.
+    running = _mgr({"r": _run(started=1.0)}, {"r": _task(False)}, running=1)
+    assert SubagentManager.restart_unresumable_count.fget(running) == 0
+    agents = {
+        "r": _run(started=1.0),
+        # Parked at its spawn approval, and done but still finishing.
+        "parked": _run(),
+        "finishing": _run(done=True, started=1.0),
+    }
+    tasks = {
+        "r": _task(False),
+        "parked": _task(False),
+        "finishing": _task(False),
+        "announce:x": _task(False),
+    }
+    held = _mgr(
+        agents,
+        tasks,
+        running=2,
+        queue=[{}],
+        reports=[_task(False), _task(True)],
+        # A follow-up accepted for the running run lives only in this process.
+        watchers={"r": _task(False)},
+        writers={"w": object()},
+    )
+    assert SubagentManager.restart_unresumable_count.fget(held) == 1 + 3 + 1 + 1 + 1
+    # Executing, but with no record the next start reads (incognito) or no parent
+    # to tell: neither resumed nor announced, so each waits.
+    unannounced = _mgr(
+        {"inc": _run(started=1.0, memory="incognito"), "orphan": _run(started=1.0, parent="")},
+        {"inc": _task(False), "orphan": _task(False)},
+        running=2,
+    )
+    assert SubagentManager.restart_unresumable_count.fget(unannounced) == 2
 
 
 def test_a_cron_run_waiting_out_its_jitter_waits():

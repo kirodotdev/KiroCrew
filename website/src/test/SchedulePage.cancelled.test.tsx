@@ -70,12 +70,12 @@ describe('appRunState, cancelled run', () => {
   })
 })
 
-describe('SchedulePage Status column, cancelled run', () => {
+describe('SchedulePage Next Run cell, cancelled run', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('shows "Cancelled", not "Error", for a run the user cancelled', async () => {
+  it('shows "Cancelled", not "Failed", for a run the user cancelled', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
       jobs: [
@@ -87,12 +87,14 @@ describe('SchedulePage Status column, cancelled run', () => {
 
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Ninety minute check')).toBeInTheDocument())
-    expect(within(rowOf('Unkilled job')).getByText('Error')).toBeInTheDocument()
+    expect(within(rowOf('Unkilled job')).getByTestId('cron-failed-note')).toHaveTextContent(/^Failed/)
 
     const row = rowOf('Ninety minute check')
-    expect(within(row).getByTestId('cron-cancelled-badge')).toHaveTextContent('Cancelled')
-    expect(within(row).getByTestId('cron-cancelled-badge')).toHaveAttribute('title', CANCELLED)
-    expect(within(row).queryByText('Error')).not.toBeInTheDocument()
-    expect(within(rowOf('Crashed job')).getByText('Error')).toBeInTheDocument()
+    expect(within(row).getByTestId('cron-cancelled-badge')).toHaveTextContent(/^Cancelled/)
+    // The reason is error text: no hover-only copy of it on the row.
+    expect(within(row).getByTestId('cron-cancelled-badge')).not.toHaveAttribute('title')
+    expect(within(row).queryByTestId('cron-failed-note')).toBeNull()
+    expect(within(rowOf('Crashed job')).getByTestId('cron-failed-note')).toHaveTextContent(/^Failed/)
+    expect(within(rowOf('Crashed job')).queryByTestId('cron-cancelled-badge')).toBeNull()
   })
 })

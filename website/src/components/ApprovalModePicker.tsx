@@ -20,7 +20,9 @@ import { uiLocation } from '../uiLocations/uiLocation'
 import { activeElementIsEditable } from '../utils/editableTarget'
 import { slotTrustIsScoped } from '../utils/slotApprovalMode'
 import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
-import { useYoloAcknowledgement, YoloConfirmationText } from './yoloConfirmation'
+import { useYoloAcknowledgement, YoloConfirmationText, YoloUnlockedDenyRulesNote } from './yoloConfirmation'
+import TrustDefaultTip from './TrustDefaultTip'
+import { recordManualTrustPick } from './trustDefaultTipRecord'
 /** Single source of truth for approval-mode presentation.
  *
  *  Only the language-INDEPENDENT metadata (key, icon, colour) lives at module
@@ -117,6 +119,7 @@ function ModeRow({ segment, selected, blocked, onSelect }: {
   const description = (
     <>
       {t.desc}
+      {segment.key === 'yolo' && <>{' '}<YoloUnlockedDenyRulesNote className="mt-1" /></>}
       {segment.key === 'approve_for_me' && (
         <ul className="mt-1 list-disc space-y-0.5 pl-4">
           {approveForMeDetails().map(line => <li key={line}>{' '}{line}</li>)}
@@ -413,6 +416,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
     }
     void dispatch(changeApprovalMode({ mode: m, slot: slotKey })).then(r => {
       if (approveForMe !== undefined) refreshSession()
+      if (m === 'trust' && mode !== 'trust' && r.meta.requestStatus === 'fulfilled') recordManualTrustPick(slotKey)
       // Only a POLICY refusal is held open and reported here. Any other failure
       // keeps the existing close-and-move-on behaviour: it is transient and
       // retrying the same click is the natural response, whereas a policy denial
@@ -439,6 +443,8 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
     // row clips absolute children, and hand-rolled fixed positioning had to
     // re-derive the clamping Radix already owns — this component already
     // trusts the same machinery for its own menu).
+    <>
+    <TrustDefaultTip anchorRef={triggerBtnRef} slotKey={slotKey} remote={!!remote} busy={open || !!nudge} />
     <Popover open={!!nudge && !open}>
       <PopoverAnchor asChild>
         <div className="inline-flex shrink-0">
@@ -644,5 +650,6 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         </div>
       </PopoverContent>
     </Popover>
+    </>
   )
 }

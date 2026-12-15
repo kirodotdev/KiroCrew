@@ -9,13 +9,10 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 import os as _os
 import re as _re
 
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 
 def deepseek_env_plaintext_keys(raw: object) -> tuple[str, ...]:
@@ -249,14 +246,18 @@ def coerce_child_env_defaults(raw: object) -> dict[str, str]:
     canonical ``str(int)`` form (``"04"`` becomes ``"4"``). Nothing is stripped.
     The warning names the key only, never the value.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not isinstance(raw, dict):
         if raw is not None:
-            logger.warning("agent.child_env_defaults is not a mapping; ignoring it")
+            _warn_agent_field_once("agent.child_env_defaults is not a mapping; ignoring it")
         return {}
     out: dict[str, str] = {}
     for key, value in raw.items():
         if key not in CHILD_ENV_DEFAULT_NAMES:
-            logger.warning(
+            _warn_agent_field_once(
                 "agent.child_env_defaults: ignoring %r, only %s are accepted",
                 key if isinstance(key, str) else type(key).__name__,
                 ", ".join(sorted(CHILD_ENV_DEFAULT_NAMES)),
@@ -271,7 +272,7 @@ def coerce_child_env_defaults(raw: object) -> dict[str, str]:
             else 0
         )
         if not CHILD_ENV_DEFAULT_MIN <= count <= CHILD_ENV_DEFAULT_MAX:
-            logger.warning(
+            _warn_agent_field_once(
                 "agent.child_env_defaults: ignoring %s, the value must be a decimal "
                 "integer string from %d to %d",
                 key,
@@ -599,9 +600,13 @@ def coerce_agent_env(raw: object) -> dict[str, str]:
     imports the sandbox module. A config write refuses all of these up front
     (:func:`agent_env_write_refusals`); this drop is for a hand edit.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not isinstance(raw, dict):
         if raw is not None:
-            logger.warning("agent.env is not a mapping; ignoring it")
+            _warn_agent_field_once("agent.env is not a mapping; ignoring it")
         return {}
     out: dict[str, str] = {}
     for key, value in raw.items():
@@ -609,7 +614,7 @@ def coerce_agent_env(raw: object) -> dict[str, str]:
         if reason is None and isinstance(key, str) and isinstance(value, str):
             out[key] = value
         else:
-            logger.warning("agent.env: ignoring %r, %s", key, reason)
+            _warn_agent_field_once("agent.env: ignoring %r, %s", key, reason)
     return out
 
 

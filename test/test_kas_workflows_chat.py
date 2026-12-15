@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,7 @@ from kiro_crew.config import live
 from kiro_crew.kas_workflows import chat
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
+from kiro_crew.testing.wait import await_until
 
 
 def _cfg(backend: str = ACP_BACKEND_KAS, on: bool = True) -> SimpleNamespace:
@@ -96,6 +98,35 @@ async def test_the_record_of_chats_with_workflows_is_bounded(monkeypatch):
     assert list(chat._ENABLED_CHATS) == ["chat-1", "chat-2"]
 
 
+@pytest.mark.asyncio
+async def test_a_chat_session_started_during_the_wiring_reads_the_switch_after_it(monkeypatch):
+    # Given: the switch on, and a gateway start whose turn starter install has not run yet
+    monkeypatch.setattr(live, "snapshot", lambda: _cfg(on=True))
+    monkeypatch.setattr(router_mod, "_TURN_STARTER", None)
+    monkeypatch.setattr(router_mod, "_ROUTER", None)
+    real_enabled = chat.chat_workflows_enabled
+    wired_at_read: list[bool] = []
+
+    def enabled() -> bool:
+        wired_at_read.append(router_mod.turn_starter_installed())
+        return real_enabled()
+
+    monkeypatch.setattr(chat, "chat_workflows_enabled", enabled)
+
+    async def install() -> None:
+        router_mod.install_turn_starter(object())
+
+    # When: a chat's session start asks first, and the install task is created after it
+    asking = asyncio.create_task(chat.wants_workflows("dashboard:chat-1"))
+    wiring = asyncio.create_task(install())
+    chat.note_dashboard_wiring(wiring)
+    answer = await await_until(asking, what="the session start's answer")
+
+    # Then: it read the switch once the install had ended, and gets the surface
+    assert wired_at_read == [True]
+    assert answer is True
+
+
 # ── What a session is sent ──
 
 
@@ -131,28 +162,6 @@ def test_the_setting_merges_into_whatever_meta_is_there():
     odd: dict = {"_meta": {"kiro": {"settings": {"workflows": "x"}}}}
     merged = with_client_meta_settings(odd, chat.workflow_settings(False))
     assert merged["_meta"]["kiro"]["settings"]["workflows"] == {"enabled": False}
-
-
-def test_only_a_session_driven_with_workflows_on_is_remembered(monkeypatch):
-    monkeypatch.setattr(chat, "_WORKFLOW_SESSIONS", {})
-    monkeypatch.setattr(chat, "_MAX_WORKFLOW_SESSIONS", 2)
-    chat.note_workflow_session("s1", on=True)
-    chat.note_workflow_session("s2", on=False)
-    assert chat.was_workflow_session("s1") and not chat.was_workflow_session("s2")
-    chat.note_workflow_session("s1", on=False)
-    assert not chat.was_workflow_session("s1")
-    for sid in ("a", "b", "c"):
-        chat.note_workflow_session(sid, on=True)
-    assert len(chat._WORKFLOW_SESSIONS) == 2, "bounded, oldest dropped"
-    assert not chat.was_workflow_session("a") and chat.was_workflow_session("c")
-
-
-def test_a_huge_session_id_is_remembered_in_a_fixed_size_key(monkeypatch):
-    monkeypatch.setattr(chat, "_WORKFLOW_SESSIONS", {})
-    huge = "s" * 1_000_000
-    chat.note_workflow_session(huge, on=True)
-    assert chat.was_workflow_session(huge)
-    assert all(len(key) <= 64 for key in chat._WORKFLOW_SESSIONS), "the id is not kept whole"
 
 
 # ── The rewind guard ──
