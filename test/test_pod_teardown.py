@@ -57,7 +57,7 @@ class TestCleanupHome:
 
 
 class TestCleanupHomeVerifies:
-    """``rmtree`` runs with ``ignore_errors`` (a partially-removed tree is still
+    """The removal never raises (a partially-removed tree is still
     progress), so ``cleanup_home``'s return value is the only signal a caller has
     that the HOME is actually gone. A constant 0 is what let ``pod down`` print
     "zero residue" over a directory still on disk."""

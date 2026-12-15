@@ -419,7 +419,7 @@ def test_stop_pod_does_not_reap_the_home_on_a_failed_unload(cfg, monkeypatch):
 
 
 def test_stop_pod_reports_a_surviving_home_instead_of_claiming_zero_residue(cfg, monkeypatch):
-    """cleanup_home deletes with ignore_errors, so its failure is SILENT.
+    """cleanup_home deletes without ever raising, so its failure is SILENT.
 
     On systemd, ExecStopPost owns teardown and a failure shows up as a unit
     failure. Here nothing would notice, so stop_pod must verify rather than trust

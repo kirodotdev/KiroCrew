@@ -37,6 +37,8 @@ from kiro_crew import platform_compat_files as pcf
 from kiro_crew import snapshot as snap
 from kiro_crew.apps import registry
 from kiro_crew.apps.builtins.auto_improvement.backend import pr_watchers as W
+from kiro_crew.pod import runtime as pod_runtime
+from kiro_crew.pod.config import PodConfig
 
 #: The real read-only attribute exists only on Windows, so that parameter is collected
 #: only there. The simulated one runs everywhere.
@@ -168,6 +170,17 @@ class TestRule1RemovingAGitTreeClearsTheReadOnlyBit:
 
         assert failed == []
         assert sorted(p.name for p in (home / "workspace").iterdir()) == ["note.md"]
+
+    def test_a_pod_home_goes_with_the_clones_its_gateway_adopted_apps_from(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only_objects: None
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
+        cfg = PodConfig.load()
+        home = cfg.home_dir("served")
+        _plant_checkout(home / "app-sources" / "demoapp")
+
+        assert pod_runtime.cleanup_home(cfg, "served") == 0
+        assert not home.exists()
 
     @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX walks the tree by descriptor")
     def test_a_posix_restore_removal_never_retries_a_refused_unlink_by_path(
@@ -329,6 +342,8 @@ _GIT_TREE_SITES = [
     ("cli_commands_workspace.py", "_handle_workspace._rollback_install", "staged_path"),
     ("dashboard/file_api/workspaces.py", "api_workspaces_create._drop_staging", "staging"),
     ("dashboard/file_api/workspaces.py", "api_workspaces_create", "staged_path"),
+    # A pod HOME holds the clones its gateway adopts apps from (`app-sources/`).
+    ("pod/runtime_home.py", "_rmtree_bounded", "unresolved"),
 ]
 
 _HELPERS = frozenset({"rmtree_force", "_rmtree_force_settled", "_rmtree_or_raise"})
