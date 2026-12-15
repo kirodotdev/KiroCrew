@@ -439,3 +439,99 @@ class TestTurnEffortRestoration:
         assert _writes(provider) == [BACKGROUND_LEVEL, BOT_LEVEL]
         assert option["currentValue"] == BOT_LEVEL
         assert provider._turn_effort_client is None
+
+
+class TestTurnEffortAfterAModelSwitch:
+    @pytest.mark.asyncio
+    async def test_a_person_turn_restores_the_new_models_ceiling(
+        self, tmp_path, role_efforts
+    ) -> None:
+        from test_effort_not_offered_by_model import SONNET, _sonnet_option
+
+        from kiro_crew.dashboard.chat_turn.turn_kind_effort import apply_turn_kind_effort
+
+        role_efforts({"background": BACKGROUND_LEVEL})
+        provider = _bot_provider(tmp_path)
+        client = provider._client
+        client._acp_config_options[0]["currentValue"] = BOT_LEVEL
+
+        async def _write(option_id, value) -> None:
+            option = client._acp_config_options[0]
+            assert option_id == option["id"]
+            assert value in [entry["value"] for entry in option["options"]]
+            option["currentValue"] = value
+
+        client.set_config_option = AsyncMock(side_effect=_write)
+        slot = _member_slot()
+        await apply_turn_kind_effort(_turn(slot, provider, person=False))
+        assert _running(provider) == BACKGROUND_LEVEL
+        assert provider._turn_effort_restore == BOT_LEVEL
+
+        client._model = SONNET
+        client._acp_config_options = [_sonnet_option()]
+        assert await provider.reapply_live_effort(BOT_LEVEL) is True
+        assert provider._resolve_effort() is None
+        assert provider._inherited_effort == ""
+        await apply_turn_kind_effort(_turn(slot, provider, person=False))
+        assert _running(provider) == BACKGROUND_LEVEL
+
+        await apply_turn_kind_effort(_turn(slot, provider, person=True))
+
+        assert _writes(provider) == [BACKGROUND_LEVEL, BACKGROUND_LEVEL, "high"]
+        assert _running(provider) == "high"
+        assert provider._turn_effort_client is None
+        assert provider._turn_effort_restore == ""
+        assert provider._effort_per_model == {OPUS: BOT_LEVEL}
+        await apply_turn_kind_effort(_turn(slot, provider, person=True))
+        assert _writes(provider) == [BACKGROUND_LEVEL, BACKGROUND_LEVEL, "high"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("own", ["low", "minimal"])
+    async def test_a_restore_with_no_lower_offered_level_warns_and_stays_armed(
+        self, tmp_path, caplog, own
+    ) -> None:
+        from test_effort_not_offered_by_model import SONNET, _sonnet_option
+
+        provider = _pi_provider(tmp_path, OPUS, {**_opus_option(), "currentValue": own})
+        assert await provider.apply_turn_effort(BACKGROUND_LEVEL) is True
+        client = provider._client
+        client._model = SONNET
+        client._acp_config_options = [
+            {
+                **_sonnet_option(),
+                "options": [{"value": value, "name": value} for value in ("medium", "high")],
+            }
+        ]
+
+        with caplog.at_level("WARNING", logger="kiro_crew.providers.acp"):
+            assert await provider.apply_turn_effort("") is False
+
+        assert _writes(provider) == [BACKGROUND_LEVEL]
+        assert provider._turn_effort_client is client
+        assert provider._turn_effort_restore == own
+        assert any(
+            record.levelname == "WARNING" and "restore" in record.getMessage()
+            for record in caplog.records
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_failed_restore_write_warns_and_can_be_retried(self, tmp_path, caplog) -> None:
+        from kiro_crew.acp.client import AcpError
+
+        provider = _bot_provider(tmp_path)
+        assert await provider.apply_turn_effort(BACKGROUND_LEVEL) is True
+        client = provider._client
+        client.set_config_option.side_effect = AcpError("Unknown config option")
+
+        with caplog.at_level("WARNING", logger="kiro_crew.providers.acp"):
+            assert await provider.apply_turn_effort("") is False
+
+        assert provider._turn_effort_client is client
+        assert any(
+            record.levelname == "WARNING" and "restore" in record.getMessage()
+            for record in caplog.records
+        )
+        client.set_config_option.side_effect = None
+        assert await provider.apply_turn_effort("") is True
+        assert provider._turn_effort_client is None
+        assert provider._turn_effort_restore == ""

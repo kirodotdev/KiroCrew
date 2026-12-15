@@ -759,10 +759,11 @@ async def apply_turn_effort(self: AcpProvider, level: str) -> bool:
 
     The level put back is the one the session resolves, else the one it inherits,
     else the level its effort option named before the first push: a session that
-    runs the model's own level has no other name for it. A push is refused when
-    none of the three names a level, since nothing could undo it. False when the
-    push or the restore cannot run here; the turn then runs at whatever level the
-    session holds.
+    runs the model's own level has no other name for it. If the current model does
+    not offer it, restore the highest offered Crew level not above it. A push
+    is refused when none of the three names a level, since nothing could undo it.
+    False when the push or the restore cannot run here; the turn then runs at
+    whatever level the session holds.
     """
     client = self._client
     option_id = effort_config_option_id(self._client.backend)
@@ -778,10 +779,22 @@ async def apply_turn_effort(self: AcpProvider, level: str) -> bool:
             # the session's own level.
             return True
         own = self._resolve_effort() or self._inherited_effort or self._turn_effort_restore
-        if not own or not await self._set_effort_config_option(own):
+        target = own
+        if own and not self.accepts_effort_level(own):
+            offered = client.get_valid_effort_levels()
+            ladder = EFFORT_LEVELS[: EFFORT_LEVELS.index(own) + 1] if own in EFFORT_LEVELS else ()
+            target = next((candidate for candidate in reversed(ladder) if candidate in offered), "")
+        if not target or not await self._set_effort_config_option(target):
+            logger.warning(
+                "ACP turn effort not restored: backend=%s model=%s effort=%s target=%s",
+                client.backend,
+                self._effort_model,
+                own,
+                target or "none",
+            )
             return False
-        self._turn_effort_client = None
-        logger.info("ACP turn effort restored: backend=%s effort=%s", client.backend, own)
+        _forget_turn_effort(self)
+        logger.info("ACP turn effort restored: backend=%s effort=%s", client.backend, target)
         return True
     if not self.accepts_effort_level(level):
         return False
