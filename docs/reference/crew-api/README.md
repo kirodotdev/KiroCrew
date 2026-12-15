@@ -49,7 +49,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#get-v1crewartifactsartifact_idcomments) | List comments | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#post-v1crewartifactsartifact_idcomments) | Post a comment or reply | Available now: owner and apps | preview |
 | [`POST /v1/crew/github/commands/{command_id}`](public-crew.md#post-v1crewgithubcommandscommand_id) | Run an approved gh command for an installed App | Available now: apps only | preview |
-| [`POST /v1/crew/notifications`](public-notifications.md#post-v1crewnotifications) | Send the user a notification | Planned | preview |
+| [`POST /v1/crew/notifications`](public-notifications.md#post-v1crewnotifications) | Send the user a notification | Available now: owner and apps | preview |
 | [`GET /v1/crew/schedules`](public-schedules.md#get-v1crewschedules) | List this grant's schedules | Planned | stable |
 | [`POST /v1/crew/schedules`](public-schedules.md#post-v1crewschedules) | Create a schedule | Planned | stable |
 | [`PATCH /v1/crew/schedules/{schedule_id}`](public-schedules.md#patch-v1crewschedulesschedule_id) | Change, pause or resume | Planned | stable |
@@ -66,6 +66,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`DELETE /v1/crew/webhooks/{webhook_id}`](public-webhooks.md#delete-v1crewwebhookswebhook_id) | Delete a webhook subscription | Planned | stable |
 | [`DELETE /v1/files/{file_id}`](public-files.md#delete-v1filesfile_id) | Delete a file this grant uploaded | Planned | stable |
 | [`GET /v1/crew/grant`](public-crew.md#get-v1crewgrant) | Read the app's own grant | Available now: owner and apps | preview |
+| [`POST /v1/crew/token`](public-crew.md#post-v1crewtoken) | Trade an entry grant's client id and secret for an access token | Available now: apps only | preview |
 
 ## Owner endpoints
 
@@ -75,6 +76,7 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 |---|---|---|---|
 | [`GET /v1/crew/owner/bots`](owner-bots.md#get-v1crewownerbots) | Bot roster (the full list, Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/grants`](owner-grants.md#get-v1crewownergrants) | List grants (with usage) | Available now: owner only | stable |
+| [`POST /v1/crew/owner/grants`](owner-grants.md#post-v1crewownergrants) | Make an entry grant for an app on another machine | Available now: owner only | preview |
 | [`PATCH /v1/crew/owner/grants/{grant_id}`](owner-grants.md#patch-v1crewownergrantsgrant_id) | Tighten a grant: lower quota, remove Bots, change sensitivity and notification limit | Available now: owner only | stable |
 | [`DELETE /v1/crew/owner/grants/{grant_id}`](owner-grants.md#delete-v1crewownergrantsgrant_id) | Revoke a grant | Available now: owner only | stable |
 | [`POST /v1/crew/owner/grants/{grant_id}/resume`](owner-grants.md#post-v1crewownergrantsgrant_idresume) | Resume a paused or throttled grant | Available now: owner only | stable |

@@ -2,8 +2,10 @@
 
 kiro-cli anchors ``(touch|mkdir) .*`` at both ends, so it denies ``mkdir d``; the
 KAS engine splits it into ``touch *`` and ``mkdir *`` when it reads an agent
-profile itself. The projection sends the same globs, since the gate cannot read
-alternation and would otherwise let ``mkdir d`` run.
+profile itself. The projection sends the same globs, so the engine refuses
+``mkdir d`` where it asks. Crew's gate reads a grouped alternation itself and
+refuses what it names on every approval policy; a top-level one it still cannot
+read, so the worker's hold on such an entry stays.
 """
 
 from __future__ import annotations
@@ -105,13 +107,28 @@ def test_the_split_is_bounded():
     assert len(deny_alternatives("(a|b)" * 6)) == 64
 
 
-def test_a_split_deny_lifts_no_shell_grant():
-    """The deny now travels, but Crew still cannot read it, so a shell grant beside
-    it stays at the prompt exactly as before: nothing new runs unasked."""
+def test_a_split_deny_lifts_the_shell_grant_behind_the_gates_check():
+    """The deny travels, and Crew reads a grouped alternation as wide as kiro-cli, so
+    the shell grant beside it is answered only once the gate checks the deny: the
+    grant is recorded under the deny, never answered unconditionally."""
     from kiro_crew.acp.kas_permissions import CREW_SPEC_DENIES_KEY
 
     out = kas_agents.to_client_custom_agent(
         "a", _spec(["(rm|shred) .*"], allowedTools=["shell"]), "p"
+    )
+    assert "execute_bash" not in out.get("_crewAnsweredBuiltins", ())
+    record = out[CREW_SPEC_DENIES_KEY]
+    assert record["deniedCommands"] == ["(rm|shred) .*"]
+    assert "execute_bash" in record["builtins"]
+
+
+def test_a_top_level_alternation_lifts_no_shell_grant():
+    """Crew cannot read a top-level ``|`` as wide as kiro-cli, so a shell grant
+    beside it stays at the prompt exactly as before: nothing new runs unasked."""
+    from kiro_crew.acp.kas_permissions import CREW_SPEC_DENIES_KEY
+
+    out = kas_agents.to_client_custom_agent(
+        "a", _spec(["rm .*|shred .*"], allowedTools=["shell"]), "p"
     )
     assert "execute_bash" not in out.get("_crewAnsweredBuiltins", ())
     assert CREW_SPEC_DENIES_KEY not in out

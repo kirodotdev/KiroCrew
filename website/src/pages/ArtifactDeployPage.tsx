@@ -16,6 +16,7 @@ import InfoTip from '../components/InfoTip'
 import { safeHttpUrl } from '../lib/safeUrl'
 import { copyToClipboard, copyCode } from '../utils/clipboard'
 import { formatCost } from '../utils/formatCost'
+import { shlexQuote } from '../utils/posixQuote'
 
 import { i18nT } from '../i18n/t'
 import { Trans } from 'react-i18next'
@@ -513,7 +514,10 @@ export default function ArtifactDeployPage() {
               <b>{i18nT('pages.artifactDeployPage.4_optional_install_auto_cleanup')}</b>
               <div>{i18nT('pages.artifactDeployPage.auto_cleanup_explainer')}</div>
               <div style={{ marginTop: 6 }}>
-                <CmdRow text={`${cleanupScriptPath} --profile ${defaultProfile || '<profile>'} --region ${npRegion || 'us-west-2'}`} />
+                {/* The script path arrives already shlex-quoted from the gateway; the
+                    profile and region are quoted here the same way, so a value with a
+                    space or `;` stays one argument when the line is pasted. */}
+                <CmdRow text={`${cleanupScriptPath} --profile ${defaultProfile ? shlexQuote(defaultProfile) : '<profile>'} --region ${shlexQuote(npRegion.trim() || 'us-west-2')}`} />
               </div>
             </div>
             <span style={{ color: 'var(--accent)', fontSize: 12, cursor: 'default' }}>

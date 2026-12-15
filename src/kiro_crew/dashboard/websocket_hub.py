@@ -892,16 +892,35 @@ class WebSocketHub:
         Same audience (owner sockets only), same per-tab bound and same drop rule
         for a tab that stopped reading. The payload is sent as one websocket binary
         message, untouched: the live browser card decodes its own header
-        (``browser_harness.screencast.decode_frame``). Nothing here inspects or
+        (``live_frames.decode_frame``). Nothing here inspects or
         logs the bytes, which may be a frame of a logged-in page.
         """
         return await self._deliver_owners(bytes(payload))
 
-    async def _deliver_owners(self, msg: str | bytes) -> int:
+    async def deliver_ws_host_owners(self, msg_type: str, data: WsPayload) -> int:
+        """``deliver_ws_owners`` to the host owner's sockets alone: none a teammate opened.
+
+        A Shared Crew teammate's socket is an owner socket, but it fails
+        ``redaction_audience.socket_reads_as_owner`` and is skipped, never sent a
+        redacted copy. For a surface only the machine owner may see, such as the
+        Computer Use live stream.
+        """
+        return await self._deliver_owners(
+            json.dumps({"type": msg_type, "data": data}), host_only=True
+        )
+
+    async def deliver_ws_host_owners_bytes(self, payload: bytes) -> int:
+        """``deliver_ws_owners_bytes`` to the host owner's sockets alone: none a teammate opened."""
+        return await self._deliver_owners(bytes(payload), host_only=True)
+
+    async def _deliver_owners(self, msg: str | bytes, *, host_only: bool = False) -> int:
+        owners = self._owner._owner_ws_clients
         targets = [
             ws
-            for ws in list(self._owner._owner_ws_clients)
-            if not ws.closed and not self._drop_if_stalled(ws)
+            for ws in list(owners)
+            if not ws.closed
+            and (not host_only or redaction_audience.socket_reads_as_owner(ws, owners))
+            and not self._drop_if_stalled(ws)
         ]
         if not targets:
             return 0

@@ -436,6 +436,14 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         secret_env_pending_pin=_guard_str("secret_env_pending_pin"),
         secret_env_pending_ts=_guard_num("secret_env_pending_ts", 0.0),
         secret_env_resurfaced_pin=_guard_str("secret_env_resurfaced_pin"),
+        # Anything but a list of strings loads as no allowed rule, so the job still runs.
+        deny_rule_allows=(
+            list(_allows)
+            if isinstance(_allows := j.get("deny_rule_allows"), list)
+            and all(isinstance(r, str) for r in _allows)
+            else []
+        ),
+        deny_rule_allows_pin=_guard_str("deny_rule_allows_pin"),
     )
     # Measured on what the save writes back, so a coerced field does not count.
     # Skipping the record rather than clearing the field keeps a too-deep
@@ -653,6 +661,9 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["notify_only"] = True
     if j.secret_env_resurfaced_pin:
         record["secret_env_resurfaced_pin"] = j.secret_env_resurfaced_pin
+    if j.deny_rule_allows or j.deny_rule_allows_pin:
+        record["deny_rule_allows"] = j.deny_rule_allows
+        record["deny_rule_allows_pin"] = j.deny_rule_allows_pin
     if j.on_tab_close == "fresh":
         record["on_tab_close"] = "fresh"
     # ``""`` (no caption) is a setting, unlike ``None`` (the default caption).
@@ -698,6 +709,8 @@ _KNOWN_JOB_KEYS = frozenset(
             new_chat_per_run=True,
             notify_only=True,
             secret_env_resurfaced_pin="-",
+            deny_rule_allows=["-"],
+            deny_rule_allows_pin="-",
             on_tab_close="fresh",
             header="-",
             channel_type="-",

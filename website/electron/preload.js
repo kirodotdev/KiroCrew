@@ -333,6 +333,15 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("desktopSignInAPI", {
   signInAgain: () => ipcRenderer.invoke("dashboard:sign-in-again"),
 });
 
+// Asks macOS for Computer Use's Accessibility grant, from a setup click, for
+// the gateway this app runs. One word in, one word back from a closed set: the
+// main process decides from the sender, the window's last real input and who
+// started the gateway (computer-use-grant.js). macOS only; absent in plain
+// browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") contextBridge.exposeInMainWorld("computerUseGrantAPI", {
+  ask: (grant) => ipcRenderer.invoke("computer-use:ask-grant", grant),
+});
+
 // Remote Crew panes reached through the app's managed SSH forward. Each pane
 // loads a port the crew's gateway opened on its own machine, so in client-only
 // mode the app's keeper must carry that port too. `forwardPorts` names the

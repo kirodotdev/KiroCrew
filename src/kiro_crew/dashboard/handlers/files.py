@@ -398,6 +398,7 @@ from kiro_crew.git_no_index_diff import (  # noqa: F401 - owner: editor
     no_index_diff,
     patch_hunks,
 )
+from kiro_crew.git_output import git_output_args  # noqa: F401 - owner: editor
 from kiro_crew.git_worktree_scope import (  # noqa: F401
     git_path_output,
     worktree_probe_failure_is_empty_scope,
@@ -432,7 +433,6 @@ from kiro_crew.platform.context import (  # noqa: F401
 )
 from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     git_command_env,
-    git_output_args,
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401

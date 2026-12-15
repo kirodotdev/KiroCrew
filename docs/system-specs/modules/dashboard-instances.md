@@ -510,11 +510,11 @@ reports its fields unresolved and each reader that reads the tree
 
 The Bot hears about it in its `[DASHBOARD]` turn block. `build_member_section` passes the
 crew name to `turn_block`, which reads the page in force the way the tab does
-(`member_dashboard.read_fields`), but from the slot's newest unit where the tab and
-`dashboard_fields` take the live session's: the prompt build is not handed the live unit,
-and the session-fold paths the shipped templates bind are top-level keys every value
-of the fold carries, so for those pages the line is the same on either unit (an
-operator template that binds a deeper path can differ). It adds
+(`member_dashboard.read_fields`), from the same unit as the tab and `dashboard_fields`:
+the live session's. The dashboard installs its state on the context builder
+(`ContextBuilder.dashboard_state`), and the member section and a V1 Bot's warm-turn
+notice (`unresolved_notice`) hand it to the read. A build with no dashboard state (a
+CLI, a test) reads the slot's newest unit. It adds
 one line (`dashboard.unresolved` in
 `crewmate_prompts.json`) naming up to three fields with their reason and counting the
 rest, then saying what to do: check the folds with `dashboard_types`, then

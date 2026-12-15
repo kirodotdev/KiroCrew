@@ -246,6 +246,9 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # event, reopen, close): small fixed-shape bodies, so the route keeps a 4 KiB
     # cap of its own, well under the shared default.
     "handlers/browser_live.py::_run": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
+    # The desktop live view's posts (visibility, ack): a session key, a client id
+    # and one flag or frame number, so the route caps the body at 4 KiB.
+    "handlers/computer_use_live.py::_run": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
     # An app page's media button: a session key, an action and one number, so the
     # route caps the body at 1 KiB, well under the shared default.
     "handlers/browser_media.py::api_browser_media": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),

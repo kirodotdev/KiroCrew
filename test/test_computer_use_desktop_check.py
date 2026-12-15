@@ -12,7 +12,13 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.computer_use import check_record, desktop_check, floors, x11_capture
+from kiro_crew.computer_use import (
+    capture_macos,
+    check_record,
+    desktop_check,
+    floors,
+    x11_capture,
+)
 from kiro_crew.computer_use.types import (
     MIN_SCREENSHOT_MAX_PX,
     OMITTED_BLANK_FRAME,
@@ -406,11 +412,16 @@ def test_every_capture_reason_is_one_short_sentence() -> None:
         assert reason and reason == reason.strip() and not reason.endswith(".")
 
 
-def test_the_reasons_are_the_codes_the_linux_capture_stamps_and_the_floors() -> None:
-    """The check runs on the built-in Linux driver only, so it names each code that
-    driver's capture can stamp and each floor that withholds an image, and no code
-    another platform's capture stamps."""
-    stamped = {value for name, value in vars(x11_capture).items() if name.startswith("OMITTED_")}
+def test_the_reasons_are_the_codes_the_linux_and_macos_captures_stamp_and_the_floors() -> None:
+    """The check runs on the built-in Linux and macOS drivers, so it names each code
+    their captures can stamp and each floor that withholds an image, and no code
+    only the Windows capture stamps."""
+    stamped = {
+        value
+        for module in (x11_capture, capture_macos)
+        for name, value in vars(module).items()
+        if name.startswith("OMITTED_")
+    }
     withheld = {value for name, value in vars(floors).items() if name.startswith("WITHHELD_")}
     assert stamped and withheld
     assert set(desktop_check.CAPTURE_REASONS) == stamped | withheld

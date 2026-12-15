@@ -266,7 +266,7 @@ Each cycle:
    | `progress` | informational | nothing |
    | `done` | the worker CLAIMS acceptance is met | verify (step 3) |
    | `blocked` | an external dependency stopped the work | clear it or re-plan around it; when you answer the worker, `session_send` it with `steer: true`, then `work_ledger_record` `action=decide` |
-   | `question` | your own decision is needed | `session_send` the answer with `steer: true`, then `work_ledger_record` `action=decide`; `session_read_message` the reply |
+   | `question` | your own decision is needed | `session_send` the answer with `steer: true`, then `work_ledger_record` `action=decide`; `session_read_message` the reply. A person's hold: no send, no `decide` |
 
    **A person's steer outranks your decision**: before any `action=decide` or
    instruction, read that item's events for a newer `steer` and follow it.

@@ -198,6 +198,14 @@ declare global {
     signInAgain: () => Promise<{ tokenAccepted: boolean; ownerOk: boolean }>
   }
 
+  /** Has macOS ask for Computer Use's Accessibility grant, from a setup click,
+   *  for the gateway the desktop app runs (`electron/computer-use-grant.js`).
+   *  Resolves one word; see `GrantAnswer` in pages/settings/computerUseSetup.ts.
+   *  macOS desktop app only. */
+  interface ComputerUseGrantAPI {
+    ask: (grant: 'accessibility') => Promise<string>
+  }
+
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in
    *  client-only mode. `forwardPorts` names the ports this window's panes load
    *  and resolves once each has been tried: `up` or `down` per port, or null
@@ -459,6 +467,7 @@ declare global {
     remoteCrewSetupAPI?: RemoteCrewSetupAPI
     gatewayRestartAPI?: GatewayRestartAPI
     desktopSignInAPI?: DesktopSignInAPI
+    computerUseGrantAPI?: ComputerUseGrantAPI
     remoteCrewPaneAPI?: RemoteCrewPaneAPI
     crashReportsAPI?: CrashReportsAPI
     wslAPI?: WslAPI

@@ -206,8 +206,11 @@ INSTALLED_ONLY = ("POST", "/v1/crew/github/commands/{command_id}")
 #: The route a local grant reaches only with the entitlement ``knowledge.read``
 #: (crew_api_knowledge). ``ALL_SCOPES`` asks for no entitlement, so it holds none.
 KNOWLEDGE = ("POST", "/v1/crew/knowledge/search")
+#: The route a local grant reaches only with ``notifications.send``
+#: (crew_api_notifications).
+NOTIFICATIONS = ("POST", "/v1/crew/notifications")
 #: The served routes the ``ALL_SCOPES`` grant is refused ``entitlement_required`` on.
-NEEDS_ENTITLEMENT = {INSTALLED_ONLY, KNOWLEDGE}
+NEEDS_ENTITLEMENT = {INSTALLED_ONLY, KNOWLEDGE, NOTIFICATIONS}
 
 
 def test_the_routes_that_serve_an_app_credential() -> None:
@@ -245,12 +248,15 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("POST", "/v1/crew/artifacts/{artifact_id}/comments"),
         INSTALLED_ONLY,
         KNOWLEDGE,
+        NOTIFICATIONS,
     }
     # A served route needs no entitlement, except one an installed App's grant alone
-    # holds and the knowledge search's, which local authorization gives.
+    # holds and the knowledge search's and notification send's, which local
+    # authorization gives.
+    local = {"knowledge.read", "notifications.send"}
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC
-        assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), "knowledge.read"}
+        assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), *local}
     assert crew_api_auth.app_owner_only_routes() == set()
 
 

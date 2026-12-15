@@ -48,6 +48,8 @@
     "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && CHANGELOG_BASE_REF=\"$BASE\" python3 scripts/check_changelog_history.py",
     "python3 scripts/check_decisions_history.py --test",
     "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && DECISIONS_BASE_REF=\"$BASE\" python3 scripts/check_decisions_history.py",
+    "python3 scripts/check_app_sdk_level_files.py --test",
+    "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && APP_SDK_LEVEL_BASE_REF=\"$BASE\" python3 scripts/check_app_sdk_level_files.py",
     "python3 scripts/check_metrics_schema_history.py --test",
     "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && METRICS_SCHEMA_BASE=\"$BASE\" python3 scripts/check_metrics_schema_history.py",
     "python3 scripts/check_focus_cue.py --test",
