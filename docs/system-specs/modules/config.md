@@ -4262,6 +4262,8 @@ class ComputerUseConfig:          # config/sections_computer_use.py
     screenshot_jpeg_quality: int = 55   # JPEG quality (NOT browse's 70); 1280/q55 measured at ~8.3K tokens vs 41K for a raw PNG
     cursor_motion: bool = False         # macOS and Windows cosmetic overlay; draws a fake cursor and grants no capability
     refresh_diff: bool = False          # an action's refresh may list only the changed rows (macOS, Windows)
+    live: ComputerUseLiveConfig         # the owner's live view: enabled=False, max_fps=5
+    desktop_agent: ComputerUseDesktopAgentConfig  # the desktop agent panel: speak_replies=False
 
 @dataclass
 class AwsConfig:
@@ -4728,6 +4730,15 @@ choices and an unknown key with `400 invalid_field_type`, and writes nothing.
 An agent shell that can write `config.json` can turn it on, so "off by default" does
 not mean "nobody gets it without choosing". What it can then cause is bounded by the
 stream's own start conditions, not by this setting.
+
+#### `computer_use.desktop_agent`: the desktop agent panel's preferences
+
+`ComputerUseDesktopAgentConfig` (`config/sections_computer_use.py`) nests on
+`ComputerUseConfig` as `desktop_agent`, with one field, `speak_replies` (default
+**off**; only a real `true` turns it on). It is a preference the panel shows: it
+grants nothing and applies live, and the desktop agent's switch that does decide what
+the agent sees, screenshots, is the keystone's `desktop_agent_screenshots`, not a
+field here ([computer-use.md](computer-use.md#the-desktop-agent-macos)).
 
 ### Session Environments: configuration only
 

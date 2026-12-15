@@ -455,7 +455,10 @@ async def _on_permission_prompt(
         perm_meta[grant_answers.YOLO_ANSWERS_META_KEY] = "1"
     # A decline known before the row exists is born into the row. Spec:
     # docs/system-specs/modules/app-notifications.md, "Sound events" (permission row).
-    if tool_approval_timeout_secs() <= 0:
+    from kiro_crew.computer_use.desktop_agent import approval_declined
+
+    _desktop_declined = approval_declined(session_key)
+    if tool_approval_timeout_secs() <= 0 or _desktop_declined:
         perm_meta["resolved"] = "rejected"
     else:
         # Only a card someone can still answer gets the held notices.
@@ -504,6 +507,23 @@ async def _on_permission_prompt(
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
     slot.register_approval(str(event.request_id), fut, permission_row)
+    if _desktop_declined or approval_declined(session_key):
+        # A desktop agent request whose run is not running or paused is declined as a
+        # stop declines it. Asked again here, with no await since the registration,
+        # because the person's Stop may have rejected the pending approvals while
+        # this request was on its way to the row.
+        perm_meta.setdefault("resolved", "rejected")
+        slot._approval_stopped.add(str(event.request_id))
+        fut.set_result("rejected")
+        from kiro_crew.computer_use.desktop_agent import approval_declined_as_ended
+
+        if approval_declined_as_ended(session_key):
+            # Nobody's act: the request had ended, so the model is told that, never
+            # that the person refused the call. A stop for this chat keeps no cause.
+            from kiro_crew.deny_notice import DENY_CAUSE_DESKTOP_RUN_ENDED
+
+            _host_deny_cause = DENY_CAUSE_DESKTOP_RUN_ENDED
+            _host_deny_reason = "the desktop request had already ended"
     from kiro_crew.tracing import steps as trace_steps
 
     # Answerable from here: its trace span starts now, though it opens below beside

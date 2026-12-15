@@ -287,6 +287,7 @@ from kiro_crew.config.sections_computer_use import (  # noqa: F401
     COMPUTER_USE_LIVE_MAX_FPS_CHOICES,
     COMPUTER_USE_LIVE_MAX_FPS_DEFAULT,
     ComputerUseConfig,
+    ComputerUseDesktopAgentConfig,
     ComputerUseLiveConfig,
     computer_use_live_max_fps_resolution,
 )

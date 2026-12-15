@@ -23128,5 +23128,75 @@
     "tz": {
       "local_zone_caption": "Yerel · {{zone}}"
     }
+  },
+  "desktopAgent": {
+    "ask": "{{productName}} uygulamasına sorun",
+    "turn_on": "Aç",
+    "panel": {
+      "steps": "Adımlar",
+      "deny": "Reddet",
+      "allow": "İzin ver",
+      "pause": "Duraklat",
+      "resume": "Sürdür",
+      "stop": "Durdur",
+      "new": "Yeni",
+      "send": "Gönder",
+      "state_failed": "{{productName}} uygulamasına ulaşılamadı",
+      "allow_mic": "Ayarlar'da mikrofona izin verin",
+      "busy": "Önceki istek hâlâ sürüyor",
+      "computer_use_off": "Ayarlar'da Bilgisayar Kullanımını açın",
+      "send_failed": "Gönderilemedi. Yeniden deneyin.",
+      "action_failed": "Yapılamadı. Yeniden deneyin.",
+      "status_listening": "Dinliyor",
+      "status_unavailable": "Bu Mac'te kullanılamıyor",
+      "status_paused": "Duraklatıldı",
+      "status_working_in": "Çalışıyor: {{app}}",
+      "status_working": "Çalışıyor",
+      "status_stopping": "Durduruluyor",
+      "status_stopped": "Durduruldu",
+      "status_done": "Bitti",
+      "step_not_done": "Yapılmadı",
+      "step_count": "×{{n}}",
+      "voice_setup": "Ayarlar'da sesli girişi kurun"
+    },
+    "step": {
+      "an_app": "bir uygulama",
+      "list_apps": "Açık uygulamalara bak",
+      "launch_app": "Aç: {{app}}",
+      "get_state": "{{app}}: bak",
+      "click": "{{app}}: tıkla",
+      "drag": "{{app}}: sürükle",
+      "type_text": "{{app}}: yaz",
+      "press_key": "{{app}}: {{key}} tuşuna bas",
+      "press_a_key": "{{app}}: bir tuşa bas",
+      "set_value": "{{app}}: bir alanı doldur",
+      "scroll": "{{app}}: kaydır",
+      "perform_action": "{{app}}: bir denetimi kullan"
+    },
+    "shortcut": {
+      "error_reserved": "Bu kısayolu başka bir kısayol zaten kullanıyor",
+      "error_unavailable": "macOS bu kısayolu kabul etmedi",
+      "error_invalid": "Geçerli bir kısayol değil",
+      "turn_on": "Kısayolu aç"
+    },
+    "card": {
+      "done": "Bitti",
+      "step_mic": "Mikrofona izin ver",
+      "allow": "İzin ver",
+      "mic_click_again": "İzin ver'e yeniden tıklayın",
+      "mic_unavailable": "Bu Mac'te kullanılamıyor",
+      "mic_denied": "Sistem Ayarları'ndan mikrofonu açın",
+      "step_accessibility": "macOS, {{productName}} için uygulama denetimine izin versin",
+      "check_failed": "Denetim çalıştırılamadı",
+      "step_computer_use": "{{productName}} uygulamalarınızda tıklayıp yazsın",
+      "step_computer_use_hint": "İstediğiniz zaman durdurun ya da kullandığı uygulamada tıklayarak veya yazarak duraklatın",
+      "step_shortcut": "Kısayol",
+      "shortcut_off": "Kapalı",
+      "screenshots": "“{{productName}} uygulamasına sorun” isteklerinden ekran görüntüleri",
+      "screenshots_tip": "Bu kapalıyken “{{productName}} uygulamasına sorun”, “Ekran görüntüleri ekle” açık olsa bile ekran görüntüsü göndermez",
+      "speak_replies": "Yanıtları sesli oku",
+      "save_failed": "Kaydedilemedi. Yeniden deneyin.",
+      "state_failed": "Aşağıdaki ayarlar yüklenemedi"
+    }
   }
 }

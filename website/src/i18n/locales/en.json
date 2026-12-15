@@ -10365,5 +10365,75 @@
       "add_again": "Your Kiro sign-in changed, so Crew can't reach this environment. Add it again from the launch form, or remove the crew.",
       "added_no_delete": "Made outside this Crew. Delete it where you made it."
     }
+  },
+  "desktopAgent": {
+    "ask": "Ask {{productName}}",
+    "turn_on": "Turn on",
+    "panel": {
+      "steps": "Steps",
+      "deny": "Deny",
+      "allow": "Allow",
+      "pause": "Pause",
+      "resume": "Resume",
+      "stop": "Stop",
+      "new": "New",
+      "send": "Send",
+      "state_failed": "Could not reach {{productName}}",
+      "allow_mic": "Allow microphone in Settings",
+      "busy": "Still working on the last request",
+      "computer_use_off": "Turn on Computer Use in Settings",
+      "send_failed": "Could not send. Try again.",
+      "action_failed": "Could not do that. Try again.",
+      "status_listening": "Listening",
+      "status_unavailable": "Not available on this Mac",
+      "status_paused": "Paused",
+      "status_working_in": "Working in {{app}}",
+      "status_working": "Working",
+      "status_stopping": "Stopping",
+      "status_stopped": "Stopped",
+      "status_done": "Done",
+      "step_not_done": "Not done",
+      "step_count": "×{{n}}",
+      "voice_setup": "Set up voice input in Settings"
+    },
+    "step": {
+      "an_app": "an app",
+      "list_apps": "Look at open apps",
+      "launch_app": "Open {{app}}",
+      "get_state": "Look at {{app}}",
+      "click": "Click in {{app}}",
+      "drag": "Drag in {{app}}",
+      "type_text": "Type in {{app}}",
+      "press_key": "Press {{key}} in {{app}}",
+      "press_a_key": "Press a key in {{app}}",
+      "set_value": "Fill in a field in {{app}}",
+      "scroll": "Scroll in {{app}}",
+      "perform_action": "Use a control in {{app}}"
+    },
+    "shortcut": {
+      "error_reserved": "Another shortcut already uses this",
+      "error_unavailable": "macOS would not take this shortcut",
+      "error_invalid": "Not a valid shortcut",
+      "turn_on": "Turn on shortcut"
+    },
+    "card": {
+      "done": "Done",
+      "step_mic": "Allow microphone",
+      "allow": "Allow",
+      "mic_click_again": "Click Allow again",
+      "mic_unavailable": "Not available on this Mac",
+      "mic_denied": "Turn on the microphone in System Settings",
+      "step_accessibility": "Let macOS give {{productName}} control of apps",
+      "check_failed": "Could not run the check",
+      "step_computer_use": "Let {{productName}} click and type in your apps",
+      "step_computer_use_hint": "Stop it anytime, or click or type in the app it uses to pause it",
+      "step_shortcut": "Shortcut",
+      "shortcut_off": "Off",
+      "screenshots": "Screenshots from Ask {{productName}} requests",
+      "screenshots_tip": "Ask {{productName}} sends no screenshots while this is off, even with Attach screenshots on",
+      "speak_replies": "Speak replies",
+      "save_failed": "Could not save. Try again.",
+      "state_failed": "Could not load the switches below"
+    }
   }
 }
