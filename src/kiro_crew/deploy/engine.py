@@ -742,7 +742,50 @@ def checked_output(rc: int, out: str, err: str, *, action: str) -> str:
 
 # --- discovery (stateless-by-tag) -----------------------------------------
 
-def find_site_by_tag(site_id: str, profile: str, region: str = DEFAULT_REGION) -> Optional[dict[str, str]]:
+#: CloudFront is global: the tagging API lists distributions only in this region.
+_CLOUDFRONT_TAG_REGION = "us-east-1"
+_CLOUDFRONT_TAG_ACTION = f"tag:GetResources in {_CLOUDFRONT_TAG_REGION}"
+#: The ``warning`` of a read that goes on when the us-east-1 lookup fails.
+_UNCHECKED = f"CloudFront distributions in {_CLOUDFRONT_TAG_REGION} could not be checked: {{}}"
+_TWINS = "{} distributions serve bucket {}"
+
+
+def _site_distributions(buckets: dict[str, str], profile: str, region: str) -> dict[str, list[str]]:
+    """ARNs by site id of the managed distributions whose origin is a bucket in *buckets*.
+
+    Asks us-east-1, where the tagging API lists distributions; a failed or unreadable reply
+    raises. Empty in us-east-1, whose own query already lists them.
+    """
+    if region == _CLOUDFRONT_TAG_REGION or not buckets:
+        return {}
+    out = _checked(
+        ["resourcegroupstaggingapi", "get-resources", "--tag-filters", f"Key={TAG_MANAGED},Values=true",
+         "--resource-type-filters", "cloudfront:distribution",
+         "--region", _CLOUDFRONT_TAG_REGION, "--output", "json"],
+        profile, action=_CLOUDFRONT_TAG_ACTION,
+    )
+    found: dict[str, list[str]] = {}
+    try:
+        for mapping in json.loads(out or "{}").get("ResourceTagMappingList", []):
+            arn = mapping.get("ResourceARN", "")
+            sid = {t["Key"]: t["Value"] for t in mapping.get("Tags", [])}.get(TAG_SITE, "")
+            if ":distribution/" not in arn or sid not in buckets:
+                continue
+            rc, reply, err = run_aws(["cloudfront", "get-distribution", "--id", arn.rsplit("/", 1)[-1],
+                                      "--output", "json"], profile, timeout=30)
+            if rc and "NoSuchDistribution" in err:
+                continue  # deleted since the tagging API listed it
+            reply = checked_output(rc, reply, err, action="cloudfront:GetDistribution")
+            origins = json.loads(reply)["Distribution"]["DistributionConfig"]["Origins"]["Items"]
+            if any(o["DomainName"].startswith(f"{buckets[sid]}.s3.") for o in origins):
+                found.setdefault(sid, []).append(arn)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise AWSError(f"CloudFront lookup in {_CLOUDFRONT_TAG_REGION} failed: unreadable reply") from exc
+    return found
+
+
+def find_site_by_tag(site_id: str, profile: str, region: str = DEFAULT_REGION, *,
+                     partial_ok: bool = False) -> Optional[dict[str, str]]:
     """Resolve an existing site's bucket + distribution by the kirocrew:site tag.
 
     Discovery is a TRUST decision — deploy syncs with --delete, recall
@@ -753,6 +796,8 @@ def find_site_by_tag(site_id: str, profile: str, region: str = DEFAULT_REGION) -
     managed naming scheme (kirocrew-web-*); (3) multiple matching buckets or
     distributions are ambiguous — fail loud instead of last-match-wins,
     which could pair an arbitrary bucket with an unrelated distribution.
+    Outside us-east-1 the distribution comes from :func:`_site_distributions`; with *partial_ok*
+    (recall) a failed or ambiguous pairing gives the regional result and a ``warning``.
 
     Returns {"bucket": ..., "distribution_id": ..., "distribution_arn": ...} or None.
     """
@@ -784,6 +829,16 @@ def find_site_by_tag(site_id: str, profile: str, region: str = DEFAULT_REGION) -
             buckets.append(candidate)
         elif ":distribution/" in arn:
             dists.append(arn)
+    warning = ""
+    if len(buckets) == 1 and not dists:
+        try:
+            dists = _site_distributions({site_id: buckets[0]}, profile, region or DEFAULT_REGION).get(site_id, [])
+        except AWSError as exc:
+            if not partial_ok:
+                raise
+            warning = _UNCHECKED.format(exc)
+        if partial_ok and len(dists) > 1:
+            warning, dists = _TWINS.format(len(dists), buckets[0]), []
     if len(buckets) > 1 or len(dists) > 1:
         raise AWSError(
             f"ambiguous tag discovery for site {site_id!r}: "
@@ -796,7 +851,8 @@ def find_site_by_tag(site_id: str, profile: str, region: str = DEFAULT_REGION) -
     dist_id = dist_arn.rsplit("/", 1)[-1] if dist_arn else ""
     if not bucket and not dist_id:
         return None
-    return {"bucket": bucket, "distribution_id": dist_id, "distribution_arn": dist_arn}
+    site = {"bucket": bucket, "distribution_id": dist_id, "distribution_arn": dist_arn}
+    return {**site, "warning": warning} if warning else site
 
 
 # --- create primitives -----------------------------------------------------
@@ -1131,8 +1187,9 @@ def recall(site_id: str, profile: str, region: str = DEFAULT_REGION) -> dict[str
     URL → 404 in seconds-to-minutes. NOT disable-distribution (that is slow). Edge
     caches may still serve until the invalidation completes; already-downloaded
     content cannot be recalled (surfaced by the caller).
+    A distribution the lookup leaves out is not invalidated; ``warning`` says why.
     """
-    site = find_site_by_tag(site_id, profile, region)
+    site = find_site_by_tag(site_id, profile, region, partial_ok=True)
     if not site:
         raise AWSError(f"no site found for '{site_id}'")
     if site.get("bucket"):
@@ -1140,7 +1197,8 @@ def recall(site_id: str, profile: str, region: str = DEFAULT_REGION) -> dict[str
     if site.get("distribution_id"):
         invalidate(site["distribution_id"], profile)
     return {"site_id": site_id, "recalled": True,
-            "bucket": site.get("bucket", ""), "distribution_id": site.get("distribution_id", "")}
+            "bucket": site.get("bucket", ""), "distribution_id": site.get("distribution_id", ""),
+            **({"warning": site["warning"]} if "warning" in site else {})}
 
 
 def _get_distribution_config(dist_id: str, profile: str) -> tuple[str, dict[str, Any]]:
@@ -1232,7 +1290,8 @@ def list_sites(profile: str, region: str = DEFAULT_REGION) -> list[dict[str, Any
     """List all deploy-web sites live by tag (§5 stateless-by-tag — no local cache).
 
     Groups managed resources by the kirocrew:site tag; status/domain read live
-    from each distribution's Status field.
+    from each distribution's Status field (outside us-east-1 the distribution comes
+    from :func:`_site_distributions`; a site it cannot pair carries a ``warning``).
     """
     out = _checked(
         ["resourcegroupstaggingapi", "get-resources",
@@ -1256,6 +1315,19 @@ def list_sites(profile: str, region: str = DEFAULT_REGION) -> list[dict[str, Any
             entry["bucket"] = arn.split(":::", 1)[1]
         elif ":distribution/" in arn:
             entry["distribution_id"] = arn.rsplit("/", 1)[-1]
+    ours = {s: e["bucket"] for s, e in sites.items()
+            if e["bucket"].startswith(BUCKET_PREFIX) and not e["distribution_id"]}
+    try:
+        found = _site_distributions(ours, profile, region or DEFAULT_REGION)
+    except AWSError as exc:
+        found = {}
+        for sid in ours:
+            sites[sid]["warning"] = _UNCHECKED.format(exc)
+    for sid, arns in found.items():
+        if len(arns) == 1:
+            sites[sid]["distribution_id"] = arns[0].rsplit("/", 1)[-1]
+        else:
+            sites[sid]["warning"] = _TWINS.format(len(arns), ours[sid])
     result: list[dict[str, Any]] = []
     for sid in sorted(sites):
         entry = sites[sid]

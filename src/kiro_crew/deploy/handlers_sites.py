@@ -17,6 +17,7 @@ capture keyed on that name still sees these records.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -852,11 +853,13 @@ async def _do_recall(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     site_id = _safe_site_id(str(params.get("site_id", "")))
     if not site_id:
         return 400, {"error": "site_id is required"}
+    lookup = functools.partial(engine.find_site_by_tag, partial_ok=True)
     try:
         if params.get("confirm") is not True:
-            site = await asyncio.to_thread(engine.find_site_by_tag, site_id, profile, region)
+            site = await asyncio.to_thread(lookup, site_id, profile, region)
             if not site:
                 return 404, {"error": f"no site '{site_id}'"}
+            warning = site.pop("warning", "")
             return 200, {
                 "requires_confirm": True,
                 "action": "recall",
@@ -867,6 +870,7 @@ async def _do_recall(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
                     "(reversible). Note: edge caches may serve briefly, and "
                     "already-downloaded content cannot be recalled."
                 ),
+                **({"warning": _redact_text(warning)} if warning else {}),
             }
         # Mirror the destroy binding — recall empties the
         # bucket, so a site recreated between preview and confirm must not
@@ -874,7 +878,7 @@ async def _do_recall(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         exp_dist = str(params.get("expected_distribution_id", "") or "")
         exp_bucket = str(params.get("expected_bucket", "") or "")
         if exp_dist or exp_bucket:
-            live = await asyncio.to_thread(engine.find_site_by_tag, site_id, profile, region)
+            live = await asyncio.to_thread(lookup, site_id, profile, region)
             if not live:
                 return 404, {"error": f"no site '{site_id}'"}
             if (exp_dist and live.get("distribution_id", "") != exp_dist) or (
@@ -888,6 +892,8 @@ async def _do_recall(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
                 }
         result = await asyncio.to_thread(engine.recall, site_id, profile, region)
         _audit("recall", site_id, "ok")
+        if "warning" in result:
+            result["warning"] = _redact_text(result["warning"])
         return 200, result
     except engine.AWSError as e:
         _audit("recall", site_id, "failure", error=str(e))
@@ -950,9 +956,9 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
 
     Attribution is by reachability, matching the stateless-by-tag model: the
     profile whose account a site lives in is the one that lists it. Sites are
-    deduped by distribution id (two profiles pointing at the same account see
+    deduped by distribution id and bucket (two profiles reading one account and region see
     the same sites once, attributed to the first profile that returned them).
-    Per-profile failures degrade to a warning instead of failing the fleet.
+    Per-profile failures and site warnings degrade to a warning instead of failing the fleet.
 
     Bounded concurrency (semaphore=5) replaces serial iteration.
     """
@@ -977,7 +983,9 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
                 sites = await asyncio.to_thread(
                     engine.list_sites, entry["name"], entry["region"] or DEFAULT_REGION
                 )
-                return [({**s, "profile": entry["name"]}) for s in sites], None
+                rows = [({**s, "profile": entry["name"]}) for s in sites]
+                warned = "; ".join(sorted({r.pop("warning") for r in rows if "warning" in r}))
+                return rows, (f"{entry['name']}: {_redact_text(warned)}" if warned else None)
             except engine.AWSError as e:
                 return [], f"{entry['name']}: {_safe_err(e)}"
             except Exception as e:  # noqa: BLE001 -- per-profile isolation:
@@ -993,9 +1001,9 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
     for sites, err in results:
         if err:
             errors.append(err)
-            continue
         for s in sites:
             key = s.get("distribution_id") or f"{s['profile']}/{s.get('site_id', '')}"
+            key += f"/{s.get('bucket', '')}"
             if key in seen:
                 continue
             seen.add(key)
