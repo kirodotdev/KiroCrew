@@ -337,24 +337,25 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # main a0c32180523 value: sha256 of `git show a0c32180523:src/kiro_crew/<path>`;
-# config/prompt.md, docs/session-control.md and docs/subagents.md are 41bd444e32e's;
-# docs/agent-spec-fields.md is c1740eb61f6's; docs/configuration.md is 05b5df611f4's.
+# config/prompt.md and docs/subagents.md are 41bd444e32e's; docs/agent-spec-fields.md,
+# docs/configuration.md, docs/session-control.md, docs/work-ledger.md and
+# builtin_skills/goal-conductor/SKILL.md are a3ac3685ab4's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "1dc91c33f59988b2eae6cf627321cca3f914f5f7b6ddc73f7eaa61e55077c51c",
-    "builtin_skills/goal-conductor/SKILL.md": "8e0b16aaf09d23e6ec7208f65dfbd2a36f04799f21e912261861e46668161a4c",
+    "builtin_skills/goal-conductor/SKILL.md": "79b4b248311ab61cca862fb333761a9a233f61e46ed0e2de6fa8df1d939b7f48",
     "builtin_skills/goal-conductor/references/dispatch.md": "1caa4945b1bf196509e567198f2073824c3d829a299ddb91a9dd3d8e62ee368a",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "f8c13a5b3bec12e8b665ba6136311eabb34f79533d0d43eee0e896dd83d9947c",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
-    "docs/agent-spec-fields.md": "b0b5d1d185876fc0a4010d2f861fa16ad4f565c7361fa94042d8d4266f421e6b",
-    "docs/configuration.md": "2733434fc804b920e0b79dc217649781dd9d14674eededa3ff4cfc42a3b53fd2",
+    "docs/agent-spec-fields.md": "27c93701d71a1b13a492a25ed1a239e6bf419873f81e85821f06414b3d2740fa",
+    "docs/configuration.md": "5bfdf4e3b469f271b529eaf847254264c6ccd70a1710b2f6a431d5b7604443b9",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "693d153af4f2f1e7121f7c72ff9b0001e844f965fc8104168af296fc8d9f6e51",
-    "docs/session-control.md": "2218aedd1438d1841e41ece51fd196bc120279dd81f1f67228faab8f71aadfb0",
+    "docs/session-control.md": "9450f56c95a34be805351b739934097b1bd3b3818168694eb5abeeab58b9f1f0",
     "docs/subagents.md": "3a9e8a2bfbd932f8782e626ab7820b47666858808ca46b3bbd82c9d31ad1e6ce",
-    "docs/work-ledger.md": "c72cd10fa575f84250ca939a39efdb4ef5f7867136dcef3ecfc517dd2a410b3d",
+    "docs/work-ledger.md": "322b9c3e59c553b950ee43935b35ecb700e8eb5e7fc3742e5a51867b970072e7",
 }
 
 
