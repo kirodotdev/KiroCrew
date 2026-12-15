@@ -1217,9 +1217,10 @@ session gets the full `mcpServers` array: `send_message`, `cron_add`, `spawn_run
 the spec's servers. A cron job on such a project delivers its result. The cost is that
 project-scope config does not load on this path either: its `settings.json` env and
 plugins, and its `CLAUDE.md` memory files, which the SDK loads only with the
-`project` source. The runtime warning names the same list. Crew's steering load
-therefore keeps its `AGENTS.md` copy on this path even when the project's `CLAUDE.md`
-imports that file. `_claude_session_meta` records, as it builds each envelope,
+`project` source; Crew's steering load carries those memory files instead (below), and
+the runtime warning says both. Crew's steering load also keeps its `AGENTS.md` copy on
+this path even when the project's `CLAUDE.md` imports that file. `_claude_session_meta`
+records, as it builds each envelope,
 whether it carried `settingSources` (`_claude_project_memory_loaded`, cleared before
 the next envelope and at `_reset_state`); `ClaudeAcpClient.loads_project_memory`
 answers True only for an envelope that carried none, and `AcpProvider` passes that to
@@ -1524,7 +1525,14 @@ followed wherever it leads, as Claude Code follows it (a dotfiles `CLAUDE.md`, a
 monorepo sibling's), and read through the same size-bounded reader; only a target the
 sensitive-path check refuses, or one that is not a markdown (`.md`) file, is skipped
 (`_admitted_documents(linked_anywhere=...)`).
-Their `@` imports are not expanded, and `.claude/rules` is not
+Their `@` imports ride too, found by the steering list's import scan
+(`steering_plan.claude_imports_inside`: fenced blocks and code spans skipped, five hops),
+only from a memory file the gate admits, and only a markdown file inside the work dir,
+named by its absolute path so the same gate re-checks the file it reads
+(`_claude_memory_imports`); a file the load already reads, such as `AGENTS.md`, is read
+once, except that a member whose snapshot holds `AGENTS.md` gets a second copy when
+`CLAUDE.md` imports it. An import that leaves the work dir (a repository root
+`CLAUDE.md`'s for a sub-folder chat), a non-markdown import and `.claude/rules` are not
 carried. Skills, commands and sub-agents stay off until the owner's yes: Claude Code
 loads them only through the `project` source (an `--add-dir` directory's too), and
 their front matter can itself pre-approve tools (`allowed-tools`) or set hooks.
