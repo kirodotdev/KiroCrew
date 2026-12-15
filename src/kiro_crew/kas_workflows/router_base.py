@@ -503,6 +503,9 @@ class DashboardHooks:
     - ``transcript_changed(workflow_id, node_id)``: a step's transcript
       (``step_transcripts``) changed; called on the loop by every frame that
       changed it and must return at once (the dashboard coalesces and pushes).
+    - ``mark_others_wrote(slot_key)``: channel content reached the chat with no
+      turn to carry it (a step's note that wakes no turn), so the chat's
+      ``_others_wrote`` is set.
 
     Every hook is best effort: a missing one or one that raises costs the
     signal, never the run.
@@ -513,6 +516,7 @@ class DashboardHooks:
     append_marker: Callable[[str, str, Mapping[str, Any]], bool] | None = None
     changed: Callable[[int], None] | None = None
     transcript_changed: Callable[[str, str], None] | None = None
+    mark_others_wrote: Callable[[str], None] | None = None
 
 
 async def _name_grant_refusal(command: str) -> Any:

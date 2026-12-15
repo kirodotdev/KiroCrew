@@ -305,7 +305,10 @@ Every run has a visible parent, the chat it belongs to:
   running turn the same mark, and sets `_others_wrote`, before the token is
   dropped. A chat that Pause all holds or a send has reserved, with no turn
   running, gets `_others_wrote` too, since Kiro Agent's own turn reads the end
-  in its session. A run a dashboard turn
+  in its session. A step's note from a run channel content started, or one with
+  no kept origin, that queues no observe turn (a `success` note, or no turn
+  starter) sets the open chat's `_others_wrote`
+  (`DashboardHooks.mark_others_wrote`), since its row is all that carries it. A run a dashboard turn
   or the launch route started leaves the turn as it was. A
   first claim of a session whose process
   drives a run under it (`KasWorkflowRouter.drives_a_run_under`) is not started

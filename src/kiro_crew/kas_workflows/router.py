@@ -566,6 +566,16 @@ class KasWorkflowRouter:
             },
         )
 
+    def _mark_others_wrote(self, slot_key: str) -> None:
+        """Mark *slot_key*'s chat as reached by channel content (``DashboardHooks``)."""
+        mark = self._hooks.mark_others_wrote
+        if mark is None:
+            return
+        try:
+            mark(slot_key)
+        except Exception:  # noqa: BLE001 -- a hook that raises costs the mark, not the run
+            logger.warning("KAS workflow note did not mark %s", slot_key, exc_info=True)
+
     def _announce(self, key: str, ask: str, workflow_id: str, node_id: str) -> None:
         """Publish one bell note for an ask held for a person (gap 6). Never raises."""
         notify = self._hooks.notify
@@ -1507,9 +1517,15 @@ class KasWorkflowRouter:
         slot_key = self._slot_for_run(workflow_id, parent)
         if slot_key is not None:
             self._mark_note(workflow_id, params, slot_key)
-        if self._turn_starter is None or severity not in wire.WAKING_NOTE_SEVERITIES:
-            return
-        self._queue_observe(workflow_id, parent, _NOTE_VERBS[severity], {})
+        woke = (
+            self._turn_starter is not None
+            and severity in wire.WAKING_NOTE_SEVERITIES
+            and self._queue_observe(workflow_id, parent, _NOTE_VERBS[severity], {})
+        )
+        if not woke and slot_key is not None and _r_gate._from_channel(self, workflow_id):
+            # No observe turn carries the run's origin to the chat, so the row does:
+            # channel content reached it (``handlers/kas_workflows._mark_running_turn``).
+            self._mark_others_wrote(slot_key)
 
     def _queue_observe(
         self, workflow_id: str, parent: str | None, verb: str, final: Mapping[str, Any]
@@ -1894,6 +1910,8 @@ def dashboard_hooks(state: Any) -> DashboardHooks:
       muted) that opens its chat; once the ask is gone the note is marked read.
     - A run's outcome and its steps' notes become one ``notice`` row each in
       the run's chat, when that chat is open.
+    - A channel-started run's note that wakes no turn sets that chat's
+      ``_others_wrote``, when that chat is open.
     """
     from urllib.parse import quote
 
@@ -1930,7 +1948,18 @@ def dashboard_hooks(state: Any) -> DashboardHooks:
         append_and_surface(state, slot, "notice", content, "msg msg-info", meta=dict(meta))
         return True
 
-    return DashboardHooks(notify=notify, retire=retire, append_marker=append_marker)
+    def mark_others_wrote(slot_key: str) -> None:
+        slot = state.get_slot(slot_key)
+        if slot is not None:
+            # Its sub-agents and later background turns get no YOLO answer after this.
+            slot._others_wrote = True
+
+    return DashboardHooks(
+        notify=notify,
+        retire=retire,
+        append_marker=append_marker,
+        mark_others_wrote=mark_others_wrote,
+    )
 
 
 def install_turn_starter(starter: TurnStarter | None) -> None:
