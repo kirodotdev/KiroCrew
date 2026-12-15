@@ -83,7 +83,9 @@ def add_item(
 ) -> str:
     item_id = str(uuid4())
     now = _now_stamp()
-    tags_json = json.dumps(tags or [])
+    # ensure_ascii=False: the tags column feeds items_fts, and an escaped
+    # ``\uXXXX`` tag would index as escape fragments no search can match.
+    tags_json = json.dumps(tags or [], ensure_ascii=False)
     self.db.execute("BEGIN IMMEDIATE")
     try:
         # Inside the write transaction, so the type read and the insert
@@ -152,7 +154,11 @@ def update_item(self: KnowledgeStore, item_id, **fields):
     if not safe:
         return
     cols = ", ".join(f"{k} = ?" for k in safe)
-    vals = [json.dumps(v) if isinstance(v, (list, dict)) else v for v in safe.values()]
+    # ensure_ascii=False for the same reason as ``add_item``: tags is indexed.
+    vals = [
+        json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else v
+        for v in safe.values()
+    ]
     fts_fields = {"title", "content", "tags"} & set(fields)
     # The write lock comes first, BEFORE the old-row read, because the FTS
     # delete is built from what that read returns. Two concurrent PATCHes of

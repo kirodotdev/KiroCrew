@@ -103,6 +103,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_library import _added_instant  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _added_within  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _attach_file_paths  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _encodable  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _entity_items_rows  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _entity_list_rows  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _is_day  # noqa: F401
