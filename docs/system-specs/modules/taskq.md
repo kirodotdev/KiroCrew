@@ -1219,6 +1219,18 @@ remote and gets DELETE: the safe direction (slower, never a refusal), and
 reversal) is passed by `taskq_open` → `open_default_store(journal_mode=)` →
 `TaskStore(network_fs=None|False|True)`: `auto` detects, the other two force
 the mode and skip detection (a forced `delete` still warns, naming the key).
+With `wal` or `delete`, the live file's two other openers never flip it under the
+gateway: one connection's switch into WAL changes the file under another, and leaving
+WAL is refused while another connection holds the file. The Shared Crew
+admission store (`admission_gate._open_default_store`) takes `gateway_network_fs`:
+the choice the gateway's store made for its latest open, failed or not (the key's
+before that store tries one), which it then fixes for the process before its own open,
+so the gateway's store, which reads the key at each open, reopens in it too. With
+`wal` or `delete`, `kirocrew doctor`'s diagnostic open keeps the mode the file is in
+and warns when it is not the key's (an empty file takes the key's); a file in the
+key's mode gets no note, so a forced `delete` does not fail doctor. A value saved
+after the gateway booted waits for its restart, a failed open in between included,
+except at doctor once the key is back at `auto`: doctor then detects, as on main.
 The store never refuses to open over the filesystem. `store.doctor_lines()` renders depth,
 oldest wait and the warnings for `kirocrew doctor` (`doctor_checks/workload.py` prints
 them under the task-store section).

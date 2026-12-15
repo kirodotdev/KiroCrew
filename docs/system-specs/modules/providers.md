@@ -927,6 +927,105 @@ gateway runs, so it uses these same adapters; an
 Electron `safeStorage` key would be a second key holder the gateway cannot
 read, and is not used.
 
+#### Connected computers desktop host
+
+A desktop window on a Remote Crew with no local gateway still needs a local
+controller. The desktop main process then supervises
+`kirocrew connected-computer desktop-host` (`connected_computers/desktop_host.py`;
+Electron owner `website/electron/runtime/gateway/connected-computers-host.js`)
+and talks to it over the child's own stdin/stdout, one JSON object per line
+(`{"id", "op", ...}` answered by `{"id", "ok", ...}`, at most
+`MAX_LINE_BYTES` per line and `MAX_IN_FLIGHT` at once). The host opens no
+socket or port. It is the gateway's own authority, not a copy: the same
+`LocalGrantStore`, OS adapter and Off generation, `share.share_computer` (the
+one share path), and `LocalController` under the machine's
+`ControllerLock` (`connected-computers-controller.lock` under the config home),
+so a gateway and the host never both run connectors. This pipe is the only way
+a grant is written: the gateway serves no route that grants, so a local process
+holding its internal secret (an app backend) or a dashboard session cannot
+share a folder without the native dialogs.
+
+| Op | Fields | Does |
+|---|---|---|
+| `hello` | `instances`, `consent_only` | Names the app's own Remote Crew connections; must come first, once. `consent_only` (a boolean, default false) makes the host consent-only, below |
+| `instances` | `items` | Replaces them after an edit in the app |
+| `describe` | `instance_id` | Crew name and exposable local tools, for the native dialog, plus a one-use `consent` token bound to that instance and the Off generation read now (refused without OS protection; at most 16 open) |
+| `share` | `instance_id`, `consent`, `root`, `mcp` | Spends exactly that token (`no_consent` when unknown, spent, expired after `CONSENT_TTL_SECS` or minted for another instance), then `share_computer` with its generation; refusals carry `share_computer`'s codes (`turned_off`, `protection_unavailable`, `refused`, `enrollment_failed`, ...) |
+| `status` | | `controller.status()` and the switch |
+| `revoke` | `grant_id` | One grant: local refusal, bounded stop, then the remote |
+| `off` | | `controller.off()`; works with the switch off and the keyring locked |
+
+An instance is `{id: "desktop-<local port>", name, ssh_host, remote_bin,
+remote_port, local_port}`, exactly those keys, at most `MAX_INSTANCES`; the id
+must name its own local port, the SSH host can be neither an option nor shell
+text, and a malformed entry refuses the whole message. Only ids the app named
+can be shared with. The app takes them from its own `remoteHosts` store, and a
+menu action carries no value from a page, so a page cannot name or widen a
+share (B13). The target is the focused window's own local port. On a frameless
+window (Windows, or Linux under a CSD Wayland compositor such as stock GNOME)
+the menu is the page's own titlebar, reached over the `app-menu:*` IPC, and
+every sender there is a Remote Crew page. The Connection menu is fenced from
+remote senders, so its three sharing items (`CONSENT_DIALOG_ITEM_IDS` in
+`windows-menu-model.js`) pass for a remote sender only from the focused window:
+each only opens a native dialog, and nothing changes until the person clicks
+in it. One sharing flow runs at a time; a click while its dialogs are open
+opens nothing more.
+
+The hello reply says `running`, `elsewhere` (another process holds the lock;
+exit 4, the app does not respawn) or `disabled` (the switch is off: every
+active grant is revoked, exit 3). The host polls the switch every
+`poll_secs` (`flag.local_switch`, off the loop: a configuration it cannot read
+is unknown, not Off, so it revokes nothing and is read again on the next poll);
+turned off while running, it revokes everything, makes one
+bounded pass over the queued remote revokes and exits 3. Nothing is restored
+when it is turned on again. While the host is `disabled` every sharing menu item
+is hidden (`menuVisibility`), and the app offers no way to turn the switch on:
+that is only Settings > Developer > Feature Previews. The app reads the switch
+before every host start through `kirocrew connected-computer preview`, an
+asynchronous query (never on the main thread, so no window waits on a cold CLI)
+in the data home it hands its gateway, which delegates to `flag.local_enabled`
+and `flag.local_switch`, including the edition lock and Shared Crew exclusion;
+a launch that starts no host reads it once the same way.
+The bounded query starts no desktop host. A host starts only on
+`"enabled": true`, the authority that admits new work; `switch` only tells an
+Off apart from an unknown read. It answers on, off or unknown: a
+failed, timed-out or unparsable query, or a configuration that could not be
+read (`switch: null`), is unknown, which starts no host and is never recorded
+as an Off (the host reports `unknown`, not `disabled`). With it off or unknown,
+no host runs and every sharing menu item stays hidden. A query that reads the
+switch off is the Off itself: it revokes every active grant in that data home's
+own store and moves its Off generation, which refuses a consent still open,
+before it answers (the local Off, needing no network and no keyring; the
+controller tells remote gateways when it next runs). Where nothing was ever
+written no host ever ran, so it writes nothing. The controller likewise runs
+the local Off once for each Off it reads, grants or not. The Off lives in the
+data home, never in one app's own storage, so every desktop app on that data
+home sees it and no share it ended comes back when sharing is turned on again.
+An Off made and undone while nothing read the switch is not seen. stdin EOF (the app quit or died) stops every
+connector, releases the lock and keeps every grant (exit 0). A first line that
+is not `hello`, or a line past the stream limit, exits 2 and is not respawned.
+The app respawns any other exit after 5 s, at most 5 times in a row, and ends
+its stdin and then sends SIGTERM 8 s later on quit. macOS and Windows run no
+host: the CLI refuses there and the menu stays hidden. Pinned by
+`test_connected_computers_desktop_host.py`,
+`website/electron/test/connected-computers-host.test.js` and
+`connected-computers-desktop.test.js`.
+
+The Python desktop host also has a consent-only mode, selected by
+`consent_only` in its hello; the desktop app in this stage never selects it
+(its caller, a share asked for from a local gateway's dashboard, comes with
+that dashboard UI). Its reply says `consent`, or `disabled` when
+the switch is authoritatively off (exit 3). It serves only `describe` and
+`share` (any other op answers `consent_only`); besides the app's own
+connections it may name the local gateway's registry entry by id (at most
+`MAX_INSTANCE_ID` printable characters), and only one reached over SSH. Its
+share runs `share_computer` against a controller stand-in that starts and
+reconciles nothing: it never takes the controller lock or runs a connector,
+and the local gateway that holds the lock starts the grant's connector on its
+next reconcile (`RECONCILE_SECS`). It never revokes: a switch turned off while
+it runs ends it (exit 3) and the gateway's own Off revokes. Pinned by
+`test_connected_computers_desktop_host_consent.py`.
+
 #### Connected computers behaviors
 
 The picker reserves every configured provider profile id before offering connected
@@ -2225,7 +2324,7 @@ owner imports `kiro_crew.acp` or `kiro_crew.providers` itself
 
 Provider-level recovery mechanisms that fire automatically without user intervention:
 
-**Interactive transient-5xx retry:** the interactive dashboard/Slack `chat_runner` stream loop retries a transient backend 5xx (InternalServerError / DispatchFailure / ConnectionReset, JSON-RPC `-32603`) through the shared `llm_helpers` transient classifier + backoff, **without** resetting the still-alive session. Auth/validation errors are excluded (fail-fast); on retry-budget exhaustion a clean error surfaces on a still-resumable session. A throttle (`AcpError.throttle`, read by `acp_error_is_throttle`) waits on `throttle_retry_delay`, the same doubling curve from `THROTTLE_RETRY_BASE_DELAY` (6 s, about one KAS attempt's own internal retries) instead of 2 s. Each verbatim re-send of a turn that failed before any output, a throttle or any other transient error, first calls the provider's `discard_unanswered_prompt`: on KAS that sends `_kiro/checkpoint/revertMultiple` for the failed prompt's row id (the `user_message_id_assigned` session_info_update), so the model's history keeps one copy of the prompt rather than one per attempt. It sends nothing off KAS, without the advertised `_meta.kiro.checkpoints`, after a later turn or a steer, or once the engine answered that prompt (text, a tool call, a sub-agent's dispatch or activity, or the turn's end) or its consumer left the turn, so a retry that failed before its own prompt went out (a control-plane timeout) never rewinds an answered turn before it; a failed rewind leaves the copy, so the retry goes out either way. The unattended `stream_and_collect` path uses the same classifier and waits on the same curves (`throttle_retry_delay` for a throttle, `transient_retry_delay` otherwise; a fallback candidate's retry keeps the 2 s wait), but its same-model and fallback-chain retries replay the original prompt only while no assistant text or tool call has occurred across any attempt. Each of those re-sends first calls the provider's `discard_unanswered_prompt`, as the interactive retry does, so a background turn's model also reads the failed prompt once. Any fired tool call makes a later transient error terminal on that path, including when the tool completed without producing text. A prompt on that path that ends because a call's own silence timer ran out is not the turn's end either: `stream_and_collect` sends the same session the timed-out continuation, at most `STOP_RECOVERY_MAX_RETRIES` times, joins its text after the stalled prompt's, sums the billing of both, commits the stalled prompt's steer and gate observations as work that stands, and calls `on_complete` only with the completion the turn ends on (see [acp-client](acp-client.md), "Per-call silence timer").
+**Interactive transient-5xx retry:** the interactive dashboard/Slack `chat_runner` stream loop retries a transient backend 5xx (InternalServerError / DispatchFailure / ConnectionReset, JSON-RPC `-32603`) through the shared `llm_helpers` transient classifier + backoff, **without** resetting the still-alive session. Auth/validation errors are excluded (fail-fast); on retry-budget exhaustion a clean error surfaces on a still-resumable session. A throttle (`AcpError.throttle`, read by `acp_error_is_throttle`) waits on `throttle_retry_delay`, the same doubling curve from `THROTTLE_RETRY_BASE_DELAY` (6 s, about one KAS attempt's own internal retries) instead of 2 s. Each verbatim re-send of a turn that failed before any output, a throttle or any other transient error, first calls the provider's `discard_unanswered_prompt`: on KAS that sends `_kiro/checkpoint/revertMultiple` for the failed prompt's row id (the `user_message_id_assigned` session_info_update), so the model's history keeps one copy of the prompt rather than one per attempt. It sends nothing off KAS, without the advertised `_meta.kiro.checkpoints`, after a later turn or a steer, or once the engine answered that prompt (text, a tool call, a sub-agent's dispatch or activity, or the turn's end) or its consumer left the turn, so a retry that failed before its own prompt went out (a control-plane timeout) never rewinds an answered turn before it; a failed rewind leaves the copy, so the retry goes out either way. Only a fresh session's first prompt runs its `agentSpawn` hooks, so a rewind that drops a prompt which carried their output (that prompt, or a later one that sent the kept copy) owes the kept copy to the re-send (`agent_spawn_context_owed`) while the session still runs that provider: the re-send carries it without running the hooks again, and the mark settles once the provider keeps a prompt that carried it. A rewind that is declined or fails leaves the mark as it is, since the backend may never have stored that attempt; when it did and the output was already owed, the next attempt sends it again. The unattended `stream_and_collect` path uses the same classifier and waits on the same curves (`throttle_retry_delay` for a throttle, `transient_retry_delay` otherwise; a fallback candidate's retry keeps the 2 s wait), but its same-model and fallback-chain retries replay the original prompt only while no assistant text or tool call has occurred across any attempt. Each of those re-sends first calls the provider's `discard_unanswered_prompt`, as the interactive retry does, so a background turn's model also reads the failed prompt once. Any fired tool call makes a later transient error terminal on that path, including when the tool completed without producing text. A prompt on that path that ends because a call's own silence timer ran out is not the turn's end either: `stream_and_collect` sends the same session the timed-out continuation, at most `STOP_RECOVERY_MAX_RETRIES` times, joins its text after the stalled prompt's, sums the billing of both, commits the stalled prompt's steer and gate observations as work that stands, and calls `on_complete` only with the completion the turn ends on (see [acp-client](acp-client.md), "Per-call silence timer").
 
 A transient 5xx that arrives *after* the turn already emitted output (the `_turn_emitted` guard is set once any assistant token streams or a tool call fires) does not drop the turn: it **RECOVERS ONCE**: the streamed partial is preserved as a finalized assistant message, a brief recovery notice is appended, and a *continue* instruction (not the original prompt) is re-queued onto the SAME live ACP session — which still holds the interrupted turn's context (original prompt, streamed partial, and any completed tool results) — so the model resumes from where it stopped rather than restarting. The continue waits `throttle_retry_delay(1)` (about 6 s) after a throttle, and `transient_retry_delay(1)` (about 2 s) after any other transient or when it moves to a fallback candidate. The recovery is one-shot per genuine user turn: the allowance is consumed only when a recovery is actually enqueued and is refreshed at the start of the next real user turn, never on the synthetic recovery turn, so a repeated post-token 5xx during recovery surfaces a clean error instead of looping. When Stop is active or the turn is nested (`_prompt_depth != 0`) the partial + notice are still shown but nothing is re-queued (the allowance is left unconsumed). This recovery **also applies to turns that already fired a tool call** — an ACCEPTED TRADEOFF (owner decision), rather than failing fast: a mid-stream 5xx is rare, and the continue instruction tells the model to resume and not re-run tools that already completed. A residual double-execution risk remains only for a side-effecting/destructive tool that was still *in flight* when the 5xx hit; the owner accepts that narrow risk in favor of recovering the turn.
 

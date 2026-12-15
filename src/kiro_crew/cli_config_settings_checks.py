@@ -10,9 +10,9 @@ def settings_value_error(key: str, value: object) -> str | None:
 
     Settings holds an integer or number key to the range of its PATCH rule
     (``_editable_config_spec``: the curated one, else the schema-derived one), and
-    ``timezone`` to its reader's own check. The loader clamps a number outside the
-    range and falls back to UTC for a zone it cannot load, so a write that stores
-    one reads back as a different setting than the one the command printed
+    ``timezone`` to its reader's own check. The loader clamps or replaces a number
+    outside the range and falls back to UTC for a zone it cannot load, so a write
+    that stores one reads back as a different setting than the one the command printed
     (kirodotdev/KiroCrew#48647). A rule with a clamp function stays as it was:
     Settings stores the clamped value there, and so does the loader. An object
     value is checked leaf by leaf, and a refusal names the leaf.

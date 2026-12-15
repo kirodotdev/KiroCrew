@@ -173,7 +173,10 @@ from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
     _turn_close_crew_log,
 )
 from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
-from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
+from kiro_crew.dashboard.chat_turn.deny_chokepoints import (  # noqa: F401
+    _redact_display_text,
+    _steer_policy_notice,
+)
 from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
     _keep_claimed_session,
     _resolve_slot_bindings,
@@ -380,7 +383,13 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     unanswered_turn_opener,
 )
 from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
-from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _turn_stop_hook
+from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (  # noqa: F401
+    _PROJECT_HOOK_ROWS,
+    PROJECT_HOOKS_NOTICE_OFF,
+    _cut_hook_command,
+    _project_hook_rows,
+    _turn_stop_hook,
+)
 from kiro_crew.dashboard.chat_turn.turn_stats import (  # noqa: F401
     _MAX_MODEL_ID_LEN,
     _broadcast_live_context,
@@ -584,6 +593,7 @@ from kiro_crew.slack.handler import _reply_by_voice, post_linked_approval
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.steering_plan import entries_matching_a_file
 from kiro_crew.tracing import turns as trace_turns
+from kiro_crew.tracing.turn_anomalies import is_visible_output
 from kiro_crew.trust_patterns import (  # noqa: F401 -- compatibility re-export
     _mask_quoted_separators,
 )
@@ -1339,6 +1349,10 @@ async def _run_chat(
             if _timed:
                 turn_timing.mark("first_event")
             turn._first_event.mark("event")
+            if is_visible_output(event):
+                # Thinking excluded: the first text or tool call ends the wait
+                # the person sees (``first_visible_ms`` beside ``ttft_ms``).
+                turn._ttft_visible.mark_visible()
             prompt_answered(slot)
             _disarm_first_event_notice(turn)
             # A usage_update moves the counts without an event of its own, so

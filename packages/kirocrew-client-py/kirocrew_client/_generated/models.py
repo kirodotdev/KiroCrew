@@ -256,6 +256,21 @@ class CreateCommentRequest(BaseModel):
     text: Annotated[str, Field(max_length=10000)]
 
 
+class CreateNotificationRequest(BaseModel):
+    """
+    Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
+    """
+
+    body: Annotated[str | None, Field(max_length=20000)] = None
+    conversation: Annotated[str | None, Field(pattern="^conv_")] = None
+    group_key: str | None = None
+    priority: Literal["default", "passive"] | None = None
+    """
+    Third parties cannot send critical.
+    """
+    title: Annotated[str, Field(max_length=500)]
+
+
 class Reasoning(BaseModel):
     """
     Reasoning summary (phase 2), off by default: without this field no reasoning item is returned. Summaries only, never the raw reasoning. A level that is not in the agent's `reasoning_summary` is 422 capability_unavailable.
@@ -486,6 +501,28 @@ class InstanceInfo(BaseModel):
     """
     id: str
     timezone: str | None = None
+
+
+class Result(BaseModel):
+    score: float | None = None
+    snippet: str | None = None
+    source_id: str | None = None
+    title: str | None = None
+
+
+class KnowledgeResult(BaseModel):
+    results: list[Result]
+
+
+class KnowledgeSearchRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    limit: Annotated[int | None, Field(ge=1, le=10)] = 5
+    query: Annotated[str, Field(max_length=2000)]
+    """
+    Search query.
+    """
 
 
 class ListEnvelope(BaseModel):
@@ -1157,7 +1194,7 @@ class Error(BaseModel):
 
 class Event(BaseModel):
     """
-    In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor.
+    In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor. After a gateway restart, an app may receive chat.created for a chat it already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only from the first complete list after the restore for saved chats that never returned.
     """
 
     conversation: Annotated[str | None, Field(pattern="^conv_")] = None
@@ -1177,7 +1214,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started. Open set: a later server may send others.
     """
 
 
@@ -1279,7 +1316,7 @@ class GrantRequest(BaseModel):
     """
     scope_notices: dict[str, str] | None = None
     """
-    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat and chats:list when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed).
+    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed).
     """
     status: str
     """
@@ -1382,6 +1419,15 @@ class Model(BaseModel):
 class ModelList(BaseModel):
     data: list[Model]
     object: Literal["list"]
+
+
+class Notification(BaseModel):
+    created_at: int
+    """
+    Unix seconds.
+    """
+    id: Annotated[str, Field(pattern="^ntf_")]
+    object: Literal["notification"]
 
 
 class OwnerApproval(BaseModel):

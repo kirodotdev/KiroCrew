@@ -59,6 +59,9 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
+    # cron job, remove it, or allow it once and run the job now.
+    ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
     # Owner dashboard only (handlers/soft_confirm_rows.py). The write turns one
     # soft-confirm row on or off in the keystone denied_commands.json.
     ("GET", "/api/security/soft-confirm"): RouteAccess("security.soft_confirm.list", UNSTABLE),
@@ -74,9 +77,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),
     ("POST", "/api/pods/host-sign-in/refused"): RouteAccess("pods.host_sign_in.refused", PREVIEW),
     # Owner dashboard only, while the conductor_worker_guidance preview is on
-    # (handlers/worker_guidance_chip.py). The write sets one conductor's guidance choice.
+    # (handlers/worker_guidance_chip.py). Read-only.
     ("GET", "/api/crew-board/guidance"): RouteAccess("crew_board.guidance.read", PREVIEW),
-    ("PUT", "/api/crew-board/guidance"): RouteAccess("crew_board.guidance.write", PREVIEW),
     # Strict internal path: the ``app_store_search`` tool's read leg, called with the
     # internal secret; a loopback cookie also reaches it (apps/routes_registry.py).
     ("GET", "/api/app-store/search"): RouteAccess("app_store.search", UNSTABLE),
@@ -486,6 +488,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/github/commands/{command_id}"): RouteAccess(
         "crew_api.github.commands.run", PREVIEW
     ),
+    # The machine owner, and an app credential that holds knowledge.read and
+    # knowledge:read (crew_api_scopes judges it). Contract test:
+    # test_crew_api_knowledge.py.
+    ("POST", "/v1/crew/knowledge/search"): RouteAccess("crew_api.knowledge.search", PREVIEW),
+    # The machine owner, and an app credential that holds notifications.send and
+    # notifications:send (crew_api_scopes judges it). Contract test:
+    # test_crew_api_notifications.py.
+    ("POST", "/v1/crew/notifications"): RouteAccess("crew_api.notifications.send", PREVIEW),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
@@ -505,6 +515,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Runs one setup step: installs, verifies or restarts the driver, resets setup, or sets
     # the keystone's ``driver`` back to ``auto``.
     ("POST", "/api/computer-use/setup"): RouteAccess("computer_use.setup.run", UNSTABLE),
+    # The owner's live stream of the window the agent drives. The machine owner alone
+    # (handlers/computer_use_live): 403 for the internal secret, an app token, a
+    # teammate and a non-owner. Visibility starts or stops a stream; ack records a paint.
+    ("POST", "/api/computer-use/live/visibility"): RouteAccess(
+        "computer_use.live.visibility", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/live/ack"): RouteAccess("computer_use.live.ack", UNSTABLE),
     # A verified app credential, or the owner gate and then the machine owner alone.
     # The owner's answer reads the model catalog, an app's reads its grant; writes nothing.
     # Contract test: test_crew_api_instance.py.

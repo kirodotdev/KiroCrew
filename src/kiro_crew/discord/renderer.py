@@ -1575,6 +1575,7 @@ class DiscordRenderer(Renderer):
 
     # Bound from renderer_live: chunk intake.
     on_text_chunk = _renderer_live.on_text_chunk
+    on_refusal_hop = _renderer_live.on_refusal_hop
     _render_tables_for_delivery = _renderer_live._render_tables_for_delivery
     _convert_tables = _renderer_live._convert_tables
     _take_canonical_options = _renderer_live._take_canonical_options

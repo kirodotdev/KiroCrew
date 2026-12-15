@@ -1366,6 +1366,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         icon_preview_avoid,
     )
     from kiro_crew.dashboard.chat_folders_paths import (  # noqa: F401
+        _DRIVE,
+        _WSL_SHARE,
         MAX_FOLDER_STEERING_DIR_LEN,
         MAX_FOLDER_STEERING_DIRS,
         _folder_declared_project,
@@ -1379,8 +1381,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _share_of,
         _validate_project_dir,
         _validate_steering_dirs,
+        _with_hint,
         resolve_folder_project_dir_off_loop,
         slot_steering_principal,
+        wsl_spelling_hint,
     )
     from kiro_crew.dashboard.chat_folders_records import (  # noqa: F401
         _KNOWN_INTERNAL_CALLERS,
@@ -1404,6 +1408,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _slot_home_folder_id,
         _validate_folder_tags,
         agent_creator_key,
+        archived_folder_counts,
         archived_session_names_in_folders,
         caller_home_slot,
         channel_reachable_refusal,

@@ -58,17 +58,28 @@ WORKER_BASE = {
     "mcpServers": {},
 }
 
-#: A reported agent's ``deniedCommands``, as written. The three ``rm`` entries hold
-#: ``|`` inside a group, so neither KAS (globs only) nor the gate can judge them.
-#: The final three entries are checked per command because they use ASCII classes.
+#: A reported agent's ``deniedCommands`` shape, its three ``rm`` entries rewritten
+#: as top-level alternations (the reported ones, ``|`` inside a group, are
+#: :data:`GROUPED_DENIED`): the gate cannot read a top-level ``|`` as wide as
+#: kiro-cli, and KAS gets no glob for a branch holding ``\s``, so neither can judge
+#: them. The final three entries are checked per command because they use ASCII
+#: classes.
 MIXED_DENIED = [
-    ".*rm\\s+-r(f)?\\s+/([^/\\s]+)?/?(\\s|$).*",
-    ".*rm\\s+-r(f)?\\s+~($|\\s|/).*",
-    ".*rm\\s+-r(f)?\\s+\\.($|\\s).*",
+    ".*rm\\s+-r(f)?\\s+/\\s.*|.*rm\\s+-r(f)?\\s+/$",
+    ".*rm\\s+-r(f)?\\s+~\\s.*|.*rm\\s+-r(f)?\\s+~$",
+    ".*rm\\s+-r(f)?\\s+\\.\\s.*|.*rm\\s+-r(f)?\\s+\\.$",
     ".*mkfs.*",
     ".*dd\\s+if=.*",
     ".*git\\s+push.*",
     ".*git\\s+clean\\s+-[^n]*[dxf].*",
+]
+
+#: The same three ``rm`` denies with the ``|`` inside a group, which reads alike in
+#: Rust and here: the gate judges each per command, like the last three above.
+GROUPED_DENIED = [
+    ".*rm\\s+-r(f)?\\s+/([^/\\s]+)?/?(\\s|$).*",
+    ".*rm\\s+-r(f)?\\s+~($|\\s|/).*",
+    ".*rm\\s+-r(f)?\\s+\\.($|\\s).*",
 ]
 
 #: The fields the session handle stamps on its own agent's KAS request.
@@ -216,6 +227,8 @@ def test_a_deny_list_with_unjudged_entries_is_carried_and_they_are_named() -> No
     assert mate_spec_policy.unjudged_denies(spec) == MIXED_DENIED[:3]
     judged = {"toolsSettings": {"shell": {"deniedCommands": MIXED_DENIED[3:]}}}
     assert mate_spec_policy.unjudged_denies(judged) == []
+    grouped = {"toolsSettings": {"shell": {"deniedCommands": GROUPED_DENIED}}}
+    assert mate_spec_policy.unjudged_denies(grouped) == []
 
 
 # ── 4. the gate reads the worker's merged spec ───────────────────────────────
@@ -360,6 +373,178 @@ def test_unjudged_denies_refuse_a_command_that_is_not_read_only(bot, work, tmp_p
     assert "Kiro Crew cannot check some of its deniedCommands" in rm.reason
     ls = _judge(_own_request(_shell(f"ls {work}"), batch, work))
     assert ls.action == TOOL_AUTO_APPROVE
+
+
+def test_a_grouped_alternation_deny_is_judged_per_command(bot, work, tmp_path) -> None:
+    """A ``|`` inside a group reads alike in Rust and here, so these entries are
+    checked per command like any other gate-only deny: the worker's shell is not
+    held for them, what they name is refused, and the rest runs under Trust."""
+    settings = {"shell": {"deniedCommands": GROUPED_DENIED}}
+    bot(settings)
+    batch = _worker_batch(tmp_path)
+    record = batch[0][CREW_UNJUDGED_DENIES_KEY]
+    assert [item["entry"] for item in record] == GROUPED_DENIED
+    assert all(item["conditional"] for item in record)
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    for command, expected in (
+        ("rm -r /opt", (TOOL_DENY, "spec-denies")),
+        ("rm -r ~", (TOOL_DENY, "spec-denies")),
+        ("rm -r .", (TOOL_DENY, "spec-denies")),
+        ("rm -rf /tmp/x", (TOOL_AUTO_APPROVE, "operator-grants")),
+        ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
+    ):
+        event = _own_request(_shell(command), batch, work)
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == expected, command
+
+
+#: Entries KAS carries no glob for that write an ungrantable character in one
+#: branch or class beside a plain one, each with a chain it matches as a whole
+#: while no command of the chain matches it.
+WRITTEN_SEPARATOR_DENIED = [
+    ("^(touch blocked|touch [a-z]+;.*)$", "touch victim; touch another"),
+    ("x[;a]y", "x;y"),
+    (r"(touch blocked|mkdir [a-z]+\|.*wc)", "mkdir x | wc"),
+    ("(yes|rm [a-z]+;.*)", "rm a; b"),
+    (r"(a|x\x3by)", "x;y"),
+    ("(a|(b|c;d))", "c;d"),
+    ("(a|b;c)+", "b;c"),
+]
+
+
+@pytest.mark.parametrize(("pattern", "chain"), WRITTEN_SEPARATOR_DENIED)
+def test_an_entry_writing_a_separator_holds_however_plain_its_other_branch(
+    bot, work, tmp_path, pattern, chain
+) -> None:
+    """A plain branch or class member does not make an entry judged when another
+    writes a separator: that one names a chain only as a whole, which no command of
+    the chain matches, so the per-command judge would clear it. The record marks
+    the entry unjudged, and the hold refuses the chain under Trust, as it refuses
+    any other command that is not read-only; a read-only one still runs."""
+    bot({"shell": {"deniedCommands": [pattern]}})
+    batch = _worker_batch(tmp_path)
+    record = batch[0][CREW_UNJUDGED_DENIES_KEY]
+    assert [(item["entry"], item["conditional"]) for item in record] == [(pattern, False)]
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    for command in (chain, "mkdir folder"):
+        event = _own_request(_shell(command), batch, work)
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-unjudged-denies"), command
+    event = _own_request(_shell(f"ls {work}"), batch, work)
+    assert trusted.on_tool_call(event.title, **hook_gate_kwargs(event)).action == TOOL_AUTO_APPROVE
+
+
+#: Grouped entries the gate judges and KAS carries no glob for, each with a chain
+#: it matches as a whole while no command of the chain matches it.
+GROUPED_WHOLE_CHAIN_DENIED = [
+    ("(fetch|grab) [a-z]+ .*run", "fetch x | run"),
+    ("(rm|shred) -?.*", "rm ; ls"),
+    ("(a|x[[:punct:]]y)", "x;y"),
+    ("(a|x[^b]y)", "x;y"),
+    ("(a|x[+-=]y)", "x;y"),
+    (r"(a|x\ny)", "x\ny"),
+]
+
+
+@pytest.mark.parametrize(("pattern", "chain"), GROUPED_WHOLE_CHAIN_DENIED)
+def test_a_judged_grouped_deny_holds_a_chain_it_names_whole(
+    bot, work, tmp_path, pattern, chain
+) -> None:
+    """The judge reads each command of a chain on its own, so a grouped entry it
+    judges still holds a command it matches whole or by a leading piece, while a
+    command it cannot match runs under Trust."""
+    bot({"shell": {"deniedCommands": [pattern]}})
+    batch = _worker_batch(tmp_path)
+    record = batch[0][CREW_UNJUDGED_DENIES_KEY]
+    assert [(item["entry"], item["conditional"]) for item in record] == [(pattern, True)]
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    for command, expected in (
+        (chain, (TOOL_DENY, "spec-unjudged-denies")),
+        ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
+        ("mkdir folder; mkdir other", (TOOL_AUTO_APPROVE, "operator-grants")),
+    ):
+        event = _own_request(_shell(command), batch, work)
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == expected, command
+
+
+#: Entries with no alternation that the gate judges and KAS carries no glob for,
+#: whose text holds an ungrantable character only as regex syntax (a ``$``
+#: assertion past the end anchor, a named group's ``<`` and ``>``), each with a
+#: chain it matches as a whole while no command of the chain matches it.
+SYNTAX_WHOLE_CHAIN_DENIED = [
+    ("^touch [a-z]+ .*done($)", "touch x | touch done"),
+    ("^touch [a-z]+ .*done$$", "touch x | touch done"),
+    ("(?m)^touch [a-z]+ .*done$ ?", "touch x | touch done"),
+    ("^touch (?P<n>[a-z]+) .*done", "touch x | done"),
+    ("^touch (?<n>[a-z]+) .*done", "touch x | done"),
+]
+
+
+@pytest.mark.parametrize(("pattern", "chain"), SYNTAX_WHOLE_CHAIN_DENIED)
+def test_a_judged_deny_holding_a_dollar_or_a_named_group_holds_a_chain_it_names_whole(
+    bot, work, tmp_path, pattern, chain
+) -> None:
+    """A ``$`` assertion or a named group holds an ungrantable character as regex
+    syntax, as a grouped alternation's ``|`` does, so such an entry the gate judges
+    also holds a command it matches whole or by a leading piece, while a command it
+    cannot match runs under Trust."""
+    bot({"shell": {"deniedCommands": [pattern]}})
+    batch = _worker_batch(tmp_path)
+    record = batch[0][CREW_UNJUDGED_DENIES_KEY]
+    assert [(item["entry"], item["conditional"]) for item in record] == [(pattern, True)]
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    for command, expected in (
+        (chain, (TOOL_DENY, "spec-unjudged-denies")),
+        ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
+        ("mkdir folder; mkdir other", (TOOL_AUTO_APPROVE, "operator-grants")),
+    ):
+        event = _own_request(_shell(command), batch, work)
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == expected, command
+
+
+def test_a_judged_grouped_deny_holds_a_chain_whose_whole_read_runs_out(
+    bot, work, tmp_path, monkeypatch
+) -> None:
+    """A match budget the whole read spends before it answers leaves it unknown,
+    which holds the chain, though each command of it is judged clear."""
+    from kiro_crew.platform import allowed_commands
+    from kiro_crew.platform.spec_denied_gate import shell_denies_match
+
+    pattern, chain = "(fetch|grab) [a-z]+ .*run", "fetch a; b; c; d; e; f; g; h"
+    bot({"shell": {"deniedCommands": [pattern]}})
+    batch = _worker_batch(tmp_path)
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    event = _own_request(_shell(chain), batch, work)
+    verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+    assert verdict.action == TOOL_AUTO_APPROVE
+    # Each command of the chain needs a few dozen steps, the whole read hundreds.
+    monkeypatch.setattr(allowed_commands, "_MAX_MATCH_STEPS", 150)
+    assert shell_denies_match((pattern,), chain) is False
+    verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-unjudged-denies")
+    assert allowed_commands.denied_text_match((pattern,), chain) is None
+
+
+def test_a_judged_grouped_deny_holds_what_it_may_name_and_nothing_else(bot, work, tmp_path) -> None:
+    """The whole read takes every leading piece, so a grouped entry holds a command
+    it names by one (``tool push `` in ``tool push origin``) that the judge, which
+    reads only pieces ending at a word, clears; a command no branch can match, plain
+    or chained, runs under Trust."""
+    pattern = r"^tool push(\s|$)"
+    bot({"shell": {"deniedCommands": [pattern]}})
+    batch = _worker_batch(tmp_path)
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    for command, expected in (
+        ("tool push", (TOOL_DENY, "spec-denies")),
+        ("tool push origin", (TOOL_DENY, "spec-unjudged-denies")),
+        ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
+        ("mkdir folder; mkdir other", (TOOL_AUTO_APPROVE, "operator-grants")),
+    ):
+        event = _own_request(_shell(command), batch, work)
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == expected, command
 
 
 def test_removing_the_shell_settings_lifts_the_hold_on_the_next_session(
@@ -624,7 +809,8 @@ def test_authored_notice_text_never_classifies_a_deny(bot, work, tmp_path, alias
 def test_notice_renders_structured_denies_without_reclassifying_authored_text():
     from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
 
-    raw = "(touch.*|mkdir.*)+" + GATE_JUDGED_MARK
+    # A top-level alternation with a class: neither KAS nor the gate judges it.
+    raw = "touch.*|mkdir [a-z].*" + GATE_JUDGED_MARK
     lost = kas_agents.spec_keys_without_carrier(
         {"toolsSettings": {"shell": {"deniedCommands": [raw]}}},
         translates_tools_settings=True,

@@ -681,6 +681,9 @@ class SlotProjection:
             # stays available; ``admission_queued`` says it has not started.
             "running": in_flight,
             "admission_queued": _admission_queued(slot.key),
+            # The same for a turn waiting for a background-turn permit
+            # (``DashboardState.run_background_turn``).
+            "background_queued": bool(getattr(slot, "_background_waits", 0)),
             # Epoch seconds the running run started (the stamp its final
             # ``chat_done`` measures ``run_seconds`` from), for the chat's live
             # clock; null while no turn is in flight or the run has no stamp.

@@ -4938,7 +4938,7 @@ For a member, `_prompt_loop` asks the module about every prompt error and every 
 
 The next `ensure_ready` replaces it through the stalled-child path it already has: it kills the process (force), refuses to spawn beside one it could not confirm dead, and resets state, which clears the flag. The start path itself is unchanged. `_resume_session_id` survives the reset, so the spawn that follows sends `session/load` for the same id and the conversation comes back before the next prompt goes out. Any other error text on the same code stays an ordinary turn failure.
 
-An open approval is a different case, and the client does not handle it. A cancel that finds a Strands approval OPEN ends cleanly as `cancelled`. But the Strands CLI (0.2.3 through 0.6.0) leaves the agent in its interrupt state and saves it, so a bare CLI then fails every later prompt with "must resume from interrupt", and so does a reload (`cancel-approval-open-live.jsonl`). That text is not a disposal, because a fresh process loads the same saved state. Crew's gate module clears it instead: before any prompt that is not itself an interrupt answer, it resumes each open interrupt with a deny (`agent_sdk/gate_extensions/strands/kiro_crew_strands_gate.py`, `_gated_stream_async`).
+An open approval is a different case, and the client does not handle it. A cancel that finds a Strands approval OPEN ends cleanly as `cancelled`. But the Strands CLI (0.2.3 through 0.7.0) leaves the agent in its interrupt state and saves it, so a bare CLI then fails every later prompt with "must resume from interrupt", and so does a reload (`cancel-approval-open-live.jsonl`). That text is not a disposal, because a fresh process loads the same saved state. Crew's gate module clears it instead: before any prompt that is not itself an interrupt answer, it resumes each open interrupt with a deny (`agent_sdk/gate_extensions/strands/kiro_crew_strands_gate.py`, `_gated_stream_async`).
 
 ### An MCP change applied by relaunch (`acp/relaunch_reload.py`)
 
@@ -6032,7 +6032,9 @@ of one permit, ordered by start priority like the user gate. Priority alone
 cannot keep them off a person's path: a title fires on the first send and reaches
 the gate before the sender's own start has finished spawning, so in a burst the
 titles take the user permits first and hold each one while they wait inside the
-`_bg` process. Pinned by `test/test_bg_runtime_session_start_gate.py`.
+`_bg` process. A `_bg` start also records no adaptive-controller start sample:
+it carries no user work, so its latency or timeout must not cut the agent cap for
+the chats people wait on. Pinned by `test/test_bg_runtime_session_start_gate.py`.
 
 **Start priority: a start a person is waiting on is served ahead of background
 starts.** Three in-process queues bound a start, and all three are one primitive,
@@ -6393,7 +6395,7 @@ timeout names its own silent servers; two live collectors never claim each
 other's frames; `subagent_manager/turn_session.py` (`acquire_session`) never calls `get_or_create` on
 congestion and continues on a session `subagent_manager/run_start.py` adopted late.
 
-**Adaptive-controller sample.** Every `session/new` outcome is one `AdaptiveController.record_start(duration_ms, ok, attributable_timeout, key="acp:session/new")` when a controller is registered (`adaptive.controller.current()`; a no-op otherwise): duration is measured from gate EXIT (the queue wait is admission's cost), `ok=True` on an answer, `ok=False, attributable_timeout=True` on `AcpRequestTimeout` (the congestion signal the controller's decrease keys on), `ok=False` on any other failure. `test_runloop_integration.py` pins the three shapes.
+**Adaptive-controller sample.** Every `session/new` outcome except a `bg_runtime_start` one (which records none) is one `AdaptiveController.record_start(duration_ms, ok, attributable_timeout, key="acp:session/new")` when a controller is registered (`adaptive.controller.current()`; a no-op otherwise): duration is measured from gate EXIT (the queue wait is admission's cost), `ok=True` on an answer, `ok=False, attributable_timeout=True` on `AcpRequestTimeout` (the congestion signal the controller's decrease keys on), `ok=False` on any other failure. `test_runloop_integration.py` pins the three shapes.
 
 ### Tool audit for non-chat clients (`AcpClient(audit_source=…)`)
 

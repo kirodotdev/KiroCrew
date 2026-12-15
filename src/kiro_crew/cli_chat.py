@@ -17,6 +17,7 @@ from kiro_crew.acp.client import AcpError, AcpTimeoutError
 from kiro_crew.agent_sdk.drivers.acp import is_tool_interrupted_marker
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     AcpRuntimeError,
+    RefusalHopText,
     continue_timed_out_calls,
     is_sandbox_init_failure,
 )
@@ -72,6 +73,7 @@ from kiro_crew.platform.context import redact_via_context
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_PERMISSION_REQUEST,
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_TEXT_CHUNK,
@@ -98,6 +100,21 @@ logger = logging.getLogger(__name__)
 #: the same value so a task-bound ``kirocrew`` profile cannot be skipped merely
 #: because the CLI relied on the provider's default.
 _DEFAULT_KIRO_AGENT = "kirocrew"
+
+#: Said on stderr when a refusal hop takes the refused model's text out of the reply,
+#: which the terminal already shows, and when no model answered after it.
+REFUSAL_HOP_NOTE = (
+    "↪ The model refused; the text above is not part of the answer. Asking another model."
+)
+REFUSAL_KEPT_NOTE = "↪ No other model answered; the text above is the reply."
+
+
+def _restream(result: ChatResult, text: str) -> QuotedDirectiveFilter:
+    """Set ``--json``'s collected text to *text*; the filter left as if it had streamed it."""
+    quoted = QuotedDirectiveFilter()
+    result.parts[:] = [quoted.feed(text)]
+    return quoted
+
 
 #: The audit ``source`` ``_CLI_SESSION_KEY`` maps to. Passed explicitly so a
 #: record is attributed to the CLI even if the key ever gains a suffix.
@@ -1555,7 +1572,9 @@ async def _send_and_print(
         message,
         new_session=new_session,
     )
-    reply: list[str] = []
+    # The reply as the model wrote it, with a refusal hop's refused text cut
+    # (``RefusalHopText``): what the Stop hook reads and ``--json`` hands over.
+    reply, refusal = "", RefusalHopText()
     # ``o`` replies the backend could not take mid-turn. Sent as the next message
     # once this turn ends, so what the person typed still reaches the agent.
     undelivered: list[str] = []
@@ -1575,8 +1594,20 @@ async def _send_and_print(
         async for event in continue_timed_out_calls(
             lambda prompt: drop_echo(provider.stream(prompt)), message
         ):
+            before = reply
+            reply = refusal.fold(event, reply)
+            if len(reply) != len(before) and event.kind in (EVENT_MODEL_FALLBACK, EVENT_COMPLETE):
+                # A refusal hop cut the refused text, or a refusal terminal put it back.
+                if result is not None:
+                    quoted = _restream(result, reply)
+                elif event.kind == EVENT_MODEL_FALLBACK:
+                    # Printed already, so it is ended where it stands and called out.
+                    print(quoted.flush(), flush=True)
+                    print(REFUSAL_HOP_NOTE, file=sys.stderr)
+                else:
+                    print(REFUSAL_KEPT_NOTE, file=sys.stderr)
             if event.kind == EVENT_TEXT_CHUNK:
-                reply.append(event.text)
+                reply += event.text
                 if result is not None and is_tool_interrupted_marker(event.text):
                     result.note_interrupted()
                 emit(quoted.feed(event.text))
@@ -1612,7 +1643,7 @@ async def _send_and_print(
                 if unfinished is not None:
                     raise unfinished
                 if hooks is not None:
-                    await stop(hooks, "".join(reply), str(event.stop_reason or ""))
+                    await stop(hooks, reply, str(event.stop_reason or ""))
                 break
         if result is None:
             print(quoted.flush())  # a stream that ended without a complete event, and the newline

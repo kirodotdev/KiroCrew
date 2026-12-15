@@ -41,7 +41,9 @@ The encoded frame has exactly one other consumer: :mod:`screencast`, called from
 same bytes to the dashboard's floating live view. It is a relay, not a second
 capture — no extra ``CGWindowListCreateImage`` call, no timer, no full-screen
 grab — and it re-checks ``has_secure`` plus the permitted screenshot channel
-before anything leaves the process.
+before anything leaves the process. The owner's live stream is the one other
+caller: :mod:`live_capture_macos` walks the window again and captures it through
+:func:`capture_window_frame`, the same floor and re-check without the spool.
 
 Accepted residual risk, stated here because a reviewer will find it: the persisted
 JPEGs live in a ``0o700`` temp dir the agent can reach with ``fs_read``. That is
@@ -184,6 +186,26 @@ def capture_snapshot_image(
     Never raises. The accessibility tree is the primary channel, so a capture
     failure must degrade the result rather than fail the observation.
     """
+    captured = capture_window_frame(snap, max_px=max_px, quality=quality)
+    if not captured.image_jpeg:
+        return captured
+    path = persist_jpeg(captured.image_jpeg)
+    if not path:
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
+    # The live-view mirror is offered by ``service.snapshot`` once the frame is
+    # spooled, from one place for every backend; nothing is relayed from here.
+    return replace(captured, image_path=path)
+
+
+def capture_window_frame(snap: Snapshot, *, max_px: int, quality: int) -> Snapshot:
+    """Capture *snap*'s window into memory: the floor, the window re-check, the encode.
+
+    The half of :func:`capture_snapshot_image` before the spool, and the whole capture
+    of the owner's live stream (:mod:`live_capture_macos`), which never writes a file.
+    The snapshot comes back unchanged when the floor withholds the window, with
+    ``image_omitted`` set when an attempted capture attached nothing, and otherwise
+    with the JPEG and its encoded size. Never raises.
+    """
     # The always-on floor (secure element, truncated walk, unknown window), read
     # from the one predicate every backend shares. ``service.snapshot`` applies it
     # again to whatever any backend returns; checking here as well means a
@@ -201,10 +223,6 @@ def capture_snapshot_image(
     raw, width, height, omitted = frame
     if omitted:
         return replace(snap, image_omitted=omitted)
-
-    path = persist_jpeg(raw)
-    if not path:
-        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
     # ``dataclasses.replace``, NOT a field-by-field rebuild. Enumerating the fields
     # here made this function silently lossy: every field added to ``Snapshot``
     # afterwards was dropped whenever a screenshot was attached, and the shape of the
@@ -214,16 +232,7 @@ def capture_snapshot_image(
     # element-frame origin line from exactly those responses.) ``replace`` cannot go
     # stale; ``test_attaching_a_screenshot_preserves_EVERY_other_snapshot_field``
     # pins it field-by-field over the whole dataclass.
-    captured = replace(
-        snap,
-        image_jpeg=raw,
-        image_path=path,
-        image_width=width,
-        image_height=height,
-    )
-    # The live-view mirror is offered by ``service.snapshot`` once the frame is
-    # spooled, from one place for every backend; nothing is relayed from here.
-    return captured
+    return replace(snap, image_jpeg=raw, image_width=width, image_height=height)
 
 
 def _window_identity(window_id: int) -> "WindowIdentity | None":
@@ -385,6 +394,7 @@ __all__ = [
     "SCREENSHOT_PIXEL_BUDGET",
     "budget_long_edge",
     "capture_snapshot_image",
+    "capture_window_frame",
     "ensure_shots_dir",
     "persist_jpeg",
     "shots_dir",

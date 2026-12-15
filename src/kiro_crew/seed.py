@@ -30,7 +30,7 @@ except ImportError:  # pragma: no cover — KiroCrew targets py3.10.
 # would mean the KiroCrew install itself is broken — there's no scenario
 # where it's optional. ``_safe_audit`` still handles *runtime* SEL failures
 # (read-only ``$HOME``, HMAC-key write failure) via its broad except.
-from kiro_crew import pinned_fs, platform_compat
+from kiro_crew import gateway_lock, pinned_fs, platform_compat
 from kiro_crew.config.paths import _default_home, _legacy_home
 from kiro_crew.sel import sel
 
@@ -67,6 +67,7 @@ class SeedError(Exception):
     GUARDRAIL_UNKNOWN_FIXTURE = "unknown_fixture"
     GUARDRAIL_ROOT_ESCAPE = "root_escape"
     GUARDRAIL_RESOLVE_FAILED = "resolve_failed"
+    GUARDRAIL_GATEWAY_LOCK = "gateway_lock"
 
     def __init__(
         self,
@@ -647,7 +648,7 @@ def seed(fixture_name: str, *, replace: bool = False) -> None:
        main gateway is the one outcome we never want to enable.
     2. **Non-empty guardrail** — refuses when the target exists and contains
        anything, unless ``replace=True``. With ``replace=True``, the
-       shutil.rmtree the target first, then copytree. The sequence is not
+       target is emptied under its gateway lock, then copytree. The sequence is not
        atomic — documented in this docstring — but that's acceptable for a
        dev tool. The caller can re-run with ``--seed-replace`` to clean up.
 
@@ -738,7 +739,6 @@ def seed(fixture_name: str, *, replace: bool = False) -> None:
                 "Pass --seed-replace to wipe it and re-seed.",
                 guardrail=SeedError.GUARDRAIL_NON_EMPTY,
             )
-        shutil.rmtree(dst)
     elif dst.exists() and pinned_fs.is_reparse_point(dst):
         # Empty-but-existing symlink: ``shutil.copytree(src, dst)`` would
         # raise ``FileExistsError`` with a raw message because the symlink
@@ -753,13 +753,138 @@ def seed(fixture_name: str, *, replace: bool = False) -> None:
             f"$KIROCREW_HOME: {dst}. Point it at a real directory.",
             guardrail=SeedError.GUARDRAIL_SYMLINK_EMPTY,
         )
-    elif dst.exists():
-        # Empty-but-existing real dir — PRD accepts this (only non-empty needs
-        # --seed-replace). ``shutil.copytree`` refuses ANY pre-existing dst, so
-        # we rmdir first.
-        dst.rmdir()
+    # An empty or absent target takes the same locked path and is never removed.
+    _seed_holding_gateway_lock(src, dst, replace=replace)
 
-    shutil.copytree(src, dst)
+
+def _seed_holding_gateway_lock(src: Path, dst: Path, *, replace: bool) -> None:
+    """Empty the home *dst* and copy fixture *src* into it under its gateway lock.
+
+    A gateway holds ``gateway.lock`` and the home directory for its whole life, so a held
+    home is refused with the lock's own refusal, and no gateway starts on it until the
+    copy ends. The directory and its lock file are emptied around, not removed: a new
+    directory at the same path would be one nobody holds. A lock file only this seed made
+    is removed again. Without *replace*, a home holding anything but its lock file when it
+    is listed under the lock is refused. Homes inside *dst* are probed (:func:`_held_home_inside`).
+    """
+    dst.mkdir(parents=True, exist_ok=True)
+    home_fd = _open_home(dst)
+    where = dst if home_fd is None else home_fd
+    made_lock_file = gateway_lock.LOCK_FILENAME not in os.listdir(where)
+    try:
+        held = gateway_lock.GatewayLock(dst).acquire()
+    except gateway_lock.GatewayLockError as exc:
+        if home_fd is not None:
+            os.close(home_fd)
+        raise SeedError(
+            f"nothing was deleted or copied: {exc}",
+            guardrail=SeedError.GUARDRAIL_GATEWAY_LOCK,
+        ) from exc
+    try:
+        _refuse_a_moved_home(dst, home_fd)
+        entries = [name for name in os.listdir(where) if name != gateway_lock.LOCK_FILENAME]
+        if entries and not replace:
+            raise SeedError(
+                f"$KIROCREW_HOME is not empty: {dst}. "
+                "Pass --seed-replace to wipe it and re-seed.",
+                guardrail=SeedError.GUARDRAIL_NON_EMPTY,
+            )
+        if (inner := _held_home_inside(dst)) is not None:
+            raise SeedError(
+                f"nothing was deleted or copied: {inner}",
+                guardrail=SeedError.GUARDRAIL_GATEWAY_LOCK,
+            )
+        for name in entries:
+            _remove_entry(dst, home_fd, name)
+        _refuse_a_moved_home(dst, home_fd)
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+    finally:
+        # POSIX removes a lock file this seed made while it still holds the directory;
+        # Windows cannot delete a file held open, so there it goes after the release.
+        if made_lock_file and not platform_compat.IS_WINDOWS:
+            _remove_quietly(dst, home_fd, gateway_lock.LOCK_FILENAME)
+        held.release()
+        if made_lock_file and platform_compat.IS_WINDOWS:
+            _remove_quietly(dst, home_fd, gateway_lock.LOCK_FILENAME)
+        if home_fd is not None:
+            os.close(home_fd)
+
+
+def _open_home(dst: Path) -> int | None:
+    """A descriptor on the home *dst*, opened without following a link; None on Windows."""
+    if not pinned_fs.supports_pinned_tree_walk():
+        return None
+    try:
+        return pinned_fs.open_dir_pinned(dst, what="seed target")
+    except pinned_fs.PinnedPathRefusal as exc:
+        raise SeedError(
+            f"nothing was deleted or copied: {exc}",
+            guardrail=SeedError.GUARDRAIL_SYMLINK_REPLACE,
+        ) from exc
+
+
+def _refuse_a_moved_home(dst: Path, home_fd: int | None) -> None:
+    """Refuse when *dst* is a link or leads to a directory other than the one *home_fd* holds."""
+    try:
+        if home_fd is None:
+            moved = platform_compat.is_link_or_junction(dst)
+        else:
+            moved = not os.path.samestat(os.fstat(home_fd), os.lstat(dst))
+    except OSError:
+        moved = True
+    if moved:
+        raise SeedError(
+            f"refusing to seed {dst}: it was replaced while the seed ran",
+            guardrail=SeedError.GUARDRAIL_SYMLINK_REPLACE,
+        )
+
+
+def _remove_entry(dst: Path, home_fd: int | None, name: str) -> None:
+    """Remove *name* from the home; a link is removed itself, never followed."""
+    if home_fd is None:
+        entry = dst / name
+        if platform_compat.is_link_or_junction(entry) or not entry.is_dir():
+            platform_compat.unlink_link_or_junction(entry)
+        else:
+            shutil.rmtree(entry)
+    elif stat.S_ISDIR(os.stat(name, dir_fd=home_fd, follow_symlinks=False).st_mode):
+        shutil.rmtree(name, dir_fd=home_fd)
+    else:
+        os.unlink(name, dir_fd=home_fd)
+
+
+def _remove_quietly(dst: Path, home_fd: int | None, name: str) -> None:
+    """Remove *name* from the home; one that cannot be removed only stays behind."""
+    try:
+        _remove_entry(dst, home_fd, name)
+    except OSError:
+        pass
+
+
+def _held_home_inside(root: Path) -> str | None:
+    """Why a home below *root* is a gateway's, or ``None`` when none is seen held.
+
+    Each directory below *root* is asked through ``gateway_lock.lock_holder``; a probe
+    that cannot answer counts as held. Links are not followed; an unlistable directory raises.
+    shortcut: a probe, not a held lock, so an inner gateway that starts after it is not
+    seen; hold each inner lock through the wipe if homes inside a home become supported.
+    """
+
+    def _raise(exc: OSError) -> None:
+        raise exc
+
+    for dirpath, dirnames, _filenames in os.walk(root, onerror=_raise):
+        here = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not platform_compat.is_link_or_junction(here / d)]
+        if here == root:
+            continue
+        try:
+            holder = gateway_lock.lock_holder(here)
+        except gateway_lock.LockProbeError as exc:
+            return f"whether a gateway holds {here} cannot be determined ({exc})"
+        if holder.pid is not None:
+            return f"{here} is a home a gateway (pid {holder.pid}) still holds"
+    return None
 
 
 def seed_cmd(args) -> int:  # noqa: ANN001 — argparse.Namespace at call site

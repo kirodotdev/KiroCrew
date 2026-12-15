@@ -168,9 +168,10 @@ Onto that base:
    one the store has since dropped is removed, so a tool switched back on in the
    MCP tab is on for the agent again. A store entry declaring a server under a
    name without a `/` that no app and no scope global declares (a stub that only
-   turns tools off declares nothing) has its `command`, `args` and `env` projected
-   the same way: deleting the last argument or variable in the MCP tab's editor,
-   or switching to another program or to a URL, reaches the agent too. A name
+   turns tools off declares nothing) has its `command`, `args`, `env`, `url` and
+   `headers` projected the same way: deleting the last argument or variable in the
+   MCP tab's editor, or switching to another program, to a URL or back to a
+   command, reaches the agent too. A name
    with a `/` whose launch was edited is mounted afresh instead (*A raw store
    key adopts its own rendering* below).
    Edition-supplied names are skipped, and so is every name in a pass where a
@@ -1942,7 +1943,7 @@ prompt and never while a turn holds the lock, the marked client is replaced
 through the disposed-session path (`acp/relaunch_reload.py`): the old process is
 killed, the new one launches with a freshly written `--mcp-config`, and
 `session/load` of the same id brings the conversation back. Measured on Strands
-CLI 0.6.0: `test/fixtures/acp_frames/strands/mcp-relaunch-add-live.jsonl` (an
+CLI 0.7.0: `test/fixtures/acp_frames/strands/mcp-relaunch-add-live.jsonl` (an
 added server's tool offered and called, the earlier turns kept) and
 `mcp-relaunch-remove-live.jsonl` (a withdrawn server's tool no longer offered).
 The launch clears the mark right before it reads the spec, so a client still
@@ -6608,7 +6609,9 @@ never unfiles a session or lifts a subfolder: the endpoint reads the mark, count
 archived sessions, then re-checks the mark, subfolders and live slots in
 the same locked folder-store step that removes the row. A slot PATCH and a child
 create both re-check the folder under that lock, so neither can slip between the
-check and the removal. One seam stays open: a session filed and then closed while
+check and the removal. While the session store cannot be listed in full, the
+archived sessions are unknown, so the delete keeps the folder and answers 503
+`history_unreadable`. One seam stays open: a session filed and then closed while
 the archive scan runs is in neither store at the locked check, so the delete
 proceeds and that archived transcript keeps the gone folder's id. Every reader
 already renders such a session as unfiled, which is the same state the person's

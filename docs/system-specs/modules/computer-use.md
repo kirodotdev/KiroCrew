@@ -31,7 +31,8 @@ product decisions rather than implementation gaps:
 
 Two optional, human-facing views ride alongside, neither of which grants the agent
 anything: the [live view (PiP)](#the-live-view-pip) mirrors screenshots the model
-already read, and [Cursor Motion](#cursor-motion-a-real-desktop-overlay-cosmetic-only)
+already read (or, with `computer_use.live` on, streams the driven window to its
+owner), and [Cursor Motion](#cursor-motion-a-real-desktop-overlay-cosmetic-only)
 draws a fake cursor on the real desktop so a watching human can see where a `global`
 click or drag is about to land. Cursor Motion is **not** the pointer and is
 deliberately invisible to `screencapture`.
@@ -3596,8 +3597,10 @@ call sends anything, so the refusal they share can say nothing was sent.
   process, where UIPI filters window messages, has not been measured. The probe is a
   check before a call only: a reply says the thread read one message, not that an
   earlier call did anything, so it never produces an Effect and is never evidence that
-  an action landed. `_answering` and `capture_windows._capture_in_scope` are its only
-  callers, which `test_computer_use_windows_responsive.py` pins by a source scan.
+  an action landed. `_answering`, `capture_windows._capture_in_scope` and the live
+  stream's check before a frame (`live_capture_windows.live_frame`, which passes
+  `timeout_ms=LIVE_RESPONSE_TIMEOUT_MS`, 250 ms; the other two keep the default) are its
+  only callers, which `test_computer_use_windows_responsive.py` pins by a source scan.
 * **One gate per window.** `stuck_windows` is keyed by the root HWND
   (`AppRef.window_id`, the `GA_ROOT` of the listed window), never by pid, backend,
   process or session. Every walk, every lookup with the pattern call it yields to, and
@@ -3792,13 +3795,15 @@ agent's browser follows the same shape in its own module: the live card's
 frames are binary `browser_frame` messages to OWNER websockets from the
 gateway's CDP relay ([browser module spec](browser.md)).
 
-**It is a RELAY, not a capture.** `capture_snapshot_image` hands the JPEG it just
-encoded for the model to `emit_snapshot_frame`. There is no timer, no second
-`CGWindowListCreateImage`, no full-screen grab, and no way for the panel to ask
+**It is a RELAY, not a capture.** `service.snapshot` hands the JPEG the driver just
+encoded and spooled for the model to `emit_snapshot_frame`, through
+`floors.emit_live_frame`, from one place for every backend. There is no timer, no
+second `CGWindowListCreateImage`, no full-screen grab, and no way for the panel to ask
 for a frame — so opening it cannot make the agent screenshot anything, and it can
 never show a window the model did not already read. Frames are therefore sparse
 (one per `computer_get_state` with `attach_screenshot`) and are always the
-already-downscaled 1280px/q55 bytes.
+already-downscaled 1280px/q55 bytes. The owner's live stream below is the one
+exception, and only while `computer_use.live` is on.
 
 **Three suppressions, all evaluated before anything leaves the process** (the
 ingress handler is NOT the boundary and is not relied on as one):
@@ -3842,8 +3847,8 @@ audit log does not itself become a record of what was on screen.
 
 The POST runs on a daemon thread (the capture runs in a worker thread, and
 `broadcast`/`deliver` are event-loop objects — `ensure_future` off-loop raises) and
-swallows every failure; `capture_snapshot_image` additionally wraps the call so
-its own "never raises" contract cannot be broken by a decorative mirror.
+swallows every failure; `floors.emit_live_frame` additionally wraps the call so
+`service.snapshot` cannot be failed by a decorative mirror.
 
 **Panel.** `hidden → (first frame) open ⇄ chip`, docked bottom-LEFT so it never
 stacks with the browse mirror's bottom-right. Draggable, eight resize grips, two
@@ -3852,6 +3857,294 @@ the viewport. Close remembers the dismissed session so its later frames do not
 re-open the panel; a different driving session still surfaces. Read-only — no
 click-through, no input relay, no control channel. The empty state states both
 reasons a frame may be absent, so "nothing here" never reads as a fault.
+
+### The owner's live stream (`computer_use.live`)
+
+The relay above is a slideshow of the model's screenshots. With
+`computer_use.live.enabled` on (off by default, [config spec](config.md)), the owner's
+panel shows the driven window live instead, under the accepted
+[live-stream RFC](../../request-for-change/rfc-computer-use-live-stream.md). That
+reverses "it is a relay, not a capture" for the stream only: the relay is unchanged,
+stays the fallback whenever the stream does not run, and is what teammates get.
+
+**The rules** live in `computer_use/live_source.py`, platform-free: an injected clock,
+an injected sink and the facts its caller reads; no I/O, no thread, no dashboard
+import, and no public method raises.
+
+- **Who drives what.** `DrivingRegistry` is fed from the dispatch path:
+  `screencast.frame_scope` marks a dispatch in flight on entry and done on exit;
+  `service.snapshot` publishes the target `AppRef`, the walk budget it used and whether
+  the model's own capture returned an image (`live_source.publish_target`, beside
+  `emit_live_frame`, keyed by the active scope; a walk with no scope publishes
+  nothing); `service.end_turn` (`computer_end_turn`) ends the session's turn. A session
+  drives while a dispatch runs, or for `LIVE_IDLE_STOP_SECS` (10 s) after the last one
+  returned, until its turn ends: `computer_end_turn`, or the chat turn's own end
+  (`chat_turn/queue_cycle._end_computer_use_live_turn`, beside the browser card's).
+  The registry keeps at most `MAX_TRACKED_SESSIONS` sessions and drops the oldest idle
+  one first, and remembers a model image for at most as many windows, the oldest first. It keeps each session under a folded key (`set_key_fold`; the hub installs
+  the slot directory's `_normalize_slot_key`), so a dispatch that names
+  `dashboard:<slot>` and the panel that names `<slot>` meet, and each tick still
+  carries the key the dispatch named (`Tick.scope_key`), which governs the frame.
+- **One stream per gateway.** `LiveSource` starts a stream for the first watched
+  session that drives a target, and tells every other watched, driving session
+  `busy`. A stream ENDS on a condition that needs no capture: `disabled` (Computer Use
+  off), `live_off`, `unsupported` (the backend has no `live_frame` of its own: no stream
+  starts, and each watching panel is told so once), `not_watched` (every panel that
+  watched the session posted `visible: false`, or 25 s passed without a heartbeat from
+  any), `not_driving`, `consent_pending`, `stalled` or `busy`. Each panel watches under
+  its own client id (a browser tab's `TAB_ID`), so one closing leaves another watching,
+  and a panel that joins, or comes back after it hid, is told the session's current state
+  again and gets the next frame that passes the floors even when the window has not
+  changed (the unchanged-frame skip below starts over for it). `stalled` holds
+  until a model capture of that window returns an image, also when the stream ended
+  while the tick was held. A tick that answers `disabled` (Computer Use turned off
+  under it) or `unsupported` ends the stream until the session's next dispatch. A frame held by the floor or
+  the desktop PAUSES the stream instead (`secure_field`, `walk_incomplete`,
+  `window_unavailable`, `minimized`, `blank`, `denied_app`, `observation_withheld`,
+  `no_desktop_session`, `screen_locked`, `not_responding`): no frame leaves, ticks drop
+  to the idle rate,
+  and the first passing frame resumes it. Only the Windows source names `minimized` and
+  `not_responding`; on macOS a minimized or hidden window is not on screen, so its frame
+  is held `window_unavailable`. A reason outside `LIVE_REASONS` is never
+  sent; the source reads it as `window_unavailable`.
+- **Rate and flow.** A tick starts no sooner than `(walk + capture) / LIVE_TARGET_DUTY`
+  (0.25) after the previous one started, and never sooner than `1 / max_fps` after it;
+  the previous tick is the gateway's last one, so a stream that starts again right after
+  another ended keeps both. A stalled tick leaves at most the gap of one that did not
+  stall (`LIVE_SLOW_CALL_SECS / LIVE_TARGET_DUTY`, 6 s), because the stall holds the
+  stream until the window answers a model capture. After
+  `LIVE_IDLE_STEP_DOWN_SECS` (2 s) with an unchanged walk fingerprint
+  (`walk_fingerprint`), or while paused, it runs at `LIVE_IDLE_FPS` (1); a changed
+  fingerprint, a dispatch starting or ending, or the panel opening returns it to the
+  full rate. The end of a dispatch brings the next tick to the full rate also while
+  paused or idle, still within both limits.
+  A tick is skipped, never queued, while a dispatch for the session is in flight. One
+  frame is in flight per stream: the card acks `(stream, seq)` after it paints, and
+  an ack later than `LIVE_ACK_TIMEOUT_SECS` (the card bound every live view shares,
+  `live_frames.CARD_ACK_TIMEOUT_S`, 2 s), or none, steps the picture down one rung of
+  `LIVE_RUNGS` (1280 at quality 55, 960 at 45, 800 at 40, 640 at 30). A frame whose
+  JPEG digest equals the last one sent is not sent. A tick held longer than
+  `LIVE_SLOW_CALL_SECS` (1.5 s), counted from the step that handed it out, ends the
+  stream `stalled`, and while a tick is held that long every watching panel's beat is
+  answered `stalled`, the streaming panel's included.
+- **Audit and states.** The sink gets one audit record at a stream's start and one at
+  its stop (stream id, frames sent, duration, stop reason; never pixels, app or
+  title), and one state event per change for each session (`live`, `paused` or
+  `ended`, with its reason).
+
+**The seam.** `ComputerUseBackend.live_frame(app, req)` is one in-memory capture of
+the target window at the rung's size and quality between two walks of it at the
+session's budget (`floors.capture_between_walks`). The capture is refused before
+encoding when the walk before it holds a secure element, was truncated or names an
+unknown window. Whenever it attached a JPEG, a fresh walk follows and the frame leaves
+on that walk: a secure element, a truncated walk or another window in it holds the
+frame with that walk's reason, so a password field that appeared before the capture
+never leaves in a frame. The walk after one frame's capture is kept
+(`floors.LiveWalks`, one per backend, used once) and serves as the walk before the next
+frame's when it read the same window at the same budget (the picture rung aside) less
+than `floors.LIVE_WALK_REUSE_SECS` ago and permits a screenshot. That bound is
+`LIVE_SLOW_CALL_SECS / LIVE_TARGET_DUTY`, 6 s, the longest gap the duty cap leaves
+between two ticks of a stream that has not stalled, so a running stream walks once per
+frame. A fresh walk comes before the capture when the kept walk withheld the window or
+read another one, the last capture attached no image, the window or budget changed, or
+the kept walk is older than that bound. A pause decided before the walk pair (a locked
+screen, a window that does not answer, the service's checks, the hub's own) leaves the
+kept walk in place, and so does a frame the service holds after the pair (a denied
+title, a frame that is not a JPEG): the next capture within the bound runs on it, and
+the walk after that capture still decides whether its frame leaves.
+Its refusal text is a reason code, never prose,
+because it never reaches the model. The base class answers `unsupported`, so
+`UnsupportedBackend`, the upstream driver's `CuaBackend`, `LinuxBackend` and any remote
+executor refuse by inheritance; `select_default_backend` stays the only platform
+branch. `ComputerUseService.live_frame` asks, in order, the keystone
+(`enable_state.is_enabled`, read on every frame: Computer Use off, or kept off by a
+policy, holds it `disabled`), the screenshot channel
+(`gate.permitted_observation_channels`), the backend's `session_refusal`, and the
+target policy on the published target; then calls the backend once, applies
+`floors.harden_snapshot`, maps the screenshot floor and the omitted-image code through
+`floors.live_hold_reason` (which also refuses a frame that is not a JPEG), and checks
+the target policy again on the title that walk read. It never writes the index, never
+spools and never relays; any failure holds the frame as `window_unavailable`.
+
+**The macOS source** (`computer_use/live_capture_macos.py`: `MacOSLiveFrame.live_frame`,
+which `MacOSBackend` inherits, under `run_guarded`). Each tick reads the screen lock first
+(`session_macos.screen_locked`, fresh, a definite yes only) and refuses
+`screen_locked` before any read of the window; a process outside the desktop session
+was already held `no_desktop_session` by the service. It then walks the window again
+with `snapshot_macos.build_snapshot` at the session's budget, so the floor judges what
+the window holds now rather than at the model's last read, and captures it through
+`capture_macos.capture_window_frame`: the half of `capture_snapshot_image` before the
+spool. That is the screenshot floor (a secure element, a truncated or depth-truncated
+walk or an unknown window: nothing is encoded), then the window's owner, layer and
+bounds read before and after the capture (`capture_identity.capture_unchanged`), so a
+window that moved, resized, closed or changed owner in between drops the frame
+(`window_unavailable`), and a NULL image is `window_unavailable` too. A frame the capture
+attached leaves on the walk after it (`floors.capture_between_walks`), so a password
+field that appeared before the capture pauses the stream `secure_field` with that frame
+unsent, and that walk is kept as the walk before the next frame's capture. The JPEG stays in memory: no file, no index entry, no relay. Nothing on the path sends input or moves the
+pointer, and a fault in the walk or the read is a held frame, not an exception.
+`MacOSBackend.live_capture_needs_consent` (from `MacOSLiveFrame`) is true, because a window capture can be the
+first one that raises the system's screen-capture question; the hub waits
+(`consent_pending`) until a model capture in this gateway run returned an image.
+
+**The Windows source** (`computer_use/live_capture_windows.py`, `WindowsBackend.live_frame`
+under `run_guarded`). Each tick asks `windows_desktop.input_desktop_reachable` first: a
+definite no, the measured answer while the session is locked or disconnected, refuses
+`screen_locked` before any read of the window, because UI Automation and `PrintWindow`
+keep working behind the lock screen; an unreadable answer refuses nothing. Session 0 was
+already held `no_desktop_session` by the service. It then asks
+`windows_ffi.window_responds`, the probe the walk and the capture also ask (see "The
+window must answer one `WM_NULL`"), with the stream's own bound,
+`timeout_ms=LIVE_RESPONSE_TIMEOUT_MS` (250 ms) rather than the 2 s default: a send that
+waits out the bound, or one `SMTO_ABORTIFHUNG` returns at once for a thread Windows
+already counts as hung, refuses `not_responding` before any walk, from the first tick of
+the hang to its end. The walk's own check would wait 2 s, past `LIVE_SLOW_CALL_SECS`,
+and its refusal names no stream reason. A send that fails any other way (UIPI, a handle
+that died) refuses nothing. It then walks the window again with
+`snapshot_windows.build_snapshot` at the session's budget (or uses the walk kept from
+the last frame, as on macOS) and, when the screenshot floor
+permits, captures it through `capture_windows.capture_window_frame`, the half of the
+model's `capture_snapshot_image` before the spool: `PrintWindow` into a DIB, never
+`BitBlt`, DXGI or the display, with a minimized window (`minimized`) and a uniform frame
+(`blank`) named. That capture runs between two reads of the window's owner pid and bounds
+(`window_is_live`, `window_bounds`, `window_pid`, through
+`capture_identity.capture_unchanged`), so a window that moved, resized, closed or
+changed owner in between drops the frame (`window_unavailable`), and a frame the capture
+attached leaves on the walk after it (`floors.capture_between_walks`), as on macOS. The
+JPEG stays in memory, nothing sends input, and a fault is a held frame. The walk runs on the hub's
+thread, which enters the MTA and builds its own UI Automation client as dispatch
+threads do; `live_capture_needs_consent` stays false, since Windows asks no capture
+question. Each tick encodes, an unchanged window included: the source's JPEG digest
+check keeps an unchanged frame off the wire, and the encode cost is what the proof
+measures. A target that stops answering after the response check holds the tick until
+the call under way gives up: the capture's own probe refuses it, `PrintWindow` holds its
+capture worker for at most the capture deadline (`capture_bound.CAPTURE_DEADLINE_SECS`,
+5 s), and a walk waits as long as its UI Automation calls do (see
+[A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)).
+The frame is held, and a tick that took longer than `LIVE_SLOW_CALL_SECS` ends the stream
+`stalled`, which holds until a model capture of the window returns an image. So a hang
+that begins inside a tick stops the stream rather than pausing it `not_responding`
+(measured on a Windows host: a 12 s hang that began inside a tick held that tick for the
+whole hang).
+
+**The hub.** `dashboard/computer_use_live_hub.py` runs the rules on one daemon thread,
+`computer-use-live`, never the subprocess pool or the dispatch pool, so a capture that
+does not return holds only that thread. The thread starts when a panel first posts
+`visible: true` and ends itself once nobody watches and no stream runs; as it ends, on
+any path, it calls the backend's `live_thread_done`, which frees what the ticks built on
+it (the Windows driver releases the UI Automation clients through
+`windows_ffi.release_all_clients`, the release that is safe from any thread, so each
+dispatch thread builds a fresh client on its next call). Each tick calls
+`ComputerUseService.live_frame` under the tick's `scope_key`. The hub holds the one
+cache of the facts, read again once a second; the source asks it on every step and the
+routes share it, so no fact is older than a second: `enable_state.is_enabled`,
+`computer_use.live` from the live config snapshot (unreadable reads as off), whether the
+backend streams (its class has its own `live_frame`), and the capture consent, which is
+ready unless the backend sets `live_capture_needs_consent` (the macOS driver does) and no
+model capture in this gateway run has returned an image. Each frame reads the keystone
+again in the service, so no frame is captured once Computer Use is off. Frames and state events reach the
+event loop through `loop.call_soon_threadsafe`.
+
+- **Frames** go as one binary message through the shared `live_frames` codec, header
+  `{type: "computer_use_live_frame", session_key, stream, seq, w, h, app}`, where `app`
+  is the display name bounded by the relay's charset (`screencast.app_label`) and
+  never the window title.
+- **State** goes as the `computer_use_live` event, `{session_key, stream, state,
+  reason}`.
+- **Audience.** Both go through `deliver_ws_host_owners_bytes` and
+  `deliver_ws_host_owners` (`websocket_hub`), which send to the owner sockets that
+  `redaction_audience.socket_reads_as_owner` passes: never a socket a Shared Crew
+  teammate opened, and never an app token's. The relay's `deliver_ws_owners` reaches
+  teammates as before.
+- **Audit.** The SEL gets `computer_use_live_start` (`stream=<id>`) and
+  `computer_use_live_stop` (`duration_s`, `frames`, `reason`, `stream`), caller
+  `dashboard`. Never pixels, the app, a title or the session.
+
+**The routes** (`dashboard/handlers/computer_use_live.py`, registered in
+`routes/system.py`, labels `computer_use.live.visibility` and `computer_use.live.ack`,
+tier `UNSTABLE`, deny-other for the pane relay): `POST /api/computer-use/live/visibility
+{session_key, visible, client}`, where `client` is the tab's own id (at most 64
+characters, empty when absent), answered with `heartbeat_s` (`LIVE_HEARTBEAT_SECS`,
+10 s), and
+`POST /api/computer-use/live/ack {session_key, stream, seq}`. Each checks, in order: the
+internal secret, 403 `internal_secret_required`; `require_owner_dashboard_request`, 403
+`owner_only` for an app token, an anonymous caller or a non-owner session; a teammate,
+403 `owner_only` by the path row `teammate_access.COMPUTER_USE_LIVE_PATH_PREFIXES`
+([shared-crew spec](shared-crew.md#what-a-teammate-may-do)); a 4 KiB body cap; a slot
+this dashboard owns, else 404 `unknown_session`; well-formed fields, else 400
+`invalid_visible`, `invalid_client`, `invalid_seq` or `invalid_stream`; Computer Use
+on, else 403 `computer_use_disabled`; the setting on, else 403 `live_off`. A
+`visible: false` post skips the last two: it only drops that tab's watch, which starts
+nothing, and a watch the gateway kept because the view was off would start a capture
+for a panel that is gone if the view were turned on again inside
+`LIVE_WATCH_TIMEOUT_SECS` (25 s). A `visible: true` post and an ack keep both. No
+listener is added: remote viewing goes through an SSH or SSM port forward to the
+loopback dashboard.
+
+**The card** (`website/src/hooks/useComputerUseLive.ts`, used by `ComputerUseLiveView`).
+The open panel in a visible tab posts `visible: true` for the session its relayed frames
+name, under the tab's `TAB_ID`, again every `heartbeat_s` the answer carries, and
+`visible: false` when it collapses to the chip, closes or the tab is hidden, also while
+its beats are refused, so the gateway drops its watch with the view off. A session's
+posts go one at a time, in the order they were made, so a `false` never reaches the
+gateway before a `true` sent earlier. A socket that opens after the first counts as the
+panel coming back: the store drops what the earlier socket said (`opened`, which also
+covers a replaced socket whose close the page never saw), and a watching panel posts
+`false` and then `true`, so the gateway tells it the state again. A refused post (403
+or 404) comes back with its code, is not journaled as an error, and the panel keeps
+showing the relay; it keeps beating, so turning the view on needs no reload, except
+after `owner_only` or `internal_secret_required`, which no beat can change.
+`useWebSocket` hands each binary message to `computerUseLiveStore` first, which takes
+only `computer_use_live_frame` headers (the shared `live/liveFrame.ts` decoder) and lets
+any other frame through to the browser card's store; the `computer_use_live` event goes
+to the same store. Frames for the session key the visibility answer named paint on one
+canvas through `live/livePaint.ts` (one bitmap, newest wins, no ring), and each painted
+frame is acked. The gateway may send a frame as soon as a `visible: true` post reaches
+it, and sends a frame of an unchanged window only once, so a frame that arrives before
+the panel listens (it opens, opens from its chip, shows again in a tab that was hidden,
+follows another session, or joins again after another socket opened, and the moment
+between the answer and the listener) waits in the store: the newest one for each session
+key, handed to the first listener of that key and to no later one. The store keeps one
+only while a panel of the page watches, and drops it when its stream ends or another
+stream of that session is named, and when the socket closes or another opens. The page
+keeps it rather than the gateway holding the frame back, because only the page knows
+when it listens: it reads the answer, renders and only then listens, all after the
+gateway has answered. A frame still decoding when the panel stops watching or follows another
+session is dropped unpainted and unacked. The hook keeps no copy of a painted frame: it
+records whose frame is on the canvas (its session, stream, `app` and paint time), and a
+painted frame never shows under another session. A panel that collapses or closes drops
+that record with its canvas, so the panel opened again shows the relayed screenshot and
+names it until the next live frame paints; no frame is painted or acked twice. A frame
+reads as its stream being live even when the state event was lost, and a closed socket
+clears the store, so a stale `live` does not outlive it.
+
+The view's JSX reads the picture and every caption (the header's app, the footer's time
+and line, the dot) from one pure function, `panelCaption`, over which picture is shown
+and the live frame painted, so no caption names a picture the panel does not show. The
+canvas shows the painted live frame until a relayed frame newer than it arrives, and
+while its stream is live it stays over any relayed one; when the stream pauses or ends,
+or the socket closes, that frame stays with the time it was painted, also while the tab
+is hidden. While the canvas shows it, the header names its `app`, so a stream that
+follows another app the agent read without a screenshot never sits under the app of the
+last screenshot; the footer says "Live · read-only" with no time while its stream is
+live, else the reason from the catalog (`components.computerUseLive.*`, text nodes
+only) or "Last screenshot", and the dot pulses only while live. Otherwise the header and
+the time are the relayed frame's. With no stream at all the panel reads exactly as it
+does with the live view off: the relay's own line
+(`components.computerUseLiveView.read_only_relayed_from_the_agent_s_own_screensho`)
+wider than 420 px, else "Read-only", and a dot that pulses once a relayed frame came.
+While a stream exists but has painted nothing the dot stays still, and the footer says
+the reason, else "Last screenshot" over a relayed frame, or "Read-only" before any. A
+reason outside the closed set reads as a generic "Paused", and a raw code never renders.
+Every stream line fits the panel's default 300 px width beside its time in each shipped
+language. A live frame's `app` counts only as a string, whose charset and length the
+gateway bounds (`screencast.app_label`); any other names no app, and the frame still
+paints and is acked, since an unacked frame would lower the picture.
+
+**Settings.** The More section of `ComputerUsePanel` holds the switch
+(`computer_use.live.enabled`) and, while it is on, the frame-rate select over
+`max_fps_choices`. The optimistic save merges `live` key by key, as the PUT does
+(`optimisticConfig`).
 
 ---
 
@@ -6839,12 +7132,15 @@ computer use.
   does not cover it, or any call into a provider that never answers on a client without
   the timeouts, still keeps its worker until it returns.
 
-- **The live mirror is SPARSE, not a video feed.** [The live view (PiP)](#the-live-view-pip)
-  is a relay over the screenshots the model already read, so the panel updates once
-  per `computer_get_state` with `attach_screenshot` and shows nothing at all during a
-  run of pure actions. That is deliberate — the alternative is a second capture the
-  agent did not ask for — but it means the panel is not a substitute for watching the
-  screen, and the Settings copy must not imply otherwise.
+- **The live mirror is SPARSE unless the owner turns the stream on.**
+  [The live view (PiP)](#the-live-view-pip) is a relay over the screenshots the model
+  already read, so by default the panel updates once per `computer_get_state` with
+  `attach_screenshot` and shows nothing at all during a run of pure actions. With
+  `computer_use.live` on, the owner's panel streams the driven window instead
+  ([the owner's live stream](#the-owners-live-stream-computer_uselive)), on a backend
+  that implements `live_frame` (the macOS and Windows drivers); every other backend, and
+  every teammate, keeps the relay. The stream is still not a recording of the screen: it
+  shows one window, only while the agent drives it, and pauses on every floor.
 - **Coordinate clicking has no pixel→element verification.** Unlike element
   addressing — where the fingerprint check turns an index into a real assertion —
   a coordinate names a point the OS delivers to whatever is there *now*. There is
@@ -6971,12 +7267,12 @@ runner's display.
 | `computer_use/window_change.py` | Whether a mutating action closed the window it acted on or opened another one of its app, and the dialog that holds a window's input: `read`, `compare`, `with_opened`, `blocker`, `blocked_line`, `with_blocker`, the two calls `tools._run` makes (`held_notes`, `with_named`, which apply `policy.check_app`) and the words (`WINDOW_CLOSED`, `NEW_WINDOW`, `NOT_READ`, `BLOCKED_BY`), platform-free |
 | `computer_use/lookup_drift.py` | The drift a backend's own element lookup found (`DriftFact`, `DriftResult`, `refused`) and `Drifted`, which `service.drift_refusal` maps to the drift refusal |
 | `computer_use/enable_state.py` | The keystone primary enable + the operator's app allow/deny lists (read fail-soft to off) |
-| `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`) and the one exception-to-refusal seam of the native drivers (`run_guarded`) |
+| `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`), the one exception-to-refusal seam of the native drivers (`run_guarded`) and the live stream's `live_frame` seam (`unsupported` unless a driver answers it) |
 | `computer_use/gate.py` | The SEL audit of every call, every real-pointer gesture and every keyboard focus take, plus the pass-through shims (`apply_observation_ceiling`, `permitted_observation_channels`) the renderers still route through |
 | `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, audit, target/freshness/input checks, driver dispatch and response shaping; the import path and patch surface (a `_facade_mirror` facade) of `tools_args` |
 | `computer_use/tools_args.py` | The tools' argument vocabulary (the `ARG_*` wire names) and the readers that turn a validated payload into values: the optional int, bool and coordinate arguments, and the click and drag requests with `auto` resolved to a concrete method |
 | `computer_use/dispatch_pool.py` | The bounded pool every dispatch runs on (`dispatch_executor`, four `mc-computer` workers), apart from the gateway's teardown pool and left out of the exit join; `run_dispatch`, the one entry, refuses a call the gateway's stop finds not yet started |
-| `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, the one place that adds the Effect line, the process-wide pointer lane a pointer-moving gesture holds (`_pointer_lane`), and the point checks a coordinate gesture gets inside it right before the driver call (`_aimed`); no policy decisions |
+| `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, the one place that adds the Effect line, the process-wide pointer lane a pointer-moving gesture holds (`_pointer_lane`), the point checks a coordinate gesture gets inside it right before the driver call (`_aimed`), and `live_frame`, one live-stream frame under the model's screenshot floors; no policy decisions |
 | `computer_use/effect.py` | The Effect line's one owner, platform-free: the closed values and reasons, the downgrade rule (`resolve`), the line, the write-did-not-apply refusal and the bounded reread |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |
 | `computer_use/point_click.py` | A coordinate `auto` click resolved to the indexed control the backend's live hit test finds on top at the point, platform-free: the cached snapshot, the moved-window check, `PointHit`, the containment check, the match by role, title and frame, each refusal, and the `accessibility` request with `resolved_from` set |
@@ -6993,7 +7289,7 @@ runner's display.
 | `computer_use/app_identity.py` | The platform-free half of the allowed-apps identity check: the anchor kinds and reasons, the names an anchored ref is matched by, and the per-call verifier that memoizes the driver's answer and turns any failure into a refusal |
 | `computer_use/windows_program_identity.py` | Whether a window's program file may satisfy `allowed_apps` on Windows: the reported path naming itself, the installed-program verdict, the elevated and 32-bit gateway facts, the system window host test, and the refusal texts |
 | `computer_use/snapshot_windows.py` | Iterative bounded UIA walk of the one window it names (`_WalkReads`), UIA role vocabulary, window-local frames, truncation flags, the index lookup (`addressed`, and `addressed_chain` with the path to the window), and the checks a walk or lookup runs first (`_answering`: the gate, liveness, the probe, a timed-out read refused) |
-| `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode, with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen. A layered window is never captured |
+| `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode (`capture_window_frame`, in memory), with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen. A layered window is never captured |
 | `computer_use/capture_bound.py` | The capture deadline: `run_bounded` on its own pool (`capture_executor`, four `mc-capture` workers, left out of the exit join), the late-result dispose and its log line, and the capture's entry in the window gate |
 | `computer_use/stuck_windows.py` | The one gate per window, platform-free: an entry held by every call into a window until its native call returns, the refusal of a new call into a window whose earlier call was given up or has run `STUCK_AFTER_SECS`, and `ERR_NOT_RESPONDING` |
 | `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled |
@@ -7024,7 +7320,7 @@ runner's display.
 | `dbus_wire.py` | D-Bus message marshalling and unmarshalling. The encoder checks every signature, object path, name (grammar and 255 characters), integer range, string, required header field and size limit it writes; the decoder enforces the size, depth and alignment limits, header-field types and required fields, signatures, object paths and UTF-8, and returns interface, member, error and bus names unvalidated |
 | `dbus_client.py` | The unix-socket D-Bus client: address discovery, SASL EXTERNAL, bounded calls, no auto-start, no re-send |
 | `computer_use/focus_guard.py` | Whether the target came to the front during a call: the positive-identity rule, the launch settle watch, the note and the audit's cause and outcome words; no I/O |
-| `computer_use/floors.py` | The always-on floors, platform-free, applied by `service.py` to every backend (the moved-window compare `check_window_unmoved` only where a backend binds points to its snapshot), and the self-window rule the drivers apply per process |
+| `computer_use/floors.py` | The always-on floors, platform-free, applied by `service.py` to every backend (the moved-window compare `check_window_unmoved` only where a backend binds points to its snapshot), the self-window rule the drivers apply per process, and the live stream's walk pair (`capture_between_walks`, `LiveWalks`) and hold reasons (`live_hold_reason`) |
 | `computer_use/setup.py` | The setup state machine: `get_setup_status()` / `run_setup_action()` over install, session and the non-destructive check |
 | `computer_use/desktop_check.py` | The built-in driver's desktop check, platform-free over the backend seam: one permitted window's tree and one measure-only capture |
 | `computer_use/check_record.py` | The desktop check's record, platform-free: a bounded map per platform identity and Kiro Crew version in `desktop-check.json`, written atomically, read bounded |
@@ -7047,10 +7343,15 @@ runner's display.
 | `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), and the refusal for a background native app's menu shortcut (`background_chord_refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
 | `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its single look past the identified Dock backing window and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
-| `computer_use/capture_macos.py` | In-process capture between two reads of its window + ImageIO encode + `0o700` persistence + ring trim |
+| `computer_use/capture_macos.py` | In-process capture between two reads of its window + ImageIO encode (`capture_window_frame`, in memory) + `0o700` persistence + ring trim |
+| `computer_use/live_capture_macos.py` | The macOS source of the owner's live stream: the lock read, one in-memory capture through `capture_window_frame` between two walks (`floors.capture_between_walks`, the walk before kept from the last frame by `floors.LiveWalks` when it still serves), and `MacOSLiveFrame`, the `live_frame` verb and `live_capture_needs_consent` flag `MacOSBackend` inherits |
+| `computer_use/live_capture_windows.py` | The Windows source of the owner's live stream: the input-desktop read, the `windows_ffi.window_responds` check at 250 ms (`not_responding`), one in-memory `PrintWindow` capture through `capture_window_frame` between two reads of the window and between two walks (`floors.capture_between_walks`); frees the hub thread's UI Automation clients |
 | `computer_use/capture_identity.py` | The window re-check around a capture, platform-free: `WindowIdentity` (owner pid, layer, bounds), the compare and the one retry |
 | `computer_use/blank_frame.py` | The one blank-frame check, platform-free: `PixelLayout`, `has_content` (whole pixels, colour bytes only, alpha-0 pixels skipped, samples across every row) and `BlankFrame` |
-| `computer_use/screencast.py` | Live-view (PiP) relay: `frame_scope`, the three suppressions, `build_frame_payload`, the loopback POST |
+| `computer_use/screencast.py` | Live-view (PiP) relay: `frame_scope`, the three suppressions, `build_frame_payload`, the loopback POST; `frame_scope` also marks a dispatch in flight for the live stream, and `app_label` bounds the app name both surfaces show |
+| `computer_use/live_source.py` | The owner's live stream rules, platform-free: the closed reason set, `DrivingRegistry` (who drives which window), `LiveSource` (start, stop, pause, rate, flow, busy, stalled), the picture rungs and the walk fingerprint |
+| `dashboard/computer_use_live_hub.py` | The live stream's thread (`computer-use-live`), its facts, the hop to the event loop, the host-owner sinks and the start and stop audit |
+| `dashboard/handlers/computer_use_live.py` | The live stream's two owner-only routes, visibility and ack, and the hub's binding to the dashboard |
 | `computer_use/cursor_motion.py` | Cursor Motion PATH MODEL — pure geometry (Bezier + arc + progress spring), plus `drag_points` for a multi-point drag. No ctypes, no AppKit, no config |
 | `computer_use/overlay.py` | Gateway-side overlay SUPERVISOR: the `cursor_motion` opt-in (macOS and Windows), the platform's child (`OVERLAY_WIN_MODULE` on Windows) and its lifecycle, motion commands naming the target window, and the live child's own window number or handle (`overlay_window`). Never raises, never blocks the loop |
 | `computer_use/overlay_proc.py` | The AppKit overlay CHILD (`python -m …overlay_proc`). Its OWN ctypes surface, out of process on purpose; `NSWindowSharingNone` keeps it out of screenshots; draws at the normal level directly above the target window and hides while that window is not on screen. Also the children's shared half: `GlideWindow` (glide, pulse, re-pin) and `serve` (stdin, ready line, exit) |
@@ -7075,6 +7376,7 @@ runner's display.
 | `website/src/pages/settings/computerUseSetup.ts` | state → view, step walk, bounded poll, the System Settings opener |
 | `website/src/pages/chat/ComputerUseSetupLink.tsx` | the chat's Set up Computer Use button under a refused call |
 | `website/src/components/ComputerUseLiveView.tsx` | The floating live view (PiP) panel |
+| `website/src/hooks/useComputerUseLive.ts` | The panel's live stream: visibility posts and heartbeats, the socket store and the frame that waits for a joining panel, painting and acks |
 | `website/src/hooks/useComputerUseFrame.ts` | Frame-stream subscription + session-title lookup |
 | `src/kiro_crew/builtin_skills/computer-use/SKILL.md` | The agent-facing workflow. **Bundled**, not in the top-level `skills/` dir: `kirocrew-computer`'s MCP instructions (`mcp_instructions.COMPUTER`) and the agent prompt's closed-gate pointer (`context_assembly/sections.py::computer_use_block`) tell the model to read it by name, so per AGENTS.md it is load-bearing and must reach every pip/DMG install. The core stays under `test_builtin_skill_cores.py`'s size bound: the refusal table, the Effect-line table, the Windows, open-source driver and Linux notes and the drawing and canvas detail sit verbatim under its `references/` (`refusals.md`, `effect-line.md`, `drivers.md`, `linux.md`, `canvas.md`), each named from the section it left, and a test that pins their wording reads them back with `skill_script_helpers.skill_text` |
 

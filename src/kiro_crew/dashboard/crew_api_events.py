@@ -30,9 +30,11 @@ What this route serves so far:
 * The instance stream, with no ``conversation`` (``crew_api_instance_events``),
   numbered from 1 on its own for each reader. The owner's holds
   ``conversation.created``, ``conversation.deleted``, ``grant.revoked``,
+  ``chat.created``, ``chat.updated``, ``chat.closed``, ``chat.turn.started``,
   ``chat.turn.completed`` and the end of each wake the owner sent; a grant's holds
-  ``chat.turn.completed`` for the chats its chat list shows
-  (``crew_api_chat_turn_events``) and ``bot.turn.completed`` for the turns its wakes
+  those same chat events for the chats its chat list shows
+  (``crew_api_chat_list_events``, ``crew_api_chat_turn_events``) and
+  ``bot.turn.completed`` for the turns its wakes
   ran (``crew_api_bot_wake``). The ``bot`` parameter is not read.
 * ``since=c``: the events with ``seq > c``, at most ``limit`` of them (0 to
   :data:`LIMIT_MAX`, default :data:`LIMIT_DEFAULT`). Without ``since``: only events
@@ -88,7 +90,11 @@ from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
 from kiro_crew.dashboard.crew_api_instance_events import (
     BOT_TURN_COMPLETED,
+    CHAT_CLOSED,
+    CHAT_CREATED,
     CHAT_TURN_COMPLETED,
+    CHAT_TURN_STARTED,
+    CHAT_UPDATED,
     OWNER_STREAM,
     is_stream_key,
 )
@@ -121,7 +127,14 @@ CONVERSATION_SCOPE: Final = "conversations:read"
 #: must hold now to be sent it. A token refreshed to fewer scopes than its grant's is
 #: sent only the types of the scopes it holds; a type not named here is sent to none.
 INSTANCE_EVENT_SCOPES: Final = MappingProxyType(
-    {CHAT_TURN_COMPLETED: CHATS_SCOPE, BOT_TURN_COMPLETED: "bots:wake"}
+    {
+        CHAT_CREATED: CHATS_SCOPE,
+        CHAT_UPDATED: CHATS_SCOPE,
+        CHAT_CLOSED: CHATS_SCOPE,
+        CHAT_TURN_STARTED: CHATS_SCOPE,
+        CHAT_TURN_COMPLETED: CHATS_SCOPE,
+        BOT_TURN_COMPLETED: "bots:wake",
+    }
 )
 #: The scopes of which a grant's instance stream needs one.
 INSTANCE_SCOPES: Final = tuple(dict.fromkeys(INSTANCE_EVENT_SCOPES.values()))
@@ -429,13 +442,18 @@ async def close_event_waits(app: web.Application) -> None:
     one is still pending at its bound, the markers stay: the next gateway answers the
     instance streams' readers ``410 resync_required`` rather than let a finished turn
     go unseen. They stay too while a grant that missed a turn during a grant-record
-    outage cannot yet be marked (``lose_missed_grant_lines``).
+    outage cannot yet be marked (``lose_missed_grant_lines``), and when the chat
+    list's book cannot be kept (``crew_api_chat_list_events.save_book``).
     """
+    from kiro_crew.dashboard.crew_api_chat_list_events import save_book
+    from kiro_crew.dashboard.crew_api_chat_list_events import stop as stop_chat_list_events
     from kiro_crew.dashboard.crew_api_chat_turn_events import (
         drain_chat_turn_writes,
         lose_missed_grant_lines,
     )
 
+    # Nothing more is published once shutdown begins; the book below holds the rest.
+    stop_chat_list_events(app.get("state"))
     store: ConversationStore = app[CONVERSATIONS_KEY]
     store.events.close()
     try:
@@ -455,6 +473,10 @@ async def close_event_waits(app: web.Application) -> None:
     instance.close()
     if not settled:
         logger.warning("Crew API instance stream markers kept: a grant is owed a resync")
+        return
+    # The chat list's book, which the next gateway compares its first list with.
+    if not await asyncio.to_thread(save_book, app.get("state")):
+        logger.warning("Crew API instance stream markers kept: the chat list book is unwritten")
         return
     await asyncio.to_thread(instance.closed_cleanly)
 

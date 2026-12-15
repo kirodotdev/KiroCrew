@@ -550,7 +550,11 @@ Six prompt constants, two lifted from the upstream protocol:
   the session (`get_or_create` reported a new, non-resumed session — a rebind
   or an eviction), so a fresh process is never handed a bare question.
 - `_format_parent_snapshot(slot)` — renders parent user/assistant turns as
-  read-only text block (max 32K chars, 500 chars/line truncation).
+  read-only text block (max 32K chars, 500 chars/line truncation), newest kept;
+  the rows that opened a turn without the person (`subagent` and `nudge` rows
+  not steered into a running turn, `inject` rows whose `meta.injectKind` is in
+  `TURN_OPENING_INJECT_KINDS`) fill the room those leave as `Automation:` lines,
+  at most a quarter of the block with their newlines.
 - `_format_side_history(slot)` — renders prior side turns for session
   cold-start recovery.
 
@@ -742,7 +746,7 @@ Any other composition, unknown owner, or shadow makes each DeepSeek side turn
 `REJECT_ALL` (`deepseek_read_only_issue`, refused in `llm_helpers`). strands
 has no pre-approval store in project mode: Crew's gate module makes every Strands
 `Agent` ask once per tool call, and its envelope names the tool's owner, read off
-the tool object Strands resolved. Captured live on Strands CLI 0.6.0 through a real
+the tool object Strands resolved. Captured live on Strands CLI 0.7.0 through a real
 `side_read_only` session under `READ_ONLY` (`acp_frames/strands/side-read-only-live.jsonl`):
 the built-in `read` ran, `shell` running `ls` and `write` were refused.
 A side session (`side_read_only`) launches with no MCP server. Only the

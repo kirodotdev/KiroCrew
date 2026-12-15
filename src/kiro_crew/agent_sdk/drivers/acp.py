@@ -1480,9 +1480,11 @@ def strands_python_env_missing() -> tuple[str, str]:
     on the way, owner-only, which is also what the first spawn would do. Blocking.
     """
     from kiro_crew.acp.harness.strands import (
+        STRANDS_PYTHON_FLOOR,
         strands_project_dir,
         strands_python_env_issue,
         strands_python_setup_command,
+        strands_venv_too_old,
     )
 
     try:
@@ -1491,6 +1493,16 @@ def strands_python_env_missing() -> tuple[str, str]:
         return f"Strands project directory ({exc})", ""
     if not strands_python_env_issue(project_dir):
         return "", ""
+    old = strands_venv_too_old(project_dir)
+    if old is not None:
+        # The setup command alone leaves the old environment in place.
+        venv = os.path.join(project_dir, ".venv")
+        need = ".".join(str(part) for part in STRANDS_PYTHON_FLOOR)
+        return (
+            f"Strands Python environment (Python {old[0]}.{old[1]} at {venv}; delete it and "
+            f"create it again with Python {need} or newer)",
+            strands_python_setup_command(project_dir),
+        )
     return "Strands Python environment", strands_python_setup_command(project_dir)
 
 

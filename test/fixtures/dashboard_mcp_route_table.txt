@@ -62,7 +62,6 @@ GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action
 HEAD /api/crew-board/guidance api_worker_guidance_get
 GET /api/crew-board/guidance api_worker_guidance_get
-PUT /api/crew-board/guidance api_worker_guidance_put
 HEAD /api/agent-panel/templates api_agent_panel_templates
 GET /api/agent-panel/templates api_agent_panel_templates
 POST /api/agent-panel/publish api_agent_panel_publish
@@ -172,6 +171,7 @@ GET /api/crons/{job_id} api_cron_get
 DELETE /api/crons/{job_id} api_cron_delete
 PATCH /api/crons/{job_id} api_cron_update
 PUT /api/crons/{job_id}/secrets api_cron_secret_grant
+PUT /api/crons/{job_id}/deny-rules api_cron_deny_rules
 POST /api/crons/{job_id}/enable api_cron_enable
 POST /api/crons/{job_id}/run api_cron_run
 POST /api/crons/{job_id}/cancel api_cron_cancel

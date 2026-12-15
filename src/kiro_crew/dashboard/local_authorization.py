@@ -61,7 +61,7 @@ from urllib.parse import urlencode, urlsplit
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
-from kiro_crew.dashboard import crew_api_chat_names
+from kiro_crew.dashboard import crew_api_chat_names, crew_api_knowledge_terms
 from kiro_crew.dashboard.crew_api_instance_events import (
     GRANT_REVOKED,
     InstanceLog,
@@ -172,6 +172,7 @@ CHAT_TITLES_DEFAULT = True
 def _scope_notices(scopes: Any) -> dict[str, str]:
     """What each requested scope the owner must be told about means."""
     notices = {BOTS_CHAT: BOTS_CHAT_NOTICE, CHATS_LIST: CHATS_LIST_NOTICE}
+    notices[crew_api_knowledge_terms.SCOPE] = crew_api_knowledge_terms.NOTICE
     return {scope: text for scope, text in notices.items() if scope in scopes}
 
 
@@ -1241,9 +1242,12 @@ class LocalAuthorization:
 
         Returns the grant as :meth:`grants` lists it, or ``None`` when no grant works
         now under that id. An active grant is answered as it is, with nothing written
-        or audited. A revoked or expired grant is never made active again."""
+        or audited. A revoked or expired grant is never made active again. A resumed
+        grant that lists chats has its instance stream marked lost, so its next read is
+        ``410 resync_required``: the chat events of the pause were not written to it."""
         _require_subject(caller)
         now = self._clock()
+        resumed = False
         with self._revocations(announce=False), _LOCK:
             state = self._load()
             grant = state["grants"].get(grant_id)
@@ -1267,6 +1271,11 @@ class LocalAuthorization:
                     critical=True,
                 )
                 self._write(serialized)
+                resumed = True
+        events = self._instance_events
+        if resumed and events is not None and _lists_chats(grant):
+            # Without _LOCK, as every stream write here is (_remove_streams).
+            events.lost(grant_id)
         # The view reads the App's live approval, so it is built with the lock let go.
         return _grant_view(grant_id, grant)
 

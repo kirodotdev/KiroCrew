@@ -479,8 +479,10 @@ from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and im
 from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
     _isolate_cron_auto_vouch_state,
 )
+from conftest_resets_cron_deny_allow import _forget_cron_deny_allow_once  # noqa: E402,F401
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
     _forget_open_mcp_questions,
@@ -653,6 +655,7 @@ from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound fo
 from conftest_resets_stop_declines import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stop_declines_in_flight,
 )
+from conftest_resets_taskq import _forget_taskq_journal_choices  # noqa: E402,F401
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_crew_api_chat_places,
     _forget_gateway_instance_log,

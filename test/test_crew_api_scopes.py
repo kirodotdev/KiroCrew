@@ -203,6 +203,14 @@ def test_the_owner_only_list_is_read_before_the_table() -> None:
 
 #: The route only an installed App's credential reaches (crew_api_github_commands).
 INSTALLED_ONLY = ("POST", "/v1/crew/github/commands/{command_id}")
+#: The route a local grant reaches only with the entitlement ``knowledge.read``
+#: (crew_api_knowledge). ``ALL_SCOPES`` asks for no entitlement, so it holds none.
+KNOWLEDGE = ("POST", "/v1/crew/knowledge/search")
+#: The route a local grant reaches only with ``notifications.send``
+#: (crew_api_notifications).
+NOTIFICATIONS = ("POST", "/v1/crew/notifications")
+#: The served routes the ``ALL_SCOPES`` grant is refused ``entitlement_required`` on.
+NEEDS_ENTITLEMENT = {INSTALLED_ONLY, KNOWLEDGE, NOTIFICATIONS}
 
 
 def test_the_routes_that_serve_an_app_credential() -> None:
@@ -239,11 +247,16 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("GET", "/v1/crew/artifacts/{artifact_id}/comments"),
         ("POST", "/v1/crew/artifacts/{artifact_id}/comments"),
         INSTALLED_ONLY,
+        KNOWLEDGE,
+        NOTIFICATIONS,
     }
-    # A served route needs no entitlement, except one an installed App's grant alone holds.
+    # A served route needs no entitlement, except one an installed App's grant alone
+    # holds and the knowledge search's and notification send's, which local
+    # authorization gives.
+    local = {"knowledge.read", "notifications.send"}
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC
-        assert set(ROUTES[key].entitlements) <= set(INSTALLED_ONLY_SCOPES.values())
+        assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), *local}
     assert crew_api_auth.app_owner_only_routes() == set()
 
 
@@ -257,8 +270,8 @@ async def test_an_app_credential_holding_every_scope_reaches_only_the_listed_rou
         resp, _request, ran = await _send(
             router, path=_concrete(pattern), method=method, headers=_bearer(token)
         )
-        # A local grant can hold no installed-only scope, so that route refuses it.
-        served = (method, pattern) in crew_api_auth.APP_SERVED_ROUTES - {INSTALLED_ONLY}
+        # This grant holds no entitlement, so the routes that need one refuse it.
+        served = (method, pattern) in crew_api_auth.APP_SERVED_ROUTES - NEEDS_ENTITLEMENT
         assert (resp.status, ran) == ((200, True) if served else (403, False)), (method, pattern)
 
 
@@ -286,8 +299,8 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
         resp, _request, ran = await _send(
             router, path=_concrete(pattern), method=method, headers=_bearer(token)
         )
-        if (method, pattern) == INSTALLED_ONLY:
-            # Served, but a local grant can hold no installed-only scope or entitlement.
+        if (method, pattern) in NEEDS_ENTITLEMENT:
+            # Served, but this grant holds no entitlement.
             assert (resp.status, ran) == (403, False), (method, pattern)
             assert _error(resp)["code"] == "entitlement_required", (method, pattern)
             continue

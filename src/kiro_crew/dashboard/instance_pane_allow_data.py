@@ -936,7 +936,6 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/api/chat/slots/{slot}/queue/order"),
         ("PUT", "/api/chat/slots/{slot}/steering"),
         ("PUT", "/api/chat/slots/{slot}/tags"),
-        ("PUT", "/api/crew-board/guidance"),
         ("PUT", "/api/chat/tag-columns/order"),
         ("PUT", "/api/chat/yolo-ack"),
         ("PUT", "/api/computer-use/config"),

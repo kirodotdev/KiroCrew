@@ -79,12 +79,14 @@ session. An MCP tool's card can also always allow that one tool: that grant is
 saved to your config, applies in every chat, and stays until you remove it in
 **Settings → Security**. A separate ad-hoc "auto-approve" (YOLO) escalation
 turns prompting off in every chat for the `agent.yolo_duration` window (6 hours
-by default, or until you stop Kiro Crew). In a dashboard chat you drive, YOLO
+by default, or until you stop Kiro Crew). The YOLO card in
+**Settings → Security** turns it on, and its Turn off ends it in every chat while
+each chat keeps its own Normal, Reads or Trust. In a dashboard chat you drive, YOLO
 also passes your unlocked deny rules (the denied-command rules that offer an
 override card, described below); the always-on floors, the credential and
 self-protection rules, and the rules a governance policy pins still refuse. A YOLO grant is kept across a restart, an
 update, a crash or a reboot, and so are a chat's trust-everything and
-trust-read-only modes; only a stop you choose (`kirocrew stop`, Quit in the
+trust-read-only modes; of the ways Kiro Crew exits, only a stop you choose (`kirocrew stop`, Quit in the
 desktop app, or Ctrl+C on a gateway in your terminal) ends them early. A
 declared auto-approve (`kirocrew gateway --approval yolo`,
 `agent.dangerously_skip_permissions`) is armed again at every start. Apart
@@ -114,7 +116,7 @@ and your own patterns.
 
 **You can waive most of these rules yourself, one call or one chat at a time.**
 When a denied-command rule refuses a shell command in a dashboard chat you are
-driving on the Kiro CLI, KAS or Claude harness, and `agent.deny_override` is on
+driving, and `agent.deny_override` is on
 (the default), the chat shows a card with **Allow once**, **Allow for this
 session** and **Deny**. An allow runs the gate again with only that one rule
 waived, so any other rule the command breaks still refuses it, and each waiver
@@ -139,7 +141,11 @@ ordinary calls but leaves these cards for you until you pick Trust again. A per-
 `mkfs`, `dd` onto a device, any push the protected-branch rules refuse, and a
 reverse shell. A live YOLO answers those too, the same way as every other rule
 with a card. A refusal that never offers a card stays refused under YOLO as well. A chat started by an app, a cron job or a messaging channel gets
-no card; neither does a chat on any other harness.
+no card, and neither does a call whose exact command text the harness does not
+hand to Kiro Crew. A cron run's refusal still tells you: you get a notice naming the job,
+the rule and the command, and for a rule with a card you can allow it for that
+job on the Schedule page
+([Cron jobs](cron-and-scheduling.md#a-denied-command-rule-refuses-a-run)).
 Neither grant answers the card, or the question below, on a turn that reads the
 end of a workflow run a messaging channel started, or one whose start was not
 recorded: there the card waits for your click.

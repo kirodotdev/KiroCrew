@@ -267,10 +267,6 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/crew-board/guidance",
         _deferred("worker_guidance_chip", "api_worker_guidance_get"),
     )
-    app.router.add_put(
-        "/api/crew-board/guidance",
-        _deferred("worker_guidance_chip", "api_worker_guidance_put"),
-    )
     # The write half of the agent panel surface -- MCP-only, like the ledger
     # above. The READ, "/api/members/{slug}/panel", is registered here too and
     # stays on cookie auth because a browser is its only caller.
@@ -570,6 +566,8 @@ def _register_mcp_routes(app: web.Application) -> None:
     # internal-secret callers (request["internal_auth"]) — machines request,
     # humans grant. See the handler docstring.
     app.router.add_put("/api/crons/{job_id}/secrets", handlers.api_cron_secret_grant)
+    # Owner-only, refused to internal-secret callers and apps in the handler, as above.
+    app.router.add_put("/api/crons/{job_id}/deny-rules", handlers.api_cron_deny_rules)
     app.router.add_post("/api/crons/{job_id}/enable", handlers.api_cron_enable)
     app.router.add_post("/api/crons/{job_id}/run", handlers.api_cron_run)
     app.router.add_post("/api/crons/{job_id}/cancel", handlers.api_cron_cancel)

@@ -271,6 +271,7 @@ async def api_dashboard_fields(request: web.Request) -> web.Response:
         return refusal
     assert resolved is not None
     slug, crew_name, slot = resolved
+    state = request.app.get("state")
 
     def _read() -> dict[str, Any]:
         instance = read_instance(slug, crew_name)
@@ -280,7 +281,9 @@ async def api_dashboard_fields(request: web.Request) -> web.Response:
         # know its fields, the rows are capped at ten, and a second round trip for ten
         # rows is a cycle spent on a payload that fits in this one.
         rows, retained = _instance_history(slug, slot)
-        values, written_at = _current_values(slug, crew_name, instance, "" if crew_name else slot)
+        values, written_at = _current_values(
+            slug, crew_name, instance, "" if crew_name else slot, state=state
+        )
         # The upkeep rows read the shipped catalog (every built-in directory).
         return dashboard_agentic.fields_for_agent(
             instance,
@@ -372,11 +375,13 @@ def _current_values(
     crew_name: str,
     instance: dashboard_agentic.Instance | None,
     session_slot: str = "",
+    state: Any = None,
 ) -> tuple[dict[str, Any] | None, dict[str, str]]:
     """The page's current field values, read the way the page reads them.
 
     *session_slot* is set for a root session's own page, whose folds are read from that
     slot rather than from a crewmate's DM slot.
+    *state* is the gateway's, so the session folds are the live session's, as on the page.
 
     ``(None, {})`` when there is no instance or the read fails, so the listing still
     answers with the fields and their shapes rather than failing the whole read.
@@ -386,10 +391,9 @@ def _current_values(
     try:
         from kiro_crew.dashboard.handlers.member_dashboard import read_fields
 
-        if session_slot:
-            read = read_fields(slug, crew_name, instance.manifest, slot=session_slot)
-        else:
-            read = read_fields(slug, crew_name, instance.manifest)
+        read = read_fields(
+            slug, crew_name, instance.manifest, slot=session_slot or None, state=state
+        )
     except Exception:
         logger.warning("dashboard values for %s are unreadable", slug, exc_info=True)
         return None, {}

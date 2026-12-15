@@ -39,7 +39,11 @@ own grant created (``crew_api_artifacts``). ``PATCH`` and ``DELETE`` of one arti
 its ``/versions`` keep that rule (``crew_api_artifact_changes``), and so do its
 ``/comments`` (``crew_api_artifact_comments``). ``/v1/crew/chats`` lists the user's
 dashboard chats as metadata to the machine owner and to an app credential whose grant
-holds the chat list scope (``crew_api_chats``).
+holds the chat list scope (``crew_api_chats``). ``/v1/crew/knowledge/search`` searches the
+user's knowledge library for the machine owner and for an app credential that holds
+``knowledge.read`` and ``knowledge:read`` (``crew_api_knowledge``). ``/v1/crew/notifications``
+puts a note in the user's bell for the machine owner and for an app credential that holds
+``notifications.send`` and ``notifications:send`` (``crew_api_notifications``).
 """
 
 from __future__ import annotations
@@ -83,7 +87,9 @@ from kiro_crew.dashboard.crew_api_github_commands import ROUTE_PATTERN as GITHUB
 from kiro_crew.dashboard.crew_api_github_commands import api_github_command
 from kiro_crew.dashboard.crew_api_grant_self import api_grant_self
 from kiro_crew.dashboard.crew_api_instance import api_capabilities, api_info
+from kiro_crew.dashboard.crew_api_knowledge import api_knowledge_search
 from kiro_crew.dashboard.crew_api_models import api_models
+from kiro_crew.dashboard.crew_api_notifications import api_notification_send
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
@@ -192,3 +198,5 @@ def register(app: web.Application) -> None:
     app.router.add_post("/v1/crew/artifacts/{artifact_id}/comments", api_artifact_comments_create)
     # Only an installed App's credential; a command id holds ``/`` (crew_api_github_commands).
     app.router.add_post(GITHUB_COMMAND_ROUTE, api_github_command)
+    app.router.add_post("/v1/crew/knowledge/search", api_knowledge_search)
+    app.router.add_post("/v1/crew/notifications", api_notification_send)

@@ -297,6 +297,7 @@ def test_the_operation_table_is_the_frozen_one() -> None:
         "sso_session",
         "sso_start_url",
         "credential_process",
+        "login_session",
     }
 
 

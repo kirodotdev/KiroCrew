@@ -113,7 +113,7 @@ class AwsAccountPolicy(Protocol):
         ...
 
     async def is_sso_profile(self, profile: str) -> bool:
-        """Whether *profile* signs in through IAM Identity Center."""
+        """Whether *profile*'s sign-in is one that runs out: IAM Identity Center or ``aws login``."""
         ...
 
 

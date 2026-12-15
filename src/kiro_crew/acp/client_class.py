@@ -1048,6 +1048,12 @@ class AcpClient:
         known here, so False (the claude client overrides it)."""
         return False
 
+    @property
+    def local_memory_held(self) -> bool | None:
+        """Whether the session's envelope left the held ``local`` source out: not
+        recorded here, so ``None`` (the claude client overrides it)."""
+        return None
+
     # What a backend whose session contract lives in a client class of its own
     # (``client_claude``, ``client_goose``, ``client_opencode``) adds to a session. Each
     # hook here is the behaviour every other backend keeps; that class overrides it. A

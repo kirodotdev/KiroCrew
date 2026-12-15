@@ -521,14 +521,18 @@ def replace_with_retry_checked(
     _retry_sharing_window(_checked_replace, src, dst, clear_read_only=True)
 
 
-def rename_with_retry(src: Path | str, dst: Path | str) -> None:
+def rename_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | None = None) -> None:
     """``os.rename(src, dst)``, retrying the same window as :func:`replace_with_retry`.
 
     For a move that must never overwrite: on Windows ``os.rename`` refuses an
     existing *dst* with ``FileExistsError``, which is not retried. The retry
     budget, the Windows-only gate, the no-sleep-on-the-event-loop rule and the
     final attempt outside the loop are the count arm's, shared through one loop.
+    A *budget_s* uses the elapsed-time arm instead, as ``replace_with_retry`` does.
     """
+    if budget_s is not None:
+        _replace_with_budget(src, dst, budget_s, rename=os.rename)
+        return
     _retry_sharing_window(os.rename, src, dst)
 
 
@@ -599,8 +603,15 @@ def _retry_sharing_window(
     rename(str(src), str(dst))
 
 
-def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> None:
-    """The elapsed-time arm of :func:`replace_with_retry`.
+def _replace_with_budget(
+    src: Path | str,
+    dst: Path | str,
+    budget_s: float,
+    *,
+    rename: Callable[[str, str], None] | None = None,
+) -> None:
+    """The elapsed-time arm of :func:`replace_with_retry` (and of a budgeted
+    :func:`rename_with_retry`, which passes ``os.rename`` as *rename*).
 
     Retries ``os.replace`` while a reader holds the destination, doubling the
     sleep from ``_REPLACE_BUDGET_MIN_BACKOFF_SECONDS`` to
@@ -609,13 +620,14 @@ def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> N
     plain ``os.replace`` rather than renaming nothing. POSIX and the event loop
     re-raise on the first fault exactly as the count arm does.
     """
+    move = rename if rename is not None else os.replace
     started = time.monotonic()
     backoff = _REPLACE_BUDGET_MIN_BACKOFF_SECONDS
     attempts = 0
     cleared = False
     while True:
         try:
-            os.replace(str(src), str(dst))
+            move(str(src), str(dst))
             return
         except PermissionError:
             attempts += 1
@@ -648,7 +660,7 @@ def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> N
             time.sleep(min(backoff, max(0.0, budget_s - elapsed)))
             backoff = min(backoff * 2, _REPLACE_BUDGET_MAX_BACKOFF_SECONDS)
     try:
-        os.replace(str(src), str(dst))
+        move(str(src), str(dst))
     except PermissionError:
         # The size records how big the file was when a reader outlasted the
         # budget, so later sightings show whether long holds follow its size.

@@ -500,6 +500,39 @@ def drop_extra_section_keys(document: dict, extra_keys: dict) -> None:
             node.pop(k, None)
 
 
+#: Unmodelled keys whose readers merge config.local.json over config.json, so the
+#: overlay's value is the one in effect and ``to_dict(live=True)`` reports it. Every
+#: other unmodelled key's reader takes config.json alone (``connections``,
+#: ``channel_presets``, ``dashboard.export_include_layer_b``), so it is reported as
+#: config.json's copy. ``None`` is a whole section; a set, keys of a modelled one.
+OVERLAY_READ_UNMODELLED_KEYS: dict[str, frozenset[str] | None] = {
+    "voice_reply": None,  # slack/handler_runtime/voice.py::load_voice_reply_config
+    "sel": None,  # sel_rotation.py::_read_operator_keep
+    # dashboard/state_parts/dashboard_services.py::effective_max_background_turns
+    "dashboard": frozenset({"max_background_turns"}),
+}
+
+
+def overlay_read_view(data: dict, base_shadow: dict) -> dict | None:
+    """``build_config``'s ``{**data, **base_shadow}`` with each key above as it loads, or
+    None when config.local.json shadows none of their sections, where the views agree."""
+    shadowed = [s for s in OVERLAY_READ_UNMODELLED_KEYS if s in base_shadow and s in data]
+    if not shadowed:
+        return None
+    view = {**data, **base_shadow}
+    for section in shadowed:
+        keys, merged, base = OVERLAY_READ_UNMODELLED_KEYS[section], data[section], view[section]
+        if keys is None:
+            view[section] = merged
+            continue
+        # Each listed key as the merged document holds it, or absent, as its reader sees it.
+        part = {k: v for k, v in base.items() if k not in keys} if isinstance(base, dict) else {}
+        if isinstance(merged, dict):
+            part.update((k, merged[k]) for k in keys if k in merged)
+        view[section] = part
+    return view
+
+
 def _deep_merge(base: dict, overlay: dict) -> dict:
     """Recursively merge *overlay* into *base*, returning a new dict.
 
@@ -774,7 +807,10 @@ def _coerced_section(data: dict, key: str, degraded: set[str]) -> dict:
         return value
     degraded.add(key)
     _OBSERVED_DEGRADED_SECTIONS.add(key)
-    logger.warning(
+    # Once per disk read of the config files: ``load()`` runs this on every call.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(
         "config: '%s' section is not a JSON object (got %s) — using defaults; "
         "any setting it carried is NOT in effect",
         key,

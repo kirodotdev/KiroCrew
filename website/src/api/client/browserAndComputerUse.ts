@@ -5,6 +5,7 @@
  */
 
 import type { ClientTransport } from './transport'
+import { TAB_ID } from '../tabId'
 
 /** ADVISORY macOS permission rows. Never a gate — macOS attributes a TCC grant
  * to the responsible parent process, so `missing` can coexist with a working
@@ -39,6 +40,8 @@ export interface ComputerUseConfigData {
   screenshot_jpeg_quality: number
   /** Draw a visible cursor gliding to each real-pointer target. macOS and Windows. */
   cursor_motion: boolean
+  /** The owner's live view of the window the agent drives (`computer_use.live`). */
+  live: ComputerUseLiveSetting
   /** False off macOS and Windows, where there is no overlay to draw: the row is hidden. */
   cursor_motion_supported: boolean
   /** Keep the screen awake while Computer Use acts. Owner-only, default off. */
@@ -63,6 +66,14 @@ export interface ComputerUseConfigData {
   agent_spec_rewritten?: boolean
 }
 
+/** `computer_use.live`: a display preference in `config.json`, never an enable. */
+export interface ComputerUseLiveSetting {
+  enabled: boolean
+  /** Frames a second at most; one of `max_fps_choices`. */
+  max_fps: number
+  max_fps_choices: number[]
+}
+
 /** Writable computer-use fields sent to PUT /api/computer-use/config. */
 export interface ComputerUseConfigSave {
   enabled: boolean
@@ -73,9 +84,27 @@ export interface ComputerUseConfigSave {
   screenshot_max_px: number
   screenshot_jpeg_quality: number
   cursor_motion: boolean
+  /** Merged key by key into `computer_use.live`, so either field may be sent alone. */
+  live: Partial<Pick<ComputerUseLiveSetting, 'enabled' | 'max_fps'>>
   keep_screen_awake: boolean
   allowed_apps: string[]
   extra_denied_apps: string[]
+}
+
+/** The answer to a live view visibility post. `session_key` is the gateway's own
+ *  spelling of the session, which every live frame and state event carries. */
+export interface ComputerUseLiveVisibility {
+  ok: true
+  session_key: string
+  visible: boolean
+  /** Seconds between the visible posts that keep the stream running. */
+  heartbeat_s: number
+}
+
+/** A refused visibility post (403 or 404) and the gateway's `code`, '' when unreadable. */
+export interface ComputerUseLiveRefusal {
+  ok: false
+  code: string
 }
 
 /** Wire states of the setup document, as `GET /api/computer-use/setup` names them.
@@ -140,6 +169,22 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
     getComputerUseSetup: () => get('/api/computer-use/setup').then(j) as Promise<ComputerUseSetupDoc>,
     runComputerUseSetupAction: (action: ComputerUseSetupAction) =>
       post('/api/computer-use/setup', { action }).then(j) as Promise<ComputerUseSetupDoc>,
+    // The owner's live view, posted under this tab's own id so one tab closing leaves
+    // another watching. A refusal (403: the view or Computer Use is off, or the caller
+    // is not the owner; 404: no such session) comes back with its code, not as an
+    // error, because the panel keeps showing the relayed screenshots then.
+    computerUseLiveVisibility: async (sessionKey: string, visible: boolean): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> => {
+      const r = await post('/api/computer-use/live/visibility', { session_key: sessionKey, visible, client: TAB_ID })
+      if (r.status === 403 || r.status === 404) {
+        const body: unknown = await r.json().catch(() => null)
+        const code = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined
+        return { ok: false, code: typeof code === 'string' ? code : '' }
+      }
+      return await j(r) as ComputerUseLiveVisibility
+    },
+    /** The panel painted frame `seq` of `stream`; the gateway sends the next one after this. */
+    computerUseLiveAck: (sessionKey: string, stream: string, seq: number) =>
+      post('/api/computer-use/live/ack', { session_key: sessionKey, stream, seq }).then(j) as Promise<{ ok: boolean; acked: boolean }>,
   }
 
   return { hostAutomation }

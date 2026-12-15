@@ -18,6 +18,7 @@ production route table, with two installed apps on disk, and pin that:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,7 +29,12 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.apps import host_exec_grants
-from kiro_crew.apps.manager_records import InstalledApp, _write_installed, app_dir
+from kiro_crew.apps.manager_records import (
+    InstalledApp,
+    _write_installed,
+    app_dir,
+    app_token_iat_floor,
+)
 from kiro_crew.dashboard import revocation_gen, token_auth
 
 OWN = "app-one"
@@ -76,7 +82,10 @@ def _server() -> web.Application:
 async def _call(method: str, raw_path: str, body: Any = None) -> tuple[int, Any]:
     from yarl import URL
 
-    token = token_auth.generate_token(OWN, app=OWN)
+    # Minted as the exchange route mints it: ``iat`` past the cutoff the install record
+    # was written with, which a coarse clock can otherwise read as the same instant.
+    iat_floor = await asyncio.to_thread(app_token_iat_floor, OWN)
+    token = token_auth.generate_token(OWN, app=OWN, iat_floor=iat_floor)
     async with TestClient(TestServer(_server())) as client:
         # Sent as written: the escapes in *raw_path* reach the server unchanged.
         url = client.make_url("").join(URL(raw_path, encoded=True)).with_query(token=token)

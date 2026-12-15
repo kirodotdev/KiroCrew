@@ -271,6 +271,9 @@ class TestLocalOrigins:
             "app.lvh.me:3000",
             "kubernetes.docker.internal:6443",
             "devbox:8080",
+            "10.0.0.1:80",
+            "172.31.255.254:8443",
+            "192.168.0.1:443",
         ):
             assert re.fullmatch(pattern, ok), ok
             assert coerce_browser_local_origins([ok]) == [ok]
@@ -285,6 +288,13 @@ class TestLocalOrigins:
             "0.0.0.0:80",
             "LOCALHOST:1",
             "myapp.test:0",
+            "10.0.0.1",
+            "010.0.0.1:80",
+            "10.0.0.256:80",
+            "169.254.169.254:80",
+            "100.64.0.1:80",
+            "172.32.0.1:80",
+            "8.8.8.8:80",
         ):
             assert not re.fullmatch(pattern, bad), bad
             if bad == bad.lower():  # the coercer folds case; the PATCH refuses it
