@@ -529,6 +529,9 @@ from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_gh_pr_run_workflows,
 )
+from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_declared_fallback_recorded_yet,
+)
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
 )
