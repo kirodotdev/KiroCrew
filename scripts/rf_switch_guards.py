@@ -610,9 +610,15 @@ def judge_off_start(
     return out
 
 
+def _git_env() -> dict[str, str]:
+    """git with no lazy fetch: a promisor clone would try the network per missing object."""
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+
+
 def extract_base(ref: str, dest: Path, paths: Sequence[str]) -> None:
     archive = subprocess.run(
         ["git", "-C", str(REPO), "archive", ref, *paths],
+        env=_git_env(),
         capture_output=True,
         check=True,
         timeout=300,
@@ -629,6 +635,7 @@ def modified_test_files(base: str) -> list[str]:
     """Python ``test_*.py`` files the branch modified (status M) since *base*."""
     out = subprocess.run(
         ["git", "-C", str(REPO), "diff", "-z", "--name-status", base, "HEAD", "--", "test"],
+        env=_git_env(),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -661,6 +668,7 @@ def runnable_main_tests(files: Sequence[str], base: str) -> tuple[list[str], lis
             continue
         probe = subprocess.run(
             ["git", "-C", str(REPO), "cat-file", "-e", f"{base}:{p.as_posix()}"],
+            env=_git_env(),
             capture_output=True,
             check=False,
             timeout=60,
@@ -1169,6 +1177,7 @@ def _source_at(root: Path | None, rev: str | None, module: str) -> tuple[str, bo
             continue
         proc = subprocess.run(
             ["git", "-C", str(REPO), "show", f"{rev}:{rel.as_posix()}"],
+            env=_git_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1192,6 +1201,7 @@ def main_projection(rev: str, module: str, qual: str, want: str = "") -> tuple[s
     last = qual.rsplit(".", 1)[-1]
     proc = subprocess.run(
         ["git", "-C", str(REPO), "grep", "-l", "-E", f"def {last}\\b", rev, "--", "src/kiro_crew"],
+        env=_git_env(),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1462,6 +1472,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     data = load_data()
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import rf_switch_guards_settings as gs
+
+    rev = gs.needs_main(args.guard, args.against_base, args.main, data.MAIN_BASE)
+    if rev is not None and not gs.main_present(rev, REPO):
+        print(gs.main_missing(rev))
+        return 2
     is_fabric = fabric_predicate(data)
     paths = list(args.paths or []) or (
         _lane_paths(data, args.lane)
@@ -1515,19 +1532,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "Guard 2 off-start",
         )
     if args.guard == "off-settings":
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import rf_switch_guards_settings as gs
-
-        with tempfile.TemporaryDirectory(prefix="rf-guard-settings-") as tmp:
-            (home := Path(tmp) / "home").mkdir()
-            extract_base(data.MAIN_BASE, Path(tmp), ["src"])
-            lines = gs.judge_off_settings(
-                gs.off_setting_paths(SRC, home),
-                gs.off_setting_paths(Path(tmp) / "src", home),
-                data.OFF_SETTINGS_EXTRA,
-            )
-        print("\n".join(lines) + f"\nGuard off-settings: {len(lines)} finding(s)")
-        return 1 if lines else 0
+        return gs.off_settings_cli(SRC, REPO, data.MAIN_BASE, data.OFF_SETTINGS_EXTRA, extract_base)
     files = list(args.paths or [])
     if not files:
         files = modified_test_files(data.MAIN_BASE)
