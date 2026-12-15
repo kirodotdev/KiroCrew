@@ -2587,7 +2587,13 @@ output, file paths, MCP server or tool names, exception messages, span events.
 Always on and independent of `telemetry.traces_enabled`. `watched` wraps the same
 two stream functions as `traced` and times the turn from Crew's side: start, first
 event, first model output (text, thought or tool call), the longest silence while
-no tool runs and no user ask is open, and the end. A normal turn writes nothing. A
+no tool runs and no user ask is open, and the end. A frame the shared runtime
+fanned out to every session on its process (`runtime_global`: the sub-agent
+roster, or an ownerless compaction, clear, agent-switch or steer echo) names no
+owner, so for every recipient, the session it came from included, it neither ends
+a silence nor counts as the turn's first event or in its event count. An MCP
+registration frame is read whatever that flag says, since it also marks a lone
+session's own sessionless frame. A normal turn writes nothing. A
 turn logs one WARNING line, `turn-anomaly <json>`, when its first
 output took over `FIRST_OUTPUT_SLOW_SECS` (30 s) or never came on a turn that ran
 that long, its first output came in time but its first visible output (a text chunk
