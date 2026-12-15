@@ -1454,6 +1454,14 @@ def build_config(
     # could drift from them. Same base-not-merged view as _extra_sections
     # above, for the same reason.
     cfg._extra_keys = _resolution.capture_extra_section_keys(capture_view, cfg)
+    # As the readers of resolution.OVERLAY_READ_UNMODELLED_KEYS take them, for
+    # to_dict(live=True); save() keeps writing the base captures above.
+    live_view = _resolution.overlay_read_view(data, base_shadow)
+    if live_view is not None:
+        cfg._live_extras = (
+            {k: live_view[k] for k in extra_sections},
+            _resolution._collect_extra_section_keys(live_view, cfg),
+        )
     if doc.disk_read:
         # The MERGED view, unlike the capture: a misspelling in either file has
         # no effect, so either one is worth naming.

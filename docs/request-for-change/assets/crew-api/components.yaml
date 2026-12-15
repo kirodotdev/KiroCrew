@@ -2583,6 +2583,45 @@ components:
           type: boolean
         projections:
           type: object
+    EntryTokenRequest:
+      type: object
+      description: Other form fields are ignored, as an OAuth token endpoint ignores unrecognized
+        request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+      required:
+      - grant_type
+      - client_id
+      - client_secret
+      properties:
+        grant_type:
+          const: client_credentials
+        client_id:
+          type: string
+          pattern: ^ent_
+        client_secret:
+          type: string
+          pattern: ^ecs_
+    EntryToken:
+      type: object
+      required:
+      - access_token
+      - token_type
+      - expires_in
+      - scope
+      - grant_id
+      properties:
+        access_token:
+          type: string
+        token_type:
+          const: Bearer
+        expires_in:
+          type: integer
+        scope:
+          type: string
+        crew_endpoint:
+          type: string
+        grant_id:
+          type: string
+          pattern: ^grt_
     GrantSelf:
       type: object
       required:
@@ -2608,9 +2647,10 @@ components:
           - remote
           - local
           - installed
+          - entry
           description: 'remote: issued by the Kiro authorization service; local: local authorization, issued by
             this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when
-            the owner turned an installed App on; no request can choose it.'
+            the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.'
         scopes:
           type: array
           items:

@@ -1479,13 +1479,18 @@ loaded config does not hold and the schema does not declare exits 1 with
 `config.local.json` outranks `config.json`, so a key nothing reads stored there
 (`memory.enabled`) would look pinned while doing nothing. A key plain
 `config set` refuses is refused on `--local` too, such as a field of a map member
-not stored yet (`agents.<name>.model`). `--local` also accepts a key `to_dict()`
+not stored yet (`agents.<name>.model`). Both forms also accept a key `to_dict()`
 writes from outside its section (`_SECTION_KEYS_EMITTED_ELSEWHERE`, e.g.
-`slack.dm_activation`), because the loader reads it there. Its value is still
-checked: against the registry row for the field's dataclass spelling
-(`slack_dm_activation`, `observe_max_messages`), and for `slack.dm_activation`
-against the activation modes. The enum, beacon and
-tailnet gates also run before the local/base split, so they apply to both. So does
+`slack.dm_activation`), stored or not, because the loader reads it there. Its
+value is still checked, `null` included: against the registry row for the field's
+dataclass spelling (`slack_dm_activation`, `observe_max_messages`), and for
+`slack.dm_activation` against the activation modes. A write of one of those rows
+(`slack_dm_activation`, `slack_channels`, `observe_max_messages`,
+`observe_ttl_hours`) exits 1 on both forms and names the `slack.*` key to set,
+because the loader never reads the top-level spelling; a write of a key under
+`slack_channels` (`slack_channels.C1.activation`) exits 1 too and says nothing reads
+it. The enum, beacon and tailnet gates also run before the local/base split, so
+they apply to both. So does
 the model pin check (`_model_pin_error`): the installer copies
 `knowledge.extraction_model` into the knowledge agent's spec as written, and the
 decision gate scrubs a `decisions.nudge_wake.llm_model` outside the bare-id grammar
@@ -2118,7 +2123,8 @@ at the last moment both documents exist, and captures against that. `save()`
 then emits the base value, the subtraction leaves it (it differs from the overlay
 leaf), and the overlay still wins on the next load. The base copy rides in the
 validated-data cache's sidecar (`ConfigCache.get_with_sidecar`) so a cache hit — where
-the overlay is no longer in scope — captures exactly as the disk read did.
+the overlay is no longer in scope — captures exactly as the disk read did. A third
+capture serves `config get` and `diagnose_settings` only (`KiroCrewConfig.to_dict` below).
 
 A key is NOT captured when it is a field of the section's dataclass, starts with
 an underscore, or appears in one of two explicit maps in `resolution.py`:
@@ -2938,10 +2944,13 @@ discovery beside `apps/registry`.
 Returns a factory for LLMProvider instances. Resolves `"auto"` model
 before creating the provider.
 
-### `KiroCrewConfig.to_dict() -> dict`
+### `KiroCrewConfig.to_dict(*, live=False) -> dict`
 Serializes config to the JSON structure used by `config.json`. Uses `_configured_port`
 (the file value) instead of `dashboard_port` (which may be overridden by `KIROCREW_PORT`
-env var) to avoid clobbering the saved port on write-back.
+env var) to avoid clobbering the saved port on write-back. `live=True`, which `config get`
+and `diagnose_settings` pass, reports the unmodelled keys whose readers merge
+`config.local.json` (`resolution.OVERLAY_READ_UNMODELLED_KEYS`) as they load, not as
+`config.json`'s copy `save()` writes back; other unmodelled keys are read from `config.json`.
 
 ### `KiroCrewConfig.save() -> None`
 Writes current config to `~/.kiro/crew/config.json` via `to_dict()`, through
@@ -4153,14 +4162,14 @@ class MemoryConfig:
     pref_kind_routing: str = "off"  # off | shadow | enforce: whether consolidation's pref.* / user.* creates and updates get kind routing's state label (same label call and rules, memory_pref_kind_routing.PREF_KIND_RULES swaps only the "always facts" line); enforce adds PROMPT_RULE to the consolidation prompt and drops a state item before the writes, shadow keeps off's prompt and writes and labels after the writes into a capped log (memory_pref_kind_log:); deletes, user_explicit writes and the preferences file are never routed; unknown values read as off (memory_pref_kind_routing.py)
     extraction_instructions: str = ""  # free text the consolidation prompt carries as one fenced block after the fixed rules (what to keep, what never to store); empty keeps today's prompt byte for byte; non-text reads as empty, a Unicode space separator (Zs) reads as a space and a line or paragraph separator (Zl, Zp) as a newline, every other character str.isprintable() refuses except newline and tab is dropped (control and format characters among them), text past 2000 characters is cut (memory_sections.extraction_instructions_from, history_consolidation_span._extraction_guidance_block)
     lesson_origin_gate: str = "enforce"  # off | enforce (default enforce since 2026-12-07): whether a lesson from a consolidation span with no person-sent turn, or a learn_add an agent or automatic turn triggered, may be a standing rule; enforce stores it on_topic, off keeps the submitted tier; a span with a person-sent turn keeps its tiers (the per-lesson check is lesson_tier_policy); unknown values, including the removed shadow, read as enforce, and config validation maps a stored shadow to enforce before its enum check (memory_sections.SHADOW_RETIRED_STAGES) so it logs no warning (memory_origin_gate.py)
-    fact_origin_gate: str = "off"  # off | shadow | enforce: whether a pref.* / user.* semantic item (write or delete) or a preferences_update from a consolidation span with no person-sent turn is applied; enforce drops them, project.* and episodic items are never gated; off keeps today's prompt and writes, shadow writes as before and keeps capped counts and keys (memory_fact_origin_log:); unknown values read as off
+    fact_origin_gate: str = "enforce"  # off | enforce (default enforce since 2026-12-15): whether a pref.* / user.* semantic item (write or delete) or a preferences_update from a consolidation span with no person-sent turn is applied; enforce drops them and keeps daily counts (memory_fact_origin_log:counts:), project.* and episodic items are never gated; off writes them as before; unknown values, including the removed shadow, read as enforce, and config validation maps a stored shadow to enforce before its enum check (memory_sections.SHADOW_RETIRED_STAGES) (memory_fact_origin_gate.py)
     defer_unattended_consolidation: bool = False  # on: an automatic consolidation pass (threshold, idle, session end) over a span no person sent a row of (memory_origin_gate.has_human_turn) returns _CONSOLIDATION_DEFERRED with no model call, unless the span holds 120 rows (DEFER_MAX_ROWS) or its oldest row is 24 h old or has no readable ts (DEFER_MAX_AGE_SECS); consolidate_now, the dashboard trigger, the eval runner and messaging-channel sessions never defer, nor does any pass while fact_origin_gate or lesson_origin_gate is enforce; read live per pass, strict `is True`; off reads nothing new (consolidation_defer.py)
     lesson_tier_policy: str = "off"  # off | shadow | enforce: which tier a new consolidation lesson gets; enforce stores an untagged lesson, and an always lesson whose user_quote is not found in a person's unrelayed turn or does not state the rule (embedding cosine below 0.6), as on_topic, and only its enforce asks the prompt for user_quote; off keeps today's prompt and writes, shadow writes as before, measures quotes with one bounded call after the writes and keeps a bounded log plus a learn_add re-teach count; unknown values read as off (memory_tier_policy.py)
     lesson_fold: str = "enforce"  # off | enforce (default enforce since 2026-11-20): whether the session-start rule block leaves out near-duplicate rules (memory_item_identity.same_item, visited user-taught first then newest first, each row compared only with kept leaders); off keeps every copy, enforce leaves folded rows out, prints a fold line and records the (leader, folded) id pairs in the injection receipt; a folded row is not a budget omission; user_explicit rows are never folded; a row with a NOT-clause its leader lacks stays; unknown values, including the removed shadow, read as enforce (memory_lesson_fold.py)
     pinned_memory: str = "off"  # off (default) | enforce: whether each session keeps pinned memory, existing memories of its own store the agent pins and unpins with the pinned_memory tool, each sent again as it reads now after every compaction and right after a mid-turn compaction on a steer-capable dashboard backend (each entry whole; past 30,000 characters together the most recently pinned that fit, the rest named to the agent on the block's last line); off stops sending and changing and keeps each chat's list; unknown values read as off; Settings -> Memory switch through /api/memory/settings (pinned_memory.py)
     lesson_topic_index: str = "off"  # off | shadow | enforce: an index of the rules the session-start rule block left out, after its omission line; one line per topic (top 3 distinctive words, rule count), a "more" line and a memory_recall hint, at most 1,500 chars; topics group omitted rules by stored vector (cosine >= 0.6 to the topic leader, rule-block order) or stored category, no model call and no message embedding; shadow: prompt byte-identical to off, records the would-render index (topic ids, counts, hashed members, chars) in the injection receipt; rule block unchanged; unknown values read as off (memory_lesson_topic_index.py)
     rule_authority_order: str = "enforce"  # off | enforce (default enforce since 2026-11-20): how the session-start rule block orders its rules; off keeps the relevance order, enforce lists user_explicit rules first then the rest, the authored-before-untagged order and request relevance holding inside each group; an agent-triggered learn_add is user_explicit while lesson_origin_gate is off; cap and omission line unchanged; unknown values, including the removed shadow, read as enforce (memory_rule_authority.py)
-    member_lesson_dedup: str = "off"  # off | shadow | enforce: whether a private store folds a consolidation lesson into a live copy of the same rule (memory_item_identity.same_item); off keeps today's writes, shadow writes as before and keeps a bounded log, enforce skips a textual copy and retires a new near-copy with a revision before a dashboard turn receipt names it, and off restores those rows on the next backfill sweep; user_explicit rows are never folded; unknown values read as off (memory_lesson_dedup.py)
+    member_lesson_dedup: str = "enforce"  # off | enforce (default enforce since 2026-12-15): whether a private store folds a consolidation lesson into a live copy of the same rule (memory_item_identity.same_item); off writes every lesson, enforce skips a textual copy and retires a new near-copy with a revision before a dashboard turn receipt names it, and off restores those rows on the next backfill sweep; user_explicit rows are never folded; unknown values, including the removed shadow, read as enforce, and config validation maps a stored shadow to enforce before its enum check (memory_lesson_dedup.py)
     relevance_rule: str = "enforce"  # off | enforce: which word matches admit session-start findings, task facts and activity sections; enforce counts only 3+ character words and CJK pairs and gives task facts on both stores the private store's relevance_evidence gate, off keeps the old per-block tests; rule block unchanged; unknown values, a stored shadow included, read as enforce (memory_relevance_rule.py)
     dream: str = "off"               # off | propose: Dreaming, an offline pass over stored lesson and project.* rows while no chat turn runs; off schedules and reads nothing, propose writes an approval list and run receipts to memory_meta and applies nothing; L1 (user_explicit) and L2 (user_quote) rows are never proposed for change; unknown values read as off (memory_dream.py)
     inject_memory: bool = True       # inject the stored memory block (preferences, activity index, recent-session snippets) into new-session context

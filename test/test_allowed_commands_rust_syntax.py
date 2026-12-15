@@ -288,15 +288,148 @@ def test_a_deny_read_by_ascii_is_unknown_for_a_non_ascii_command() -> None:
     assert denied_match([r"^make (?i)CLEAN"], "make clean x", word_bounded=True) is True
 
 
-def test_a_deny_reads_a_literal_pipe_but_not_alternation() -> None:
-    """A ``|`` in a class or escaped is a literal, read alike here and in Rust, so
-    such a deny is checked; alternation (``\\Aa|b\\z`` reads wider in Rust) is not."""
+def test_a_deny_reads_a_literal_or_grouped_pipe_but_not_top_level_alternation() -> None:
+    """A ``|`` in a class, escaped or inside a group is read alike here and in Rust,
+    so such a deny is checked; a top-level alternation (``\\Aa|b\\z`` reads wider
+    in Rust) is not."""
     deny = r".*[;&|`$<>(){}\\\n].*"
     assert denied_match([deny], "sleep 5") is False
     assert denied_match([deny], 'git commit -m "fix(x)"') is True
     assert denied_match([r"make \|"], "make build") is False
     assert denied_match([r"make clean|npm publish"], "make build") is None
-    assert denied_match([r"(make|npm) publish"], "make build") is None
+    assert denied_match([r"(make|npm) publish"], "make build") is False
+    assert denied_match([r"(make|npm) publish"], "npm publish x", word_bounded=True) is True
+    assert denied_match([r"^(echo|printf) y$"], "printf y") is True
+
+
+@pytest.mark.parametrize(
+    ("entry", "top_level", "syntax"),
+    [
+        ("rm .*|shred .*", True, True),
+        ("^rm .*|shred .*$", True, True),
+        (r"\Arm .*|shred .*\z", True, True),
+        ("(a|b)|c", True, True),
+        ("(rm|shred) .*", False, True),
+        ("^.*tool (sub|subcommand) (merge|clone)( .*)?$", False, True),
+        ("rm(| -rf) .*", False, True),
+        ("((a|b)c)", False, True),
+        ("(?i:rm|shred) .*", False, True),
+        (r"rm \| .*", False, False),
+        ("rm [|] .*", False, False),
+    ],
+)
+def test_only_a_pipe_outside_every_group_is_top_level_alternation(
+    entry: str, top_level: bool, syntax: bool
+) -> None:
+    """``parse_deny`` refuses exactly the entry whose ``|`` sits outside every group:
+    the one Rust anchors branch by branch. A grouped one reads alike and is read.
+    ``syntax_ungrantable`` marks a ``|`` between branches at any depth, never a
+    literal one."""
+    parsed = parse(entry)
+    assert parsed is not None and parsed.top_level_alternates is top_level
+    assert parsed.syntax_ungrantable is syntax
+    assert (allowed_commands.parse_deny(entry) is None) is top_level
+
+
+@pytest.mark.parametrize(
+    ("entry", "syntax"),
+    [
+        ("^touch [a-z]+ .*done($)", True),
+        ("^touch [a-z]+ .*done$$", True),
+        ("(?m)^touch .*done$ ?", True),
+        ("^touch (?P<n>[a-z]+) .*done", True),
+        ("^touch (?<n>[a-z]+) .*done", True),
+        (r"^git push(\s|$)", True),
+        ("^touch [a-z]+ .*done$", False),
+        (r"\Atouch .*done\z", False),
+        (r"touch \$ .*", False),
+        ("touch [$] .*", False),
+        ("x[;a]y", False),
+        ("(?:touch) .*", False),
+        ("(?i)touch .*", False),
+        ("^yes( .*)?$", False),
+    ],
+)
+def test_a_dollar_assertion_or_a_named_group_is_ungrantable_syntax(
+    entry: str, syntax: bool
+) -> None:
+    """``syntax_ungrantable`` marks a ``$`` read as an assertion anywhere but the end
+    anchor taken off, and a named group, whose text spells ``<`` and ``>``; a ``$``
+    written as a character (escaped or in a class) is ``writes_ungrantable``
+    instead, and a plain group or a flag group holds none."""
+    parsed = parse(entry)
+    assert parsed is not None and parsed.syntax_ungrantable is syntax
+
+
+@pytest.mark.parametrize(
+    ("entry", "writes"),
+    [
+        ("rm .*;.*", True),
+        ("^rm .*;.*$", True),
+        ("x[;|]y", True),
+        ("x[;a]y", True),
+        ("[;-<]", True),
+        (r"rm \x3b.*", True),
+        (r"rm \| .*", True),
+        ("rm [|] .*", True),
+        ("rm;?", True),
+        ("rm;{0,2}", True),
+        ("(;|a)x", True),
+        ("(yes|rm .*;.*)", True),
+        ("^(touch blocked|touch [a-z]+;.*)$", True),
+        (r"(touch blocked|ls .*\|.*wc)", True),
+        (r"(a|x\x3by)", True),
+        ("(a|(b|c;d))", True),
+        ("(a|b;c)+", True),
+        ("(a|echo .*>.*)", True),
+        ("^(a|x &&.*)$", True),
+        (r"(a|echo \$\(.*)", True),
+        ("x[^;]y", True),
+        ("x[^#-&]y", True),
+        ("rm .*", False),
+        (".*", False),
+        ("^(echo|printf) y$", False),
+        ("^.*tool (sub|subcommand) (merge|clone)( .*)?$", False),
+        (r"^git push(\s|$)", False),
+        (r"^git push\s.*$", False),
+        ("(a$|b)", False),
+        ("x[+-=]y", False),
+        (r"^docker[ \t\n]+push.*$", False),
+        ("x[^b]y", False),
+        ("x[^+-=]y", False),
+        ("x[[:punct:]]y", False),
+        (r"x\Wy", False),
+    ],
+)
+def test_an_entry_that_writes_a_separator_in_any_branch_or_class_is_marked(
+    entry: str, writes: bool
+) -> None:
+    """``writes_ungrantable`` is read from the parsed entry: a literal, an escaped or
+    ``\\x`` character, or a character or range end a class lists, that is one of
+    ``UNGRANTABLE_COMMAND_CHARS``, in any branch or optional piece, marks it. A
+    grouped alternation's own ``|``, an assertion, ``.``, a named class, the inside
+    of a range and a ``\\n`` escape do not."""
+    parsed = parse(entry)
+    assert parsed is not None and parsed.writes_ungrantable is writes
+
+
+def test_the_whole_text_read_takes_a_chain_whole_and_every_leading_piece(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``denied_text_match`` reads any text as ``denied_match`` reads a plain command:
+    the whole of it and every leading piece, ending at a word or not. Unknown when
+    an entry cannot judge the text, past the length bound, or once the match budget
+    runs out."""
+    spanning = "(fetch|grab) [a-z]+ .*run"
+    assert denied_match([spanning], "fetch x | run") is None
+    assert allowed_commands.denied_text_match([spanning], "fetch x | run") is True
+    assert allowed_commands.denied_text_match([r"^tool push(\s|$)"], "tool push origin") is True
+    assert allowed_commands.denied_text_match([r"^tool push(\s|$)"], "mkdir a; tool push") is False
+    assert allowed_commands.denied_text_match([r"(touch|mkdir) \w+"], "touch caf\u00e9; ls") is None
+    too_long = "x" * (allowed_commands.MAX_COMMAND_LENGTH + 1)
+    assert allowed_commands.denied_text_match(["(a|b)"], too_long) is None
+    monkeypatch.setattr(allowed_commands, "_MAX_MATCH_STEPS", 10)
+    assert allowed_commands.denied_text_match([spanning], "fetch a; b; c; d") is None
 
 
 @pytest.mark.parametrize("unjudged", [r"make \w+", r"make \p{L}"])

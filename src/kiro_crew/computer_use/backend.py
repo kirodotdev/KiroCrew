@@ -557,9 +557,7 @@ class UnsupportedBackend(ComputerUseBackend):
 
     def probe_permissions(self) -> PermissionProbe:
         return PermissionProbe(
-            accessibility=PERMISSION_UNSUPPORTED,
-            screen_recording=PERMISSION_UNSUPPORTED,
-            responsible_hint="",
+            accessibility=PERMISSION_UNSUPPORTED, screen_recording=PERMISSION_UNSUPPORTED
         )
 
     def _refuse(self) -> DriverResult:

@@ -6,8 +6,12 @@ import asyncio
 import itertools
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from aiohttp import web
 
 from kiro_crew.atomic_write import on_event_loop
@@ -555,3 +559,23 @@ class AsyncIterator:
         item = self._items[self._index]
         self._index += 1
         return item
+
+
+@contextmanager
+def store_unlistable(log: ConversationLog) -> Iterator[list[str]]:
+    """``os.scandir`` of the session store fails, as a transient read or permission
+    error does; yields each refused call, so a test shows the listing was tried."""
+    store = os.path.normcase(os.fspath(log._dir))
+    real = os.scandir
+    refused: list[str] = []
+
+    def _scandir(path: Any = ".", *args: Any, **kwargs: Any) -> Any:
+        # An open directory descriptor (``shutil.rmtree`` scans by fd) is not the store.
+        if not isinstance(path, int) and os.path.normcase(os.fspath(path)) == store:
+            refused.append(store)
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "scandir", _scandir)
+        yield refused

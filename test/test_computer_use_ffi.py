@@ -763,12 +763,13 @@ class _FakeIO:
 
 
 class _FakeProc:
-    """libproc: ``proc_pidpath``."""
+    """libproc: ``proc_pidpath``, and the process-table reads, which answer nothing."""
 
     def __init__(self) -> None:
         self.paths: dict[int, str] = {}
         self.calls: list[int] = []
         self.proc_pidpath = _FakeFn(self._pidpath)
+        self.proc_pidinfo, self.proc_listallpids = (_FakeFn(lambda *_a: 0) for _ in range(2))
 
     def _pidpath(self, pid, buf, size):
         self.calls.append(_num(pid))

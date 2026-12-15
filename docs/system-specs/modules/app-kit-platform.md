@@ -9487,6 +9487,23 @@ level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
 for a git the caller runs in its own process, with every git they start run there (§40);
 level 99 adds the dashboard SDK's `useComposerSpots`, a startup component's own box beside
 the docked composer's send button, capped at two apps (§18).
+From level 91 up, each level is one file, `apps/sdk_levels/<N>.txt`, whose first line
+names the pull request or issue and whose second says what the level adds, and this list
+grows no further. The same file, byte for byte, sits in `website/src/app-sdk/levels/`.
+`APP_SDK_LEVEL` is the highest N on both sides: `apps/app_sdk_level.py` reads its folder at
+import, and `website/src/app-sdk/sdkLevel.ts` reads the website copy with an
+`import.meta.glob` when the website builds. The copy changes the `website/` tree id on every
+level, so the bundle freshness checks that compare that id rebuild a bundle that predates
+the level. The numbers run from 91 with none missing and the two folders hold the same
+files (`test/test_app_sdk_level_mirror.py`),
+so a pull request that claims a higher number than the next free one stays red until the
+lower one merges, and a host at level N has every level up to N. Once a level file is on
+main it is never removed or renamed; a pull request may rename its own file before it
+merges (`scripts/check_app_sdk_level_files.py`, against the base only).
+Two pull requests that claim the same number conflict on that file; the second to merge
+renames it in both folders to the next free number. Reading the folder never raises: when it cannot
+be read the gateway logs one warning and reports 91, a lower level than it has, so an app
+degrades instead of calling a seam the host lacks.
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75, 89 and 98, and levels 48, 62, 68, 69, 77, 81, 87 and 96 have one name each, levels 70, 71, 82, 93 and 94 one keyword each and level 92 one name and one audit writer method, so an app that needs one
@@ -9637,7 +9654,7 @@ operation=BACKGROUND)`. Session acquisition is outside the budget; past it, or o
 the caller's cancellation, the provider is asked to cancel and the session is reset
 when it does not acknowledge, and the turn lease is always released, never the
 session. `run_oneshot(prompt, *, label)` is the tool-less pattern
-(`kirocrew-lite`, `REJECT_ALL`, released and destroyed). `run_oneshot(...,
+(`kirocrew-lite`, `REJECT_ALL`, `allow_image=False`, released and destroyed). `run_oneshot(...,
 on_behalf_of=request)` (level 26) is that call for a person's click: `_charge_for`
 refuses anything but an aiohttp `web.Request` with `TypeError` before a session is
 touched, then the turn is admitted with `budget_key=admission_gate.actor_budget(request)`

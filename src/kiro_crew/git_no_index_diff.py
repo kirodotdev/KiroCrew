@@ -13,7 +13,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 
 from kiro_crew import platform_compat
-from kiro_crew.platform.update_governance import git_output_args
+from kiro_crew.git_output import git_output_args
 
 
 def no_index_diff(old: str, new: str, *, git: Sequence[str], env: Mapping[str, str]) -> str:

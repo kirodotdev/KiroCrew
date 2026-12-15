@@ -493,6 +493,21 @@ _SUBPROCESS_TIMEOUT_SECS = 120
 
 def _run(argv: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
     try:
+        if "-z" in argv:
+            # Bytes, decoded here: text mode turns a CR inside a name into a newline.
+            raw = subprocess.run(
+                argv,
+                cwd=str(cwd or REPO_ROOT),
+                capture_output=True,
+                check=False,
+                timeout=_SUBPROCESS_TIMEOUT_SECS,
+            )
+            return subprocess.CompletedProcess(
+                argv,
+                raw.returncode,
+                raw.stdout.decode("utf-8", "replace"),
+                raw.stderr.decode("utf-8", "replace"),
+            )
         return subprocess.run(
             argv,
             cwd=str(cwd or REPO_ROOT),

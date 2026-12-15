@@ -300,6 +300,9 @@ class OpContext:
     #: session of an agent tab (``CdpRelay.emulate``), for ``set_appearance`` and
     #: ``resize``. ``None`` refuses them (``not_available``).
     emulate: Callable[[str, str, dict[str, Any]], Awaitable[Any]] | None = None
+    #: The tabs of the sub-agents that report to this chat, for ``tabs list`` only:
+    #: ``[{target_id, url, title, from}]``. Listed, never switched to or closed.
+    reporting_tabs: Callable[[], Awaitable[list[dict[str, Any]]]] | None = None
 
 
 def screenshot_dir(home: Path) -> Path:
