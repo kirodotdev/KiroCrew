@@ -43,12 +43,15 @@ async def start_place(priority: StartPriority, focus_resume: bool) -> AsyncItera
     # This task's own class, as its claim will set it, so the prediction reads the same.
     cpu_lane.PRIORITY.set(priority)
     cpu_lane.PERSON_PLACEMENT.set(focus_resume)
-    joins_shared = await _start_place(priority)
+    # A focus waits ahead of queued BACKGROUND pre-warms (main skips those at the cap),
+    # and gives its permit back at the class it took it at.
+    place = StartPriority.FOREGROUND if focus_resume else priority
+    joins_shared = await _start_place(place)
     try:
         yield joins_shared
     finally:
         if not joins_shared:
-            place_sem().release(priority)
+            place_sem().release(place)
 
 
 async def _start_place(priority: StartPriority) -> bool:
