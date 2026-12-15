@@ -6180,7 +6180,11 @@ The boundary:
   `pointerover`, fired once as the pointer enters a link, so a pointer already
   resting on one when the listeners attach is not seen: a test that hovers right
   after page load waits for that attribute first
-  (`playwright/link-preview-frame-sandbox.spec.ts`).
+  (`playwright/link-preview-frame-sandbox.spec.ts`). A touch pointer (each event's
+  own `pointerType`) never hovers: a tap (one finger lifted within 500 ms and 10 px
+  of its press, and no scroll of what holds the span from 100 ms before it) on a span
+  shows that card at once, a second tap while it shows unpinned or a tap elsewhere
+  ends it, and a tap on a link stays a click.
 - **What the frame gets.** Only `postMessage` traffic: the hovered URL or text, the
   anchor rect, the theme, the modifier keys, and plain key presses while a card
   shows (`linkPreviewProtocol.ts`). Never the chat DOM, a cookie (its requests are
@@ -6238,7 +6242,7 @@ The boundary:
   invocation (there are no card controls on `ctx`), so a late completion for an
   earlier hover names the earlier show and the dashboard drops it. Dismissal
   (leave, Escape, blur, or a scroll that moves the link before its card is
-  open) retires the current invocation too, and a ready card
+  open, or at any time for a tapped span) retires the current invocation too, and a ready card
   that was not yet visible is still sent `hide`, so a late `open` never shows a
   dismissed card. An unnamed text pattern is named by its declaration index before
   the grant filter runs, so a pattern waiting for approval never renames a later
