@@ -863,7 +863,10 @@ outside the sandbox runs later (user units, session-bus services, autostart, use
 tmpfiles rules) and the existing files their links reach are read-only at every tier, and existing shell start files and global git files are
 read-only at `cc` and `strict`. A start file that does not exist yet can still be
 created there, and at `standard` they stay writable
-(`docs/system-specs/modules/security.md`, `sandbox_run_later`).
+(`docs/system-specs/modules/security.md`, `sandbox_run_later`). The one
+exception is a spawn that keeps the session services (`keep_session_services`,
+the pod tools): it writes its own user units, so none of these files or folders
+are read-only for it (`sandbox_argv._live_plan_host`).
 
 **Resource ceilings depend on the platform.** Linux uses cgroup v2 for
 subtree process and memory ceilings when delegation is available. Windows ACP
