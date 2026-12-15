@@ -525,6 +525,7 @@ _PART_MODULES: tuple[str, ...] = tuple(
         "sources",
         "recovery",
         "clone_metadata",
+        "process_wait",
         "checkout",
         "store_art",
         "indexes",
@@ -753,7 +754,6 @@ if _typing.TYPE_CHECKING:
         _clone_carveout_settled,
         _clone_origin_matches,
         _clone_origin_url,
-        _communicate_with_timeout,
         _config_record,
         _ensure_directory,
         _exists_sync,
@@ -958,6 +958,12 @@ if _typing.TYPE_CHECKING:
         _resolve_manifest,
         official_catalog,
         sanitize_links,
+    )
+    from kiro_crew.apps.registry_pipeline.process_wait import (  # noqa: F401
+        _CLONE_CEILING,
+        _TRANSFER_OUTPUT_TAIL,
+        _communicate_while_progressing,
+        _communicate_with_timeout,
     )
     from kiro_crew.apps.registry_pipeline.recovery import (  # noqa: F401
         _STALE_CHECKOUT_PATTERN,

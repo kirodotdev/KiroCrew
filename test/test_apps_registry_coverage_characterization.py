@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from apps_registry_coverage_helpers import _explicit_registry_execution_admission  # noqa: F401
 from apps_registry_coverage_helpers import cache_dir_fixture  # noqa: F401
+from apps_registry_helpers import CommunicatedProc
 
 from kiro_crew.apps import registry
 from kiro_crew.testing.wait import finished
@@ -406,7 +407,7 @@ class TestInstallRowPrecedence:
 class TestGitFetchAndPullFailClosed:
     """The fetch and pull paths refuse rather than install bytes they cannot vouch for."""
 
-    class _Proc:
+    class _Proc(CommunicatedProc):
         def __init__(self, returncode: int = 0, output: bytes = b"") -> None:
             self.pid = _NeverExits.pid
             self.returncode = returncode

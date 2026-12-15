@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -677,13 +678,22 @@ class _BlockingProc:
 
     ``waiting`` is set once that first call is parked, so a test cancels the
     caller exactly while it is inside the wait. Any later ``communicate()`` is
-    the reap and returns at once.
+    the reap and returns at once. ``stdout.read`` and ``wait``, which a clone's
+    progress reader calls instead, go through ``communicate()`` too.
     """
 
     def __init__(self) -> None:
         self.returncode: int | None = None
         self.communicate_calls = 0
         self.waiting = asyncio.Event()
+        self.stdout = SimpleNamespace(read=self._read)
+
+    async def _read(self, _size: int = -1) -> bytes:
+        return (await self.communicate())[0]
+
+    async def wait(self) -> int | None:
+        await self.communicate()
+        return self.returncode
 
     async def communicate(self) -> tuple[bytes, bytes]:
         self.communicate_calls += 1

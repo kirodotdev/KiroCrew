@@ -13,12 +13,61 @@ This is a plain module, not a conftest.
 
 from __future__ import annotations
 
+import asyncio
 import json
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from kiro_crew.apps import registry
+
+
+class _CommunicatedStdout(asyncio.StreamReader):
+    """A real reader carrying its double's ``communicate()`` stdout, then EOF.
+
+    The double's ``communicate()`` runs on the first read, so whatever it does
+    (make the clone's tree, set an event, hang until cancelled) happens while the
+    clone waits on the child's output.
+    """
+
+    def __init__(self, proc: Any) -> None:
+        super().__init__()
+        self._proc = proc
+        self._fed = False
+
+    async def read(self, n: int = -1) -> bytes:
+        if not self._fed:
+            self._fed = True
+            out, _ = await self._proc.communicate()
+            if out:
+                self.feed_data(out)
+            self.feed_eof()
+        return await super().read(n)
+
+
+class CommunicatedProc:
+    """Base for a spawn double whose ``communicate()`` answers for the child.
+
+    An app install or update reads its download's output from a real process's
+    ``stdout`` as it arrives and then awaits ``wait()``. This gives a double both:
+    ``stdout`` is a real :class:`asyncio.StreamReader` carrying what its
+    ``communicate()`` returns, and ``wait()`` returns ``returncode``. A double that
+    defines its own ``wait`` keeps it, and ``communicate()`` still answers every
+    other spawn.
+    """
+
+    returncode: int | None
+
+    @property
+    def stdout(self) -> asyncio.StreamReader:
+        reader = self.__dict__.get("_communicated_stdout")
+        if reader is None:
+            reader = self.__dict__["_communicated_stdout"] = _CommunicatedStdout(self)
+        return reader
+
+    async def wait(self) -> int | None:
+        return self.returncode
 
 
 @pytest.fixture(autouse=True)
