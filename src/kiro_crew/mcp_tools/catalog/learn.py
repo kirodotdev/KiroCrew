@@ -48,7 +48,7 @@ def schemas() -> list[dict[str, Any]]:
                 "decisions or events are needed; skip it if the current conversation "
                 "suffices. Returns bounded context and sources. The caller cannot "
                 "choose another store. "
-                "It returns distilled facts; for a past conversation's exact words, "
+                "It returns distilled facts, not transcript text; for exact words, "
                 "use search_chat_history. "
                 "Optional filters narrow the answer: kind (fact, episode or lesson); "
                 "since and until (ISO date or time; keeps what was written in that "
