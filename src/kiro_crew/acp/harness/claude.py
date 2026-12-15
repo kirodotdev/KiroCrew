@@ -653,10 +653,13 @@ async def _resolve_claude_argv() -> list[str]:
             _claude_acp_argv_cache = cached
     claude_argv, acp_search_path = cached if isinstance(cached, tuple) else (None, "")
     if not isinstance(claude_argv, list) or not claude_argv:
+        # Read at call time: the claude session module imports this one.
+        from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
+
         raise AcpError(
             f"{CLAUDE_ACP_BIN} not found "
             f"({describe_search_path(acp_search_path)}). Install it with "
-            f"'npm i -g {CLAUDE_ACP_NPM_PKG}' (or add it as a project "
+            f"'{CLAUDE_ACP_TESTED_INSTALL}' (or add it as a project "
             f"dependency), or set CLAUDE_AGENT_ACP_BIN to its entry script."
         )
     return list(claude_argv)

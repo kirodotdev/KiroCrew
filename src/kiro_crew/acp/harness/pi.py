@@ -60,6 +60,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_PI,
     ACP_BACKEND_PROCESS_NAMES,
     NODE_ADAPTER_ENTRY_SEGMENTS,
+    PI_ACP_TESTED_VERSION,
 )
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import config_dir
@@ -106,7 +107,9 @@ PI_NPM_PKG = "@earendil-works/pi-coding-agent"
 # Crew's gate launcher, which execs that choice with the extension flag appended.
 _ENV_PI_ACP_PI_COMMAND = "PI_ACP_PI_COMMAND"
 
-PI_INSTALL_COMMAND = f"npm i -g {PI_ACP_NPM_PKG} {PI_NPM_PKG}"
+# The adapter at its tested release. No release of the agent is named anywhere Crew
+# reads (its one check is the ``PI_MIN_VERSION`` floor), so the agent is the latest.
+PI_INSTALL_COMMAND = f"npm i -g {PI_ACP_NPM_PKG}@{PI_ACP_TESTED_VERSION} {PI_NPM_PKG}"
 
 # What the adapter passes when it spawns the agent, verbatim from its source. The
 # read-back runs the gate launcher with exactly these so what it observes is the
