@@ -149,7 +149,11 @@ The other spawn tools:
    agent or trust the chat; to keep a helper asking, give its file an `ask`
    rule. An `ask` rule also holds for every helper started below its agent,
    one on the chat's own agent included. A helper already running keeps what
-   it started with
+   it started with. When a helper's shell command hits a denied-command rule
+   that offers an override card, it follows the mode of the chat that started
+   it: under YOLO the call runs once and is written to the audit log, and under
+   Normal or Trust the card shows in that chat for you to answer (see
+   [Security model](security-model.md#denied-command-rules))
 3. Results are automatically injected back as `[Subagent completion event]`
 4. Kiro Crew synthesizes the results into a final response
 

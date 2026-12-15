@@ -53,7 +53,8 @@ EXTRACTION_INSTRUCTIONS_MAX_CHARS = 2000
 #: Any other stored value, ``shadow`` included, reads as the default (``lesson_origin_gate_mode_from``).
 LESSON_ORIGIN_GATE_MODES = ("off", "enforce")
 #: ``memory.fact_origin_gate`` values; :mod:`kiro_crew.memory_fact_origin_gate` says what each does.
-FACT_ORIGIN_GATE_MODES = ("off", "shadow", "enforce")
+#: Any other stored value, ``shadow`` included, reads as the default (``fact_origin_gate_mode_from``).
+FACT_ORIGIN_GATE_MODES = ("off", "enforce")
 
 #: ``memory.lesson_tier_policy`` values; :mod:`kiro_crew.memory_tier_policy` says what each does.
 LESSON_TIER_POLICY_MODES = ("off", "shadow", "enforce")
@@ -78,10 +79,13 @@ SHADOW_RETIRED_STAGES = (
     "rule_authority_order",
     "relevance_rule",
     "lesson_origin_gate",
+    "fact_origin_gate",
+    "member_lesson_dedup",
 )
 
 #: ``memory.member_lesson_dedup`` values; :mod:`kiro_crew.memory_lesson_dedup` says what each does.
-MEMBER_LESSON_DEDUP_MODES = ("off", "shadow", "enforce")
+#: Any other stored value, ``shadow`` included, reads as the default (``member_lesson_dedup_mode_from``).
+MEMBER_LESSON_DEDUP_MODES = ("off", "enforce")
 
 #: ``memory.lesson_topic_index`` values; :mod:`kiro_crew.memory_lesson_topic_index`
 #: says what each does.
@@ -729,16 +733,15 @@ class MemoryConfig:
         ),
     )
     fact_origin_gate: str = field(
-        default="off",
+        default="enforce",
         metadata=_meta(
             "Fact Origin Gate",
             "Whether facts about you (pref.* and user.* keys, and the preferences "
             "file) may be learned from turns no person sent (another session's "
-            "message, an auto-nudge, a cron or heartbeat run). 'off' (default) keeps "
-            "today's prompt and writes. 'shadow' writes every fact as before and only "
-            "counts, within fixed size caps, what the gate would hold back. 'enforce' "
+            "message, an auto-nudge, a cron or heartbeat run). 'enforce' (default) "
             "does not write or delete those facts, or change the preferences file, "
-            "from such turns. Project facts, episodes and stored facts are never "
+            "from such turns. 'off' writes them as before. A stored 'shadow' reads "
+            "as 'enforce'. Project facts, episodes and stored facts are never "
             "changed.",
             enum=list(FACT_ORIGIN_GATE_MODES),
         ),
@@ -754,7 +757,7 @@ class MemoryConfig:
             "(default) consolidates as before. A manual consolidate and "
             "messaging-channel sessions are never deferred. Nothing waits while "
             "memory.fact_origin_gate or memory.lesson_origin_gate is enforce "
-            "(memory.lesson_origin_gate's default, so set it to off to use this).",
+            "(the default of both, so set both to off to use this).",
         ),
     )
     lesson_tier_policy: str = field(
@@ -829,17 +832,16 @@ class MemoryConfig:
         ),
     )
     member_lesson_dedup: str = field(
-        default="off",
+        default="enforce",
         metadata=_meta(
             "Private Lesson Dedup",
             "Whether a private memory store folds a consolidation lesson into a "
             "stored copy of the same rule (same scope and tier, the same text, or "
-            "stored vectors at cosine 0.95 or more). 'off' (default) keeps today's "
-            "writes. 'shadow' writes every lesson as before and only counts, within "
-            "fixed size caps, what the fold would do. 'enforce' skips a textual copy "
-            "and retires a new near-copy with a saved revision before a dashboard "
-            "turn has been given it; turning the flag off restores those rows. "
-            "Lessons you taught are never folded.",
+            "stored vectors at cosine 0.95 or more). 'enforce' (default) skips a "
+            "textual copy and retires a new near-copy with a saved revision before a "
+            "dashboard turn has been given it. 'off' writes every lesson as before, "
+            "and turning the flag off restores the rows it retired. A stored "
+            "'shadow' reads as 'enforce'. Lessons you taught are never folded.",
             enum=list(MEMBER_LESSON_DEDUP_MODES),
         ),
     )
@@ -1045,7 +1047,10 @@ def lesson_origin_gate_mode_from(raw: object) -> str:
 
 
 def fact_origin_gate_mode_from(raw: object) -> str:
-    """A stored ``memory.fact_origin_gate``, or the field default for anything unknown."""
+    """A stored ``memory.fact_origin_gate``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
     if isinstance(raw, str) and raw in FACT_ORIGIN_GATE_MODES:
         return raw
     return str(field_default(MemoryConfig, "fact_origin_gate"))
@@ -1093,7 +1098,10 @@ def rule_authority_order_mode_from(raw: object) -> str:
 
 
 def member_lesson_dedup_mode_from(raw: object) -> str:
-    """A stored ``memory.member_lesson_dedup``, or the field default for anything unknown."""
+    """A stored ``memory.member_lesson_dedup``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
     if isinstance(raw, str) and raw in MEMBER_LESSON_DEDUP_MODES:
         return raw
     return str(field_default(MemoryConfig, "member_lesson_dedup"))

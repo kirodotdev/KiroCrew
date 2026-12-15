@@ -983,6 +983,13 @@ def test_no_raw_cancel_outside_chokepoint():
         # cancelling it cannot trigger a respawn. Left pending it would complete after
         # the close and re-attach the connection this method exists to release.
         "taskq_open_task.cancel()",
+        # A session-sharing run's provider shutdown, cancelled by the run's own
+        # teardown once its bounded wait runs out. It is a teardown step, not a
+        # managed run: cancelling it cannot trigger a respawn. The chokepoint cannot
+        # take it, because a recovering run (``_recovering``) reaches this teardown
+        # with no terminal marker set, and the chokepoint would then log a false
+        # error and spend the recovery budget of the record the respawn reuses.
+        "shared_shutdown.cancel()",
     )
     chokepoint_src = inspect.getsource(subagent_mod.SubagentManager._cancel_task_intentionally)
     assert "task.cancel()" in chokepoint_src

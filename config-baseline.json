@@ -3347,14 +3347,14 @@
         "pref_kind_routing": "off",
         "extraction_instructions": "",
         "lesson_origin_gate": "enforce",
-        "fact_origin_gate": "off",
+        "fact_origin_gate": "enforce",
         "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
         "pinned_memory": "off",
         "lesson_topic_index": "off",
         "rule_authority_order": "enforce",
-        "member_lesson_dedup": "off",
+        "member_lesson_dedup": "enforce",
         "relevance_rule": "enforce",
         "dream": "off",
         "inject_memory": true,
@@ -4100,14 +4100,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Fact Origin Gate",
-      "help": "Whether facts about you (pref.* and user.* keys, and the preferences file) may be learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run). 'off' (default) keeps today's prompt and writes. 'shadow' writes every fact as before and only counts, within fixed size caps, what the gate would hold back. 'enforce' does not write or delete those facts, or change the preferences file, from such turns. Project facts, episodes and stored facts are never changed.",
+      "help": "Whether facts about you (pref.* and user.* keys, and the preferences file) may be learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run). 'enforce' (default) does not write or delete those facts, or change the preferences file, from such turns. 'off' writes them as before. A stored 'shadow' reads as 'enforce'. Project facts, episodes and stored facts are never changed.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.defer_unattended_consolidation",
@@ -4118,7 +4117,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Wait for Your Message to Consolidate",
-      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (memory.lesson_origin_gate's default, so set it to off to use this).",
+      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (the default of both, so set both to off to use this).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -4219,14 +4218,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Private Lesson Dedup",
-      "help": "Whether a private memory store folds a consolidation lesson into a stored copy of the same rule (same scope and tier, the same text, or stored vectors at cosine 0.95 or more). 'off' (default) keeps today's writes. 'shadow' writes every lesson as before and only counts, within fixed size caps, what the fold would do. 'enforce' skips a textual copy and retires a new near-copy with a saved revision before a dashboard turn has been given it; turning the flag off restores those rows. Lessons you taught are never folded.",
+      "help": "Whether a private memory store folds a consolidation lesson into a stored copy of the same rule (same scope and tier, the same text, or stored vectors at cosine 0.95 or more). 'enforce' (default) skips a textual copy and retires a new near-copy with a saved revision before a dashboard turn has been given it. 'off' writes every lesson as before, and turning the flag off restores the rows it retired. A stored 'shadow' reads as 'enforce'. Lessons you taught are never folded.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.relevance_rule",

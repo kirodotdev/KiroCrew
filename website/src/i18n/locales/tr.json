@@ -20562,7 +20562,7 @@
         "yolo_duration_next_activation_note": "Yeni süre, otomatik onayın bir sonraki açılışında geçerli olur.",
         "yolo_duration_title": "Otomatik onayın açık kalma süresi",
         "yolo_duration_until_shutdown": "{{productName}} durdurulana kadar",
-        "yolo_skips_unlocked_deny_rules": "YOLO modunda, kilidi açık kurallarınıza (açtığınız yerleşik kurallar ve kendi kurallarınız) sizin yönettiğiniz sohbetlerde kart gösterilmeden izin verilir. Kilitli kurallar, kimlik bilgisi ve öz koruma kuralları ile alt ajan çağrıları yine de reddedilir.",
+        "yolo_skips_unlocked_deny_rules": "YOLO modunda, kilidi açık kurallarınıza (açtığınız yerleşik kurallar ve kendi kurallarınız) sizin yönettiğiniz sohbetlerde, alt ajanları ve arka plan turları dahil, kart gösterilmeden izin verilir. Kilitli kurallar, kimlik bilgisi ve öz koruma kuralları yine de reddedilir.",
         "yolo_turn_off": "Kapat",
         "yolo_turn_off_failed": "Otomatik onay kapatılamadı.",
         "yolo_turn_off_keeps_modes": "Her sohbet kendi Normal, Okuma veya Güven modunu korur.",
