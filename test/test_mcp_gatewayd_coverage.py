@@ -31,7 +31,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Any, Iterator, Optional, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from mcp_gatewayd_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -48,7 +48,7 @@ from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import backend as backend_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway.hashing import hash_effective_env
-from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
+from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey, _safe_shutdown
 from kiro_crew.mcp_gateway.rewriter import (
     env_sidecar_dir,
     env_sidecar_name,
@@ -233,11 +233,9 @@ class _SweeperPool:
     def __init__(
         self,
         entries: list[tuple[PoolKey, Any]],
-        pids: Optional[list[int]] = None,
         reap: Optional[list[Any]] = None,
     ):
         self._entries = entries
-        self._pids = pids or []
         self.deaths: list[str] = []
         self.healthy: list[str] = []
         self.evicted: list[PoolKey] = []
@@ -257,28 +255,21 @@ class _SweeperPool:
         self.evicted.append(key)
         return expected
 
+    def spawn_shutdown(self, backend: Any) -> asyncio.Task[None]:
+        # The pool's own reap, so the fake carries no shutdown budget of its own.
+        return asyncio.create_task(_safe_shutdown(backend))
+
     async def reap_draining(self) -> list[Any]:
         out = self._reap_payload
         self._reap_payload = []
         self.reaped.extend(out)
         return out
 
-    def live_backend_identities(self) -> list[tuple[int, Optional[str]]]:
-        return [(pid, f"start-{pid}") for pid in self._pids]
 
-
-async def _run_one_heartbeat_sweep(pool: Any, pidfile: Optional[Path] = None) -> None:
+async def _run_one_heartbeat_sweep(pool: Any) -> None:
     stop = asyncio.Event()
-    task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop, pidfile))
-    await async_wait_until(
-        lambda: bool(
-            pool.deaths
-            or pool.healthy
-            or pool.evicted
-            or pool.reaped
-            or (pidfile is not None and pidfile.exists())
-        )
-    )
+    task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop))
+    await async_wait_until(lambda: bool(pool.deaths or pool.healthy or pool.evicted or pool.reaped))
     stop.set()
     await await_until(task)
 
@@ -348,10 +339,9 @@ class TestHeartbeatSweeper:
         key = _pool_key(server="idle-mcp")
         backend = _fake_backend(key)
         backend._heartbeat_once = AsyncMock(return_value="idle")  # type: ignore[method-assign]
-        pool = _SweeperPool([(key, backend)], pids=[11, 12])
-        pidfile = None
+        pool = _SweeperPool([(key, backend)])
         stop = asyncio.Event()
-        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop, pidfile))
+        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop))
         await async_wait_until(lambda: bool(backend._heartbeat_once.await_count))  # type: ignore[attr-defined]
         stop.set()
         await await_until(task)
@@ -361,26 +351,10 @@ class TestHeartbeatSweeper:
         assert pool.evicted == []
 
     @pytest.mark.asyncio
-    async def test_live_backend_identities_are_persisted_out_of_band(self, tmp_path):
-        """The supervising manager and the next daemon read this file to reap a
-        dead generation, so each pid carries the start id its backend captured
-        at spawn -- never one re-read now, which could name a recycled pid."""
-        pool = _SweeperPool([], pids=[101, 202])
-        pidfile = tmp_path / "backends.pid"
-
-        with patch(
-            "kiro_crew.platform_compat.get_process_start_id",
-            side_effect=AssertionError("the heartbeat must not re-read identities"),
-        ):
-            await _run_one_heartbeat_sweep(pool, pidfile)
-
-        assert pidfile.read_text().splitlines() == ["101 start-101", "202 start-202"]
-
-    @pytest.mark.asyncio
     async def test_cancellation_is_swallowed(self):
         pool = _SweeperPool([])
         stop = asyncio.Event()
-        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop, None))
+        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop))
         await asyncio.sleep(0)
         task.cancel()
         await await_until(task)
@@ -406,7 +380,7 @@ class TestHeartbeatSweeper:
 
             pool = _SweeperPool([])
             stop = asyncio.Event()
-            task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop, None))
+            task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop))
             await asyncio.sleep(0)
             task.cancel()
             await await_until(task)
@@ -434,7 +408,7 @@ class TestHeartbeatSweeper:
         backend._heartbeat_once = AsyncMock(return_value="alive")  # type: ignore[method-assign]
         pool = _SweeperPool([(key, backend)])
         stop = asyncio.Event()
-        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop, None))
+        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop))
         await asyncio.sleep(0.05)
         stop.set()
         await await_until(task)
