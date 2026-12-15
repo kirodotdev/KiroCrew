@@ -24,6 +24,7 @@ import pytest
 from test_acp_liveness import FakeProc, _needs_tick_rate
 from test_acp_liveness_darwin import FakeBackend
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import session_handle
 from kiro_crew.acp.fabric_liveness import DispatchLoopOracle
 from kiro_crew.acp.liveness import VERDICT_UNKNOWN, VERDICT_WORKING, LivenessOracle, ToolCallState
@@ -62,6 +63,7 @@ class _Clock:
 def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     fake = _Clock()
     monkeypatch.setattr(session_handle, "time", types.SimpleNamespace(monotonic=fake))
+    monkeypatch.setattr(platform_compat, "awake_now", fake)
     return fake
 
 
