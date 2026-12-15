@@ -623,6 +623,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
     # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.
     ("GET", "/api/usage/wrapped"): RouteAccess("usage.wrapped.read", UNSTABLE),
+    # Owner dashboard only, from this machine's own browser; never an app token or
+    # an internal caller (slack_shared_access.py). Writes one listed person's role
+    # or name to the people record.
+    ("PUT", "/api/slack/shared-access/users/{user_id}"): RouteAccess(
+        "slack.shared_access.set_person", UNSTABLE
+    ),
 }
 
 

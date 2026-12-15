@@ -93,11 +93,12 @@ answers on the live card. Otherwise say so in one line and ask the user to
 hand back (up to 10 minutes) and then runs; `snapshot` and carry on. The
 **browser-auth** skill has the details.
 
-## Subagents share the parent's browser
+## Each chat browses in its own window
 
-An op from a subagent lands on the PARENT session's live card and tabs. If you
-are a subagent and your parent may be browsing, do not browse: report what
-you need opened instead.
+Each chat browses in a browser window of its own, at the same time as other
+chats; the steps of one chat still run in order. A subagent gets its own window
+too: its parent's `tabs list` shows that window's tabs under `reporting`,
+read-only, and never switches to or drives them.
 
 ## Steps
 
