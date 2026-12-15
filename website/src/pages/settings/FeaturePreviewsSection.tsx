@@ -590,6 +590,7 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <div>
             <SettingsToggle
+              /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
               label={i18nT('pages.developer.featurePreviewsTab.runtime_fabric')}
               description={i18nT('pages.developer.featurePreviewsTab.runtime_fabric_desc_summary')}
               hint={i18nT('pages.developer.featurePreviewsTab.runtime_fabric_desc')}
