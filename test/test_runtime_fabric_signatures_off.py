@@ -24,8 +24,8 @@ _SRC = Path(kiro_crew.__file__).resolve().parent
 
 
 @pytest.fixture(autouse=True)
-def _off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+def _off(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
 
 def _keyword_callers(func_name: str, keyword: str) -> set[str]:
