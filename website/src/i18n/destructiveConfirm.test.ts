@@ -214,7 +214,7 @@ export const CONFIRM_OPERAND_KEY_EXEMPTIONS: Record<string, string> = {
     'not a confirmation prompt: a non-interactive notice that a save sent from the closed '
     + 'job dialog was never confirmed; it offers no destructive action',
   'apps.awsControl.console.library_remove_confirm_slug':
-    'the {{folder}} operand is an S3 key prefix rendered inside a <folder> tag as a '
+    'the <folder/> operand is an S3 key prefix rendered as a '
     + 'monospace <code> chip, so the tag already delimits it and glyph quotes would '
     + 'double-decorate a path whose own slashes are the delimiter a reader checks',
   'apps.mochi.approval.inline_ask':

@@ -317,8 +317,10 @@ function CheckResults({ result, provider, profiles, spritesProfiles, boxdProfile
                 ? (
                   <Trans
                     i18nKey="sessionEnvironments.checkGitSignedOut"
-                    values={{ name, command: GIT_SIGN_IN_COMMANDS[host] }}
-                    components={{ code: <code className="rounded bg-bg-elevated px-1 font-mono text-[12px] text-text" translate="no" /> }}
+                    components={{
+                      name: <>{name}</>,
+                      code: <code className="rounded bg-bg-elevated px-1 font-mono text-[12px] text-text" translate="no">{GIT_SIGN_IN_COMMANDS[host]}</code>,
+                    }}
                   />
                 )
                 : status === 'withheld'

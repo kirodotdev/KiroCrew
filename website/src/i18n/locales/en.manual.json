@@ -339,7 +339,7 @@
   "apps": {
     "awsControl": {
       "console": {
-        "library_remove_confirm_slug": "This empties the cloud folder <folder>{{folder}}</folder>.",
+        "library_remove_confirm_slug": "This empties the cloud folder <folder/>.",
         "setup_searched_region": "No drive found in {{region}}. Only this region was searched, so a drive in another region of this account will not show here."
       }
     },
@@ -12710,7 +12710,7 @@
     "checkTemplateFailed": "{{name}}: {{error}}",
     "checkTemplateNotChecked": "{{name}}: not checked until Coder sign-in works",
     "checkGitSignedIn": "{{name}}: signed in on this machine",
-    "checkGitSignedOut": "{{name}}: not signed in on this machine. To sign in, run <code>{{command}}</code> in a terminal on this machine.",
+    "checkGitSignedOut": "<name/>: not signed in on this machine. To sign in, run <code/> in a terminal on this machine.",
     "checkGitUnchecked": "{{name}}: can't be checked from here; git will use this machine's saved {{name}} login if there is one. If git can't sign in, clone a private {{name}} repository over HTTPS in a terminal on this machine; git's credential helper saves the login it asks for.",
     "checkGitWithheld": "{{name}}: not shared with remote sessions under the 'strict' sandbox",
     "checkGitWithheldAll": "Git logins aren't shared while the agent sandbox is set to strict. Each workspace uses its own git login.",

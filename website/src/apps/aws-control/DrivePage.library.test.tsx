@@ -300,6 +300,21 @@ describe('DrivePage sections: Library', () => {
       expect(awsControlApi.libraryRemove).toHaveBeenCalledWith(ACCOUNT_ID, 'from-elsewhere'))
   })
 
+  it('shows a tag- or placeholder-shaped cloud folder name verbatim in the removal confirm (#22834)', async () => {
+    stubDrivePresent()
+    vi.mocked(awsControlApi.driveList).mockResolvedValue({ files: [], folders: ['<i>x<folder>y{{folder}}'] })
+    vi.mocked(awsControlApi.library).mockResolvedValue({ artifacts: [] })
+
+    await renderDrive('library')
+    expect(await screen.findByTestId('library-card')).toBeTruthy()
+
+    await chooseFromMenu(screen.getByTestId('library-more'), 'library-remove')
+    const confirm = await screen.findByTestId('library-remove-confirm')
+    expect(confirm).toHaveTextContent('artifacts/<i>x<folder>y{{folder}}/')
+    expect(confirm.querySelector('i')).toBeNull()
+    expect(confirm.querySelectorAll('code')).toHaveLength(1)
+  })
+
   /**
    * The list view is a way of LOOKING at this folder, not a capability tier.
    *
