@@ -23,7 +23,10 @@ from kiro_crew.artifacts import (
     filter_comments_for_forward,
     get_default_store,
 )
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _redact_text
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _REMOTE_PROVIDER_TIMEOUT_S,
@@ -91,6 +94,9 @@ def _comment_identity(request: web.Request, body: dict[str, Any], route: str) ->
 
 async def api_artifact_comments(request: web.Request) -> web.Response:
     """GET /api/artifacts/{slug}/comments — list durable local comments."""
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_comments")
+    if denied is not None:
+        return denied
     state = request.app.get("state")
     if state is None or _is_restricted_session(state, request):
         return _err("restricted session", status=403)
