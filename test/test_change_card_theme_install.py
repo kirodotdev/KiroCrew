@@ -27,6 +27,7 @@ from theme_install_helpers import _VALID_VARS, _make_theme, _write
 
 import kiro_crew.dashboard.change_cards as change_cards
 import kiro_crew.dashboard.handlers.themes as theme_handlers
+from conftest import make_dir_link, requires_symlinks
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards_readers as readers
 from kiro_crew.dashboard.change_cards import CardStore
@@ -254,13 +255,6 @@ def test_selected_theme_unsafe_slug_never_opens_a_path(tmp_path, monkeypatch, un
     assert rows["Current theme"]["after"] == "built-in default (unchanged)"
 
 
-def _symlink_or_skip(link: Path, target: Path) -> None:
-    try:
-        link.symlink_to(target)
-    except OSError as exc:  # Windows without the symlink privilege
-        pytest.skip(f"symlinks are not available here: {exc}")
-
-
 def test_selected_theme_label_reads_the_manifest_then_the_editor_file(tmp_path, monkeypatch):
     root = _isolate_themes(tmp_path, monkeypatch)
     (root / "matrix").mkdir()
@@ -271,14 +265,15 @@ def test_selected_theme_label_reads_the_manifest_then_the_editor_file(tmp_path, 
     assert theme_handlers.selected_theme_label("custom-lcars") == "LCARS Editor"
 
 
+@requires_symlinks
 def test_selected_theme_label_never_follows_a_linked_theme_file(tmp_path, monkeypatch):
     """A selected theme's manifest an agent swapped for a link is never read through."""
     root = _isolate_themes(tmp_path, monkeypatch)
     outside = tmp_path / "outside.json"
     outside.write_text(json.dumps({"name": "Outside"}), "utf-8")
     (root / "matrix").mkdir()
-    _symlink_or_skip(root / "matrix" / "theme.json", outside)
-    _symlink_or_skip(root / "matrix.json", outside)
+    (root / "matrix" / "theme.json").symlink_to(outside)
+    (root / "matrix.json").symlink_to(outside)
 
     assert theme_handlers.selected_theme_label("custom-matrix") == "matrix"
 
@@ -410,7 +405,7 @@ def test_preview_refuses_the_paths_install_theme_refuses(tmp_path, monkeypatch):
     _isolate_themes(tmp_path, monkeypatch)
     src = _make_theme(tmp_path / "src", name="Path Pack")
     link = tmp_path / "link"
-    link.symlink_to(src, target_is_directory=True)
+    make_dir_link(link, src)
     assert theme_handlers.preview_theme_install({"type": "local", "path": str(link)}) == {
         "error": "local path must not be a symlink"
     }
@@ -1176,6 +1171,7 @@ def _installed_pack_holds_a_link(themes_root: Path, tmp_path: Path) -> Path:
             "theme snapshot contains a linked file at: link.json",
             400,
             id="unreadable-destination",
+            marks=requires_symlinks,
         ),
     ],
 )
