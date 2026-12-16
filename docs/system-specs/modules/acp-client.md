@@ -6362,6 +6362,33 @@ pi), whose broker stubs are appended beside the cached array
 (`_pooled_mcp_servers`) and are not elements of it. It says what the session is
 handed, not what a started stub ends up doing. `test_shared_stub_read.py` pins it.
 
+**What a broker stub lists.** A broker stub the session is sent outranks the agent
+spec's entry of the same name, so the stub is what holds that server to the spec's
+`tools`: `@server/tool` mounts one tool, `@server`, `@server/*` and `*` the whole
+server, as for a server the spec declares itself. When `tools` names a server
+only by single tools (`mcp_refs.per_tool_grants`, read under the stub's own name),
+the rewriter writes those names on the stub (`--granted-tools`), and the stub
+narrows every `tools/list` answer it forwards to them
+(`StubSession.granted_tools_list_line`), the refresh kiro-cli asks for after
+`notifications/tools/list_changed` included. A whole-server grant writes no flag
+and the answer passes through byte for byte. Crew's own servers
+(`KIROCREW_BIN_MCP_SERVERS`) get no flag: they read per-tool refs themselves,
+under the managed tool policy. The flag is stub-local, never sent to the daemon,
+so one shared backend serves every grant, and gatewayd still reads the backend's
+whole list. A stub that cannot read the flag lists every tool, as before the flag,
+and logs a warning naming the server. A stub that runs the server itself (every
+stub of a per-chat session, and the fallback when the gateway cannot serve it)
+keeps it as a child behind the same check (`stub_fallback._fallback_filtered_child`)
+in place of the exec, which would hand the session the server's whole list; with
+no flag it still execs. A mirrored host and pi mount a server `tools` names
+whole, so they are handed their stubs without the flag
+(`session_servers.whole_server_stubs`, at both mirror arms and pi's MCP handoff) and
+list what a declared server lists there. KAS is handed them without it too
+(`runtime_session_setup._pooled_session_servers_and_ref_spec`): every agent of a KAS
+chat reaches the session's one stub, and KAS narrows each agent to its own `tools`
+itself. `test_mcp_gateway_stub_tools_grant.py` and
+`test_mcp_gateway_stub_tools_grant_harnesses.py` pin it.
+
 **What the progress suffix counts, and says it counts.** The roster
 `_mcp_init_progress` (and the dedicated client's `_mcp_timeout_progress`) reports
 against is the `mcpServers` array the session put ON THE WIRE — on kiro-cli the
