@@ -17,10 +17,10 @@ import { sseConnected, sseDisconnected, markSlotUnread } from '../store/dashboar
 import { openActivityPanel, sseSubagentQueued } from '../store/chatSlice'
 import { SHORTCUTS_ENABLED_KEY } from '../hooks/useKeyboardShortcuts'
 import SegmentedControl from '../components/SegmentedControl'
-import { safeSetItem } from '../utils/safeStorage'
 import { FEATURE_REQUEST_PROMPT_FALLBACK } from '../prompts/featureRequest'
 import { consumeChatHandoff } from '../utils/errorReport'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
+import { feedbackMenuItem } from './feedbackMenu'
 
 /** Chrome the side tracks never get: the header's own `pl-2 pr-3` (20px) plus the
  *  two 12px track gaps. Subtracted before reasoning about a group's width —
@@ -616,38 +616,20 @@ describe('App routing', () => {
     // (/apps/library).
     expect(screen.getByText('Discover')).toBeInTheDocument()
     expect(screen.getByText('Library')).toBeInTheDocument()
-    // The bottom-pinned community row: the GitHub mark fronts a "Star us" link
-    // plus a "Report issue" BUTTON (it opens the diagnostics flow rather than
-    // navigating to the issue list), and the icon-only Discord link. The
-    // kiro.dev link was removed.
-    expect(screen.getByText('Star us')).toBeInTheDocument()
-    expect(screen.getByText('Report issue')).toBeInTheDocument()
-    expect(screen.getByLabelText('Star Kiro Crew on GitHub')).toBeInTheDocument()
-    expect(
-      screen.getByLabelText(
-        'Report a problem — collects logs and crash reports, secrets removed',
-      ),
-    ).toBeInTheDocument()
-    // The old bare link to the issue list is gone — reporting now goes through
-    // the collector so triage gets logs instead of an empty issue form.
-    expect(screen.queryByLabelText('Report an issue on GitHub')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Kiro Discord community')).toBeInTheDocument()
+    // The bottom-pinned feedback row: the Feedback menu, then the GitHub and
+    // Discord links. The top bar no longer carries a feedback pill.
+    expect(screen.getByRole('button', { name: 'Send us feedback' })).toHaveTextContent('Feedback')
+    expect(screen.getByLabelText('Kiro Crew on GitHub')).toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew')
+    expect(screen.getByLabelText('Kiro Discord community')).toHaveAttribute('href', 'https://kiro.dev/discord/')
+    expect(screen.queryByText('Star us')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Request a Feature' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Kiro website (kiro.dev)')).not.toBeInTheDocument()
     return shellSettled()
   })
 
-  it('rail "Report issue" opens the diagnostics Report a Problem modal', async () => {
-    // The rail entry used to be an <a> to /issues, which lost exactly what
-    // triage needs. It must now mount the same shared modal as
-    // Settings › About › Support.
+  it('rail Feedback › Something broken? opens the Report a Problem modal', async () => {
     renderWithProviders(<App />, { route: '/chat' })
-    const trigger = screen.getByLabelText(
-      'Report a problem — collects logs and crash reports, secrets removed',
-    )
-    expect(trigger.tagName).toBe('BUTTON')
-    expect(trigger).not.toHaveAttribute('href')
-
-    fireEvent.click(trigger)
+    fireEvent.click(await feedbackMenuItem('app.something_broken'))
     expect(await screen.findByText('What happened?')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /prepare issue/i })).toBeInTheDocument()
   })
@@ -1351,7 +1333,7 @@ describe('App routing', () => {
     // pill, resource posture and registered extension segments.
     const css = topbarCss()
     expect(css).toMatch(/\.tb-left,\s*\.tb-right\{[^}]*container-type:\s*inline-size/)
-    for (const rung of ['tb-drop-metrics', 'tb-drop-usage', 'tb-drop-feedback', 'tb-narrow-only']) {
+    for (const rung of ['tb-drop-metrics', 'tb-drop-usage', 'tb-narrow-only']) {
       expect(css).toMatch(new RegExp(`@container \\([^)]+\\)\\{\\s*\\.${rung}\\{`))
     }
   })
@@ -1419,7 +1401,7 @@ describe('App routing', () => {
     const TERMINAL = '.tb-capsule > .tb-capsule-keep ~ *'
     // ≥640px (label visible): every rung, terminal included, shifts by the
     // labeled footprint, inside the media gate.
-    for (const sel of ['.tb-drop-metrics', '.tb-drop-usage', '.tb-drop-feedback', TERMINAL]) {
+    for (const sel of ['.tb-drop-metrics', '.tb-drop-usage', TERMINAL]) {
       expect(
         rung(desktopCss, sel, true, '≥640 shifted') - rung(rest, sel, false, 'base'),
         `labeled shift for ${sel}`
@@ -1677,38 +1659,23 @@ describe('App routing', () => {
     return shellSettled()
   })
 
-  it('hides the community row when the sidebar is collapsed', () => {
+  it('keeps the Feedback button, as an icon, when the sidebar is collapsed', () => {
     localStorage.setItem('mc-nav', '0')
     renderWithProviders(<App />, { route: '/chat' })
     const nav = screen.getByRole('navigation', { name: 'Main navigation' })
-    const contact = within(nav).getByText('Star us')
-    expect(contact).toBeVisible()
+    expect(within(nav).getByRole('button', { name: 'Send us feedback' })).toHaveTextContent('Feedback')
+    expect(within(nav).getByLabelText('Kiro Crew on GitHub')).toBeInTheDocument()
     fireEvent.click(within(nav).getByRole('button', { name: 'Collapse sidebar' }))
-    // The row folds away (max-h-0 + opacity-0 + inert) instead of unmounting.
-    const wrapper = contact.closest('[class*="max-h-0"]')
-    expect(wrapper).not.toBeNull()
-    expect(wrapper).toHaveAttribute('inert')
+    const feedback = within(nav).getByRole('button', { name: 'Send us feedback' })
+    expect(feedback.textContent).toBe('')
+    // The brand links fold away (max-w-0 + opacity-0 + inert) instead of unmounting.
+    const fold = within(nav).getByLabelText('Kiro Crew on GitHub').closest('[class*="max-w-0"]')
+    expect(fold).not.toBeNull()
+    expect(fold).toHaveAttribute('inert')
     localStorage.removeItem('mc-nav')
     return shellSettled()
   })
 
-  it('keeps Request a Feature visible in the header actions cluster in both sidebar states', () => {
-    safeSetItem('mc-nav', '1')
-    renderWithProviders(<App />, { route: '/chat' })
-
-    // Request a Feature moved out of the brand region into its own pill in the
-    // header's right-side actions cluster; it stays visible regardless of the
-    // sidebar's collapsed/expanded state.
-    expect(screen.getByRole('button', { name: 'Request a Feature' })).toBeInTheDocument()
-
-    const nav = screen.getByRole('navigation', { name: 'Main navigation' })
-    fireEvent.click(within(nav).getByRole('button', { name: 'Expand sidebar' }))
-    expect(within(nav).getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Request a Feature' })).toBeInTheDocument()
-    expect(localStorage.getItem('mc-nav')).toBe('0')
-    localStorage.removeItem('mc-nav')
-    return shellSettled()
-  })
 
   it('keeps feature-request instructions hidden from the persisted user message', async () => {
     const { api } = await import('../api/client')
@@ -1717,7 +1684,7 @@ describe('App routing', () => {
     vi.mocked(api.sendChat).mockClear()
     renderWithProviders(<App />, { route: '/chat' })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Request a Feature' }))
+    fireEvent.click(await feedbackMenuItem('app.suggest_a_feature'))
 
     await waitFor(() => {
       expect(api.chatSlotContext).toHaveBeenCalledWith(

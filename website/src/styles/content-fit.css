@@ -2,82 +2,20 @@
    JetBrains Mono is ~20% wider than Space Grotesk at the same size, so chrome
    sized against the default family can overflow once a user picks Mono in
    Settings -> Display (or lands in CLI mode, which auto-resolves to mono).
-   `useZoom` publishes the RESOLVED family as html[data-font-family].
-
-   The nav rail's community row is the tight case: it has to fit two links, a
-   GitHub mark and the Discord icon inside a 236px rail. Measured label widths
-   for "Star us" + "Report issue" at 12px against its budget:
-
-     tracking      mono labels   slack
-     normal            136.8     -9.0  (truncates: "Report is…")
-     -0.03em           130.0     -1.8
-     -0.05em           125.4     +6.0  <- this rule, with the spacing below
-     -0.06em           123.1          (visibly condensed)
-
-   Two spacing overrides ride along, because mono and sans want OPPOSITE
-   treatment and a single set of numbers cannot serve both.
-
-   MEASURED glyph metrics at 12px (fontTools, the shipped Google Fonts files):
-
-                        advance   ink    sidebearing
-     Space Grotesk  S    7.36     6.19      0.58
-     JetBrains Mono S    7.20     5.47      0.86
-     Space Grotesk  ·    2.24     1.63      0.30
-     JetBrains Mono ·    7.20     1.99      2.60
-
-   The two capitals are effectively identical, so the mark gap is the SAME for
-   both families (ml-1.5 = 6px on the element) — an earlier version of this rule
-   tightened sans to 2px on the false premise that its "S" had more sidebearing
-   than mono's. It does not; it has slightly less.
-
-   The middot is where they genuinely differ, and it is the only gap this rule
-   still overrides:
-
-   * gap 3px on mono vs 5px on sans. Mono's middot carries 2.6px of built-in
-     space either side, sans's carries 0.3px, so equal CSS values would render
-     as very unequal optical gaps. Targeting ~5.5px of visible space either side
-     of the dot ink yields 2.9px for mono and 5.2px for sans.
-   * word-spacing -2.5px (mono only) — fixes "Star us" looking looser than it
-     should. Mono's space character is a full 7.2px cell, over 3x Space
-     Grotesk's 2.24px, so the gap INSIDE each label dominated the gaps BETWEEN
-     the labels and the row read as four floating words. Pulling it to 4.7px
-     restores the hierarchy (space inside a label < gap around the separator)
-     while staying wider than sans.
-
-   word-spacing is also what PAYS for the wider gaps on mono: it recovers 5px
-   across the pair's two spaces, leaving ~6px of slack.
-
-   Scoped to mono ON PURPOSE: sans has ~13px of slack and needs no tightening,
-   and applying letter/word-spacing there would make this row inconsistent with
-   every other label in the app (everything else inherits letter-spacing:normal
-   from body). Do not promote any of this to an unscoped rule. */
-html[data-font-family="mono"] .rail-community-links{ letter-spacing:-0.05em; word-spacing:-2.5px; gap:3px }
-
+   `useZoom` publishes the RESOLVED family as html[data-font-family]. */
 /* Devanagari (hi) and Bengali (bn) hang each word from one headline stroke and
    join letters into conjuncts, so letter-spacing pulls a word apart (or crowds it).
    Under those UI languages every Latin-tuned tracking goes back to normal: the
    tracking-* utilities, plus the classes that set letter-spacing in a stylesheet.
    Matched by class, not `*`, because xterm's DOM renderer aligns its cell grid
-   through inherited letter-spacing. Kept after the mono rule so it wins that tie. */
-html:is(:lang(hi), :lang(bn)) :is([class*="tracking-"], .rail-community-links, .le-palette-label, .le-cell-preview, .kw-num){ letter-spacing:normal }
-
-/* OpenDyslexicMono (data-font-family="opendyslexic" in CLI mode) is measured
-   ~22% wider than JetBrains Mono at 12px (advance 8.784 vs 7.20 for capital 'S'
-   from fontTools on the shipped .woff2). The rail budget above therefore has
-   less slack under opendyslexic than under mono, and the "Report issue" button
-   may truncate to an ellipsis on very narrow rails.
-   No opendyslexic-specific tightening rule is applied: -0.05em / -2.5px are
-   metrically tuned for JetBrains Mono's advance and would misfire on
-   OpenDyslexicMono, and negative tracking on a legibility font actively fights
-   the readability properties a user picking OpenDyslexic came for. The
-   button's `text-ellipsis` on `Report issue` handles overflow gracefully;
-   a dedicated rule can be added later if visual QA shows truncation matters. */
+   through inherited letter-spacing. */
+html:is(:lang(hi), :lang(bn)) :is([class*="tracking-"], .le-palette-label, .le-cell-preview, .kw-num){ letter-spacing:normal }
 
 /* ── OpenDyslexic nav-rail vertical compensation ─────────────────────────
    OpenDyslexic's taller x-height (cap-height/UPM ~0.78 vs Space Grotesk's
    ~0.72) increases each nav-item's painted height by ~8%. On a rail with
    ~12 items, the cumulative growth pushes the bottom-pinned section
-   (Agent Capabilities, Settings, community row) below the rail's overflow
+   (Agent Capabilities, Settings, feedback row) below the rail's overflow
    boundary.
 
    Tighten the vertical padding from py-2 (8px) to 6px on nav items when

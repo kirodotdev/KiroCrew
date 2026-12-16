@@ -317,9 +317,6 @@
     "overage_rate": "Tariffa di eccedenza",
     "overage_used": "Eccedenza utilizzata",
     "plan": "Piano",
-    "report_a_problem_with_diagnostics": "Segnala un problema — raccoglie i log e i report di crash, con i segreti rimossi",
-    "report_issue": "Segnala un problema",
-    "request_a_feature_2": "Richiedi una funzionalità",
     "resets": "Reimpostazioni",
     "search_everywhere_k": "Cerca in tutto ({{shortcut}})",
     "search_sessions_files_and_commands": "Cerca tra sessioni, file e comandi",
@@ -331,8 +328,6 @@
     "signed_in_with": "Accesso effettuato con {{provider}}",
     "skip_to_content": "Vai al contenuto",
     "social_login": "Accesso social",
-    "star_kirocrew_on_github": "Metti una stella a Kiro Crew su GitHub",
-    "star_us": "Mettici una stella",
     "subagent_cap_explained_many": "Al momento possono essere eseguiti al massimo {{count}} subagenti alla volta. Gli altri aspettano il loro turno.",
     "subagent_cap_explained_one": "Al momento può essere eseguito al massimo {{count}} subagente alla volta. Gli altri aspettano il loro turno.",
     "subagent_cap_explained_other": "Al momento possono essere eseguiti al massimo {{count}} subagenti alla volta. Gli altri aspettano il loro turno.",
@@ -379,7 +374,13 @@
     "do_not_disturb_until_off_short": "Fino allo spegnimento",
     "kiro_usage_window_short_five_hour": "5h",
     "kiro_usage_window_short_weekly": "Sett",
-    "kiro_usage_window_short_monthly": "Mese"
+    "kiro_usage_window_short_monthly": "Mese",
+    "feedback": "Feedback",
+    "send_us_feedback": "Inviaci un feedback",
+    "something_broken": "Qualcosa non va?",
+    "kirocrew_on_github": "Kiro Crew su GitHub",
+    "suggest_a_feature": "Suggerisci una funzionalità",
+    "suggest_a_feature_uses_usage": "Avvia una chat, che consuma l'utilizzo mensile del tuo piano."
   },
   "appSdk": {
     "chatSession": {
@@ -3703,13 +3704,6 @@
       "failed": "Non riuscito",
       "not_saved_to_disk": "sessione non salvata su disco",
       "unknown_error": "L'esportazione non è riuscita"
-    },
-    "feedbackPill": {
-      "insider": "Insider",
-      "nightly": "Nightly",
-      "report_problem": "Segnala un problema",
-      "report_problem_on_build": "Segnala un problema su questa build {{channel}}",
-      "request_feature_starts_agent": "Avvia una chat che redige la tua richiesta e la invia su GitHub una volta che l’approvi. Consuma l’utilizzo mensile del tuo piano, come qualsiasi turno di chat."
     },
     "fileCard": {
       "audio": "Audio: {{name}}",

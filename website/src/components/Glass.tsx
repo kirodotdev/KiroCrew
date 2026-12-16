@@ -11,8 +11,7 @@
  * (Sessions sidebar, Crew Members roster; components/SearchFilterBar.tsx) and
  * the crewmate DM header's centred identity pill (face + name, itself the
  * "Edit crewmate" button; pages/members/MembersPageThreadHeader.tsx) and the top bar's
- * three pills (the search trigger, the readout capsule and the Request a
- * Feature pill; App.tsx, components/FeedbackPill.tsx) wear the SAME
+ * pills (the search trigger and the readout capsule; App.tsx) wear the SAME
  * material, from the SAME primitive:
  * `--glass-tint` over a blurred backdrop, an even top/bottom light band in
  * `--glass-band`, a 1px `--glass-edge` line down each side and a half-pixel

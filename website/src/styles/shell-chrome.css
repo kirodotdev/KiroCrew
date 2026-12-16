@@ -153,7 +153,7 @@
    breakpoint that cannot know what the group currently holds (usage pill
    present or not, resource posture firing, extension segments registered).
    Rungs drop cheapest-first: metric numbers, then the credit counter, then the
-   feedback labels, then the readouts entirely. These rungs stay live on desktop;
+   readouts entirely. These rungs stay live on desktop;
    the measured `.tbl-N` / `.tbr-N` ladders at the end of this section fold more
    wherever contents still overflow. The readout rungs (the capsule's included)
    and the Back/Forward rung target elements that render only on the desktop
@@ -166,7 +166,6 @@
    the metric numbers 382px, without the credit counter 330px, icons-only 139px. */
 @container (max-width:530px){ .tb-drop-metrics{display:none} }
 @container (max-width:392px){ .tb-drop-usage{display:none} }
-@container (max-width:340px){ .tb-drop-feedback{display:none} }
 /* The update pill shifts the ladder. The pill is a conditional sibling of the
    ladder (present only while an update exists) and it never shrinks, so while
    it is mounted the group's fixed content is wider by the pill's footprint and
@@ -203,7 +202,6 @@
 @media (min-width:640px){
   @container (max-width:738px){ .tb-has-update .tb-drop-metrics{display:none} }
   @container (max-width:600px){ .tb-has-update .tb-drop-usage{display:none} }
-  @container (max-width:548px){ .tb-has-update .tb-drop-feedback{display:none} }
   @container (max-width:408px){ .tb-has-update .tb-capsule > .tb-capsule-keep ~ *{display:none} }
 }
 /* Terminal rung: the capsule keeps only the connection dot (`.tb-capsule-keep`,
@@ -336,7 +334,7 @@
 
    The metrics fetch failure (`.tb-metrics-notice`) keeps its natural width, since
    its text is short and fixed, and the actions ladder makes room for it like any
-   other item. Rung tbr-5 folds it to its warning and hand-off icons with the
+   other item. Rung tbr-4 folds it to its warning and hand-off icons with the
    capsule's readouts: the message is hidden visually (the sr-only property set),
    so the alert still reads the failure to assistive tech, and the hand-off label
    collapses (`font-size:0`), so the button keeps its name and title. Rung tbr-2
@@ -344,7 +342,7 @@
    keyboard focus.
 
    The offline cause (`.tb-offline-notice`) is text beside the connection dot and
-   is the last thing the ladder takes: rung tbr-6 hides its message visually
+   is the last thing the ladder takes: rung tbr-5 hides its message visually
    (the same sr-only set) and drops its icon, so the capsule's red dot is the
    one mark left, and its tooltip and live region still carry the same words. */
 @media (min-width:768px){
@@ -362,13 +360,12 @@
   .tb-measured.tbr-1 .tb-right .tb-drop-metrics{display:none}
   .tb-measured.tbr-2 .tb-right .tb-drop-feedback-label{display:none}
   .tb-measured.tbr-3 .tb-right .tb-drop-usage{display:none}
-  .tb-measured.tbr-4 .tb-right .tb-drop-feedback{display:none}
-  .tb-measured.tbr-5 .tb-right .tb-capsule > .tb-capsule-keep ~ *{display:none}
-  .tb-measured.tbr-5 .tb-right .tb-metrics-notice button{font-size:0;gap:0}
-  .tb-measured.tbr-5 .tb-right .tb-metrics-notice-msg{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0}
-  .tb-measured.tbr-6 .tb-right .tb-drop-update-label{display:none}
-  .tb-measured.tbr-6 .tb-right .tb-offline-notice-msg{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0}
-  .tb-measured.tbr-6 .tb-right .tb-offline-notice > svg{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0}
+  .tb-measured.tbr-4 .tb-right .tb-capsule > .tb-capsule-keep ~ *{display:none}
+  .tb-measured.tbr-4 .tb-right .tb-metrics-notice button{font-size:0;gap:0}
+  .tb-measured.tbr-4 .tb-right .tb-metrics-notice-msg{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0}
+  .tb-measured.tbr-5 .tb-right .tb-drop-update-label{display:none}
+  .tb-measured.tbr-5 .tb-right .tb-offline-notice-msg{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0}
+  .tb-measured.tbr-5 .tb-right .tb-offline-notice > svg{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0}
 }
 
 /* ── Topbar glass ── */

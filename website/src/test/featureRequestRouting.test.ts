@@ -138,7 +138,7 @@ describe('feature-request routing', () => {
     it('names the Report a Problem dialog by its shipped labels', () => {
       const card = enManual.pages.settings.reportProblemCard
       const path = [enManual.nav.settings, enManual.settings.tabs.about.label, card.support, card.report_a_problem]
-      for (const label of [...path, enManual.app.report_issue]) {
+      for (const label of [...path, enManual.app.feedback, enManual.app.something_broken]) {
         expect(typeof label).toBe('string')
         expect(text).toContain(label)
       }

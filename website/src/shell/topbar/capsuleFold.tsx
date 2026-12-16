@@ -7,7 +7,7 @@ import { i18nT } from '../../i18n/t'
  * The readout capsule while a fold hides its readouts.
  *
  * Three rules in shell-chrome.css hide every capsule child after the connection
- * dot: the measured ladder's `tbr-5`, the update-shifted container rung, and the
+ * dot: the measured ladder's `tbr-4`, the update-shifted container rung, and the
  * terminal rung. With the readouts hidden, the dot's own toggle (collapse to the
  * dot, expand again) has nothing to show, so at the fold its click opens the
  * readouts in an anchored popover instead and leaves the saved toggle alone.

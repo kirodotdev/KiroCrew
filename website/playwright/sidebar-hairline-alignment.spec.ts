@@ -5,7 +5,7 @@ import { test, expect, Page } from '@playwright/test'
  * row at the bottom of the chat sidebar:
  *
  *   1. the nav rail's community row hairline — the `border-t` above the
- *      "Star us · Report issue" links, and
+ *      Feedback · GitHub · Discord row, and
  *   2. the sessions panel's "Older Sessions" footer hairline — the divider
  *      directly above the collapse/expand header.
  *
@@ -35,9 +35,9 @@ import { test, expect, Page } from '@playwright/test'
  *
  * No @needs-agent tag: this measures static layout, needs no model turn, and
  * belongs in the default credential-less green set. No seeding: the community
- * row and the Older Sessions footer both render on a bare /chat, and the wide
- * desktop viewport keeps the rail expanded so its community row is visible
- * (the row folds away under `max-h-0` while the rail is collapsed).
+ * row and the Older Sessions footer both render on a bare /chat. The spec runs
+ * once per rail state: collapsed, the row keeps only the Feedback icon, and it
+ * must still spend the same 44px below its hairline.
  */
 
 const TOLERANCE = 0.5
@@ -50,23 +50,22 @@ type Probe = {
 }
 type Measurement = { probe: Probe | null; missing: string[] }
 
-async function primeBrowser(page: Page) {
-  await page.addInitScript(() => {
+async function primeBrowser(page: Page, navCollapsed: boolean) {
+  await page.addInitScript((collapsed) => {
     localStorage.setItem('mc-onboarded', '1')
-    // The rail starts collapsed; this spec measures the expanded rail.
-    localStorage.setItem('mc-nav', '0')
-  })
-  // Wide enough that the nav rail stays expanded (its community row is hidden
-  // under max-h-0 while collapsed) and tall enough that both cards sit on the
-  // shell floor rather than being scrolled.
+    // 'mc-nav' is the persisted rail state: '1' collapsed, '0' expanded.
+    localStorage.setItem('mc-nav', collapsed ? '1' : '0')
+  }, navCollapsed)
+  // Wide enough that the nav rail holds the persisted state rather than being
+  // forced collapsed, and tall enough that both cards sit on the shell floor
+  // rather than being scrolled.
   await page.setViewportSize({ width: 1440, height: 900 })
 }
 
 async function measure(page: Page): Promise<Measurement> {
   return page.evaluate(() => {
-    // .rail-community-links IS a div, so closest('div') would return the links
-    // themselves; the hairline lives on their PARENT row (the `border-t` box).
-    const railRow = document.querySelector('nav .rail-community-links')?.parentElement
+    // The hairline lives on the feedback row itself (the `border-t` box).
+    const railRow = document.querySelector('nav [data-rail-feedback-row]')
     const nav = document.querySelector('nav')
     const sidebar = document.querySelector('.sidebar-inner')
     const older = document.querySelector('[aria-controls="history-pane"]')
@@ -99,7 +98,7 @@ async function measure(page: Page): Promise<Measurement> {
   }) as Promise<Measurement>
 }
 
-/** The rail community row folds in via a max-height transition, so wait until
+/** The rail community row folds via max-width and size transitions, so wait until
  *  two consecutive frames measure identically before asserting. This poll is
  *  also the wait for the elements themselves — a persistent `missing:` list in
  *  its failure message names exactly which selector never resolved. */
@@ -118,28 +117,30 @@ async function settleAndMeasure(page: Page): Promise<Probe> {
 }
 
 test.describe('Sidebar hairline alignment (measured y)', () => {
-  test('the nav rail community hairline and the Older Sessions footer hairline share one screen row', async ({ page }) => {
-    await primeBrowser(page)
-    await page.goto('/chat')
+  for (const { rail, navCollapsed } of [{ rail: 'expanded', navCollapsed: false }, { rail: 'collapsed', navCollapsed: true }]) {
+    test(`the nav rail community hairline and the Older Sessions footer hairline share one screen row (${rail} rail)`, async ({ page }) => {
+      await primeBrowser(page, navCollapsed)
+      await page.goto('/chat')
 
-    const m = await settleAndMeasure(page)
-    const detail = `all: ${JSON.stringify(m)}`
+      const m = await settleAndMeasure(page)
+      const detail = `all: ${JSON.stringify(m)}`
 
-    // Frame anchor — a difference-only assertion would hold vacuously at y=0 if
-    // a regression left the nodes in the DOM without boxes. Both hairlines sit
-    // low on an 900px-tall viewport.
-    expect(m.railHairlineY, `rail hairline should have a real box (${detail})`).toBeGreaterThan(0)
-    expect(m.olderHairlineY, `older hairline should have a real box (${detail})`).toBeGreaterThan(0)
+      // Frame anchor — a difference-only assertion would hold vacuously at y=0 if
+      // a regression left the nodes in the DOM without boxes. Both hairlines sit
+      // low on an 900px-tall viewport.
+      expect(m.railHairlineY, `rail hairline should have a real box (${detail})`).toBeGreaterThan(0)
+      expect(m.olderHairlineY, `older hairline should have a real box (${detail})`).toBeGreaterThan(0)
 
-    // The guard: the two hairlines land on the same screen y. This is the
-    // identity nothing else holds — a rail-row change that shifts one and not
-    // the other reddens here.
-    expect(Math.abs(m.railHairlineY - m.olderHairlineY), `hairlines must share one screen y (${detail})`).toBeLessThanOrEqual(TOLERANCE)
+      // The guard: the two hairlines land on the same screen y. This is the
+      // identity nothing else holds — a rail-row change that shifts one and not
+      // the other reddens here.
+      expect(Math.abs(m.railHairlineY - m.olderHairlineY), `hairlines must share one screen y (${detail})`).toBeLessThanOrEqual(TOLERANCE)
 
-    // And they get there for the same reason: an equal budget below each card's
-    // own hairline. Asserting the offsets too catches a compensating regression
-    // that moved BOTH cards by the same amount (raw ys would still match while
-    // the layout silently changed).
-    expect(Math.abs(m.railBottomOffset - m.olderBottomOffset), `hairline-to-floor offsets must match (${detail})`).toBeLessThanOrEqual(TOLERANCE)
-  })
+      // And they get there for the same reason: an equal budget below each card's
+      // own hairline. Asserting the offsets too catches a compensating regression
+      // that moved BOTH cards by the same amount (raw ys would still match while
+      // the layout silently changed).
+      expect(Math.abs(m.railBottomOffset - m.olderBottomOffset), `hairline-to-floor offsets must match (${detail})`).toBeLessThanOrEqual(TOLERANCE)
+    })
+  }
 })

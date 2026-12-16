@@ -17,7 +17,7 @@
  * same real flow: `createSlot` thunk, seed, `sendTurn`, receipt.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, fireEvent, act, renderHook } from '@testing-library/react'
+import { fireEvent, waitFor, act, renderHook } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { i18nT } from '../i18n/t'
 import { FEATURE_REQUEST_ROW_META_KEY } from '../prompts/featureRequest'
@@ -25,6 +25,7 @@ import type { RootState } from '../store'
 import { setActiveSlot, selectPendingTurn, selectSlotStreamState, startLocalTurn } from '../store/chatSlice'
 import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import App from '../App'
+import { feedbackMenuItem } from './feedbackMenu'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
 vi.mock('../pages/SystemPage', () => ({ default: () => null }))
@@ -85,10 +86,10 @@ const connectedState = {
   dashboard: { connected: true, status: { platform: 'darwin' }, slots: [], approvalMode: 'normal' } as unknown as RootState['dashboard'],
 }
 
-/** Mount, click the feedback pill's Request-a-Feature action, and settle. */
+/** Mount, pick the rail Feedback menu's Suggest a feature item, and settle. */
 async function clickRequestFeature() {
   const rendered = renderWithProviders(<App />, { route: '/chat', preloadedState: connectedState })
-  const button = await screen.findByRole('button', { name: i18nT('app.request_a_feature_2') })
+  const button = await feedbackMenuItem('app.suggest_a_feature')
   await act(async () => {
     fireEvent.click(button)
     await new Promise(res => setTimeout(res, 0))
@@ -187,7 +188,7 @@ describe('Request a Feature — the non-inference exit is wired (#13342)', () =>
     createChatSlotMock.mockImplementation(() => new Promise(resolve => { settleCreate = resolve }))
     sendChatMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ ok: true }) })
     const rendered = renderWithProviders(<App />, { route: '/chat', preloadedState: connectedState })
-    const button = await screen.findByRole('button', { name: i18nT('app.request_a_feature_2') })
+    const button = await feedbackMenuItem('app.suggest_a_feature')
     await act(async () => { fireEvent.click(button); await Promise.resolve() })
     // While the create is in flight the user moves on and sends from another slot.
     act(() => {
@@ -209,16 +210,33 @@ describe('Request a Feature — the non-inference exit is wired (#13342)', () =>
     // The request's own send is still awaiting confirmation on its own slot.
     expect(selectPendingTurn(rendered.store.getState(), 'fr-slot')).toBe(true)
   })
+})
 
-  it('says on the button itself that the action starts a chat and spends the plan\'s monthly usage', async () => {
-    sendChatMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ ok: true }) })
-    const { button } = await clickRequestFeature()
-    // Real copy, not a hover-only `title`: the explanation is a described-by
-    // tooltip that shows on keyboard focus too (see FeedbackPill.test).
-    expect(button).toHaveAttribute('aria-describedby')
-    expect(button).not.toHaveAttribute('title')
-    // The visible label is still the action, so the accessible name is unchanged.
-    expect(button).toHaveAccessibleName(i18nT('app.request_a_feature_2'))
+describe('Request a Feature — the usage warning stays before the click (#13342)', () => {
+  it('says on the Suggest a feature item that it starts a chat spending the plan\'s monthly usage', async () => {
+    renderWithProviders(<App />, { route: '/chat', preloadedState: connectedState })
+    const item = await feedbackMenuItem('app.suggest_a_feature')
+    // The visible label stays the action; the cost is its described-by tip,
+    // which opens on keyboard focus too (and on tap: openOnTap).
+    expect(item).toHaveAccessibleName(i18nT('app.suggest_a_feature'))
+    act(() => { item.focus() })
+    const tip = await waitFor(() => {
+      const el = document.querySelector('[data-testid="feedback-idea-tip"]')
+      expect(el).not.toBeNull()
+      return el as HTMLElement
+    })
+    expect(tip).toHaveTextContent(i18nT('app.suggest_a_feature_uses_usage'))
+    expect(item.getAttribute('aria-describedby')).toBeTruthy()
+  })
+
+  it('hides the tip when the menu closes, since the item unmounts without a blur', async () => {
+    renderWithProviders(<App />, { route: '/chat', preloadedState: connectedState })
+    const item = await feedbackMenuItem('app.suggest_a_feature')
+    act(() => { item.focus() })
+    await waitFor(() => expect(document.querySelector('[data-testid="feedback-idea-tip"]')).not.toBeNull())
+    fireEvent.keyDown(item, { key: 'Escape' })
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull())
+    await waitFor(() => expect(document.querySelector('[data-testid="feedback-idea-tip"]')).toBeNull())
   })
 })
 

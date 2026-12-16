@@ -241,8 +241,7 @@ function resumeYieldedHints() {
  * it. For an anchor with no click action, whose bubble is the only thing a
  * press shows (ChatInput's resize badge), a tap has no click to lose. For an
  * anchor whose bubble is the only place a warning the user must see BEFORE the
- * action appears (FeedbackPill's "Request a Feature": the tip says the click
- * spends monthly usage), the warning outranks the click -- a tap shows it,
+ * action appears, the warning outranks the click -- a tap shows it,
  * and on iOS the action may then take a second tap, which is the pre-gate
  * behaviour that anchor had. Every other anchor keeps the default: its bubble
  * is a hint the click does not need, and the tap must land first time.

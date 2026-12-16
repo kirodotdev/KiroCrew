@@ -38,7 +38,7 @@ that fits:
 
 2. **Something broke on this install.** Point the user to the **Report a
    Problem** dialog (Settings › About › Support › **Report a Problem**, or the
-   nav rail's **Report issue** link). It collects a redacted diagnostics bundle
+   nav rail's **Feedback** › **Something broken?**). It collects a redacted diagnostics bundle
    and opens a pre-filled bug report on this install's tracker. Without the
    dashboard, `kirocrew doctor --bundle` builds the same bundle and prints the
    link. If the user would rather file it from this conversation, continue with

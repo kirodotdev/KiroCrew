@@ -305,9 +305,6 @@
     "overage_rate": "Zusatzpreis",
     "overage_used": "Zusatzverbrauch",
     "plan": "Plan",
-    "report_a_problem_with_diagnostics": "Problem melden — erfasst Protokolle und Absturzberichte, Geheimnisse entfernt",
-    "report_issue": "Problem melden",
-    "request_a_feature_2": "Eine Funktion anfragen",
     "resets": "Zurücksetzungen",
     "search_everywhere_k": "Überall suchen ({{shortcut}})",
     "search_sessions_files_and_commands": "Sitzungen, Dateien und Befehle suchen",
@@ -318,8 +315,6 @@
     "signed_in_with": "Angemeldet mit {{provider}}",
     "skip_to_content": "Zum Inhalt springen",
     "social_login": "Social Login",
-    "star_kirocrew_on_github": "Kiro Crew auf GitHub einen Stern geben",
-    "star_us": "Stern geben",
     "subagent_cap_explained_one": "Gerade kann höchstens {{count}} Subagent gleichzeitig laufen. Weitere warten, bis sie dran sind.",
     "subagent_cap_explained_other": "Gerade können höchstens {{count}} Subagenten gleichzeitig laufen. Weitere warten, bis sie dran sind.",
     "system_metrics": "Systemmetriken",
@@ -362,7 +357,13 @@
     "do_not_disturb_until_off_short": "Bis zum Ausschalten",
     "kiro_usage_window_short_five_hour": "5h",
     "kiro_usage_window_short_weekly": "Wo",
-    "kiro_usage_window_short_monthly": "Mon"
+    "kiro_usage_window_short_monthly": "Mon",
+    "feedback": "Feedback",
+    "send_us_feedback": "Feedback senden",
+    "something_broken": "Etwas kaputt?",
+    "kirocrew_on_github": "Kiro Crew auf GitHub",
+    "suggest_a_feature": "Funktion vorschlagen",
+    "suggest_a_feature_uses_usage": "Startet einen Chat, der das monatliche Kontingent deines Tarifs verbraucht."
   },
   "appSdk": {
     "chatSession": {
@@ -3632,13 +3633,6 @@
       "failed": "Fehlgeschlagen",
       "not_saved_to_disk": "Sitzung nicht auf Festplatte gespeichert",
       "unknown_error": "Der Export ist fehlgeschlagen"
-    },
-    "feedbackPill": {
-      "insider": "Insider",
-      "nightly": "Nightly",
-      "report_problem": "Problem melden",
-      "report_problem_on_build": "Ein Problem in diesem {{channel}}-Build melden",
-      "request_feature_starts_agent": "Startet einen Chat, der deinen Vorschlag entwirft und ihn nach deiner Freigabe auf GitHub einreicht. Verbraucht das monatliche Kontingent deines Tarifs, wie jeder Chat-Durchlauf."
     },
     "fileCard": {
       "audio": "Audio: {{name}}",

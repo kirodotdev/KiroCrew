@@ -49,9 +49,8 @@ const history = Array.from({ length: 6 }, (_, i) => ({
 }))
 
 const probeFn = () => {
-  // .rail-community-links IS a div, so closest('div') would return the links
-  // themselves; the hairline lives on their PARENT row.
-  const railRow = document.querySelector('nav .rail-community-links')?.parentElement
+  // The hairline lives on the feedback row itself.
+  const railRow = document.querySelector('nav [data-rail-feedback-row]')
   const nav = document.querySelector('nav')
   const sidebar = document.querySelector('.sidebar-inner')
   const older = document.querySelector('[aria-controls="history-pane"]')

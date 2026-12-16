@@ -73,7 +73,7 @@ describe('productName interpolation variable', () => {
     // hardcoded-upstream recipients of the survey and install receipts.
     const isManifestKey = (k: string) => /^apps\.[^.]+\.manifest\./.test(k)
     const EXCEPTIONS = new Set([
-      'app.star_kirocrew_on_github',
+      'app.kirocrew_on_github',
       'components.sessionPulseSurveyCard.email_disclosure',
       'privacyDisclosure.installReceiptBody',
       'privacyDisclosure.installReceiptFields',

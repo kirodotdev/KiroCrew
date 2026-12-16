@@ -79,8 +79,8 @@ settings cards already do. The one surface that deliberately stays borderless (t
 user bubble) is handled by a kiro-light-scoped hook in `src/styles/chat-transcript.css`, and
 `src/test/kiroLightShellHooks.test.ts` pins that list; a new borderless card is a
 second hook there, not an unmarked exception. A Liquid Glass pane (`components/Glass.tsx`,
-below) is not one: the top bar's search trigger, readout capsule and Request a Feature
-pill are glass, and the material draws its own lit edge on every canvas. The inverse
+below) is not one: the top bar's search trigger and readout capsule
+are glass, and the material draws its own lit edge on every canvas. The inverse
 holds too: a `bg-bg`
 well nested inside a `bg-card` container is the same pair of values seen from the
 other side, so a code or output block that relies on the well being darker than its
@@ -98,7 +98,7 @@ lit band (none has a focus form: a pane looks the same whether or not a control
 inside it has focus) that
 the Liquid Glass surfaces (the composer dock and everything in it, the mobile
 Settings search capsule, the session list's and the crew roster's search field,
-the top bar's search trigger, readout capsule and Request a Feature pill)
+the top bar's search trigger and readout capsule)
 lay over their blurred backdrop (the pane draws no ring:
 lit top and bottom, a line down each side). The tint is a ladder of five
 thicknesses, `--glass-tint-ultrathin` / `-thin` / `-regular` / `-thick` /

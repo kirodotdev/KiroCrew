@@ -293,9 +293,6 @@
     "overage_rate": "超過レート",
     "overage_used": "使用された超過分",
     "plan": "プラン",
-    "report_a_problem_with_diagnostics": "問題を報告 — ログとクラッシュレポートを収集します。シークレットは削除されます",
-    "report_issue": "問題を報告",
-    "request_a_feature_2": "機能をリクエスト",
     "resets": "リセット",
     "search_everywhere_k": "すべてを検索 ({{shortcut}})",
     "search_sessions_files_and_commands": "セッション、ファイル、コマンドを検索",
@@ -305,8 +302,6 @@
     "signed_in_with": "{{provider}} でサインイン済み",
     "skip_to_content": "コンテンツにスキップ",
     "social_login": "ソーシャルログイン",
-    "star_kirocrew_on_github": "GitHub で Kiro Crew にスター",
-    "star_us": "スターをください",
     "subagent_cap_explained_other": "現在、同時に実行できるサブエージェントは最大 {{count}} 個です。それ以外は順番を待ちます。",
     "system_metrics": "システムメトリクス",
     "terminal": "ターミナル",
@@ -345,7 +340,13 @@
     "do_not_disturb_until_off_short": "オフにするまで",
     "kiro_usage_window_short_five_hour": "5時間",
     "kiro_usage_window_short_weekly": "週",
-    "kiro_usage_window_short_monthly": "月"
+    "kiro_usage_window_short_monthly": "月",
+    "feedback": "フィードバック",
+    "send_us_feedback": "フィードバックを送信",
+    "something_broken": "問題がありますか？",
+    "kirocrew_on_github": "GitHub の Kiro Crew",
+    "suggest_a_feature": "機能を提案",
+    "suggest_a_feature_uses_usage": "チャットが始まり、プランの月間使用量を消費します。"
   },
   "appSdk": {
     "chatSession": {
@@ -3561,13 +3562,6 @@
       "failed": "失敗",
       "not_saved_to_disk": "セッションはディスクに保存されていません",
       "unknown_error": "エクスポートに失敗しました"
-    },
-    "feedbackPill": {
-      "insider": "Insider ビルド",
-      "nightly": "Nightly ビルド",
-      "report_problem": "問題を報告",
-      "report_problem_on_build": "この {{channel}} の問題を報告",
-      "request_feature_starts_agent": "リクエストの下書きを作成し、あなたの承認後に GitHub に送信するチャットを開始します。他のチャットのターンと同じく、プランの今月の利用量を消費します。"
     },
     "fileCard": {
       "audio": "音声：{{name}}",

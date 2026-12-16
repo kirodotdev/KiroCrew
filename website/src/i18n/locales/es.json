@@ -317,9 +317,6 @@
     "overage_rate": "Tarifa por exceso",
     "overage_used": "Exceso usado",
     "plan": "Plan",
-    "report_a_problem_with_diagnostics": "Reportar un problema — recopila registros e informes de fallos, con los secretos eliminados",
-    "report_issue": "Reportar problema",
-    "request_a_feature_2": "Solicitar una función",
     "resets": "Se restablece",
     "search_everywhere_k": "Buscar en todo ({{shortcut}})",
     "search_sessions_files_and_commands": "Buscar sesiones, archivos y comandos",
@@ -331,8 +328,6 @@
     "signed_in_with": "Sesión iniciada con {{provider}}",
     "skip_to_content": "Saltar al contenido",
     "social_login": "Inicio de sesión social",
-    "star_kirocrew_on_github": "Dale una estrella a Kiro Crew en GitHub",
-    "star_us": "Danos una estrella",
     "subagent_cap_explained_many": "Ahora mismo pueden ejecutarse a la vez {{count}} subagentes como máximo. Los demás esperan su turno.",
     "subagent_cap_explained_one": "Ahora mismo puede ejecutarse a la vez {{count}} subagente como máximo. Los demás esperan su turno.",
     "subagent_cap_explained_other": "Ahora mismo pueden ejecutarse a la vez {{count}} subagentes como máximo. Los demás esperan su turno.",
@@ -379,7 +374,13 @@
     "do_not_disturb_until_off_short": "Hasta apagarlo",
     "kiro_usage_window_short_five_hour": "5h",
     "kiro_usage_window_short_weekly": "Sem",
-    "kiro_usage_window_short_monthly": "Mes"
+    "kiro_usage_window_short_monthly": "Mes",
+    "feedback": "Comentarios",
+    "send_us_feedback": "Envíanos tus comentarios",
+    "something_broken": "¿Algo no funciona?",
+    "kirocrew_on_github": "Kiro Crew en GitHub",
+    "suggest_a_feature": "Sugerir una función",
+    "suggest_a_feature_uses_usage": "Inicia un chat, que consume el uso mensual de tu plan."
   },
   "appSdk": {
     "chatSession": {
@@ -3703,13 +3704,6 @@
       "failed": "Falló",
       "not_saved_to_disk": "sesión no guardada en disco",
       "unknown_error": "La exportación falló"
-    },
-    "feedbackPill": {
-      "insider": "Insider",
-      "nightly": "Nightly",
-      "report_problem": "Informar de un problema",
-      "report_problem_on_build": "Informar de un problema en esta compilación {{channel}}",
-      "request_feature_starts_agent": "Inicia un chat que redacta tu solicitud y la envía en GitHub cuando la apruebes. Consume el uso mensual de tu plan, como cualquier turno de chat."
     },
     "fileCard": {
       "audio": "Audio: {{name}}",

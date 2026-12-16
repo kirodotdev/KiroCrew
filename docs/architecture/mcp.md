@@ -5570,8 +5570,7 @@ primitive in `components/ui`, so a disclosure's owner is the shared
 disclosure` (Older Sessions in `ChatSidebar`). A container that IS its own owner
 reports through `useGuideRevealScope(id, open)`.
 Wired today: the sessions sidebar and drawer (`SessionsSidebarChrome`), the chat side panel
-(`ChatPage`), the message box (`composer.box`, `ChatInput`), the navigation
-rail (`shell.nav-rail`, `RailBrandToggle`), the docked terminal panel
+(`ChatPage`), the message box (`composer.box`, `ChatInput`), the docked terminal panel
 (`shell.terminal-panel`, `BottomTerminalPanel`), the phone menu
 (`menu:shell.mobile-menu`, `appShell`), the Bot roster on a wide screen and on
 a phone (`members.roster`, `members.roster-phone`, `MembersPage`), the

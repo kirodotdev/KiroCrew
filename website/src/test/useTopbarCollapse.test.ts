@@ -46,8 +46,7 @@ const TARGETS: Record<TopbarSide, [number, () => HTMLElement][]> = {
   right: [
     [1, () => el('span', 'tb-drop-metrics')],
     [3, () => el('span', 'tb-drop-usage')],
-    [4, () => el('span', 'tb-drop-feedback', [el('span', 'tb-drop-feedback-label')])],
-    [5, () => el('div', 'tb-capsule', [el('span', '', [], { 'data-liquid-glass-layer': '' }), el('span', 'tb-capsule-keep'), el('span', '')])],
+    [4, () => el('div', 'tb-capsule', [el('span', '', [], { 'data-liquid-glass-layer': '' }), el('span', 'tb-capsule-keep'), el('span', '')])],
   ],
 }
 
@@ -217,7 +216,7 @@ describe('settleTopbarSide', () => {
   })
 
   it('raises a fitting level to the last step the container rungs have folded', () => {
-    for (const [step, want] of [[3, 3], [4, 4], [5, 5]] as const) {
+    for (const [step, want] of [[3, 3], [4, 4]] as const) {
       const { header, folded } = fakeBar({ right: () => 300 })
       folded.right.add(step)
       expect(settleTopbarSide(header, 'right'), `step ${step}`).toBe(want)
@@ -226,10 +225,11 @@ describe('settleTopbarSide', () => {
   })
 
   it('takes no floor from a step without a container rung', () => {
-    // The feedback labels have no container rung: a label without a box is not
-    // a fold the measured level has to follow.
+    // The streak label (step 2) has no container rung: a label without a box is
+    // not a fold the measured level has to follow.
     const { header, wrappers } = fakeBar({ right: () => 300 })
-    const label = wrappers.right.querySelector<HTMLElement>('.tb-drop-feedback-label')!
+    const label = el('span', 'tb-drop-feedback-label')
+    wrappers.right.appendChild(label)
     label.getClientRects = () => [] as unknown as DOMRectList
     expect(settleTopbarSide(header, 'right')).toBe(0)
     label.remove()
@@ -355,7 +355,6 @@ describe('index.css measured ladders', () => {
       '.tb-right .tb-drop-metrics',
       '.tb-right .tb-drop-feedback-label',
       '.tb-right .tb-drop-usage',
-      '.tb-right .tb-drop-feedback',
       // The capsule is a Liquid Glass host whose effect layers come first, so the
       // rung hides what follows the connection dot, as the container ladder's
       // terminal rung does.
@@ -392,7 +391,7 @@ describe('index.css measured ladders', () => {
 
   it('collapses in the order the phone container ladder uses', async () => {
     // Each item that also has a base container rung keeps its place: thresholds
-    // fall along each desktop ladder. (The feedback labels have no container rung.)
+    // fall along each desktop ladder. (The streak label has no container rung.)
     const s = await css()
     const threshold = new Map(
       [...s.matchAll(/^@container \(max-width:(\d+)px\)\{ ?([^{]+)\{display:none\} ?\}/gm)].map(m => [m[2].trim(), Number(m[1])]),
@@ -478,14 +477,14 @@ describe('index.css measured ladders', () => {
 
   it('folds the metrics notice to its icons at the capsule rung instead of letting it give way', async () => {
     // The notice's text is short and fixed, so it keeps its natural width and
-    // the actions ladder makes room for it. Rung tbr-5 hides its message visually
+    // the actions ladder makes room for it. Rung tbr-4 hides its message visually
     // (the sr-only set keeps the alert text) and collapses its hand-off label
     // (font-size:0 keeps the button named). Rung tbr-2 leaves it whole: a bare
     // icon there would have no visible name on keyboard focus.
     const s = await css()
-    expect(s).toMatch(/\.tb-measured\.tbr-5 \.tb-right \.tb-metrics-notice button\{font-size:0;gap:0\}/)
-    expect(s).toMatch(/\.tb-measured\.tbr-5 \.tb-right \.tb-metrics-notice-msg\{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect\(0,0,0,0\);white-space:nowrap;border-width:0\}/)
-    expect(s).not.toMatch(/\.tbr-[1-4] [^{]*\.tb-metrics-notice/)
+    expect(s).toMatch(/\.tb-measured\.tbr-4 \.tb-right \.tb-metrics-notice button\{font-size:0;gap:0\}/)
+    expect(s).toMatch(/\.tb-measured\.tbr-4 \.tb-right \.tb-metrics-notice-msg\{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect\(0,0,0,0\);white-space:nowrap;border-width:0\}/)
+    expect(s).not.toMatch(/\.tbr-[1-3] [^{]*\.tb-metrics-notice/)
     expect(s).not.toMatch(/\.tb-metrics-notice\{[^}]*(width:0|overflow:hidden)/)
   })
 
@@ -493,12 +492,12 @@ describe('index.css measured ladders', () => {
     // The cause in words outranks every other readout, so it is the last thing
     // the ladder takes, and only visually: the sr-only set keeps the text.
     const s = await css()
-    expect(s).toMatch(/\.tb-measured\.tbr-6 \.tb-right \.tb-offline-notice-msg\{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect\(0,0,0,0\);white-space:nowrap;border-width:0\}/)
-    expect(s).not.toMatch(/\.tbr-[1-5] [^{]*\.tb-offline-notice-msg/)
+    expect(s).toMatch(/\.tb-measured\.tbr-5 \.tb-right \.tb-offline-notice-msg\{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect\(0,0,0,0\);white-space:nowrap;border-width:0\}/)
+    expect(s).not.toMatch(/\.tbr-[1-4] [^{]*\.tb-offline-notice-msg/)
     // Its icon goes with the text, so the capsule's red dot is the one mark left.
     // The same sr-only set, not display:none: each rung has one display:none rule.
-    expect(s).toMatch(/\.tb-measured\.tbr-6 \.tb-right \.tb-offline-notice > svg\{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect\(0,0,0,0\);white-space:nowrap;border-width:0\}/)
-    expect(s).not.toMatch(/\.tbr-[1-5] [^{]*\.tb-offline-notice >/)
+    expect(s).toMatch(/\.tb-measured\.tbr-5 \.tb-right \.tb-offline-notice > svg\{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect\(0,0,0,0\);white-space:nowrap;border-width:0\}/)
+    expect(s).not.toMatch(/\.tbr-[1-4] [^{]*\.tb-offline-notice >/)
   })
 
   it('lets pinned chips go icon-only once their names are hidden', async () => {

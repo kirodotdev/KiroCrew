@@ -239,7 +239,7 @@ replays for a tap are ignored, because a hint appearing mid-tap can cost the cli
 (a real mouse on a touch device still hovers). An anchor whose bubble outranks its
 click — one with no click action, or whose tip carries a warning the user must see
 before acting — opts in with `openOnTap`. Its hint then opens from the replayed
-hover/focus, before the click (FeedbackPill's usage warning does this).
+hover/focus, before the click.
 
 An anchor with no click action at all can instead pass `openOnTouchRelease`,
 false by default, which opens the hint on the touch pointerup itself. It still

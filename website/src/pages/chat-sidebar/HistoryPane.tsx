@@ -77,7 +77,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (historyOpen) setHistoryOpen(false); else openHistoryPane() }
         }}
         /* pt/pb are 14px, not py-3, so this row's top border lands on the same
-           baseline as the nav rail's community row ("Star us · Report issue"):
+           baseline as the nav rail's feedback row:
            both cards sit 8px off the shell floor, the rail spends 8+2+24+10 =
            44px below its own hairline, and 14+16+14 matches that exactly. The
            symmetric padding is what keeps the clock and label optically centred

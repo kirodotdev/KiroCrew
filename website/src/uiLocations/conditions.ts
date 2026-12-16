@@ -152,7 +152,6 @@ export type UiRevealState = keyof typeof UI_REVEAL_STATES
 export const UI_REVEAL_SCOPES = {
   'chat.sessions-sidebar': 'sessions_sidebar_collapsed',
   'chat.sessions-drawer': 'sessions_drawer_closed',
-  'shell.nav-rail': 'nav_rail_collapsed',
   'composer.box': 'composer_collapsed',
   'chat.side-panel': 'side_panel_closed',
   'shell.terminal-panel': 'terminal_panel_closed',

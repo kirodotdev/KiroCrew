@@ -37,18 +37,18 @@ export type TopbarSide = 'left' | 'right'
  *  is never below the last step they have folded (TOPBAR_CONTAINER_FOLDS).
  *  - Identity group (`tbl`): 1 Back/Forward, 2 crew chip names, 3 the active
  *    crew chip.
- *  - Actions group (`tbr`): 1 metrics numbers -> waveform icon, 2 feedback
- *    labels -> icons, 3 credits counter -> coin icon, 4 the feedback pill,
- *    5 readout capsule -> connection dot and the metrics notice -> its icons,
- *    6 the update pill's label, so the pill cannot push the bell out, and the
+ *  - Actions group (`tbr`): 1 metrics numbers -> waveform icon, 2 the
+ *    milestones streak label, 3 credits counter -> coin icon, 4 readout
+ *    capsule -> connection dot and the metrics notice -> its icons, 5 the
+ *    update pill's label, so the pill cannot push the bell out, and the
  *    offline notice's text beside the connection dot.
  *  A group that still does not fit at its last level holds content no rung can
  *  hide (the open Windows menu, an extension widget), and clips its own tail
  *  inside its track. */
-export const TOPBAR_LEVELS: Record<TopbarSide, number> = { left: 3, right: 6 }
+export const TOPBAR_LEVELS: Record<TopbarSide, number> = { left: 3, right: 5 }
 
 /** What each group's `@container` rungs in index.css hide, keyed by the measured
- *  step that hides the same items. Steps 2 and 6 of the actions group have no
+ *  step that hides the same items. Steps 2 and 5 of the actions group have no
  *  container rung. The selectors mirror those rungs' targets; the test "names,
  *  for every step the hook reads a container fold from, a target a container
  *  rung hides" in test/useTopbarCollapse.test.ts pins them, and "collapses in
@@ -58,9 +58,8 @@ export const TOPBAR_CONTAINER_FOLDS: Record<TopbarSide, Readonly<Partial<Record<
   right: {
     1: '.tb-drop-metrics',
     3: '.tb-drop-usage',
-    4: '.tb-drop-feedback',
     // Joined from tokens so the i18n gate does not read the selector as copy.
-    5: ['.tb-capsule', '>', '.tb-capsule-keep', '~', '*'].join(' '),
+    4: ['.tb-capsule', '>', '.tb-capsule-keep', '~', '*'].join(' '),
   },
 }
 

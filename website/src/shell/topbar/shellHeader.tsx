@@ -23,7 +23,6 @@ import { useNavShortcutHint } from '../../hooks/useNavShortcutHint'
 import { usePaletteShortcutsEnabled } from '../../hooks/useCommandPalette'
 import { useQuickSearchShortcut } from '../../hooks/useQuickSearchShortcut'
 import { formatQuickSearchShortcut } from '../../lib/quickSearchShortcut'
-import FeedbackPill from '../../components/FeedbackPill'
 import HoverTip from '../../components/HoverTip'
 import { Glass } from '../../components/Glass'
 import WindowsTitlebarMenu from '../../components/WindowsTitlebarMenu'
@@ -63,8 +62,7 @@ function CrewSwitcher({ compact = false }: { compact?: boolean }) {
 }
 
 // Corner radius, in px, of the top bar's Liquid Glass pills (the search
-// trigger, the readout capsule; components/FeedbackPill.tsx carries the same
-// number): `rounded-xl`, which the update pill already wears, so the row reads
+// trigger and the readout capsule): `rounded-xl`, which the update pill already wears, so the row reads
 // as one family of boxes.
 const TOPBAR_PILL_RADIUS = 12
 
@@ -230,8 +228,8 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
     connected, gatewayConnecting, updatePillShown, authRequired, gatewayStatusMsg, gatewayStatusAnnounce, relayRetrying, focusModeChord, focusModeExitMsgVisible, focusChromeInert, dispatch, colorTheme, resolvedMode, branding, avatar, isMobile, focusMode,
     toggleFocusMode, focusModeOffered, focusActive, topPeek, topPeekSurface, topChromeShown, quickSearchLauncher, commandPalette,
     setKiroUsageOpen, kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
-    capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, capsuleFold, setReportProblemOpen,
-    requestFeature, toggleNav, mobileSingle, membersRoute, membersBarPending, mobileNavOpen, topbarSearch,
+    capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, capsuleFold,
+    toggleNav, mobileSingle, membersRoute, membersBarPending, mobileNavOpen, topbarSearch,
     relayPaneHeader,
   } = shell
   // The two forms a relay Crew tab gives this bar (#42922). Each is decided
@@ -863,18 +861,6 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             <Suspense fallback={null}>
               <UpdatePill />
             </Suspense>
-          )}
-          {/* Feedback — "Request a Feature" plus, on a prerelease build, a
-              channel chip that opens the same Report a Problem flow. Its own
-              bordered pill (28px tall, 12px radius), separated from the readout
-              capsule (item 2.3). */}
-          {!isMobile && !tabStripOnly && (
-            <span className="tb-drop-feedback flex items-center">
-              <FeedbackPill
-                onRequestFeature={requestFeature}
-                onReportProblem={() => setReportProblemOpen(true)}
-              />
-            </span>
           )}
           {/* Notifications bell — borderless icon button, rightmost control.
               (The activity-panel open toggle now lives in the session header,

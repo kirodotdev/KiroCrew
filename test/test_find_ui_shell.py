@@ -155,20 +155,17 @@ def test_the_kiro_account_is_a_tab_of_account_and_settings() -> None:
     assert _path(zh["placements"][0]) == ["设置", "Kiro 账户"]
 
 
-def test_report_problem_quotes_the_visible_link_text() -> None:
+def test_report_problem_quotes_the_visible_menu_text() -> None:
     loc = _loc("report a bug", "shell.report-problem")
-    assert loc["label"] == "Report issue"
+    assert loc["label"] == "Something broken?"
     rail, menu = loc["placements"]
-    # Desktop: the rail row, behind the rail toggle while the rail is collapsed.
-    assert _path(rail) == ["Report issue"] and rail["entry"] == "rail"
-    assert rail["requires"][0] == {"kind": "viewport", "value": "desktop"}
-    assert rail["requires"][1]["kind"] == "shown_by"
-    assert rail["requires"][1]["path"] == ["Expand sidebar"]
-    assert rail["requires"][1]["when"] == "nav_rail_collapsed"
-    assert _path(menu) == ["Open menu", "Report issue"]
+    # Desktop: the rail's Feedback menu, which stays on the rail in both states.
+    assert _path(rail) == ["Send us feedback", "Something broken?"] and rail["entry"] == "menu"
+    assert _req(rail) == ["desktop"]
+    assert _path(menu) == ["Open menu", "Send us feedback", "Something broken?"]
     assert _req(menu) == ["mobile", "not_on_sessions_page"]
     zh = _loc("报告问题", "shell.report-problem", "zh-CN")
-    assert zh["label"] == "反馈问题"
+    assert zh["label"] == "出问题了？"
 
 
 def test_mute_channel_is_one_site_in_both_notification_hosts() -> None:

@@ -69,7 +69,7 @@ export function useRequestFeature(colorTheme: string) {
     // indicator (a stale flag on this slot self-heals from the server snapshot
     // on the next switch-back). The payload is a canned constant, so unlike
     // the chat composers there is no typed text to hand back — the retry
-    // affordance is the feedback pill itself. `endLocalTurn` is the inverse of
+    // affordance is the rail's Feedback menu itself. `endLocalTurn` is the inverse of
     // the mark above, dispatched only while this send still owns it: once a
     // live frame or a slots broadcast has taken the turn over (the epoch moved
     // or the mark cleared), the turn is the server's and stays running.

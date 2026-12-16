@@ -142,9 +142,6 @@
     "relay_remote_control_off_detail": "Ekibin sahibi uzaktan erişimi kapattı. Yalnızca sahibi, Ekibin bilgisayarından yeniden açabilir.",
     "relay_remote_control_off_waits": "Uzaktan erişim yeniden açıldığında bu sayfa kendiliğinden yeniden bağlanır.",
     "relay_session_ended": "Aktarma oturumu sona erdi — bu Ekibi yeniden açın",
-    "report_a_problem_with_diagnostics": "Sorun bildir — günlükleri ve kilitlenme raporlarını toplar, gizli bilgiler çıkarılır",
-    "report_issue": "Sorun bildir",
-    "request_a_feature_2": "Özellik Talep Et",
     "resets": "Sıfırlanma",
     "resource_critical": "Kritik",
     "resource_posture_tooltip_critical": "Bu bilgisayarda bellek çok az ({{gb}} GB boş). Yoğun paralel işlerden kaçının.",
@@ -159,8 +156,6 @@
     "signed_in_with": "{{provider}} ile oturum açıldı",
     "skip_to_content": "İçeriğe geç",
     "social_login": "Sosyal hesapla giriş",
-    "star_kirocrew_on_github": "GitHub'da Kiro Crew'a yıldız ver",
-    "star_us": "Yıldız ver",
     "subagent_cap": "sınır: {{cap}}",
     "subagent_cap_explained_one": "Şu anda aynı anda en fazla {{count}} alt ajan çalışabilir. Diğerleri sırasını bekler.",
     "subagent_cap_explained_other": "Şu anda aynı anda en fazla {{count}} alt ajan çalışabilir. Diğerleri sırasını bekler.",
@@ -182,7 +177,13 @@
     "updates_count_other": "{{count}} güncelleme",
     "kiro_usage_window_short_five_hour": "5s",
     "kiro_usage_window_short_weekly": "Hft",
-    "kiro_usage_window_short_monthly": "Ay"
+    "kiro_usage_window_short_monthly": "Ay",
+    "feedback": "Geri bildirim",
+    "send_us_feedback": "Bize geri bildirim gönderin",
+    "something_broken": "Bir şey mi bozuldu?",
+    "kirocrew_on_github": "GitHub'da Kiro Crew",
+    "suggest_a_feature": "Özellik öner",
+    "suggest_a_feature_uses_usage": "Bir sohbet başlatır; bu, planınızın aylık kullanımından düşer."
   },
   "appChatLaunch": {
     "cancelled": "Oturum değiştirdiğiniz için gönderme iptal edildi.",
@@ -4378,13 +4379,6 @@
       "previous": "Önceki görüntü",
       "screenshot_badge": "Ekran görüntüsü",
       "turn_on": "Bu önizlemeyi aç"
-    },
-    "feedbackPill": {
-      "insider": "Insider",
-      "nightly": "Nightly",
-      "report_problem": "Sorun bildir",
-      "report_problem_on_build": "Bu {{channel}} derlemesiyle ilgili bir sorun bildirin",
-      "request_feature_starts_agent": "İsteğinizin taslağını hazırlayan ve siz onayladıktan sonra GitHub'a gönderen bir sohbet başlatır. Her sohbet turu gibi planınızın aylık kullanımından düşer."
     },
     "fileCard": {
       "audio": "Ses: {{name}}",

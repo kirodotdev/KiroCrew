@@ -55,12 +55,16 @@ const EXPECTED: Record<string, Expect> = {
     placements: [shell('menu', ['shell.terminal-more'], TERMINAL_OPEN)],
   },
   'shell.connect-phone': { kind: 'button', labelKey: 'app.connect_your_phone', source: APP_SRC, en: 'Connect your phone', zh: '连接手机', placements: railAndMenu('phone_connect_available') },
+  'shell.feedback': {
+    kind: 'button', labelKey: 'app.send_us_feedback', aliasKeys: ['app.feedback', 'app.suggest_a_feature'], source: RAIL_SRC, en: 'Send us feedback', zh: '向我们反馈',
+    placements: [shell('rail', [], [vp('desktop')]), shell('menu', ['shell.mobile-menu'], MENU_GATES)],
+  },
+  // The Feedback menu's Something broken? item.
   'shell.report-problem': {
-    kind: 'button', labelKey: 'app.report_issue', aliasKeys: ['app.report_a_problem_with_diagnostics'], source: RAIL_SRC, en: 'Report issue', zh: '反馈问题',
+    kind: 'menu-item', labelKey: 'app.something_broken', source: RAIL_SRC, en: 'Something broken?', zh: '出问题了？',
     placements: [
-      // Desktop: the rail row folds away while the rail is collapsed.
-      shell('rail', [], [vp('desktop'), { kind: 'shown_by', location: 'shell.nav-toggle', when: 'nav_rail_collapsed' }]),
-      shell('menu', ['shell.mobile-menu'], MENU_GATES),
+      shell('menu', ['shell.feedback'], [vp('desktop')]),
+      shell('menu', ['shell.mobile-menu', 'shell.feedback'], MENU_GATES),
     ],
   },
   'shell.nav-toggle': {

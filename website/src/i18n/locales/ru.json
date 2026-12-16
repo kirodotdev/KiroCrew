@@ -329,9 +329,6 @@
     "overage_rate": "Тариф за перерасход",
     "overage_used": "Использован перерасход",
     "plan": "Тариф",
-    "report_a_problem_with_diagnostics": "Сообщить о проблеме — соберёт логи и отчёты о сбоях, без секретов",
-    "report_issue": "Сообщить о проблеме",
-    "request_a_feature_2": "Предложить функцию",
     "resets": "Сброс",
     "search_everywhere_k": "Искать везде ({{shortcut}})",
     "search_sessions_files_and_commands": "Поиск по сессиям, файлам и командам",
@@ -344,8 +341,6 @@
     "signed_in_with": "Вход выполнен через {{provider}}",
     "skip_to_content": "Перейти к содержимому",
     "social_login": "Вход через соцсети",
-    "star_kirocrew_on_github": "Поставить Kiro Crew звезду на GitHub",
-    "star_us": "Поставить звезду",
     "subagent_cap_explained_few": "Сейчас одновременно могут работать до {{count}} субагентов. Остальные ждут своей очереди.",
     "subagent_cap_explained_many": "Сейчас одновременно могут работать до {{count}} субагентов. Остальные ждут своей очереди.",
     "subagent_cap_explained_one": "Сейчас одновременно может работать до {{count}} субагента. Остальные ждут своей очереди.",
@@ -396,7 +391,13 @@
     "do_not_disturb_until_off_short": "До выключения",
     "kiro_usage_window_short_five_hour": "5 ч",
     "kiro_usage_window_short_weekly": "Нед",
-    "kiro_usage_window_short_monthly": "Мес"
+    "kiro_usage_window_short_monthly": "Мес",
+    "feedback": "Отзыв",
+    "send_us_feedback": "Отправить отзыв",
+    "something_broken": "Что-то сломалось?",
+    "kirocrew_on_github": "Kiro Crew на GitHub",
+    "suggest_a_feature": "Предложить функцию",
+    "suggest_a_feature_uses_usage": "Откроется чат, на который тратится месячный лимит вашего тарифа."
   },
   "appSdk": {
     "chatSession": {
@@ -3774,13 +3775,6 @@
       "failed": "Ошибка",
       "not_saved_to_disk": "сеанс не сохранён на диск",
       "unknown_error": "Не удалось выполнить экспорт"
-    },
-    "feedbackPill": {
-      "insider": "Сборка Insider",
-      "nightly": "Сборка Nightly",
-      "report_problem": "Сообщить о проблеме",
-      "report_problem_on_build": "Сообщить о проблеме в этой сборке ({{channel}})",
-      "request_feature_starts_agent": "Запускает чат, который составит запрос и отправит его на GitHub после твоего подтверждения. Расходует месячный лимит твоего тарифа, как любой ход в чате."
     },
     "fileCard": {
       "audio": "Аудио: {{name}}",

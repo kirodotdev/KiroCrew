@@ -293,9 +293,6 @@
     "overage_rate": "超额单价",
     "overage_used": "已用超额",
     "plan": "套餐",
-    "report_a_problem_with_diagnostics": "反馈问题 — 收集日志和崩溃报告，并移除密钥",
-    "report_issue": "反馈问题",
-    "request_a_feature_2": "申请功能",
     "resets": "重置时间",
     "search_everywhere_k": "全局搜索 ({{shortcut}})",
     "search_sessions_files_and_commands": "搜索会话、文件和命令",
@@ -305,8 +302,6 @@
     "signed_in_with": "已通过 {{provider}} 登录",
     "skip_to_content": "跳到主内容",
     "social_login": "社交账号登录",
-    "star_kirocrew_on_github": "在 GitHub 上为 Kiro Crew 加星",
-    "star_us": "给我们加星",
     "subagent_cap_explained_other": "目前最多可同时运行 {{count}} 个子代理，其余的排队等待。",
     "system_metrics": "系统指标",
     "terminal": "终端",
@@ -345,7 +340,13 @@
     "do_not_disturb_until_off_short": "直到关闭",
     "kiro_usage_window_short_five_hour": "5小时",
     "kiro_usage_window_short_weekly": "周",
-    "kiro_usage_window_short_monthly": "月"
+    "kiro_usage_window_short_monthly": "月",
+    "feedback": "反馈",
+    "send_us_feedback": "向我们反馈",
+    "something_broken": "出问题了？",
+    "kirocrew_on_github": "GitHub 上的 Kiro Crew",
+    "suggest_a_feature": "建议新功能",
+    "suggest_a_feature_uses_usage": "会开始一个聊天，这会用掉你的套餐每月用量。"
   },
   "appSdk": {
     "chatSession": {
@@ -3561,13 +3562,6 @@
       "failed": "失败",
       "not_saved_to_disk": "会话未保存到磁盘",
       "unknown_error": "导出失败"
-    },
-    "feedbackPill": {
-      "insider": "Insider 版",
-      "nightly": "Nightly 版",
-      "report_problem": "反馈问题",
-      "report_problem_on_build": "反馈此 {{channel}} 的问题",
-      "request_feature_starts_agent": "开始一段聊天，由它起草你的请求，并在你确认后提交到 GitHub。和任何一轮聊天一样，会消耗你套餐的本月用量。"
     },
     "fileCard": {
       "audio": "音频：{{name}}",

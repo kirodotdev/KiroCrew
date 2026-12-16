@@ -1,12 +1,13 @@
 import { useId, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowLeftToLine, ChevronRight, PanelLeft } from 'lucide-react'
+import { ArrowLeftToLine, Bug, ChevronRight, Lightbulb, MessageSquareHeart, PanelLeft } from 'lucide-react'
 import { GithubIcon, DiscordIcon } from '../../components/BrandIcon'
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../components/ui/dropdown-menu'
 import type { getThemeBranding } from '../../themeBranding'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
-import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { OverlayPortal } from '../../components/overlayRoot'
+import { InstantTip, useInstantTip } from '../../components/InstantTip'
 import { useNavTip } from './navTip'
 import { PackLoaderImage } from '../../pages/chat/PackLoaderImage'
 
@@ -53,8 +54,6 @@ export function RailBrandToggle({ effectiveCollapsed, toggleNav, avatar, brandin
   branding: ReturnType<typeof getThemeBranding>
   botName: string
 }) {
-  // The rail's guide scope (`shell.nav-rail`): open while it shows labels.
-  useGuideRevealScope('shell.nav-rail', !effectiveCollapsed)
   // Collapsed, the logo is the only expand control and carries no text, so it
   // gets the same instant hover/focus label as the collapsed nav rows (#25743).
   const { tip, tipOn, rowRef, showTip, hideTip, dismissTip, pointerProps } = useNavTip<HTMLButtonElement>(effectiveCollapsed)
@@ -252,91 +251,87 @@ export function RailSectionRows({ open, className, children }: { open: boolean; 
   )
 }
 
-export function RailCommunityLinks({ effectiveCollapsed, setReportProblemOpen }: {
+export function RailFeedbackRow({ effectiveCollapsed, setReportProblemOpen, requestFeature, closeMobileNav }: {
   effectiveCollapsed: boolean
   setReportProblemOpen: (open: boolean) => void
+  requestFeature: () => void
+  closeMobileNav?: () => void
 }) {
   /*
-   * Community row — a leading GitHub mark, then two links on ONE
-   * line separated by a middot, then the icon-only Discord link.
+   * Bottom-pinned row: a Feedback menu, then the GitHub and Discord links.
+   * The brand links are their own group behind a divider, so the row never
+   * holds more than two peer controls (max-two-buttons-per-row).
+   * The menu holds the two ways to tell the maintainers something: the
+   * agent-drafted feature request and the Report a Problem dialog (the same
+   * flows the top bar's pill and the old "Report issue" link opened).
    *
-   * This line is tight by construction, and the numbers are
-   * MEASURED against real font advance widths, not estimated.
-   * The rail is 236px, which leaves a 143px text group after the
-   * mark, the Discord icon and padding; the middot plus its gaps
-   * costs ~10-15px depending on family.
+   * Collapsed, the row keeps only the Feedback button as an icon, so both
+   * flows stay one click away; the divider and the brand links fold away.
+   * The row's border-t and height match the Older Sessions footer beside it
+   * in both rail states, so the collapsed trigger keeps h-6
+   * (playwright/sidebar-hairline-alignment.spec.ts pins the hairline).
    *
-   * CRITICAL: size this against the WIDEST font the user can pick,
-   * not the default. `useZoom` lets them set --font-body to sans
-   * (Space Grotesk), mono (JetBrains Mono) or system (-apple-system),
-   * and mono is ~20% wider. A 12px row measured only against Space
-   * Grotesk truncates for every mono user.
-   *
-   * "Star us · Report issue" at 12px, measured:
-   * Space Grotesk   114.0px against a 132.8px budget — 18.7 spare
-   * JetBrains Mono  136.8px against a 127.8px budget — 9.0 OVER
-   * Rather than shrink the type for everyone or drop the Discord
-   * link, mono alone is tightened to -0.05em, which brings it to
-   * 125.4px (+3.0 spare). That rule lives in index.css keyed on
-   * html[data-font-family="mono"] via the `rail-community-links`
-   * class, and its measurement table is there. Mono's margin is only
-   * ~3px, so ANY copy growth here must be re-measured IN MONO first.
-   *
-   * The separator is a middot because " / " is wider, and the row's
-   * right padding is trimmed for the same budget reason.
-   *
-   * The mark sits 2px from the text (ml-0.5) while the middot keeps
-   * 4px gaps. That asymmetry is an OPTICAL correction, not an
-   * oversight: github-mark.svg is a circle filling its whole 16x16
-   * viewBox (no internal padding), and a circle beside a capital "S"
-   * curves away from it, so an equal metric gap reads as a wider
-   * one. Matching the middot's 4px here looked detached. Font and
-   * letter-spacing are deliberately NOT overridden — the row
-   * inherits --font-body and letter-spacing:normal from body, so it
-   * follows the user's own font choice like everything else.
-   *
-   * Order of yielding under pressure is deliberate: "Star us" and
-   * the middot are shrink-0, so a longer locale (Spanish's "Informar
-   * de un problema") ellipsizes the TAIL of the second link rather
-   * than mangling both. Both links keep a title tooltip, so a
-   * clipped label is still readable on hover.
-   *
-   * One mark for two links is correct — both destinations ARE
-   * GitHub. It is decorative (BrandGlyph is aria-hidden) and each
-   * link carries its own descriptive aria-label, since "Star us"
-   * alone names no target. Hidden while the rail is collapsed (folds
-   * away via max-height so the collapse stays smooth).
+   * "Suggest a feature" starts an agent turn, which spends the plan's monthly
+   * usage, so its tip says so before the click, on hover, focus and tap
+   * (#13342: a capped user otherwise learns it only from the limit error).
    */
+  // Collapsed, the trigger is an icon: the same instant label as the
+  // collapsed nav rows (useNavTip), not only a delayed native title.
+  const { tip: navTip, tipOn, rowRef, showTip, hideTip, dismissTip, pointerProps } = useNavTip<HTMLButtonElement>(effectiveCollapsed)
+  // The item unmounts when the menu closes, with no blur or leave to hide the
+  // tip, so the close itself hides it (select, Escape, click outside).
+  const { tip, tipHandlers, tipId, hide } = useInstantTip({ placement: 'above', openOnTap: true })
   return (
-    <div {...(effectiveCollapsed ? { inert: '' } : {})} className={`overflow-hidden transition-all duration-200 ${effectiveCollapsed ? 'max-h-0 opacity-0' : 'max-h-16 opacity-100 mt-1'}`}>
-      <div className="flex items-center border-t border-border pl-3 pr-0.5 pt-2.5 pb-0.5 whitespace-nowrap">
-        {/* pl-3 puts the mark on the same 12px x-offset as the
-            nav-item icons above. No `gap` on this row ON PURPOSE: a row
-            gap applies between ALL THREE children (mark, links,
-            Discord), so pairing it with ml-0.5 would silently double
-            the mark-to-text distance to 6px and cost 4px the budget
-            below never accounts for. Spacing is explicit per child instead. */}
-        <span className="flex items-center shrink-0 text-muted"><GithubIcon size={15} /></span>
-        {/* `flex-wrap`: in a locale where "Star us" and "Report issue" together
-            outrun the rail (the pseudolocale does, and so will any long-word
-            language), the second link drops to its own line with the full
-            row width instead of truncating to a third of itself. */}
-        <div className="rail-community-links flex flex-wrap items-center gap-x-[5px] gap-y-0.5 flex-1 min-w-0 ml-1.5 text-[12px]">
-          <a href="https://github.com/kirodotdev/KiroCrew" target="_blank" rel="noopener noreferrer" title={i18nT('app.star_kirocrew_on_github')} aria-label={i18nT('app.star_kirocrew_on_github')} className="shrink-0 rounded text-muted hover:text-text transition-colors">{i18nT('app.star_us')}</a>
-          <span aria-hidden="true" className="shrink-0 opacity-40">·</span>
-          {/* "Report issue" opens the SAME diagnostics flow as Settings ›
-              About › Support rather than linking to the bare issue list.
-              A user who reaches for this link is reporting a failure, and
-              an empty issue form loses exactly what triage needs (logs +
-              crash reports); the collector scrubs secrets, zips them, and
-              still ends at a pre-filled GitHub issue, so the old
-              destination is reachable WITH evidence attached. A <button>
-              (not an <a>) because it no longer navigates — styled to match
-              its sibling link so the row's width budget above is unchanged. */}
-          <button type="button" onClick={() => setReportProblemOpen(true)} title={i18nT('app.report_a_problem_with_diagnostics')} aria-label={i18nT('app.report_a_problem_with_diagnostics')} {...uiLocation('shell.report-problem')} className="min-w-0 overflow-hidden text-ellipsis rounded text-muted hover:text-text transition-colors cursor-pointer bg-transparent border-0 p-0 text-[12px]">{i18nT('app.report_issue')}</button>
+    <div data-rail-feedback-row="" className={`flex items-center border-t border-border mt-1 pt-2.5 pb-0.5 whitespace-nowrap ${effectiveCollapsed ? 'justify-center' : 'gap-1 pl-1.5 pr-0.5'}`}>
+      <DropdownMenu guideScope="menu:shell.feedback" guideProbe onOpenChange={open => { if (!open) hide() }}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            title={i18nT('app.send_us_feedback')}
+            aria-label={i18nT('app.send_us_feedback')}
+            {...uiLocation('shell.feedback', rowRef)}
+            {...pointerProps}
+            onMouseEnter={showTip}
+            onMouseLeave={hideTip}
+            onFocus={showTip}
+            onBlur={hideTip}
+            onPointerDown={dismissTip}
+            className={`flex items-center h-6 rounded-md border border-border text-muted hover:text-text hover:bg-bg-hover data-[state=open]:bg-bg-hover data-[state=open]:text-text transition-all duration-200 cursor-pointer bg-transparent text-[12px] ${effectiveCollapsed ? 'justify-center w-8' : 'gap-1.5 px-2 flex-1 min-w-0'}`}
+          >
+            <MessageSquareHeart size={effectiveCollapsed ? 15 : 13} className="shrink-0" aria-hidden="true" />
+            {!effectiveCollapsed && <span className="min-w-0 overflow-hidden text-ellipsis">{i18nT('app.feedback')}</span>}
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="start" className="min-w-[200px]">
+          <DropdownMenuItem onSelect={() => { hide(); closeMobileNav?.(); requestFeature() }} {...tipHandlers}>
+            <Lightbulb size={13} className="shrink-0 text-accent" />
+            <span>{i18nT('app.suggest_a_feature')}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setReportProblemOpen(true)} {...uiLocation('shell.report-problem')}>
+            <Bug size={13} className="shrink-0 text-accent" />
+            <span>{i18nT('app.something_broken')}</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <InstantTip tip={tip} tipId={tipId} className="w-max max-w-[min(18rem,calc(100vw-1rem))] whitespace-normal">
+        <div className="text-text" data-testid="feedback-idea-tip">{i18nT('app.suggest_a_feature_uses_usage')}</div>
+      </InstantTip>
+      {effectiveCollapsed && navTip && <OverlayPortal>
+        <div
+          className={`fixed flex items-center px-3 rounded-md bg-card border border-border shadow-lg text-text text-sm font-medium z-[9999] pointer-events-none whitespace-nowrap transition-opacity duration-150 ${tipOn ? 'opacity-100' : 'opacity-0'}`}
+          style={{ top: navTip.top, left: navTip.left + navTip.width + 4, height: navTip.height }}
+        >
+          {i18nT('app.feedback')}
         </div>
-        <a href="https://kiro.dev/discord/" target="_blank" rel="noopener noreferrer" title={i18nT('app.discord_community')} aria-label={i18nT('app.kiro_discord_community')} className="flex items-center justify-center ml-1 w-6 h-6 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors shrink-0"><DiscordIcon size={15} /></a>
-      </div>
+      </OverlayPortal>}
+      {/* The brand links fold away (max-width + opacity, inert) rather than
+          unmounting, so collapsing the rail reads as a fold, not a vanish.
+          The divider folds with them: they are their own group behind it. */}
+      <span {...(effectiveCollapsed ? { inert: '' } : {})} className={`flex items-center gap-1 overflow-hidden transition-all duration-200 ${effectiveCollapsed ? 'max-w-0 opacity-0' : 'max-w-16 opacity-100'}`}>
+          <span className="w-px h-3.5 bg-border shrink-0" aria-hidden="true" />
+          <a href="https://github.com/kirodotdev/KiroCrew" target="_blank" rel="noopener noreferrer" title={i18nT('app.kirocrew_on_github')} aria-label={i18nT('app.kirocrew_on_github')} className="flex items-center justify-center w-6 h-6 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors shrink-0"><GithubIcon size={15} /></a>
+          <a href="https://kiro.dev/discord/" target="_blank" rel="noopener noreferrer" title={i18nT('app.discord_community')} aria-label={i18nT('app.kiro_discord_community')} className="flex items-center justify-center w-6 h-6 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors shrink-0"><DiscordIcon size={15} /></a>
+      </span>
     </div>
   )
 }

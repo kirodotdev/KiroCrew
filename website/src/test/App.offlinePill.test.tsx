@@ -263,7 +263,7 @@ describe('App offline notice — visible at desktop width, worded by the cause (
     // it, not hanging below the bar where the rail and panes paint over it.
     expect(notice.closest('.tb-right')).not.toBeNull()
     expect(notice.querySelector('.tb-offline-notice-msg')).toHaveTextContent(text)
-    // The shared error surface (ErrorNotice, inline), whose icon rung tbr-6
+    // The shared error surface (ErrorNotice, inline), whose icon rung tbr-5
     // drops by the `.tb-offline-notice` class, with no hand-off: the gateway
     // it would hand to is the thing that is down.
     expect(notice).toHaveClass('tb-offline-notice')

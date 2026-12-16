@@ -2,7 +2,7 @@
 // Regenerate with `npm run gen:ui`; the plans themselves are in guidePlans.gen.ts.
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:b633ad575876e91ce9fd439087c106af806cb1f6483ba0baec1f7d12a119898d"
+export const GUIDE_BUILD_DIGEST = "sha256:820235a9e46bde92f67d0d18462a2ff07d40877cb18832bc784d14c8ed02b555"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -151,6 +151,7 @@ export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
   "sessions.row-menu.rename",
   "sessions.show-all-older",
   "shell.connect-phone",
+  "shell.feedback",
   "shell.focus-mode",
   "shell.menu-search",
   "shell.mobile-menu",
@@ -272,6 +273,10 @@ export const GUIDE_REVEAL_SCOPES = {
     "kind": "menu",
     "revealer": "sessions.row-menu"
   },
+  "menu:shell.feedback": {
+    "kind": "menu",
+    "revealer": "shell.feedback"
+  },
   "menu:shell.mobile-menu": {
     "kind": "menu",
     "revealer": "shell.mobile-menu"
@@ -303,11 +308,6 @@ export const GUIDE_REVEAL_SCOPES = {
   "open:mcp.servers-view": {
     "kind": "open",
     "revealer": "mcp.servers-view"
-  },
-  "shell.nav-rail": {
-    "kind": "state",
-    "revealer": "shell.nav-toggle",
-    "state": "nav_rail_collapsed"
   },
   "shell.terminal-panel": {
     "kind": "state",

@@ -16,7 +16,7 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { isAppNavId } from '../../appNotificationBadges'
 import { NAV_ITEMS } from './navItems'
 import { isChatRoute } from './routeActive'
-import { RailBrandToggle, RailCommunityLinks, RailSectionRows, RailSectionToggle } from './railChrome'
+import { RailBrandToggle, RailFeedbackRow, RailSectionRows, RailSectionToggle } from './railChrome'
 import { appPathname } from '../../lib/basePath'
 import { MOBILE_NAV_WIDTH, type AppShell } from '../appShell'
 import { NavItem, NavBadge, NavRowLayoutKey } from './navRow'
@@ -51,7 +51,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
     activeAppDragId, appDndSensors, handleAppDragStart, handleAppDragEnd, handleAppDragCancel, APPS_NAV_LIMIT,
     appsExpanded, toggleAppsExpanded, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting,
     railAppStatus, commandPalette, kiroUsageState, kiroSignInPrompt, openKiroSignIn,
-    setReportProblemOpen, toggleNav, effectiveCollapsed, closeMobileNav, activePath, libraryNavActive,
+    setReportProblemOpen, requestFeature, toggleNav, effectiveCollapsed, closeMobileNav, activePath, libraryNavActive,
     discoverNavActive, isChat, navRowActive,
   } = shell
   // A docked mate's row is the lit one while its chat is open; lighting the
@@ -452,7 +452,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 onClick={closeMobileNav}
                 badge={settingsDotLabel ? <span title={settingsDotLabel.title} role="status" aria-label={settingsDotLabel.label} className={effectiveCollapsed ? 'absolute top-1 right-1 w-2 h-2 bg-accent rounded-full z-10' : 'shrink-0 w-2 h-2 bg-accent rounded-full'} /> : undefined}
               />
-              <RailCommunityLinks effectiveCollapsed={effectiveCollapsed} setReportProblemOpen={setReportProblemOpen} />
+              <RailFeedbackRow effectiveCollapsed={effectiveCollapsed} setReportProblemOpen={setReportProblemOpen} requestFeature={requestFeature} closeMobileNav={closeMobileNav} />
             </div>
           )
         })()}

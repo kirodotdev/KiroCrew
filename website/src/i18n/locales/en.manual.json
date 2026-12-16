@@ -263,9 +263,6 @@
     "social_login": "Social login",
     "subagent_cap_explained_one": "Up to {{count}} subagent can run at once right now. Others wait their turn.",
     "subagent_cap_explained_other": "Up to {{count}} subagents can run at once right now. Others wait their turn.",
-    "star_us": "Star us",
-    "report_issue": "Report issue",
-    "star_kirocrew_on_github": "Star Kiro Crew on GitHub",
     "click_to_collapse_readouts": "click to collapse readouts",
     "click_to_expand_readouts": "click to expand readouts",
     "readouts": "Readouts",
@@ -287,7 +284,6 @@
     "subagents_in_flight_fallback": "subagents in flight",
     "subagents_in_flight_count_one": "{{count}} subagent in flight",
     "subagents_in_flight_count_other": "{{count}} subagents in flight",
-    "report_a_problem_with_diagnostics": "Report a problem — collects logs and crash reports, secrets removed",
     "k_run_a_command": "Run a command",
     "open_command_bar": "Open Command Bar",
     "focus_mode": "Focus mode",
@@ -310,7 +306,13 @@
     "relay_remote_control_off_waits": "This page reconnects by itself once it's back on.",
     "kiro_usage_window_short_five_hour": "5h",
     "kiro_usage_window_short_weekly": "Wk",
-    "kiro_usage_window_short_monthly": "Mo"
+    "kiro_usage_window_short_monthly": "Mo",
+    "feedback": "Feedback",
+    "send_us_feedback": "Send us feedback",
+    "something_broken": "Something broken?",
+    "kirocrew_on_github": "Kiro Crew on GitHub",
+    "suggest_a_feature": "Suggest a feature",
+    "suggest_a_feature_uses_usage": "Starts a chat, which uses your plan's monthly usage."
   },
   "appSdk": {
     "chatEmbed": {
@@ -1858,13 +1860,6 @@
     "executionsView": {
       "failed_to_load": "Failed to load",
       "jobs_load_failed": "Couldn't check which jobs still exist, so deleted jobs aren't flagged in this history."
-    },
-    "feedbackPill": {
-      "nightly": "Nightly",
-      "insider": "Insider",
-      "report_problem": "Report problem",
-      "report_problem_on_build": "Report a problem on this {{channel}} build",
-      "request_feature_starts_agent": "Starts a chat that drafts your request and files it on GitHub once you approve. Uses your plan's monthly usage, like any chat turn."
     },
     "fileCard": {
       "audio": "Audio: {{name}}",

@@ -305,9 +305,6 @@
     "overage_rate": "অতিরিক্ত ব্যবহারের হার",
     "overage_used": "ব্যবহৃত অতিরিক্ত পরিমাণ",
     "plan": "প্ল্যান",
-    "report_a_problem_with_diagnostics": "সমস্যা জানান — লগ ও ক্র্যাশ রিপোর্ট সংগ্রহ করে, সিক্রেট বাদ দিয়ে",
-    "report_issue": "সমস্যা জানান",
-    "request_a_feature_2": "ফিচারের অনুরোধ করুন",
     "resets": "রিসেট হবে",
     "search_everywhere_k": "সর্বত্র খুঁজুন ({{shortcut}})",
     "search_sessions_files_and_commands": "সেশন, ফাইল ও কমান্ড খুঁজুন",
@@ -318,8 +315,6 @@
     "signed_in_with": "{{provider}} দিয়ে সাইন ইন করা হয়েছে",
     "skip_to_content": "কনটেন্টে যান",
     "social_login": "সোশ্যাল লগইন",
-    "star_kirocrew_on_github": "GitHub-এ Kiro Crew-কে স্টার দিন",
-    "star_us": "আমাদের স্টার দিন",
     "subagent_cap_explained_one": "এখন একসাথে সর্বোচ্চ {{count}}টি সাবএজেন্ট চলতে পারে। বাকিরা তাদের পালার জন্য অপেক্ষা করে।",
     "subagent_cap_explained_other": "এখন একসাথে সর্বোচ্চ {{count}}টি সাবএজেন্ট চলতে পারে। বাকিরা তাদের পালার জন্য অপেক্ষা করে।",
     "system_metrics": "সিস্টেম মেট্রিক",
@@ -362,7 +357,13 @@
     "do_not_disturb_until_off_short": "বন্ধ না করা পর্যন্ত",
     "kiro_usage_window_short_five_hour": "5ঘ",
     "kiro_usage_window_short_weekly": "সপ্তাহ",
-    "kiro_usage_window_short_monthly": "মাস"
+    "kiro_usage_window_short_monthly": "মাস",
+    "feedback": "মতামত",
+    "send_us_feedback": "আমাদের মতামত পাঠান",
+    "something_broken": "কিছু কাজ করছে না?",
+    "kirocrew_on_github": "GitHub-এ Kiro Crew",
+    "suggest_a_feature": "একটি ফিচারের পরামর্শ দিন",
+    "suggest_a_feature_uses_usage": "একটি চ্যাট শুরু হয়, যা আপনার প্ল্যানের মাসিক ব্যবহার খরচ করে।"
   },
   "appSdk": {
     "chatSession": {
@@ -3632,13 +3633,6 @@
       "failed": "ব্যর্থ",
       "not_saved_to_disk": "সেশন ডিস্কে সংরক্ষিত নয়",
       "unknown_error": "এক্সপোর্ট ব্যর্থ হয়েছে"
-    },
-    "feedbackPill": {
-      "insider": "Insider বিল্ড",
-      "nightly": "Nightly বিল্ড",
-      "report_problem": "সমস্যা রিপোর্ট করুন",
-      "report_problem_on_build": "এই {{channel}}-এ সমস্যা রিপোর্ট করুন",
-      "request_feature_starts_agent": "একটি চ্যাট শুরু করে, যা তোমার অনুরোধের খসড়া তৈরি করে এবং তোমার অনুমোদনের পরে GitHub-এ জমা দেয়। এটি অন্য যেকোনো চ্যাট টার্নের মতোই তোমার প্ল্যানের মাসিক ব্যবহার খরচ করে।"
     },
     "fileCard": {
       "audio": "অডিও: {{name}}",

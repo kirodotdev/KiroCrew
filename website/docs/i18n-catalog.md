@@ -203,7 +203,7 @@ Authoring rules that follow:
   is a hard zero), so they keep the literal English name.
 - **Attribution and data-egress copy keeps the literal too.** A string whose
   referent does not change with an edition must not interpolate the name:
-  `app.star_kirocrew_on_github` wraps a hardcoded upstream repo URL, and the
+  `app.kirocrew_on_github` names a hardcoded upstream repo link, and the
   survey (`components.sessionPulseSurveyCard.email_disclosure`) and install
   receipts (`privacyDisclosure.installReceiptTitle`,
   `privacyDisclosure.installReceiptBody`, `privacyDisclosure.installReceiptFields`) name the recipient of data

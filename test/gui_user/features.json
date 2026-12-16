@@ -1857,10 +1857,10 @@
     {
       "id": "topbar-feedback-pill-request-feature",
       "feature": "topbar",
-      "title": "Request a feature from the topbar feedback pill",
+      "title": "Request a feature from the rail Feedback menu",
       "user_story": "As a user, I want a one-click feature request, so that the agent files it for me.",
       "start_url": "/chat",
-      "entry_path": "Topbar FeedbackPill > Request a Feature > new session created with seeded prompt",
+      "entry_path": "Rail Feedback > Suggest a feature > new session created with seeded prompt",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -1872,14 +1872,14 @@
       "rationale": "Creates a session against the fake backend; web-only.",
       "source": [
         "website/src/App.tsx",
-        "website/src/components/FeedbackPill.tsx",
+        "website/src/shell/nav/railChrome.tsx",
         "website/src/prompts/featureRequest.ts"
       ],
       "priority": "P2",
       "merged_from": [
         "topbar-feedback-pill-request-feature"
       ],
-      "component": "website/src/components/FeedbackPill.tsx"
+      "component": "website/src/shell/nav/railChrome.tsx"
     },
     {
       "id": "topbar-readout-capsule-metrics-usage",

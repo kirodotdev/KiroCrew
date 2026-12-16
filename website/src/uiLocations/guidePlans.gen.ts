@@ -3444,6 +3444,45 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
       }
     ]
   },
+  "shell.feedback": {
+    "version": 2,
+    "label_key": "app.send_us_feedback",
+    "placements": [
+      {
+        "id": "desktop",
+        "route": null,
+        "viewport": "desktop",
+        "steps": [
+          {
+            "id": "desktop:shell.feedback",
+            "location": "shell.feedback",
+            "label_key": "app.send_us_feedback"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": null,
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:shell.mobile-menu",
+            "location": "shell.mobile-menu",
+            "label_key": "app.open_menu",
+            "scope": "menu:shell.mobile-menu",
+            "requires": [
+              "not_on_sessions_page"
+            ]
+          },
+          {
+            "id": "mobile:shell.feedback",
+            "location": "shell.feedback",
+            "label_key": "app.send_us_feedback"
+          }
+        ]
+      }
+    ]
+  },
   "shell.focus-mode": {
     "version": 2,
     "label_key": "app.focus_mode",
@@ -3522,7 +3561,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
   },
   "shell.report-problem": {
     "version": 2,
-    "label_key": "app.report_issue",
+    "label_key": "app.something_broken",
     "placements": [
       {
         "id": "desktop",
@@ -3530,16 +3569,15 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
         "viewport": "desktop",
         "steps": [
           {
-            "id": "desktop:shell.nav-toggle",
-            "location": "shell.nav-toggle",
-            "label_key": "app.expand_sidebar",
-            "when": "nav_rail_collapsed",
-            "scope": "shell.nav-rail"
+            "id": "desktop:shell.feedback",
+            "location": "shell.feedback",
+            "label_key": "app.send_us_feedback",
+            "scope": "menu:shell.feedback"
           },
           {
             "id": "desktop:shell.report-problem",
             "location": "shell.report-problem",
-            "label_key": "app.report_issue"
+            "label_key": "app.something_broken"
           }
         ]
       },
@@ -3558,9 +3596,18 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             ]
           },
           {
+            "id": "mobile:shell.feedback",
+            "location": "shell.feedback",
+            "label_key": "app.send_us_feedback",
+            "scope": "menu:shell.feedback",
+            "requires": [
+              "not_on_sessions_page"
+            ]
+          },
+          {
             "id": "mobile:shell.report-problem",
             "location": "shell.report-problem",
-            "label_key": "app.report_issue"
+            "label_key": "app.something_broken"
           }
         ]
       }

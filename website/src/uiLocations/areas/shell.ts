@@ -169,33 +169,37 @@ export const LOCATIONS = {
       },
     ],
   },
-  // The community row's "Report issue" link, which opens the diagnostics flow.
-  // The label is the short visible text; the long accessible name ("Report a
-  // problem — collects logs…") is an alias, so it stays searchable without
-  // being what the agent quotes.
-  // On the desktop the row folds away while the rail is collapsed, so the rail
-  // toggle (shell.nav-toggle) is a step only in that state.
-  'shell.report-problem': {
+  // The rail footer's Feedback button. Its menu holds the two ways to tell the
+  // maintainers something: Suggest a feature (the feature-request chat) and
+  // Something broken? (shell.report-problem below). It stays on the rail in
+  // both states (an icon while collapsed), so no rail toggle step is needed.
+  'shell.feedback': {
     kind: 'button',
-    aliasKeys: ['app.report_a_problem_with_diagnostics'],
+    label: { from: 'attr', attr: 'aria-label', key: 'app.send_us_feedback' },
+    aliasKeys: ['app.feedback', 'app.suggest_a_feature'],
+    terms: {
+      en: ['give feedback', 'request a feature', 'feature request', 'i have an idea', 'got an idea'],
+      'zh-CN': ['提建议', '功能请求'],
+    },
+    placements: [
+      { surface: 'shell', entry: 'rail', requires: [{ kind: 'viewport', value: 'desktop' }] },
+      { surface: 'shell', parent: 'shell.mobile-menu', entry: 'menu' },
+    ],
+  },
+  // That menu's Something broken? item, which opens the Report a Problem dialog.
+  'shell.report-problem': {
+    kind: 'menu-item',
+    label: { from: 'text', key: 'app.something_broken' },
     terms: {
       en: [
         'report a bug', 'file a bug', 'send feedback', 'something is broken', 'send diagnostics', 'send logs',
         'report a problem', 'report an issue', 'where to report a problem',
       ],
-      'zh-CN': ['报告问题', '报告错误', '提交错误', '发送日志', '出问题了', '提交问题'],
+      'zh-CN': ['报告问题', '报告错误', '提交错误', '发送日志', '提交问题'],
     },
     placements: [
-      {
-        surface: 'shell', entry: 'rail',
-        requires: [
-          { kind: 'viewport', value: 'desktop' },
-          { kind: 'shown_by', location: 'shell.nav-toggle', when: 'nav_rail_collapsed' },
-        ],
-      },
-      {
-        surface: 'shell', parent: 'shell.mobile-menu', entry: 'menu',
-      },
+      { surface: 'shell', parent: 'shell.feedback', entry: 'menu', requires: [{ kind: 'viewport', value: 'desktop' }] },
+      { surface: 'shell', parent: 'shell.feedback', entry: 'menu', requires: [{ kind: 'viewport', value: 'mobile' }] },
     ],
   },
   // The rail header's collapse/expand button (the logo row). Its name flips
