@@ -46,7 +46,7 @@ def test_a_lone_carriage_return_is_a_statement_end_on_windows(
 
 
 @pytest.mark.parametrize("verb", _VERBS)
-def test_a_backslash_before_a_lone_carriage_return_does_not_hide_the_statement_end(
+def test_a_backslash_does_not_hide_a_lone_carriage_return_statement_end(
     monkeypatch: pytest.MonkeyPatch, verb: str
 ) -> None:
     # PowerShell reads the backslash as text, so the carriage return still ends the
@@ -55,6 +55,8 @@ def test_a_backslash_before_a_lone_carriage_return_does_not_hide_the_statement_e
     semicolon = _rule(is_denied(f"echo hi;{_PRODUCT} {verb}"))
     assert semicolon is not None
     assert _rule(is_denied(f"echo hi\\\r{_PRODUCT} {verb}")) == semicolon
+    # So does a quote bash reads as escaped: PowerShell closes ``"a\"`` there.
+    assert _rule(is_denied(f'echo "a\\"\r{_PRODUCT} {verb} #"')) == semicolon
 
 
 @pytest.mark.parametrize(

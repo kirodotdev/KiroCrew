@@ -1042,10 +1042,6 @@ def _self_tokens(
             )
         elif _HEREDOC_RESET.get() and "<<" in command:
             command = _heredoc_body_quotes_literal(command)
-        if "\r" in command:  # imported here so a helper server never loads it
-            from .shell_normalizer_line_ends import _lone_cr_as_newline
-
-            command = _lone_cr_as_newline(command)
         if "\n" in command:
             command = "".join(
                 " ; " if step.active and step.char == "\n" else step.text
