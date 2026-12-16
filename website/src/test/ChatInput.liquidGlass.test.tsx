@@ -1,7 +1,7 @@
 /**
  * The composer sits inside ONE Liquid Glass dock pane (`composer-dock`, built
  * from components/Glass.tsx): `--glass-tint` over the blurred transcript, the
- * `--glass-band` light bands, `--glass-edge` side lines, no ring, and the neutral
+ * `--glass-band` light bands, `--glass-edge` side lines, a ring only while the editor has focus, and the neutral
  * `glass-shadow` for depth. The pane also holds an approval bar fused to the composer's top and the
  * collapsed bar, so those share the material instead of meeting it at a seam;
  * the wrapper's own surface and border are therefore transparent in every mode
@@ -113,8 +113,43 @@ describe('composer liquid glass', () => {
     // ladder is pinned in Glass.thickness.test.tsx); band / edge / hairline are
     // one value per polarity. The band has a plain token too, like the tint's
     // step, so a hue modifier can mix into it (issue #18314).
-    expect(INDEX_CSS).toMatch(/:root \{\s*--glass-tint-ultrathin:[^}]*--glass-tint-thin: rgba\(30, 30, 34, 0\.40\);[^}]*--glass-tint-step: var\(--glass-tint-thin\);\s*--glass-tint: var\(--glass-tint-thin\);\s*--glass-band-plain: rgba\(255, 255, 255, 0\.22\); --glass-band: var\(--glass-band-plain\); --glass-edge: rgba\(255, 255, 255, 0\.14\); --glass-hairline: rgba\(0, 0, 0, 0\.50\);\s*\}/)
-    expect(INDEX_CSS).toMatch(/\[data-mode="light"\] \{\s*--glass-tint-ultrathin:[^}]*--glass-tint-thin: rgba\(240, 240, 240, 0\.45\);[^}]*--glass-band-plain: rgba\(255, 255, 255, 1\); --glass-band: var\(--glass-band-plain\); --glass-edge: rgba\(0, 0, 0, 0\.24\); --glass-hairline: rgba\(0, 0, 0, 0\.20\);\s*\}/)
+    // `--pane-edge` is the solidified pane's outline: a --muted mix in dark, --border in light.
+    expect(INDEX_CSS).toMatch(/:root \{\s*--glass-tint-ultrathin:[^}]*--glass-tint-thin: rgba\(30, 30, 34, 0\.40\);[^}]*--glass-tint-step: var\(--glass-tint-thin\);\s*--glass-tint: var\(--glass-tint-thin\);\s*--glass-band-plain: rgba\(255, 255, 255, 0\.26\); --glass-band: var\(--glass-band-plain\); --glass-edge: rgba\(255, 255, 255, 0\.40\); --glass-hairline: rgba\(0, 0, 0, 0\.50\);\s*--pane-edge: color-mix\(in srgb, var\(--muted\) 72%, var\(--bg\)\);\s*\}/)
+    expect(INDEX_CSS).toMatch(/\[data-mode="light"\] \{\s*--glass-tint-ultrathin:[^}]*--glass-tint-thin: rgba\(240, 240, 240, 0\.45\);[^}]*--glass-band-plain: rgba\(255, 255, 255, 1\); --glass-band: var\(--glass-band-plain\); --glass-edge: rgba\(0, 0, 0, 0\.24\); --glass-hairline: rgba\(0, 0, 0, 0\.20\);\s*--pane-edge: var\(--border\);\s*\}/)
+  })
+
+  // A user could not find the composer in dark mode: its edge measured
+  // 1.4-1.6:1 against the page. WCAG 1.4.11 asks 3:1 for an input's edge. This
+  // composites the shipped dark tokens over the default dark page and every
+  // bundled dark palette, so a later token change cannot sink the edge again.
+  it('keeps the dark composer edge at 3:1 against the page in every bundled dark palette', () => {
+    const lin = (c: number) => { const s = c / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4 }
+    const lum = (c: number[]) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    const ratio = (a: number[], b: number[]) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05) }
+    const hex = (h: string) => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16))
+    const mix = (a: number[], b: number[], p: number) => a.map((v, i) => v * p + b[i] * (1 - p))
+    const rgba = (body: string) => body.split(',').map(Number)
+    const root = INDEX_CSS.match(/:root \{\s*--glass-tint-ultrathin:[^}]*\}/)?.[0] ?? ''
+    const tint = rgba(root.match(/--glass-tint-thin: rgba\(([^)]+)\)/)?.[1] ?? '')
+    const edge = rgba(root.match(/--glass-edge: rgba\(([^)]+)\)/)?.[1] ?? '')
+    const band = rgba(root.match(/--glass-band-plain: rgba\(([^)]+)\)/)?.[1] ?? '')
+    const share = Number(root.match(/--pane-edge: color-mix\(in srgb, var\(--muted\) (\d+)%/)?.[1]) / 100
+    expect(tint.length).toBe(4); expect(edge.length).toBe(4); expect(share).toBeGreaterThan(0)
+    expect(band[3]).toBeGreaterThanOrEqual(0.26)
+    const palettes = [...INDEX_CSS.matchAll(/\{[^{}]*?--bg:#([0-9a-fA-F]{6})[^{}]*?--muted:#([0-9a-fA-F]{6})/g)]
+      .map(m => ({ bg: hex(m[1]), muted: hex(m[2]) }))
+      .filter(p => lum(p.bg) < 0.1)
+    expect(palettes.length).toBeGreaterThan(10)
+    for (const { bg, muted } of palettes) {
+      // Solid (the default material): the outline against the page.
+      expect(ratio(mix(muted, bg, share), bg)).toBeGreaterThanOrEqual(3)
+      // Glass: the side line over the tint over the page. The top and bottom
+      // bands stack the 1px core on the specular layer, so their contrast is
+      // measured on rendered pixels, not here; this pins only that the core
+      // never gets dimmer than it is.
+      const fill = mix(tint.slice(0, 3), bg, tint[3])
+      expect(ratio(mix(edge.slice(0, 3), fill, edge[3]), bg)).toBeGreaterThanOrEqual(3)
+    }
   })
 
   it('stands the context shelf on a short fade to page colour', () => {
@@ -152,16 +187,15 @@ describe('composer liquid glass', () => {
     expect(FOLLOW_UP_BAR_SRC).toMatch(/className=\{`flex \$\{CHIP_ROW_GAP\} overflow-x-auto items-end py-1 -my-1`\}/)
   })
 
-  it('gives every solidified pane the same 1px --border outline, unchanged on focus', () => {
+  it('gives every solidified pane the same 1px --pane-edge outline', () => {
     // The material's edges live in the hidden layers, so a solid pane has no
     // edge of its own -- a white card on a white page vanished. One hairline of
-    // the app's --border token as an inset outline, the same on the composer
-    // and on a chip, and nothing changes it on focus (a pane does not change
-    // on focus in any mode) -- as every card looked before the glass. prefers-contrast paints
-    // its own 1px --text outline.
+    // --pane-edge as an inset outline, the same on the composer and on a chip;
+    // only the composer's focus ring (pinned below) outranks it.
+    // prefers-contrast paints its own 1px --text outline.
     for (const block of [/@supports not \(\(backdrop-filter[\s\S]*?\n\}/, /@media \(prefers-reduced-transparency: reduce\)\{[\s\S]*?\n\}/]) {
       const rule = INDEX_CSS.match(block)?.[0] ?? ''
-      expect(rule, String(block)).toContain('.liquid-glass{ outline:1px solid var(--border) !important; outline-offset:-1px }')
+      expect(rule, String(block)).toContain('.liquid-glass{ outline:1px solid var(--pane-edge) !important; outline-offset:-1px }')
       expect(rule, String(block)).not.toMatch(/focus-within\{[^}]*outline/)
       // That `!important` pane outline would swallow the app's keyboard ring on
       // the glass BUTTONS (chips, memory chip, jump pill), so each block
@@ -210,11 +244,15 @@ describe('composer liquid glass', () => {
 
   // Every glass surface, the session composer included, wears the neutral
   // `glass-shadow`, and the material does NOT change when a control inside it
-  // has focus: no accent glow or ring, no brighter tint, no darker side lines,
-  // no deeper shadow (maintainer decision -- a focused pane is the same glass
-  // as a resting one; the caret is the composer's focus indicator). A pending
+  // has focus: no accent glow, no brighter tint, no deeper shadow (each read as
+  // a second, paler box). The composer's one focus cue is a neutral ring on
+  // the pane edge while its editor has focus, in every material. A pending
   // approval takes the shadow slot for its warm glow.
-  it('leaves every glass pane unchanged on focus, no accent glow', () => {
+  it('rings the composer pane edge while its editor has focus, and changes nothing else', () => {
+    expect(INDEX_CSS).toContain('.liquid-glass:has([data-composer-input]:focus-visible){ outline:2px solid color-mix(in srgb, var(--text-strong) 60%, transparent) !important; outline-offset:-2px !important }')
+    // The ring is the last rule of the stylesheet's glass part, after every
+    // solid block, so the pane outline there cannot cover it.
+    expect(INDEX_CSS.lastIndexOf('.liquid-glass:has([data-composer-input]:focus-visible)')).toBeGreaterThan(INDEX_CSS.lastIndexOf('.liquid-glass{ outline:1px solid var(--text) !important'))
     expect(INDEX_CSS).toMatch(/\.glass-shadow \{ box-shadow: 0 0 18px rgba\(0, 0, 0, 0\.06\); transition: box-shadow 0\.18s ease; \}/)
     expect(INDEX_CSS).toMatch(/\[data-mode="dark"\] \.glass-shadow \{ box-shadow: 0 0 18px rgba\(0, 0, 0, 0\.30\); \}/)
     expect(INDEX_CSS).toMatch(/\.glass-shadow\.approval-glow \{ box-shadow: var\(--approval-shadow\); \}/)
@@ -272,10 +310,8 @@ describe('composer liquid glass', () => {
       // `aria-hidden` selector would delete it with the layers.
       expect(rule, String(block)).toContain('.liquid-glass>[data-liquid-glass-layer]{ display:none !important }')
       expect(rule, String(block)).not.toContain('[aria-hidden="true"]{ display:none')
-      // No extra ring on focus in any solid mode -- no 2px outline, no accent
-      // (the maintainer's rule holds in every mode; the composer had a 1px
-      // border before the glass and that is enough). A pane does not change
-      // on focus anywhere.
+      // No focus-within rule in any solid block -- no 2px outline, no accent.
+      // The composer's one focus ring lives outside these blocks (pinned above).
       expect(rule, String(block)).not.toMatch(/focus-within\{[^}]*var\(--accent\)/)
       expect(rule, String(block)).not.toMatch(/focus-within\{[^}]*outline:2px/)
     }

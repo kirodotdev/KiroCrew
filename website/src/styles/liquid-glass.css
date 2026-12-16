@@ -122,11 +122,17 @@
  * --glass-hairline, a half-pixel dark sliver just OUTSIDE the top and bottom
  * edges (the reference's bands sit on a very thin dark line). --glass-edge is
  * also the hairline for a DIVIDER inside a pane (the approval bar meeting the
- * composer, the split chip's seam). None of these tokens has a focus form: a
- * focused pane is the same glass as a resting one (maintainer decision -- the
- * earlier brighter focus tint composited to ~70 over the dark page against a
- * resting ~28 and read as a pale slab, and a side-line / shadow step read as a
- * second material; the caret is the focus indicator on the composer). The light
+ * composer, the split chip's seam). The dark --glass-edge is white at 40% so
+ * the side lines reach 3:1 against the page (WCAG 1.4.11 for an input's edge):
+ * at 14% they measured 1.59:1 on the default dark page and the composer was
+ * hard to find (user report, 12-16). `--pane-edge` is the same job for a
+ * SOLIDIFIED pane's outline (the default material): dark themes mix --muted
+ * 72% into --bg, 3.2-4.9:1 across the bundled dark palettes where --border was
+ * 1.2-1.8:1; light themes keep --border. None of these tokens has a focus
+ * form, and the tint, bands and shadow do not change on focus (the earlier
+ * brighter focus tint composited to ~70 over the dark page against a resting
+ * ~28 and read as a pale slab). The composer's one focus cue is a ring on
+ * the pane edge, at the end of this file. The light
  * tint is a neutral grey, not a bluish one, at 45%: the blue cast read as dirt
  * on a white page.
  *
@@ -153,7 +159,8 @@
   --glass-tint-ultrathick: rgba(24, 25, 30, 0.78);
   --glass-tint-step: var(--glass-tint-thin);
   --glass-tint: var(--glass-tint-thin);
-  --glass-band-plain: rgba(255, 255, 255, 0.22); --glass-band: var(--glass-band-plain); --glass-edge: rgba(255, 255, 255, 0.14); --glass-hairline: rgba(0, 0, 0, 0.50);
+  --glass-band-plain: rgba(255, 255, 255, 0.26); --glass-band: var(--glass-band-plain); --glass-edge: rgba(255, 255, 255, 0.40); --glass-hairline: rgba(0, 0, 0, 0.50);
+  --pane-edge: color-mix(in srgb, var(--muted) 72%, var(--bg));
 }
 [data-mode="light"] {
   --glass-tint-ultrathin: rgba(236, 236, 236, 0.35);
@@ -162,6 +169,7 @@
   --glass-tint-thick: rgba(245, 245, 245, 0.65);
   --glass-tint-ultrathick: rgba(247, 247, 247, 0.82);
   --glass-band-plain: rgba(255, 255, 255, 1); --glass-band: var(--glass-band-plain); --glass-edge: rgba(0, 0, 0, 0.24); --glass-hairline: rgba(0, 0, 0, 0.20);
+  --pane-edge: var(--border);
 }
 /* The step a pane wears, set on the host by Glass.tsx. Both tokens are set so a
  * modifier below (also on the host) can mix into `--glass-tint-step` while
@@ -253,14 +261,13 @@
  * material does not change on focus at all -- no accent glow, no brighter
  * tint, no darker side lines, no deeper shadow (maintainer decision; each of
  * those was tried and each read as a second, whiter box on the transcript).
- * The focus indicator on the composer is the caret; on a glass button it is
- * the app's own `:focus-visible` ring. The composer's old accent halo and its
- * accent wrapper border are gone.
+ * The focus indicator on the composer is the edge ring at the end of this
+ * file; on a glass button it is the app's own `:focus-visible` ring. The
+ * composer's old accent halo and its accent wrapper border are gone.
  * Where the material is solidified (the three fallback blocks at the end of
  * this file, and the user's Reduce-glass-transparency switch) none of these
- * layers paint; a solid pane wears the app's 1px --border outline like every
- * card did before the glass -- one token, the same on the composer and on a
- * chip, unchanged on focus. */
+ * layers paint; a solid pane wears a 1px --pane-edge outline -- one token, the
+ * same on the composer and on a chip. */
 .glass-shadow { box-shadow: 0 0 18px rgba(0, 0, 0, 0.06); transition: box-shadow 0.18s ease; }
 [data-mode="dark"] .glass-shadow { box-shadow: 0 0 18px rgba(0, 0, 0, 0.30); }
 /* A pending approval swaps the pane's shadow for the warm glow. */
@@ -324,7 +331,7 @@
      elevated surface and drops its effect layers, so the composer and the
      Settings capsule keep an opaque, delimited box. */
   .liquid-glass{ background:var(--bg-elevated) !important }
-  .liquid-glass{ outline:1px solid var(--border) !important; outline-offset:-1px }
+  .liquid-glass{ outline:1px solid var(--pane-edge) !important; outline-offset:-1px }
   .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:var(--lg-focus-offset, 2px) !important }
   /* The solid fill above is the host's own background (the tint layer is
      hidden with the rest), so the picked chip and the incognito chip re-assert
@@ -371,13 +378,13 @@
      cannot create an animation where none was declared. */
   *,*::before,*::after{ transition-duration:0s !important; scroll-behavior:auto !important }
 }
-/* Solidified panes get one hairline of --border (an outline, so nothing shifts):
-   the material's edges -- side lines, bands, hairlines -- live in the hidden
-   layers, so a solid pane has no edge of its own, and on a light page a white
-   card on a white page simply vanished (the follow-up chips read as bare text).
-   The same --border token every card wore before the glass, on the composer
-   and on a chip alike, unchanged on focus-within (a pane does not change on
-   focus in any mode; the caret is the indicator).
+/* Solidified panes get one hairline of --pane-edge (an outline, so nothing
+   shifts): the material's edges -- side lines, bands, hairlines -- live in the
+   hidden layers, so a solid pane has no edge of its own, and on a light page a
+   white card on a white page simply vanished (the follow-up chips read as bare
+   text). --pane-edge is --border in light themes and a 3:1 mix of --muted in
+   dark ones (see the token), on the composer and on a chip alike. The
+   composer's focus ring at the end of this file outranks it.
    The pane outline is `!important`, so the app's keyboard ring (`:focus-visible`
    in @layer base) would lose to it on the glass BUTTONS -- the follow-up chips,
    the memory chip, the jump-to-bottom pill -- and a Tabbed chip would paint
@@ -389,7 +396,7 @@
   .topbar-glass,.glass-surface{ backdrop-filter:none !important; -webkit-backdrop-filter:none !important }
   .topbar-glass,.glass-surface{ background:var(--bg) !important }
   .liquid-glass{ background:var(--bg-elevated) !important }
-  .liquid-glass{ outline:1px solid var(--border) !important; outline-offset:-1px }
+  .liquid-glass{ outline:1px solid var(--pane-edge) !important; outline-offset:-1px }
   .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:var(--lg-focus-offset, 2px) !important }
   .liquid-glass.glass-accent{ background:color-mix(in srgb, var(--accent) 14%, var(--bg-elevated)) !important }
   .liquid-glass.glass-warn{ background:color-mix(in srgb, var(--warn) 12%, var(--bg-elevated)) !important }
@@ -410,7 +417,7 @@
   html[data-reduce-transparency="on"] .topbar-glass,html[data-reduce-transparency="on"] .glass-surface{ backdrop-filter:none !important; -webkit-backdrop-filter:none !important }
   html[data-reduce-transparency="on"] .topbar-glass,html[data-reduce-transparency="on"] .glass-surface{ background:var(--bg) !important }
   html[data-reduce-transparency="on"] .liquid-glass{ background:var(--bg-elevated) !important }
-  html[data-reduce-transparency="on"] .liquid-glass{ outline:1px solid var(--border) !important; outline-offset:-1px }
+  html[data-reduce-transparency="on"] .liquid-glass{ outline:1px solid var(--pane-edge) !important; outline-offset:-1px }
   html[data-reduce-transparency="on"] .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:var(--lg-focus-offset, 2px) !important }
   html[data-reduce-transparency="on"] .liquid-glass.glass-accent{ background:color-mix(in srgb, var(--accent) 14%, var(--bg-elevated)) !important }
   html[data-reduce-transparency="on"] .liquid-glass.glass-warn{ background:color-mix(in srgb, var(--warn) 12%, var(--bg-elevated)) !important }
@@ -434,4 +441,20 @@
   :root{ --glass-edge:var(--text) }
   .liquid-glass>[data-liquid-glass-layer]{ display:none !important }
 }
+
+/* The composer's focus state (user report, 12-16: in dark mode the box was
+   hard to find). While its editor has focus the dock pane wears a 2px neutral
+   ring drawn inside its edge, in every material: glass, solid and contrast
+   mode. Only the edge changes -- tint, blur, bands and shadow stay the resting
+   glass, so the pane does not turn into a second, paler box. The ring is
+   --text-strong at 60% (about 7:1 on the default dark page), a step above the
+   resting edge (`--glass-edge` / `--pane-edge`, at least 3:1). It is
+   --text-strong, not --text: a theme with a dim --text (solarized) got a ring
+   fainter than its resting edge. The dark bands (`--glass-band-plain`) are
+   white at 26%, up from 22%, so the top and bottom edges hold 3:1 on the
+   lighter dark palettes (nord) too. The selector names the editor (`data-composer-input`, the textarea and the rich
+   editor alike), so a focused button inside the dock keeps the app's own
+   `:focus-visible` ring instead. `!important` and the `:has()` specificity
+   beat the solid blocks' pane outline above. */
+.liquid-glass:has([data-composer-input]:focus-visible){ outline:2px solid color-mix(in srgb, var(--text-strong) 60%, transparent) !important; outline-offset:-2px !important }
 
