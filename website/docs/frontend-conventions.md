@@ -359,7 +359,7 @@ and every other concern has one owner under `components/markdown/`.
 | `markdown/elements.tsx` | the restyle-only element overrides and the sanitizer-derived attribute forwarding they share (`sp` / `spa`) |
 | `markdown/typography.ts` | the heading, list, table-cell and inline-run class strings `markdown/elements.tsx` and the Office preview's `OfficeBlockList` (`FileRenderers.tsx`) both render; `markdownTypographyParity.test.tsx` pins the two surfaces to it |
 | `markdown/InlineCode.tsx`, `markdown/copyFeedback.tsx` | the inline-code chips (path, session, work item, sidebar folder (`FolderChip`), copy) and the copy outcome every chip shares |
-| `markdown/MarkdownTable.tsx` | a table, its Markdown / CSV copy row, and the Widen / Narrow toggle |
+| `markdown/MarkdownTable.tsx` | a table, its Markdown / CSV copy row, and the Widen / Narrow toggle; off screen it is skipped by style and layout once its size is known (`components/offscreenSkip.ts`, shared with `CodeBlock`) |
 | `markdown/useMarkdownTableColumns.tsx` | resizable table columns (the second `ColumnResizer` consumer) |
 | `markdown/markdownSniff.ts` | whether an untagged or generic-tagged fence holds a markdown document, so the transcript may offer it the Formatted \| Raw card |
 | `markdown/ImgWithFallback.tsx`, `markdown/remoteMedia.tsx` | images and local video and audio players (local-path routing, the layout reserve for an image or a video, the broken-image chip) and the click-to-load gate for remote images, video and audio |
@@ -655,6 +655,12 @@ listener (`useKeyboardShortcuts`), and several chords deliberately fire while an
 input has focus — the Ctrl+digit session jumps and the Settings chord among
 them. A dialog holding unsaved input must stop those chords, or one mistyped
 Ctrl+digit navigates away and unmounts the dialog with the draft still in it.
+
+A window that answers no shell chord at all, the desktop agent's panel
+(`/desktop-agent`, `lib/framedWindow.ts`), passes `chordsOff` to
+`useShellKeyboard`. That registers none of the `useKeyboardShortcuts` listeners
+(its `off`, which also covers the chords that ignore `disabled`), no palette
+trigger and no instance digits; Escape still stops a reply being read aloud.
 
 `Modal` owns that boundary for its consumers: `ModalDialog` puts a bubble-phase
 `onKeyDown` on the dialog **panel**, so every `Modal` consumer inherits it

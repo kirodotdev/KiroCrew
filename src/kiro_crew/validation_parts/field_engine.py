@@ -122,6 +122,9 @@ class FieldSpec:
     # False for a field kept only so an old caller is not refused: the tool list
     # does not serve it, so an unknown-field refusal does not list it either.
     advertised: bool = True
+    # What ``pattern`` admits, in words. A value that does not match is refused
+    # as "invalid format (<this>)", so the caller learns the shape to send.
+    pattern_hint: str = ""
 
 
 @dataclass
@@ -381,7 +384,8 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
         if allowed and value not in allowed:
             raise ValidationError(spec.name, f"must be one of: {', '.join(sorted(allowed))}")
         if spec.pattern and value and not spec.pattern.match(value):
-            raise ValidationError(spec.name, "invalid format")
+            hint = f" ({spec.pattern_hint})" if spec.pattern_hint else ""
+            raise ValidationError(spec.name, f"invalid format{hint}")
 
     # Numeric validation
     if isinstance(value, (int, float)):

@@ -4720,7 +4720,8 @@ are allowed; an unreadable declared source or malformed/shadowed template
 fails with its name instead of silently substituting a different persona.
 Template resources cannot import Global V1 memory or another member's state;
 the owner's preferences/projects use the separately validated manual-document reader.
-Declared globs have bounded enumeration and do not follow linked directories.
+Declared globs have bounded enumeration and follow a link only when its target
+stays inside the glob's root (below).
 Wildcard-matched entries classified by the existing managed-source check are
 excluded before descent or content reads. A broad `*/AGENTS.md` resource therefore
 keeps ordinary project guides without scanning the workspace's managed memory or
@@ -4744,9 +4745,9 @@ not exclude an ordinary project outside the configured managed workspaces.
 Containment is judged on resolved paths on both sides: a declared root (the
 project root, or the owner's home for a resource outside it) is normalized the
 same way an admitted document is, so a root reached through a symlink -- a
-symlinked `$HOME` -- admits its documents, while a document that is, or sits
-under, a link below the root is still refused (a declared steering glob leaves out
-such a link instead, below). The managed-state isolation
+symlinked `$HOME` -- admits its documents. A link below the root that a
+non-steering declared glob meets is followed when its target stays inside the
+root (below); a declared steering glob leaves such a link out instead. The managed-state isolation
 (`_refuse_managed_source`) compares its admin and workspace roots in the same
 resolved spelling, so it fires for resolved candidates on symlinked-home hosts
 exactly as it does elsewhere.
@@ -4800,13 +4801,18 @@ unread and not descended into, and names it in one core
 `essential-context#outside-skipped:<template>` note; the KAS document reader skips
 both the same way. Nothing outside the root is opened or listed. A target that is
 managed memory or member state still refuses (`_refuse_managed_source` runs on the
-screened target), and so do a link the screen refuses, a link that stays inside the
-root under an absolute non-steering glob, and any link a relative non-steering
-declaration meets. The launch-record size
-check (`_declared_files_fit`, `projected_launch_paths`) does not opt in: it measures
-what kiro-cli loads and cannot measure a link it does not follow, so a link still
-withholds that record (the size check reports unfit, the path read refuses) and the
-folder sends every guide itself. A steering document (implicit global or project
+screened target), and so does a link the screen refuses. A non-steering declared
+glob, absolute or relative, follows a link whose screened target stays inside its
+root, as kiro-cli does (an installer's `packages/<Pkg>/current` link to the
+newest version folder): the walk goes on at the target in its resolved spelling, so
+the snapshot, the KAS document reader and the launch record all name the document
+by its real path. A link into managed state still refuses, and a relative
+non-steering declaration still refuses a link that leaves its root. The launch-record size
+check (`_declared_files_fit`, `projected_launch_paths`) does not opt in to leaving
+links out: it measures what kiro-cli loads and cannot measure a link it does not
+follow, so a steering link or a link out of the root still withholds that record
+(the size check reports unfit, the path read refuses) and the folder sends every
+guide itself. A steering document (implicit global or project
 scan, or a declared match with a `steering` path component) that passes the path
 screen, containment and the managed-state check but that the no-follow descriptor
 read still refuses -- a hard link an installer placed, a reparse point that is not
@@ -7583,7 +7589,9 @@ card (`website/src/pages/overview/MemoryFailuresCard.tsx`) lists them under ever
 memory mode, vector or not. "Draft lesson" opens an editable draft built from the
 finding's name. A row whose log entries named no tool kind (`unknown`, no MCP tool or
 rule) reads "Unnamed tool" with the `source` most of its rows carry under it, since a
-non-MCP row's `operation` is its command line and is never read. Only "Save lesson" writes, through `POST /api/lessons` with category
+non-MCP row's `operation` is its command line and is never read. The dashboard file viewer's
+read route (`/api/file-read`) and its path-chip lookup (`/api/file-kinds`) log their refusals and
+failures with the tool kind `file_viewer`, so they show under that name. Only "Save lesson" writes, through `POST /api/lessons` with category
 `tool`, so the write takes the same validation, injection scan and dedup as a typed
 lesson, and a refusal keeps the draft with its reason. There is no MCP tool or CLI for
 the findings: the sandbox withholds the security log from foreign-harness children, and
@@ -9085,6 +9093,29 @@ skill picker, the `$` picker and the command palette leave `kiro-org` and
 `skills.extra_paths` entry names the replica, the usable Kiro Crew row for the same
 file is the one kept (`_row_rank`), with the cloud key as an alias. Pinned by `test/test_kiro_cloud_skills.py` and `test/test_kas_skill_scope.py`.
 
+**Kiro cloud steering (`replica_steering_roots`, `handlers/steering_cloud.py`).** KAS
+also loads `<layer>/steering/**/*.md` from the replica, as global steering beside
+`~/.kiro/steering` (kiro-agent `node-steering-document-source.ts`,
+`globalSteeringDirs`). Crew reads those trees under the same guards as the skills
+(the sync lock, an unreadable `state.json`, the organization layer only while
+`state.json` lists it), shared through `_replica_trees`, for one thing: `GET
+/api/steering` appends them to the Steering tab's list as sources `kiro-org` and
+`kiro-cloud` (labels Organization and Your account), with name, description and
+declared mode, `editable: false` and `readable: false`, at most `STEERING_MAX_FILES`
+of them under a bound of their own, so a full local listing never hides them.
+When that bound or a walk budget cuts the list short, `GET /api/steering` returns
+`cloud_truncated: true` and the tab says the list is incomplete. No route serves a body (the key resolves for nothing). The write routes accept only the
+`user` and `workspace` sources: `POST` with either cloud source answers 400
+`invalid_source`, and `PUT` / `DELETE` on either key answer 404 `steering_not_found`,
+the same as an unknown key. The rows are added after
+`list_steering_blocking`, so the per-chat steering list and its switch
+(`chat_steering.py`) never see them and Crew's own steering load never carries their
+text. KAS follows links inside the tree; Crew lists only regular files with one
+name, so it skips every link and every hardlinked file, lists nothing under a layer
+or steering folder that is itself a link, and reads each head through the guarded
+reader that judges the inode it opened. Pinned by `test/test_kiro_cloud_steering.py` and
+`test/test_chat_steering_off.py`.
+
 **KAS-refused skills (`kas_skill_scope.refused_skill_copies`).** KAS drops, without a word, a SKILL.md that kiro-cli loads: no front matter, no `name` or `description`, front matter its YAML parser rejects (an unquoted `: ` in a value), and, in its default trees only, a name outside `[a-z0-9-]` (1-64, no edge or double hyphen) or a description over 1024 UTF-16 units (in kiro-agent: `validateSkillMd` and `readSkill`). kiro-cli falls back to the path and "No description available". For each in-scope skill (the scope above, or every default-tree skill when there is no rule) that no path KAS reads loads, Crew writes a copy to `<data home>/kas-skills/<sha256 of the path and the copy name, 16 hex>/SKILL.md` (0600 in a 0700 dir, rewritten at every session start) and appends it to the agent's `resources` as `skill://`. The copy's front matter carries a sanitized name not used by any skill KAS loads (`-2`, `-3` on a clash) and a description: the original's, else the body's first line, else "No description available", cut to 1024. The body is the original's after one line naming the original path, so relative paths still resolve. The name and description are written double-quoted, so a value like `1e3` stays a string. A skill whose own name, folder or path a `deny` or `ask` rule of the spec's `permissions` matches under `skill` gets no copy, since the copy's new name would slip that rule. The copy names join the rule's `exclude`. The original is read through `hooks.safe_read_prefix`, which asks `kas_prompt_paths.is_unsafe_prompt_path` about the descriptor's kernel path after the open, so a SKILL.md linked into `/proc` or `~/.config/gh` gets no copy even when the link is swapped mid-read; a file over 1 MiB, unreadable, or not writable gets no copy, and a failure here costs the copies, never the session. One KAS session start reads each skill file once for its own agent and every sub-agent target (`build_reuse.one_build`; `_kept_skill_read`, `_kept_files`), and writes a copy it needs twice under the same name and text once. What each read decided (`_skill_facts`: the size, whether KAS loads the skill, and its name when KAS accepts it, the only kind a copy's name can clash with) is kept across starts under the file's device, inode, size and modification and change times as they were just before that read, so a new chat over an unchanged tree reads only the skills it copies, each through the fence afresh; a refusal is not kept, nor is a file changed in the two seconds before that read.
 
 **Usage ledger (`skill_usage.py`, `SkillUsageLedger`):** in-memory per-skill hit tally with debounced, atomic persistence to `skill-usage.json` (`SKILL_USAGE_FILENAME`, co-located with the Kiro Crew home). Entries older than a 30-day TTL (`_MAX_AGE_SECS`) are dropped on load/flush so a stale skill stops occupying a top-K slot. The file has more than one writer (the gateway and `kirocrew run` each build a loader), so a flush re-reads it under the `skill-usage.json.lock` file lock (`platform_lock_compat.file_lock`) and merges before `atomic_write`: per skill, the file's hits plus those this ledger has not written yet, and the later use; a skill only one side holds is kept. A lock not taken within `SHUTDOWN_FLUSH_SECS` (2 s), or a file it cannot read (an I/O error, not a damaged file), leaves the tally dirty for the next flush. `refresh()` reads the file under the same lock and merges it without writing, and `run_skill_lifecycle` calls it before it judges activity, so a use another process wrote counts. A snapshot carries the file in the `skills` component: a replace restore installs it, a merge restore folds the bundle's entries in with `merge_ledger_file` (per skill the later use and the larger count) and warns, with no `skills` tick, when this home's file cannot be locked, read or written, and a bundle without one leaves the live file. Hits are recorded wherever a body reaches the model: the **body-delivery loop** in `context_assembly/turn_message.py` (`ContextBuilder.build_message`; `_record_use`, called only after `load_skill` succeeds and the body is appended to the prompt), `resolve_dollar_skills`, an exact `skill_search` read (below), and direct reads of `SKILL.md` (see **Direct reads**). Since `max_triggered` defaults to 0 the body-delivery recorder is inactive in stock config, so the other three supply the hits unless the trigger matcher is re-enabled (`max_triggered > 0`). A trigger match alone does NOT earn a hit — only actual delivery does, so pointer-only skills and false-positive matches do not inflate the ranking. Best-effort: ledger init failure falls back to recency-only / unweighted ranking without breaking skill loading. The load never raises on file content: a row it cannot read (a non-numeric or infinite `hits`) is skipped, and a file that is not UTF-8 or nested past the recursion limit reads as a corrupt file (empty ledger, replaced by the next flush).
@@ -10113,6 +10144,17 @@ never looks. Teaching the splice to insert before it would mean re-deriving a po
 from a construct the AST does not carry, which is the line arithmetic this design
 removes, so the block is edited raw instead.
 
+A block is also refused when **clearing managed fields would change a field the user
+did not clear**. Clearing a field removes its line and copies the bytes around it, so
+the lines below it now follow the field above. Under keep chomping (`|+`) a block
+scalar's trailing blank lines are content, so a blank line below a removed
+`always: true` would join the description above it. The rule does not list such
+layouts: it runs the splice with every clearable field cleared except one, in turn,
+reads each result back with the newline that ends the block's last line (it sits before
+the closing fence, and under `|+` it is content too), and compares the parsed value of
+every top-level field it did not clear. Clearing more lines only brings more of them up
+against a value, so those passes cover every combination a user can clear.
+
 One more refusal comes from the FORM's own representation rather than from YAML:
 `triggers` and `tags` are a single-line input holding a comma-separated list, and YAML
 gives that field two legitimate shapes. The requirement is the same for both -- come back
@@ -10198,7 +10240,8 @@ findings rather than foresight:
   rewriting a multiline field concatenates the following key onto the new value and
   dropping one deletes the following line. Appending a field likewise inserts
   before any trailing whitespace, so a blank line before the closing fence
-  survives.
+  survives. Dropping the block's last field takes the line break before it, since
+  none follows it, so the closing fence gains no blank line either.
 
 The invariant to preserve when touching this code: editing a modelled field leaves
 every unmodelled field byte-identical.
@@ -10812,9 +10855,10 @@ wedged owner frame still reads as a gate stall.
 | `denied_commands` | The keystone opt-out read (`load_denied_commands_state`), the boot parse and both live-reload splices, the governance force-pin lookup, and the effective regex set and operator notes the gate hands `PolicyAuthority.is_denied` |
 | `governance_gate` | The ceiling ∩ profile tool decision (`_governance_denial`), the `capabilities.spawn` decision, the `capabilities.script_hooks` gate, and their SEL audit rows |
 | `tool_identity` | What a call IS: the gate's typed input (`ToolCall`, whose `from_event` is the one event-field extraction; `hook_gate_kwargs` is its keyword form), the `spawn_run` identity test, the first-party-app and builtin-agent registry readers and writers, the host-known read-only built-in test, the computer-use observation test (`_cu_read_only_auto_approve`) and the short-stamp alias it and the deny tiers resolve through, the first-party read-only MCP tool test the `read-only` row accepts under a surface's Reads mode, the canonical `@server/tool` reference, title normalization and the pattern matchers |
-| `gate_tiers` | What each row of the tool gate checks: one tier body per `GATE_TIERS` row (the three per-target rules included), `GateFacts` (the call, the asking surface, and what the tiers derive from them — the one platform-context snapshot and every value built from it derived on first use and kept; the effective deny set is resolved once from that one snapshot, and the enabled rule ids and the deny-rules tier both read that one result), and the table's projection and soundness checks (`shell_rules`, `gate_tier_problems`) |
+| `gate_tiers` | What each row of the tool gate checks: one tier body per `GATE_TIERS` row (the three per-target rules included), `GateFacts` (the call, the asking surface, and what the tiers derive from them — the one platform-context snapshot and every value built from it derived on first use and kept; the effective deny set is resolved once from that one snapshot, and the enabled rule ids and the deny-rules tier both read that one result) |
+| `gate_table` | The table's own soundness: its projection onto the checks that judge a shell command line (`shell_rules`) and why a tier table is not a sound gate (`gate_tier_problems`) |
 | `search_targets` | The file-search deny target: the scope-only grammar, its percent encoding, the home-variable substitution and the lexical root normalization |
-| `windows_paths` | UNC shape, the extended-length fold, the trusted-root probe gate, OS-layer representability and one link target's normalization |
+| `windows_paths` | UNC shape, the extended-length fold, the trusted-root probe gate, the read tier's unfamiliar-share test and the drive letters mapped to a share, OS-layer representability and one link target's normalization |
 | `descriptor_identity` | Whether the descriptor a reader holds is still the regular file its validated name admitted: the pinned witness walk, the macOS case alias, the hardlink sibling and kernel-pathname containment |
 | `safe_reads` | `screen_file_path` (the path screen, which says whether a decline is lasting, `PathDecline.REFUSED`, or a check that did not complete, `PathDecline.UNCHECKED`), `validate_file_path` (the same screen with every decline as `None`) and the guarded readers — the text and byte reads, the identity samples, the no-hardlink bounded read, the prefix sniff and the private copy |
 | `pinned_writes` | The descriptor-pinned replace and its two entry points, including the compare-and-swap hash and the directory-fd-relative staged rename |
@@ -10926,10 +10970,11 @@ What stays in `hooks.py`, and why, because a guard or a contract reads it there:
   types live in `hook_types`, and a class keeps its owner's `__module__`: `compose`
   selects the classes whose methods it rebinds by it, and nothing else reads it. Their
   shapes are unchanged;
-- `uncounted_gate`, `unattended_turn` and their ContextVars: a `contextmanager`'s generator is not a function
-  `compose` rebinds, so in an owner it would read the owner's globals (the one owner
-  `contextmanager`, `ScriptHookStore._atomic_mutation`, is rebound onto this module's
-  globals right after `compose`);
+- `uncounted_gate`, `unattended_turn`, `approver_present` and their ContextVars: a
+  `contextmanager`'s generator is not a function `compose` rebinds, so in an owner it
+  would read the owner's globals (the one owner `contextmanager`,
+  `ScriptHookStore._atomic_mutation`, is rebound onto this module's globals right after
+  `compose`);
 - the tool gate's ORDER: `GATE_TIERS`, its row types (`GateTier`, `GateRule`) and kind
   vocabulary, and the literal `SHELL_DENY_TIERS`. The table is data a security review
   reads in one place, and it is built after `compose` so every row holds the rebound

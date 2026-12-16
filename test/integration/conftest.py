@@ -188,11 +188,12 @@ cross-home flake three tests later.
      install-reporter claim, through its own ``reset_for_testing()`` -- the
      cached counts are the home's, and each boot claims the reporter role
      itself, as a fresh process does.
-   * ``diag.threads._prev_reading`` -- the per-thread CPU sample the thread
-     ledger reports deltas against. The diag recorder takes one on every
-     sample (``DEFAULT_SAMPLE_SECS``) and ``debug_threads mode=now`` takes one
-     on request, so whether a boot leaves entries depends on how long it ran;
-     a fresh process has none.
+   * ``diag.threads._prev_reading`` and ``_ondemand_prev`` -- the per-thread
+     CPU samples the thread ledger reports deltas against. The diag recorder
+     takes one into both on every sample (``DEFAULT_SAMPLE_SECS``) and
+     ``debug_threads mode=now`` takes one into ``_ondemand_prev`` on request, so
+     whether a boot leaves entries depends on how long it ran; a fresh process
+     has none.
    * ``notifications.resource_pressure``'s published posture, its decline step
      and the per-session growth marks -- the boot's notifier writes them from
      live host memory and disk samples, so what a boot leaves depends on the
@@ -960,6 +961,7 @@ def _reset_home_bound_globals() -> None:
     resource_pressure._session_marks.clear()
     with diag_threads._prev_lock:
         diag_threads._prev_reading.clear()
+        diag_threads._ondemand_prev.clear()
     resource_pressure._current_posture = None
     resource_pressure._worsened = None
     # Cleared in place, never rebound: the second-boot witness compares each

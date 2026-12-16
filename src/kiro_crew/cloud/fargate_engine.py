@@ -445,7 +445,7 @@ def plan_teardown(
 class FargateSigninHandle:
     """The sign-in step, which for Fargate has nothing to wait for.
 
-    The evidence is in the image rather than in an argument: ``runtime/Dockerfile:130``
+    The evidence is in the image rather than in an argument: ``crew_image/runtime/Dockerfile``
     states the credential is "Supplied at run time, never baked in", the supervisor
     writes the delivered identity into the crew's vault and calls
     ``require_model_identity`` before serving, and a search of the whole runtime

@@ -362,6 +362,19 @@ def _warn_if_transcripts_left_behind(mc: Path, components: list[str] | None) -> 
     )
 
 
+def _report_chats_left_out(selected: list[str]) -> None:
+    """Say at creation what the restore warning above says too late: chats do not ride.
+
+    Printed while the source machine still exists, for any bundle carrying ``config``.
+    """
+    if "config" not in selected:
+        return
+    print(
+        "ℹ️  Chat history is not in this bundle: no component carries sessions/ (the "
+        "dashboard's chats), so a restore leaves the destination's chats as they are."
+    )
+
+
 def _report_unredacted_upload() -> None:
     """Say plainly what an operator gets by turning redaction off."""
     print(
@@ -971,6 +984,7 @@ def snapshot_main(
     # The bundle on local disk is not redacted either, so it gets the same notice as
     # the copy that leaves the host: which components carry credential material.
     _report_unresolved_payload(selected, uploading=False)
+    _report_chats_left_out(selected)
     _report_named_workspaces_left_out(mc, selected)
 
     _audit("snapshot_created", f"{outfile} ({human})")
@@ -1112,7 +1126,7 @@ def _hold_back_executables(
     Uses the dashboard import's own helpers, so both ways in apply one rule: a
     command or script cron is restored paused (a command failing the ``cron_add``
     vet is dropped), and a script hook is restored disabled. Message-only crons and
-    skill-only hooks run nothing and are left as they are. Returns the names, for
+    skill-only hooks run nothing and stay on. Returns the names, for
     :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
     ``hooks``, plus ``kept_crons``: the names a merge's destination already has.
     """
@@ -1131,7 +1145,7 @@ def _hold_back_executables(
     }
     if _want(components, "crons"):
         # The restore judges the store's shape itself (merge skips an unusable one,
-        # replace validates it), so only the vet and the pause are applied here.
+        # replace validates it), so only the per-job rules apply here, not the shape drops.
         held["dropped"], held["paused"], held["unrunnable"] = _sanitize_imported_crons(
             snap / CRONS_HOME_FILE, drop_malformed=False
         )

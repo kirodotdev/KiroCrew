@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { CodeBlock } from '../components/CodeBlock'
+import { installInitialResizeObserver } from './initialResizeObserver'
 
 vi.mock('../pierre', () => ({
   PierreCode: ({ file }: { file: { contents: string } }) => (
@@ -31,6 +32,9 @@ const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRec
 
 describe('CodeBlock: one sticky header carries every action', () => {
   beforeEach(() => {
+    // The block measures on its observer's first delivery, as a browser makes
+    // it after layout, not in the commit that mounts it.
+    installInitialResizeObserver()
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
       const h = this.classList.contains('pierre-surface') || this.classList.contains('code-block') ? 900 : 0
       return { height: h, width: 0, top: 0, left: 0, right: 0, bottom: h, x: 0, y: 0, toJSON() {} } as DOMRect
@@ -38,6 +42,7 @@ describe('CodeBlock: one sticky header carries every action', () => {
   })
   afterEach(() => {
     HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect
+    vi.unstubAllGlobals()
   })
 
   it('draws each action once on a tall block, in the sticky header above the code', () => {

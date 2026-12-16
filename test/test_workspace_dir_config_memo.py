@@ -21,6 +21,7 @@ import pytest
 
 import kiro_crew.config.loader as loader_module
 from kiro_crew import member_essential_context as mec
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import load_memo, loader_pipeline, paths
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.loader_document import _invalidate_config_cache
@@ -49,7 +50,7 @@ def _write(home: Path, workspaces: dict[str, str], default: str | None = None) -
         document["default_workspace"] = default
     staged = home / "config.json.tmp"
     staged.write_text(json.dumps(document), encoding="utf-8")
-    staged.replace(home / "config.json")
+    replace_with_retry(staged, home / "config.json")
 
 
 def _warm(*names: str | None) -> None:

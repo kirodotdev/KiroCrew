@@ -444,6 +444,11 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # whatever process asks, which from a background sidecar is an unexplained
     # prompt the operator cannot attribute — never called anywhere.
     (LIB_CG, "CGPreflightScreenCaptureAccess", c_bool, []),
+    # Seconds since the last event of one type on a source state, for the desktop
+    # agent's takeover poll. Read only, and it needs no Input Monitoring grant. The
+    # state is a ``CGEventSourceStateID`` (int32) and the type a ``CGEventType``
+    # (uint32); the desktop agent never asks for the any-event type.
+    (LIB_CG, "CGEventSourceSecondsSinceLastEventType", c_double, [c_int32, c_uint32]),
     # ── CoreGraphics: displays, for the real-pointer guard ──
     # ``CGPoint`` by value, as everywhere else in this table. ``CGDisplayBounds``
     # RETURNS a ``CGRect`` by value, so its restype is the struct itself.

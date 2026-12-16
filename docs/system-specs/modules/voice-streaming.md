@@ -63,7 +63,9 @@ Two properties are load-bearing:
   provider skips it — each parses text it did not author. That entry point is
   chosen over a bare `wrap_argv` because it returns BOTH layers, the OS-level
   wrap and a credential-scrubbed environment, and the child is spawned with that
-  `env`. The distinction is load-bearing rather than stylistic: on a host with no
+  `env` (on Windows minus `PSModulePath`: the engine there is Windows PowerShell
+  5.1, see `windows_powershell_env` in platform-compat.md). The distinction is
+  load-bearing rather than stylistic: on a host with no
   sandbox backend the wrap is inert, so the env scrub is the only control that
   still applies, and a TTS child has no use for the gateway's credentials on any
   platform. macOS and Linux confine normally (`say` was

@@ -152,6 +152,7 @@ GET /api/cards/agent/settings
 GET /api/cards/agent/status
 GET /api/chat/headroom
 GET /api/chat/slots/{slot}/work-item
+GET /api/computer-use/desktop-agent
 GET /api/connected-computers/devices
 GET /api/connected-computers/local/grants
 GET /api/connections/oauth/callback
@@ -428,6 +429,12 @@ POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
 POST /api/chat/slots/{slot}/terminal-run
 POST /api/chat/work-items/pull
+POST /api/computer-use/desktop-agent/ask
+POST /api/computer-use/desktop-agent/panel-input
+POST /api/computer-use/desktop-agent/pause
+POST /api/computer-use/desktop-agent/resume
+POST /api/computer-use/desktop-agent/stop
+POST /api/computer-use/desktop-agent/summon
 POST /api/computer-use/frame
 POST /api/computer-use/invoke
 POST /api/computer-use/live/ack

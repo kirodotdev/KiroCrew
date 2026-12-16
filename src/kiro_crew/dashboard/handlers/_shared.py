@@ -168,6 +168,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_memory_mode,
         _read_session_key,
         _session_has_persisted_history,
+        closed_dashboard_session_blocks_reads,
         inherited_session_memory_mode,
         is_restricted_session_key,
         live_session_memory_mode,

@@ -123,9 +123,6 @@
     "src/components/AwsConsentGate.test.tsx": [
       "api.awsConsent"
     ],
-    "src/components/ChatPane.historySearch.test.tsx": [
-      "api.chatSlotDetail"
-    ],
     "src/components/CommandPalette.test.tsx": [
       "H.allProvider.search",
       "H.navReturn.claimKey",

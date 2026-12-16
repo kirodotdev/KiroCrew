@@ -501,6 +501,27 @@ class TestResolveSystemTts:
             ]
         ]
 
+    def test_the_language_mode_probe_gets_no_module_path_from_the_gateway(
+        self, monkeypatch
+    ) -> None:
+        """A gateway started from a PowerShell 7 window holds 7's ``PSModulePath``;
+        the probe's Windows PowerShell 5.1 builds its own instead."""
+        from kiro_crew import powershell_language_mode
+
+        monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
+        monkeypatch.setenv("KC_PROBE_KEPT", "kept")
+        envs: list[dict[str, str]] = []
+
+        def run(argv, **kwargs):
+            envs.append(kwargs["env"])
+            return subprocess.CompletedProcess(argv, 0, b"FullLanguage\r\n", b"")
+
+        monkeypatch.setattr(subprocess, "run", run)
+        assert powershell_language_mode.full_language(r"C:\module-path-probe\powershell.exe")
+        assert len(envs) == 1
+        assert [key for key in envs[0] if key.upper() == "PSMODULEPATH"] == []
+        assert envs[0]["KC_PROBE_KEPT"] == "kept"
+
     def test_linux_prefers_espeak_ng_then_espeak(self) -> None:
         calls: list[str] = []
 
@@ -854,6 +875,31 @@ class TestListSystemVoices:
             ("Amélie", "Amélie"),
             ("A日本", "A日本"),
         ]
+
+    @pytest.mark.asyncio
+    async def test_the_sapi_listing_gets_no_module_path_from_the_gateway(self, monkeypatch) -> None:
+        """A gateway started from a PowerShell 7 window holds 7's ``PSModulePath``;
+        the listing's Windows PowerShell 5.1 builds its own instead."""
+        monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
+        monkeypatch.setenv("KC_PROBE_KEPT", "kept")
+        envs: list[dict[str, str]] = []
+
+        async def fake_exec(*_cmd, **kw):
+            envs.append(kw["env"])
+            return _mock_subprocess(stdout=b"Zira|en-US\r\n")
+
+        with (
+            patch(
+                "kiro_crew.voice_reply.resolve_system_tts",
+                return_value=(SYSTEM_ENGINE_SAPI, "powershell.exe"),
+            ),
+            patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+        ):
+            assert [v["id"] for v in await list_system_voices()] == ["Zira"]
+
+        assert len(envs) == 1
+        assert [key for key in envs[0] if key.upper() == "PSMODULEPATH"] == []
+        assert envs[0]["KC_PROBE_KEPT"] == "kept"
 
 
 # ── resolve_polly_cli() ─────────────────────────────────────────

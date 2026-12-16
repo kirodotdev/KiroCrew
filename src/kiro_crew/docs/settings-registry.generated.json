@@ -1981,6 +1981,14 @@
       "guidable": true
     },
     {
+      "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
+      "label": "Give each bot its own Slack app and full Slack tools",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
+      "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
+      "guidable": true
+    },
+    {
       "id": "developer.jev-api-key",
       "label": "Jev API key",
       "tab": "developer",

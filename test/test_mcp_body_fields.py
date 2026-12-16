@@ -260,10 +260,11 @@ _HARD_CONTENT = {
     "repo</a>",
     "github-token-bearer-header": f"<pre>Authorization: Bearer {_GITHUB_TOKEN}</pre>",
     "github-token-after-a-session-label": f"<pre>SessionToken: {_GITHUB_TOKEN}</pre>",
-    # Split so the repository's secret scans do not read the fixture as a key. The
-    # rule table reads a labelled value at a line start, not right after a tag.
+    # Split so the repository's secret scans do not read the fixture as a key.
     "labelled-aws-secret": "<pre>\naws_secret_access_"
     + "key = q8Zr/2LmVx9TkP4wNc7Hs1Jd6Fb3Ga5Ye0Ru+WoQ</pre>",
+    "labelled-aws-secret-right-after-a-tag": "<td>aws_secret_access_"
+    + "key = q8Zr/2LmVx9TkP4wNc7Hs1Jd6Fb3Ga5Ye0Ru+WoQ</td>",
     "github-token-after-an-aws-label": f"<pre>aws_secret_access_key={_GITHUB_TOKEN}</pre>",
     # The key-ID pairing row reads this secret too; the labelled row still decides.
     "labelled-aws-secret-beside-a-key-id": "<pre>\naws_access_key_id = ASIA"
@@ -274,11 +275,11 @@ _HARD_CONTENT = {
     + synth(16, string.ascii_uppercase + "234567", seed=9)
     + "\naws_secret\u200b_access_"
     + "key = q8Zr/2Lmvxqhtkw9Nc7Hs1Jd6Fb3Ga5Ye0Ru+WoQ</pre>",
-    # Only the key-ID pairing row reads these two; in the body text it is hard.
     "labelled-aws-secret-in-paragraphs-beside-a-key-id": "<p>aws_access_key_id = AKIA"
     + synth(16, string.ascii_uppercase + "234567", seed=9)
     + "</p><p>aws_secret_access_"
     + "key = q8Zr/2Lmvxqhtkw9Nc7Hs1Jd6Fb3Ga5Ye0Ru+WoQ</p>",
+    # Only the key-ID pairing row reads this one; in the body text it is hard.
     "html-escaped-sts-json": "<p>{&quot;AccessKeyId&quot;: &quot;ASIA"
     + synth(16, string.ascii_uppercase + "234567", seed=9)
     + "&quot;, &quot;SecretAccess"

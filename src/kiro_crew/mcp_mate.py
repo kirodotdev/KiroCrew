@@ -38,7 +38,8 @@ tiers that follow who owns the field:
   the ask; the gateway fixes the kind and the member. The outcome reaches the
   crewmate on its next turn, the way every card outcome does. They need a turn
   the user sent, except that the gateway's own Monthly review of this crewmate
-  may raise ``set_goal`` and ``set_key_results``.
+  may raise ``set_goal`` and ``set_key_results``. Their answer names what the card's
+  cleaning took out of a goal or a key result, as ``update_self``'s does.
 
 Why its own server
 ------------------
@@ -160,6 +161,7 @@ def _render(result: dict[str, Any], *, indent: int | None = 2) -> str:
 _CLEANED_ARGS: dict[str, tuple[tuple[str, str], ...]] = {
     "update_self": (("display_name", "display name"), ("description", "description")),
     "key_result_progress": (("current", "reading"),),
+    "set_goal": (("long_term", "goal"),),
 }
 
 
@@ -168,17 +170,30 @@ def _cleaning_warnings(name: str, raw_args: dict[str, Any]) -> tuple[str, ...]:
 
     Read from the arguments as the Bot wrote them: the argument pass
     (:func:`_validate_args`) drops most of these before the gateway sees the text,
-    and the save drops the rest, so neither alone could name them all.
+    and the save drops the rest, so neither alone could name them all. A
+    ``set_key_results`` item reaches the card as written, since that pass cleans no
+    text inside a list, so only the card's cleaning takes anything out of it.
     """
     # Lazy, as every first-call import of a chat helper is (the helper-memory budget).
     from kiro_crew.control_chars import _named_dropped
 
-    return tuple(
-        f"the {label} was kept without {', '.join(named)}"
+    found = [
+        (f"the {label}", _named_dropped(raw_args[key], tool_args=True))
         for key, label in _CLEANED_ARGS.get(name, ())
         if isinstance(raw_args.get(key), str)
-        and (named := _named_dropped(raw_args[key], tool_args=True))
-    )
+    ]
+    items = raw_args.get("items") if name == "set_key_results" else None
+    found += [
+        (
+            f"key result {place}",
+            _named_dropped(
+                " ".join(v for v in (i.get("text"), i.get("target")) if isinstance(v, str))
+            ),
+        )
+        for place, i in enumerate(items if isinstance(items, list) else [], start=1)
+        if isinstance(i, dict)
+    ]
+    return tuple(f"{what} was kept without {', '.join(named)}" for what, named in found if named)
 
 
 def _with_warnings(d: dict[str, Any], warnings: tuple[str, ...]) -> dict[str, Any]:
@@ -366,9 +381,9 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
         )
     return _render(
         {
-            **d,
-            "next": "The card is in this chat above your reply. Refer to its button "
-            "once and end your turn; nothing changes until the user presses it.",
+            **_with_warnings(d, warnings),
+            "next": "The card is in this chat above your reply. Say in one short line "
+            "what you proposed on it, and end your turn.",
         }
     )
 

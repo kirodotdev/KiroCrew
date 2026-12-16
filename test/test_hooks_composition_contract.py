@@ -200,20 +200,25 @@ _MOVED = _FIRST_SPLIT | {name for names in _LATER_MOVES.values() for name in nam
 
 #: Definitions added to the owners after the split, by owner. Kept apart from
 #: ``_BASE_OWNERS`` because the base names and shapes are a frozen record of the
-#: one-module file; these are the tool gate's tiers (``gate_tiers``) and its typed
-#: input (``ToolCall``, beside the extraction it absorbed).
+#: one-module file; these are the tool gate's tiers (``gate_tiers``), the table's own
+#: checks (``gate_table``) and its typed input (``ToolCall``, beside the extraction it
+#: absorbed).
 _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
     "gate_tiers": tuple("""
         GateFacts _tier_unverifiable_shell _tier_targets _rule_sensitive_path
         _rule_sensitive_bash _rule_exfil _tier_param_paths _tier_write_protected
         _tier_deny_rules _tier_mcp_auto_deny _tier_search_target _tier_governance
-        _tier_app_own_server _tier_operator_grants _tier_read_only shell_rules
-        gate_tier_problems
+        _tier_app_own_server _tier_operator_grants _tier_read_only
         """.split()),
+    "gate_table": ("shell_rules", "gate_tier_problems"),
     "safe_reads": ("screen_windows_linked_ancestors", "_note_validated_read_refusal"),
     "script_hooks": ("_script_hook_enabled_from", "_hook_path"),
     "tool_identity": ("ToolCall",),
     "hook_dispatch": ("hook_tool_input",),
+    "windows_paths": tuple("""
+        share_read_needs_card reads_unfamiliar_share share_read_asks _command_words
+        _share_text _unc_folder_holds _share_of _mapped_shares _mapped_drives
+        """.split()),
 }
 
 #: SHA-256 of the sorted ``"<name> <kind> <signature>"`` lines of every moved name,
@@ -276,6 +281,7 @@ _BASE_SHAPE_DIGEST = "30af164a4fac7030cdcd589f4f6e410c0177f5824a3fcd31bdef107f09
 _FACADE_DEFS = (
     "uncounted_gate",
     "unattended_turn",
+    "approver_present",
     "GateRule",
     "GateTier",
     "_unc_data_home_root",

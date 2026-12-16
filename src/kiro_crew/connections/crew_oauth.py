@@ -175,11 +175,15 @@ def _group_lock(slug: str) -> asyncio.Lock:
 
 
 class CrewOAuthError(Exception):
-    """A failure with a coarse, value-free code (``needs_auth``, ``exchange_failed``…)."""
+    """A failure with a coarse, value-free code (``needs_auth``, ``exchange_failed``…).
 
-    def __init__(self, code: str) -> None:
+    *port* is set only on ``callback_port_busy``: the loopback port that would not bind.
+    """
+
+    def __init__(self, code: str, *, port: int | None = None) -> None:
         super().__init__(code)
         self.code = code
+        self.port = port
 
 
 _NOT_CODE_CHARS = re.compile(r"[^A-Za-z0-9_.-]")
@@ -924,7 +928,7 @@ class SignIn:
             )
             await self._runner.cleanup()
             self._runner = None
-            raise CrewOAuthError("callback_port_busy") from None
+            raise CrewOAuthError("callback_port_busy", port=port) from None
         self.bound_port = int(self._runner.addresses[0][1])
         if localhost:
             await self._bind_v6(self.bound_port)
@@ -961,7 +965,7 @@ class SignIn:
             await self._runner.cleanup()
             self._runner = None
             self.bound_port = 0
-            raise CrewOAuthError("callback_port_busy") from None
+            raise CrewOAuthError("callback_port_busy", port=port) from None
 
     def _iss_trusted(self, iss: str | None) -> bool:
         """RFC 9207: does the callback's ``iss`` fit this sign-in's authorization server?"""
@@ -1475,7 +1479,10 @@ async def _start_mint_row(
     try:
         url = await sign_in.start()
     except CrewOAuthError as exc:
-        await _set_row(row, token, {"state": "failed", "reason": f"crew_oauth_{exc.code}"})
+        failed: dict[str, Any] = {"state": "failed", "reason": f"crew_oauth_{exc.code}"}
+        if exc.port is not None:
+            failed["port"] = exc.port
+        await _set_row(row, token, failed)
         _audit("connections_crew_oauth_sign_in", "error", slug, exc.code)
         return token
     from kiro_crew.security import oauth_url_contains_credential
