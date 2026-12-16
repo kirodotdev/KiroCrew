@@ -20,6 +20,7 @@ from typing import Any
 
 from kiro_crew.llm_helpers import (
     _billing_stats,
+    _close_cut_turn,
     _provider_label,
     provider_last_turn_usage,
     record_interaction_event,
@@ -38,7 +39,7 @@ async def person_background_for_turn(
     agent: str | None,
     memory_store: str,
     spawn_backend: str | None,
-    open_person: Callable[[str, StartPriority], Awaitable[Any]],
+    open_person: Callable[[str, StartPriority, str | None], Awaitable[Any]],
 ) -> Any:
     """The owner's person session for a background-agent turn, or None.
 
@@ -64,7 +65,24 @@ async def person_background_for_turn(
     )
     if verdict is not True:
         return None
-    return await open_person(owner_session_key, StartPriority.BACKGROUND)
+    return await open_person(owner_session_key, StartPriority.BACKGROUND, spawn_backend)
+
+
+async def _apply_background_effort(handle: Any, sessions: Any, agent: str) -> None:
+    """Put the session on the effort main's background provider starts *agent* at:
+    ``resolve_session_effort`` on the manager's own config. None resolved sends nothing;
+    a level that cannot be read or sent leaves the session as it is."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.drivers.acp import apply_effort_config_option
+
+    try:
+        if level := sessions._cfg.resolve_session_effort(agent):
+            advertised = handle.get_valid_effort_levels()
+            await apply_effort_config_option(
+                handle, level, backend=ACP_BACKEND_KAS, advertised=advertised
+            )
+    except Exception:
+        logger.warning("person background: could not apply effort to its session", exc_info=True)
 
 
 @asynccontextmanager
@@ -89,11 +107,19 @@ async def person_background_turn(
     turn_started = time.monotonic()
     block_completed = False  # as main's background_turn: a failed or cut block reports no event
     try:
+        await _apply_background_effort(person.handle, sessions, BACKGROUND_AGENT)
         with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
             yield client
         block_completed = True
     finally:
         turn_elapsed_ms = int((time.monotonic() - turn_started) * 1000)
+        # As main's ``background_turn``: a cut turn is billed only as it ends, and a
+        # cancel during that close is raised once the turn is destroyed and accounted.
+        close_cancelled: asyncio.CancelledError | None = None
+        try:
+            await _close_cut_turn(client, task)
+        except asyncio.CancelledError as exc:
+            close_cancelled = exc
         usage = provider_last_turn_usage(client, since=stats_before)
         if block_completed and usage_has_billing(usage):
             record_interaction_event(client, usage_key, "background")
@@ -128,3 +154,5 @@ async def person_background_turn(
                 )
         except Exception:
             logger.debug("person background accounting failed task=%s", task, exc_info=True)
+        if close_cancelled is not None:
+            raise close_cancelled

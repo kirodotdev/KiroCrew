@@ -429,7 +429,8 @@ async def _init_mcp_gateway(
     if not is_gateway_supported():
         return
 
-    rewrite_inputs = rewrite_kwargs(self._cfg, stubs)
+    # Off the loop: the edition's per-chat check can read every declaration.
+    rewrite_inputs = await asyncio.to_thread(rewrite_kwargs, self._cfg, stubs)
     socket_path = rewrite_inputs["socket_path"]
 
     try:

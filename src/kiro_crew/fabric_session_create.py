@@ -21,6 +21,7 @@ import asyncio
 import logging
 import weakref
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import Any
 
 from kiro_crew.crew_log import emit as crew_log_emit
@@ -115,6 +116,10 @@ def caps(state: Any, caller_key: str, arrive: Any, ceiling: int) -> None:
 #: so one unbound item exempts one create. Bounded: oldest dropped past the cap.
 _LEDGER_EXEMPT_USED: "dict[tuple[str, str], None]" = {}
 _LEDGER_EXEMPT_CAP = 4096
+#: The pair the create running in this context took the exemption for, if it did.
+#: shortcut: a create refused before it spends the window (a bad title) after an
+#: exempt create of the same item in the same context gives that one back.
+_EXEMPT_TAKEN: "ContextVar[tuple[str, str] | None]" = ContextVar("_EXEMPT_TAKEN", default=None)
 
 
 async def _ledger_dispatch_exempt(caller_key: str, item_id: str) -> bool:
@@ -147,7 +152,7 @@ async def _ledger_dispatch_exempt(caller_key: str, item_id: str) -> bool:
 
 
 def release_ledger_exempt(state: Any, caller_session_key: str, item_id: str) -> None:
-    """Give back the exemption of a create that was refused or failed.
+    """Give back the exemption a create that was refused or failed took itself.
 
     The exemption is taken when the rate window is spent, before the cap checks,
     so a create a cap refused would otherwise use it up and its retry would wait
@@ -157,7 +162,8 @@ def release_ledger_exempt(state: Any, caller_session_key: str, item_id: str) -> 
     if not item_id:
         return
     rate_key = caller_slot_key(state, caller_session_key)
-    if rate_key:
+    if rate_key and _EXEMPT_TAKEN.get() == (rate_key, item_id):  # only what this create took
+        _EXEMPT_TAKEN.set(None)
         _LEDGER_EXEMPT_USED.pop((rate_key, item_id), None)
 
 
@@ -177,12 +183,14 @@ async def spend_create_rate(
     """
     from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, wait_for_create
 
+    _EXEMPT_TAKEN.set(None)
     if dry_run:
         return False
     rate_key = caller_slot_key(state, caller_session_key)
     if not rate_key:
         return False
     if await _ledger_dispatch_exempt(rate_key, ledger_item_id):
+        _EXEMPT_TAKEN.set((rate_key, ledger_item_id))
         return True
     return await wait_for_create(SESSION_CREATE, rate_key)
 

@@ -165,3 +165,49 @@ async def test_on_a_cancelled_reserved_wait_leaves_no_holder_and_no_waiter():
         slot.release()
     assert _admission().holders == {}
     assert _admission()._value == workers
+
+
+class _WindowedAsyncio:
+    """``asyncio`` for ``executors_fabric`` whose ``wait`` ends a window at once.
+
+    The first *busy* windows each see a release that went to someone else (the
+    pool kept serving), the next one sees none: a wait that spans several
+    windows, driven without a real timer.
+    """
+
+    def __init__(self, sem: executors.Admission, busy: int) -> None:
+        self._sem = sem
+        self._busy = busy
+        self.windows = 0
+
+    def __getattr__(self, name: str):
+        return getattr(asyncio, name)
+
+    async def wait(self, futures, timeout=None):
+        self.windows += 1
+        if self.windows <= self._busy:
+            self._sem.releases += 1
+        return set(), set(futures)
+
+
+async def test_on_a_wait_over_several_windows_logs_one_warning_at_the_last(monkeypatch, caplog):
+    assert runtime_fabric_on()
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.executors")
+    workers = executors._embed_admission_width()
+    slots = [await executors.acquire_embed_admission(1.0) for _ in range(workers)]
+    windowed = _WindowedAsyncio(_admission(), busy=2)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr("kiro_crew.executors_fabric.asyncio", windowed)
+            with pytest.raises(executors.EmbedAdmissionTimeout):
+                await executors.acquire_embed_admission(0.01)
+    finally:
+        for slot in slots:
+            slot.release()
+    assert windowed.windows == 3
+    records = [
+        r for r in caplog.records if r.name == "kiro_crew.executors" and "gave up" in r.getMessage()
+    ]
+    assert len(records) == 1
+    assert _admission().waiting == 0
+    assert _admission().holders == {}

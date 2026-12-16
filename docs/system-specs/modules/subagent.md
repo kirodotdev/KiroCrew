@@ -6019,7 +6019,10 @@ its session reports that failure instead of the notice. Pinned by
   Unsupported providers and transient deletion
   failures preserve
   both retry surfaces for later sweeps, capped at 90 days so a permanently missing
-  cleanup route cannot accumulate private run folders forever. A sweep does not
+  cleanup route cannot accumulate private run folders forever. Inside that window the
+  session the folder's `state.json` names, the one a continue resumes, is cleaned last
+  and the first failure stops the rest, so a folder kept for another try still has it;
+  past the window every session is still tried and the folder goes. A sweep does not
   evaluate such a run again while nothing about it changed: for a run that is its
   own retention owner, `prune_stale_tombstones` remembers two verdicts, "no trusted
   cleanup identity exists yet" and "every transcript belongs to a provider with no
@@ -6693,8 +6696,8 @@ The mechanism is one extra window plus one env value, applied at three seams:
   neither a run record nor a parent row (bound before parent rows were written) is placed the
   same way by the session its durable task row was accepted under
   (`taskq.recorded_sessions.recorded_session_key`, a `subagent` row only); the tombstone prune copies a
-  record's `parent_session` into the parent row before it deletes the run folder. When that copy fails for a key a persisted binding names, the prune keeps
-  the folder and warns once, for at most `_UNRECLAIMABLE_LOOKUP_MAX_AGE_SECS` (90 days) after the
+  record's `parent_session` into the parent row before it cleans any of the run's sessions. When that copy fails for a key a persisted binding names, the prune keeps
+  the folder, with every session it records, and warns once, for at most `_UNRECLAIMABLE_LOOKUP_MAX_AGE_SECS` (90 days) after the
   run died; past that it removes the folder and logs the run at warning. A subagent
   none of the three places still counts as its own identity, and the quarantine's warning names
   the directory, the keys, and whether the task store was open or had no row. A subagent whose

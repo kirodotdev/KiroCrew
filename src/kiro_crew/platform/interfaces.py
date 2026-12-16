@@ -843,6 +843,21 @@ class McpToolingProvider(Protocol):
         """
         ...
 
+    def per_chat_mcp_servers(self) -> FrozenSet[str]:
+        """MCP server names the edition keeps in each chat, never shared.
+
+        WIRED: ``mcp_gateway.folder_use.edition_per_chat`` reads it, so the
+        gateway start never shares a listed server and keeps it per chat even
+        where ``stub_overrides`` already says ``true``, and MCP Management
+        reports it as not shareable. List servers that sign in with something
+        only a chat's own copy can reach, such as the chat's ssh-agent. A name
+        in ``ssh_auth_sock_consent.json``'s ``mcp_gateway_backends`` is shared
+        as before, since its shared backend gets the gateway's socket, and so
+        is one declared with a ``secret://`` reference, which only the gateway
+        resolves. The public Default returns an empty set.
+        """
+        ...
+
 
 class AgentCatalogProvider(Protocol):
     """Extra agent-catalog rows the edition contributes.

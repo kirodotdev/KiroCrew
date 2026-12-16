@@ -7,6 +7,7 @@ failed teardown or a failed record kept from the caller.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -76,7 +77,7 @@ async def test_a_tool_less_background_agent_opens_the_owners_person_session(monk
     _verdict(monkeypatch, True)
     opener = AsyncMock(return_value="person")
     assert await _for_turn(agent=BACKGROUND_AGENT, open_person=opener) == "person"
-    opener.assert_awaited_once_with("dashboard:chat-1", StartPriority.BACKGROUND)
+    opener.assert_awaited_once_with("dashboard:chat-1", StartPriority.BACKGROUND, "kas")
 
 
 @pytest.mark.asyncio
@@ -220,3 +221,132 @@ async def test_a_completed_billed_turn_reports_one_interaction_event(
         client = await _run_turn(person, MagicMock())
         assert seen == [(client, "usage-key", "background")] * events
     assert len(seen) == events
+
+
+class _CutHandle:
+    """A handle whose turn the caller's timeout cut: closing it adds the bill."""
+
+    def __init__(self, cancel: bool = False) -> None:
+        self.billed = False
+        self._cancel = cancel
+
+    async def close_abandoned_turn(self) -> None:
+        self.billed = True
+        if self._cancel:
+            raise asyncio.CancelledError
+
+
+class _WrappingProvider(_Provider):
+    """As ``AcpSessionProvider``: the handle sits on ``_handle``, where the close is found."""
+
+    def __init__(self, handle: Any, runtime: Any, agent: str) -> None:
+        super().__init__(handle, runtime, agent)
+        self._handle = handle
+
+
+def _cut_deps(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    persist = _turn_deps(monkeypatch, None, billed=False)
+    monkeypatch.setattr(person_background_mod, "AcpSessionProvider", _WrappingProvider)
+    # The bill is there only once the cut turn was closed.
+    monkeypatch.setattr(
+        pbt,
+        "provider_last_turn_usage",
+        lambda client, since: {"credits": 1} if client._handle.billed else None,
+    )
+    monkeypatch.setattr(pbt, "usage_has_billing", lambda u: u is not None)
+    return persist
+
+
+@pytest.mark.asyncio
+async def test_a_cut_turn_is_closed_before_its_bill_is_read(monkeypatch) -> None:
+    persist = _cut_deps(monkeypatch)
+    record = MagicMock()
+    destroy = AsyncMock()
+    person = SimpleNamespace(handle=_CutHandle(), runtime="runtime", destroy=destroy)
+    await _run_turn(person, record)
+    destroy.assert_awaited_once()
+    record.assert_called_once()
+    assert record.call_args.args[2] == {"credits": 1}
+    persist.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_close_is_raised_after_destroy_and_accounting(
+    monkeypatch,
+) -> None:
+    persist = _cut_deps(monkeypatch)
+    record = MagicMock()
+    destroy = AsyncMock()
+    person = SimpleNamespace(handle=_CutHandle(cancel=True), runtime="runtime", destroy=destroy)
+    with pytest.raises(asyncio.CancelledError):
+        await _run_turn(person, record)
+    destroy.assert_awaited_once()
+    record.assert_called_once()
+    persist.assert_awaited_once()
+
+
+class _EffortHandle:
+    """A session that records each effort write, as a KAS session answers it."""
+
+    _model = "m"
+
+    def __init__(self) -> None:
+        self.writes: list[tuple[str, str]] = []
+        self.config_options: list[dict[str, Any]] = [{"id": "effortLevel", "currentValue": ""}]
+
+    def supports_config_option(self, config_id: str) -> bool:
+        return config_id == "effortLevel"
+
+    def get_valid_effort_levels(self) -> list[str]:
+        return ["low", "medium", "high"]
+
+    async def set_config_option(self, config_id: str, value: str) -> None:
+        self.writes.append((config_id, value))
+
+
+def _manager(background: str) -> SimpleNamespace:
+    """A session manager whose config gives the chat ``high`` and the background role *background*."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig()
+    cfg.agent.reasoning_effort = "high"
+    cfg.agent.role_efforts = {"background": background} if background else {}
+    return SimpleNamespace(_cfg=cfg)
+
+
+def _broken_manager() -> SimpleNamespace:
+    cfg = SimpleNamespace(resolve_session_effort=MagicMock(side_effect=OSError("unreadable")))
+    return SimpleNamespace(_cfg=cfg)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sessions", "writes"),
+    [
+        (lambda: _manager("low"), [("effortLevel", "low")]),
+        (lambda: _manager(""), []),
+        (_broken_manager, []),
+    ],
+    ids=["stored_not_the_chat_s", "not_stored", "unreadable"],
+)
+async def test_a_person_background_turn_runs_at_the_background_role_s_effort(
+    monkeypatch, sessions, writes
+) -> None:
+    """As main's background provider starts it (``resolve_session_effort`` on the
+    manager's config), never at the chat's effort; nothing resolved sends nothing."""
+    _turn_deps(monkeypatch, None, billed=False)
+    handle, destroy = _EffortHandle(), AsyncMock()
+    person = SimpleNamespace(handle=handle, runtime="runtime", destroy=destroy)
+    async with pbt.person_background_turn(
+        person,
+        sessions(),
+        task="consolidation",
+        agent=None,
+        crew_log_owner="owner",
+        crew_log_kind="memory_consolidation",
+        crew_log_session_key="dashboard:chat-1",
+        usage_key="usage-key",
+        record_crew_log=MagicMock(),
+    ) as client:
+        assert client.handle is handle and handle.writes == writes
+    destroy.assert_awaited_once()

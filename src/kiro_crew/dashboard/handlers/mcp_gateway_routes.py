@@ -699,6 +699,8 @@ async def api_mcp_gateway_servers(request: web.Request) -> web.Response:
     # reported apart from ``cwd_roots``: no folder answer changes it, so the
     # row must not offer one.
     labelled = declarations.labelled_among(rows.keys())
+    # Kept per chat by the rewriter on every start too, for the edition's reason.
+    edition_kept = await asyncio.to_thread(folder_use.edition_per_chat, tuple(rows))
 
     result: list[dict[str, Any]] = []
     for name in sorted(rows):
@@ -706,14 +708,21 @@ async def api_mcp_gateway_servers(request: web.Request) -> web.Response:
         is_stdio = row["transport"] == "stdio"
         denylisted = name in UNPOOLABLE_SERVERS
         # Separated on purpose: ``can_stub`` is a property of the server (a
-        # stdio pipe, not denylisted, not asking roots, not session-labelled;
-        # the ``cwd_roots`` and ``session_label`` fields name which) while
+        # stdio pipe, not denylisted, not asking roots, not session-labelled,
+        # not kept per chat by the edition; the ``cwd_roots``, ``session_label``
+        # and ``edition_per_chat`` fields name which) while
         # ``stub`` is the operator's choice. The UI needs both — one disables
         # the control, the other sets it — and collapsing them would make an
         # unstubbable server look like one the operator declined.
         asked_roots = name in roots_excluded
         answer = folder_use.effective_answer(name, answers, bindings, declarations.launch(name))
-        can_stub = is_stdio and not denylisted and not asked_roots and name not in labelled
+        can_stub = (
+            is_stdio
+            and not denylisted
+            and not asked_roots
+            and name not in labelled
+            and name not in edition_kept
+        )
         # ``stub_servers`` is the only thing that produces a stub, so it is the
         # only thing this row may report. ``entry_poolable`` is still returned
         # below as information — a spec-level ``poolable: true`` does not opt a
@@ -789,6 +798,7 @@ async def api_mcp_gateway_servers(request: web.Request) -> web.Response:
                 # The session-label opt-in keeps it per chat on every start; no
                 # folder answer changes that.
                 "session_label": name in labelled,
+                "edition_per_chat": name in edition_kept,
                 "entry_poolable": row["entry_poolable"],
                 "pooling_blocked_by_env": pooling_blocked,
                 "pooling_blocked_by_env_when_shared": nothing_shared,

@@ -11,12 +11,13 @@ one judgement (``shared_crew.attribution.individual_principal_id``), and this
 asks it about the owning chat: the task joins only when the owner is a known
 person and the process's key was placed for that same person. Anything else (no
 owner, an unknown or system owner, a process of its own, a closed or dead one, a
-non-KAS harness, a failed start) answers None, and the caller keeps the
-``_bg`` path it always had.
+non-KAS harness or background backend, a failed start) answers None, and the
+caller keeps the ``_bg`` path it always had.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from collections.abc import Hashable
@@ -91,8 +92,6 @@ async def _apply_background_model(handle: Any, agent: str) -> None:
     background role's model (``agent.role_models.background``). A pin that cannot
     be read or sent leaves the session as it is; it never fails the task.
     """
-    import asyncio
-
     from kiro_crew.acp.session_handle_model_selection import apply_configured_model
     from kiro_crew.agent_sdk.capabilities import capabilities_for
     from kiro_crew.config.loader import KiroCrewConfig
@@ -114,15 +113,22 @@ async def open_person_background(
     owner_session_key: str,
     *,
     agent: str,
+    background_backend: str | None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
 ) -> PersonBackgroundSession | None:
-    """A fresh tool-free session on *owner_session_key*'s own KAS process, or None."""
+    """A fresh tool-free session on *owner_session_key*'s own KAS process, or None.
+
+    *background_backend* is the one main runs this turn on, read by the caller from
+    its session manager (``_background_spawn_backend``); only KAS joins.
+    """
     if not owner_session_key:
         return None
     principal = share_principal_of(owner_session_key)
     if not principal or principal == owner_session_key:
         # Not one known person: shared for nobody, so this is not a person's task.
         return None
+    if background_backend != ACP_BACKEND_KAS:
+        return None  # main's ``_bg`` path runs it where the background backend says
 
     def accept(key: Hashable, runtime: Any) -> bool:
         scope = getattr(key, "trust_scope", None)
