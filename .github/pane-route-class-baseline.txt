@@ -40,6 +40,7 @@ DELETE /api/workflows/kas/recipes
 DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
 DELETE /v1/crew/owner/grants/{grant_id}
+DELETE /v1/files/{file_id}
 GET /.well-known/oauth-authorization-server
 GET /api/admin/compliance/yolo-status
 GET /api/agent-panel/dashboard/fields
@@ -609,6 +610,7 @@ POST /v1/crew/notifications
 POST /v1/crew/owner/approvals/{approval_id}/decision
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/resume
+POST /v1/files
 POST /v1/responses
 POST /v1/responses/{response_id}/cancel
 PUT /api/agents/b64/{name_b64}/capabilities
