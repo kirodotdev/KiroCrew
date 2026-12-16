@@ -67,6 +67,7 @@ from kiro_crew.cron_script_procs import (
     _kill_proc_group,
     _log_run_timings,
     _once_more_after_a_config_save,
+    _run_sandboxed_once_more_after_a_config_save,
     _spawn_cancelled,
     _unregister_proc,
 )
@@ -87,7 +88,6 @@ from kiro_crew.sandbox import (
     popen_limited,
     published_config_files,
     refused_by_config_save,
-    run_limited,
     wrap_argv,
 )
 from kiro_crew.security import redact
@@ -1060,37 +1060,20 @@ def _note_refusal(failed_at: float) -> None:
 
 
 def _probe_one_form(shell: str, brace_off: bool) -> bool:
-    """Run the brace-expansion probe once, in the requested invocation form."""
+    """Run the brace-expansion probe once, in the requested invocation form.
 
-    sandbox_cleanup: str | None = None
+    The child runs as a cron run does, so one whose launch a config save refused under
+    its pin runs once more: a failed probe is believed for ``_POSIX_STRICT_RETRY_SECS``
+    and refuses every command cron meanwhile.
+    """
+
     try:
-        argv, sandbox_cleanup = wrap_argv(
-            _argv_for_form(shell, "echo x.{a,a}", brace_off), mode="strict"
+        proc = _run_sandboxed_once_more_after_a_config_save(
+            _argv_for_form(shell, "echo x.{a,a}", brace_off), "strict", _clean_cron_env(), 5
         )
-        # Same discipline as every other sandbox-routed spawn in this module
-        # (test_every_routed_spawn_applies_resource_limits / _cgroup_scope): the
-        # probe is a child process, so it observes the same fork-bomb / RSS
-        # ceilings as a real command cron. run_limited applies them after exec,
-        # and is a no-op on Windows where there are no POSIX rlimits.
-        argv = cgroup_scope_argv(argv)
-        proc = run_limited(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=5,
-            env=_clean_cron_env(),
-        )
-        result = proc.returncode == 0 and proc.stdout.strip() == "x.{a,a}"
     except (OSError, subprocess.SubprocessError, SandboxUnavailableError):
-        result = False
-    finally:
-        if sandbox_cleanup:
-            try:
-                os.unlink(sandbox_cleanup)
-            except OSError:
-                pass
-    return result
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == "x.{a,a}"
 
 
 def _trim_blank_edges(text: str) -> str:
@@ -1576,6 +1559,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _AGENT_DENIED_ENV_KEYS,
         CANONICAL_TEMP_KEYS,
         refuse_unaudited_on_dead_fs,
+        run_limited,
     )
     from kiro_crew.secrets import SecretVault  # noqa: F401
     from kiro_crew.security import (  # noqa: F401

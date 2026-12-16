@@ -213,10 +213,11 @@ interface PanelOverrides {
   onSubmitComments?: (message: string) => void | boolean | Promise<void | boolean>
   embedded?: boolean
   connected?: boolean
+  connecting?: boolean
   ref?: Ref<ArtifactPanelHandle>
 }
 
-function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitComments, embedded, connected, ref }: PanelOverrides = {}) {
+function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitComments, embedded, connected, connecting, ref }: PanelOverrides = {}) {
   const onClose = vi.fn()
   const utils = renderWithProviders(
     <Routes>
@@ -232,6 +233,7 @@ function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitCommen
             onSubmitComments={onSubmitComments}
             embedded={embedded}
             connected={connected}
+            connecting={connecting}
           />
         }
       />
@@ -1157,6 +1159,18 @@ describe('ArtifactPanel', () => {
       renderPanel({ onSubmitComments, connected: false })
       await screen.findByText(NAME)
       fireEvent.click(screen.getByLabelText('Submit disabled — gateway offline'))
+      expect(onSubmitComments).not.toHaveBeenCalled()
+    })
+
+    it('while the first socket opens, Submit says what the top bar says and stays refused (#53269)', async () => {
+      stubComments = [mkComment()]
+      const onSubmitComments = vi.fn()
+      renderPanel({ onSubmitComments, connected: false, connecting: true })
+      await screen.findByText(NAME)
+      const btn = screen.getByRole('button', { name: 'Submit' })
+      expect(btn).toBeDisabled()
+      expect(btn).toHaveAttribute('title', 'Connecting to the gateway…')
+      fireEvent.click(btn)
       expect(onSubmitComments).not.toHaveBeenCalled()
     })
 
