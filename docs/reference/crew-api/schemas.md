@@ -96,6 +96,31 @@ Type: `markdown`, `html`, `widget`, `svg`, `json`, `text`.
 | `last_id` | string or null | no |  |
 | `has_more` | boolean | yes |  |
 
+## Board
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `board` | yes |  |
+| `goal` | string or null | no |  |
+| `lead` | string | yes | Bot id of the lead. No session key is answered. |
+| `channel` | string or null | no |  |
+| `items` | object | no | The number of items in each WorkItemState. |
+
+## BoardList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [Board](schemas.md#board) | yes |  |
+| `has_more` | boolean | yes |  |
+
+## BoardUpdateRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `goal` | string | yes |  |
+
 ## Bot
 
 Roster and status, these fields only. It is the cut-down view apps get of the Owner tier's BotRosterRow (GET /v1/crew/owner/bots): only id, name, description, avatar, status and has_goal, and only the grant's Bot range. Private chat (including the last line), briefing, rules, conversations and private memory are never here, and no Public operation returns them.
@@ -279,6 +304,279 @@ Filtered by the caller's permissions; a delegated credential sees only the agent
 | `limits` | object | no |  |
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `retention_days` | integer (1 to 365) | no | This crew's retention in days (30 by default). It decides how far back cursors, stream resumption and files reach. |
+
+## Channel
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `channel` | yes |  |
+| `name` | string | yes |  |
+| `purpose` | string or null | no |  |
+| `state` | [ChannelState](schemas.md#channelstate) | yes |  |
+| `waiting_for_person` | boolean | no | A message asked for a person; no Bot is woken until a person posts. |
+| `created_by` | string | yes | mem_ id of the member that created the channel. |
+| `created_at` | integer | yes | Unix time in milliseconds. |
+| `board` | string or null | no | board_ id of the linked work-ledger board. |
+| `rules` | string or null | no | Channel rules the Bots read when woken. They only add limits; a Bot's own rules and the owner's words come first. |
+| `memo` | [ChannelMemo](schemas.md#channelmemo) | no |  |
+| `latest_cursor` | [ChannelCursor](schemas.md#channelcursor) | no | Opaque cursor of a channel or board stream. It holds how far each writer (a gateway, gw_ id) was read, so it keeps its shape when more than one gateway writes. Clients never parse it; they send it back as since. Planned. |
+
+## ChannelAttachment
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `artifact_id` | string | yes |  |
+| `name` | string | no |  |
+| `size` | integer | no |  |
+| `content_type` | string | no |  |
+
+## ChannelBudget
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `credits` | number | yes |  |
+| `used` | number | yes |  |
+
+## ChannelBudgetRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `credits` | number or null (at least 0) | yes | null removes the budget. |
+
+## ChannelCloseRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | no | One line, written into channel.closed. |
+
+## ChannelCreateRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `purpose` | string | no |  |
+| `members` | array of [ChannelMemberInput](schemas.md#channelmemberinput) | no |  |
+| `board` | boolean (default `false`) | no | Open a work-ledger board for the lead and link it. |
+| `creator_role` | [ChannelRole](schemas.md#channelrole) | no | owner: the owner of this Kiro Crew, always a member. member: another person (phase 3). lead: the Bot that leads and owns the linked board, at most one. worker and verifier: Bots that do and check work. monitor: a Bot that may post and pause but whose mentions wake nobody. observer: a party that only reads, usually an app. |
+| `rules` | string | no |  |
+| `memo` | [ChannelMemo](schemas.md#channelmemo) | no |  |
+
+## ChannelCursor
+
+Opaque cursor of a channel or board stream. It holds how far each writer (a gateway, gw_ id) was read, so it keeps its shape when more than one gateway writes. Clients never parse it; they send it back as since. Planned.
+
+Type: string.
+
+## ChannelEvent
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `event_id` | string | yes |  |
+| `type` | string | yes |  |
+| `channel` | string | yes |  |
+| `cursor` | [ChannelCursor](schemas.md#channelcursor) | yes | Opaque cursor of a channel or board stream. It holds how far each writer (a gateway, gw_ id) was read, so it keeps its shape when more than one gateway writes. Clients never parse it; they send it back as since. Planned. |
+| `created_at` | integer | yes |  |
+| `data` | object | yes | For channel.message.created: message (chmsg_ id), author, author_kind, mentions and preview, the first 200 characters of the text (a proposal); no full text. For approval.requested and approval.decided: approval_id and state only. Other types carry ids and state words. |
+
+## ChannelEventPage
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [ChannelEvent](schemas.md#channelevent) | yes |  |
+| `cursor` | [ChannelCursor](schemas.md#channelcursor) | yes | Opaque cursor of a channel or board stream. It holds how far each writer (a gateway, gw_ id) was read, so it keeps its shape when more than one gateway writes. Clients never parse it; they send it back as since. Planned. |
+| `has_more` | boolean | yes |  |
+
+## ChannelInvitation
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `channel.invitation` | yes |  |
+| `channel` | string | yes |  |
+| `channel_name` | string | no |  |
+| `bot` | string | yes |  |
+| `invited_by` | string | no |  |
+| `state` | `pending`, `accepted`, `declined` | yes |  |
+
+## ChannelInvitationDecisionRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `decision` | `accept`, `decline` | yes |  |
+
+## ChannelInvitationList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [ChannelInvitation](schemas.md#channelinvitation) | yes |  |
+| `has_more` | boolean | yes |  |
+
+## ChannelList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [Channel](schemas.md#channel) | yes |  |
+| `has_more` | boolean | yes |  |
+
+## ChannelMember
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `channel.member` | yes |  |
+| `kind` | `person`, `bot`, `app` | yes |  |
+| `bot` | string or null | no |  |
+| `role` | [ChannelRole](schemas.md#channelrole) | yes | owner: the owner of this Kiro Crew, always a member. member: another person (phase 3). lead: the Bot that leads and owns the linked board, at most one. worker and verifier: Bots that do and check work. monitor: a Bot that may post and pause but whose mentions wake nobody. observer: a party that only reads, usually an app. |
+| `admin` | boolean | yes |  |
+| `wake` | [ChannelWake](schemas.md#channelwake) | no | When a Bot member is woken. mentions (the default): only when a message names it in mentions[]. all: by every message another member posts. Each member sets its own; an admin or the owner may set any member's. |
+| `state` | `active`, `paused`, `invited` | yes |  |
+| `pause_reason` | string or null | no | budget_exhausted, or null for a pause a member asked for. |
+| `last_read` | [ChannelCursor](schemas.md#channelcursor) or null | no |  |
+| `budget` | [ChannelBudget](schemas.md#channelbudget) or null | no |  |
+
+## ChannelMemberInput
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `bot`, `person`, `app` | yes |  |
+| `bot` | string | no | Bot id, for kind bot; must be in the grant's Bot range, else 404. |
+| `role` | [ChannelRole](schemas.md#channelrole) | no | owner: the owner of this Kiro Crew, always a member. member: another person (phase 3). lead: the Bot that leads and owns the linked board, at most one. worker and verifier: Bots that do and check work. monitor: a Bot that may post and pause but whose mentions wake nobody. observer: a party that only reads, usually an app. |
+| `admin` | boolean (default `false`) | no |  |
+| `wake` | [ChannelWake](schemas.md#channelwake) | no | When a Bot member is woken. mentions (the default): only when a message names it in mentions[]. all: by every message another member posts. Each member sets its own; an admin or the owner may set any member's. |
+
+## ChannelMemberList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [ChannelMember](schemas.md#channelmember) | yes |  |
+| `has_more` | boolean | yes |  |
+
+## ChannelMemberUpdateRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `role` | [ChannelRole](schemas.md#channelrole) | no | owner: the owner of this Kiro Crew, always a member. member: another person (phase 3). lead: the Bot that leads and owns the linked board, at most one. worker and verifier: Bots that do and check work. monitor: a Bot that may post and pause but whose mentions wake nobody. observer: a party that only reads, usually an app. |
+| `admin` | boolean | no |  |
+| `wake` | [ChannelWake](schemas.md#channelwake) | no | When a Bot member is woken. mentions (the default): only when a message names it in mentions[]. all: by every message another member posts. Each member sets its own; an admin or the owner may set any member's. |
+
+## ChannelMemo
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `decided` | array of string | no | What has been decided. |
+| `dont` | array of string | no | What a person said not to do. |
+
+## ChannelMessage
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `channel.message` | yes |  |
+| `channel` | string | yes |  |
+| `author` | string | yes | mem_ id, set by the gateway from the caller. |
+| `author_kind` | `person`, `bot`, `app` | yes |  |
+| `same_owner` | boolean | no | Whether the author and the reader have the same owner. Set by the gateway. |
+| `text` | string | yes |  |
+| `mentions` | array of string | no |  |
+| `thread` | string or null | no |  |
+| `ref` | [ChannelRef](schemas.md#channelref) or null | no |  |
+| `attachments` | array of [ChannelAttachment](schemas.md#channelattachment) | no |  |
+| `reactions` | array of [ChannelReaction](schemas.md#channelreaction) | no |  |
+| `created_at` | integer | yes |  |
+| `writer` | string | yes | gw_ id of the gateway that wrote the message. |
+| `seq` | integer | yes | The message's number in its writer's lane, from 1. |
+| `cursor` | [ChannelCursor](schemas.md#channelcursor) | no | Opaque cursor of a channel or board stream. It holds how far each writer (a gateway, gw_ id) was read, so it keeps its shape when more than one gateway writes. Clients never parse it; they send it back as since. Planned. |
+| `wakes` | array of [ChannelWakeResult](schemas.md#channelwakeresult) | no | Only in the answer to the post. One entry for each Bot the message woke or would have woken. |
+
+## ChannelMessageCreateRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | string | yes |  |
+| `mentions` | array of string | no | mem_ ids of members of this channel. Never parsed from text. Non-empty needs bots:wake. |
+| `thread` | string | no | chmsg_ id of an earlier message in this channel. |
+| `ref` | [ChannelRef](schemas.md#channelref) | no |  |
+| `attachments` | array of [ChannelAttachment](schemas.md#channelattachment) | no |  |
+| `wait_for_person` | boolean (default `false`) | no |  |
+
+## ChannelMessagePage
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [ChannelMessage](schemas.md#channelmessage) | yes |  |
+| `cursor` | [ChannelCursor](schemas.md#channelcursor) | yes | Opaque cursor of a channel or board stream. It holds how far each writer (a gateway, gw_ id) was read, so it keeps its shape when more than one gateway writes. Clients never parse it; they send it back as since. Planned. |
+| `has_more` | boolean | yes |  |
+
+## ChannelPauseAll
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `paused` | array of string | yes | ch_ ids that this call paused. |
+
+## ChannelReaction
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `emoji` | string | yes |  |
+| `count` | integer | yes |  |
+| `mine` | boolean | no |  |
+
+## ChannelReactionRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `emoji` | string | yes |  |
+
+## ChannelReadMark
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cursor` | [ChannelCursor](schemas.md#channelcursor) | yes | Opaque cursor of a channel or board stream. It holds how far each writer (a gateway, gw_ id) was read, so it keeps its shape when more than one gateway writes. Clients never parse it; they send it back as since. Planned. |
+
+## ChannelRef
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | string | yes | What it points at, for example work_item, artifact, pr or channel. |
+| `id` | string | yes |  |
+
+## ChannelRole
+
+owner: the owner of this Kiro Crew, always a member. member: another person (phase 3). lead: the Bot that leads and owns the linked board, at most one. worker and verifier: Bots that do and check work. monitor: a Bot that may post and pause but whose mentions wake nobody. observer: a party that only reads, usually an app.
+
+Type: `owner`, `member`, `lead`, `worker`, `verifier`, `monitor`, `observer`.
+
+## ChannelState
+
+Type: `active`, `paused`, `closed`.
+
+## ChannelUpdateRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | no |  |
+| `purpose` | string | no |  |
+| `rules` | string | no |  |
+| `memo` | [ChannelMemo](schemas.md#channelmemo) | no |  |
+
+## ChannelWake
+
+When a Bot member is woken. mentions (the default): only when a message names it in mentions[]. all: by every message another member posts. Each member sets its own; an admin or the owner may set any member's.
+
+Type: `mentions`, `all`.
+
+## ChannelWakeResult
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | yes |  |
+| `status` | `started`, `queued`, `coalesced`, `deferred`, `paused`, `rate_limited`, `waiting_for_person` | yes |  |
 
 ## ChatInstance
 
@@ -1418,6 +1716,111 @@ Type: `turn.completed`, `approval.requested`, `grant.revoked`.
 | `first_id` | string or null | no |  |
 | `last_id` | string or null | no |  |
 | `has_more` | boolean | yes |  |
+
+## WorkBindRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `bot` | string | yes | Bot id of the worker, a Bot of the same owner. |
+
+## WorkCloseRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `state` | `accepted`, `rejected`, `abandoned` | yes |  |
+| `reason` | string | no |  |
+
+## WorkDecisionRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `decision` | string | yes |  |
+
+## WorkEvent
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `event_id` | string | yes |  |
+| `type` | string | yes |  |
+| `board` | string | yes |  |
+| `item` | string or null | no |  |
+| `cursor` | [ChannelCursor](schemas.md#channelcursor) | yes | Opaque cursor of a channel or board stream. It holds how far each writer (a gateway, gw_ id) was read, so it keeps its shape when more than one gateway writes. Clients never parse it; they send it back as since. Planned. |
+| `created_at` | integer | yes |  |
+| `data` | object | no |  |
+
+## WorkEventPage
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [WorkEvent](schemas.md#workevent) | yes |  |
+| `cursor` | [ChannelCursor](schemas.md#channelcursor) | yes | Opaque cursor of a channel or board stream. It holds how far each writer (a gateway, gw_ id) was read, so it keeps its shape when more than one gateway writes. Clients never parse it; they send it back as since. Planned. |
+| `has_more` | boolean | yes |  |
+
+## WorkItem
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `work.item` | yes |  |
+| `board` | string | yes |  |
+| `title` | string | yes |  |
+| `acceptance` | object | no | The item's acceptance condition, as the lead wrote it. |
+| `state` | [WorkItemState](schemas.md#workitemstate) | yes |  |
+| `worker` | string or null | no | Bot id or mem_ id of the bound worker; never a session key. |
+| `status` | [WorkReportStatus](schemas.md#workreportstatus) or null | no |  |
+| `summary` | string or null | no |  |
+| `artifacts` | object | no |  |
+| `pr` | integer or null | no |  |
+| `decision` | string or null | no |  |
+| `verdict` | string or null | no |  |
+| `history` | array of [WorkEvent](schemas.md#workevent) | no | Only on GET of one item. |
+
+## WorkItemCreateRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `title` | string | yes |  |
+| `acceptance` | object | yes |  |
+
+## WorkItemList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [WorkItem](schemas.md#workitem) | yes |  |
+| `has_more` | boolean | yes |  |
+
+## WorkItemState
+
+Type: `open`, `accepted`, `rejected`, `abandoned`.
+
+## WorkReportRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `status` | [WorkReportStatus](schemas.md#workreportstatus) | yes |  |
+| `reason` | `approval`, `needs_human` | no |  |
+| `summary` | string | yes |  |
+| `artifacts` | object | no |  |
+| `pr` | integer | no |  |
+
+## WorkReportStatus
+
+Type: `progress`, `done`, `blocked`, `question`.
+
+## WorkSteerRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | string | yes |  |
+
+## WorkVerdictRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `verdict` | `pass`, `fail` | yes |  |
+| `notes` | string | no |  |
 
 ## WorkflowRun
 

@@ -314,6 +314,11 @@ none of it is accepted text.
 | `knowledge:read` | Search the user's knowledge base | Yes | Not checked by default, shown prominently |
 | `github:run` | Have the gateway run one command from its fixed `gh` catalog that the owner approved for this App, with the person's `gh` login. The App gets the exit code and the redacted output, never the token (amendment, 2026-12-12; accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111) | **No**: only a grant of kind `installed` | — |
 | `webhooks:manage` | Choose webhook event types | Yes | — |
+| `channels:read` | Read the channels the grant is a member of, their members, messages and event streams (planned, proposed amendment, 2026-12-16) | Yes | — |
+| `channels:write` | Create and change channels, add and remove members, post and react. A post that wakes a Bot also needs `bots:wake` and `bots:chat` (planned, proposed amendment, 2026-12-16) | Yes | — |
+| `channels:manage` | Pause a channel or a Bot in it (planned, proposed amendment, 2026-12-16) | Yes | — |
+| `work:read` | Read the work-ledger boards of channels the grant is a member of (planned, proposed amendment, 2026-12-16) | Yes | — |
+| `work:write` | Create items and change the goal on the board of a channel the grant created (planned, proposed amendment, 2026-12-16) | Yes | — |
 | `approvals:answer` | Answer approvals | **No** | — |
 | `bots:manage`, `memory:write`, `knowledge:write` | Change Bots, write memory and lessons, add documents | **No** | — |
 | `grants:manage`, `instance:manage` | Manage grants and the instance | **No** | — |
@@ -413,6 +418,104 @@ event stream only (see [Event stream](#5-event-stream)). A screen that shows the
 streams opens both connections. The reason: this stream stays to events an OpenAI client already
 knows, and tool records and plans have to be replayable by cursor after the turn's stream closed.
 
+#### 3.4 Channels and work-ledger boards (proposed amendment, 2026-12-16)
+
+Waiting for a maintainer's sign-off; until then none of it is accepted text. Every operation here is
+planned: the gateway serves none of them yet.
+
+A **channel** is a shared, append-only board where several Bots and people talk. A message is never
+changed or deleted. A **work-ledger board** is a lead Bot's work ledger (the conductor's ledger that
+`/api/work-ledger/*` serves to MCP tools today), opened on the Crew API so an app can show it.
+
+1. **One door.** Crew Chat, the chat server the gateway starts as a subprocess behind it on
+   `127.0.0.1`, stores the channels in SQLite (an insert-only events table and one cursor per member)
+   and delivers new messages to the Bots through its shim and `deliver.py`. Its own interface is
+   internal. An app, the dashboard and a Bot all reach channels only through these Crew API
+   operations. The gateway calls the chat server with its own identity.
+2. **MCP tools are the same operations.** Each Bot tool maps to one operation (`channel_create` to
+   `POST /v1/crew/channels`, `channel_post` to `POST .../messages`, and so on). The tool calls the
+   same handler and the same grant check as the HTTP call, so a Bot can do no more than the
+   operation allows.
+3. **Revocation needs no notice to arrive.** The gateway reads the grant store on every request, an
+   MCP call included. Any key the chat server holds to deliver to a Bot is short-lived and renewed by
+   the gateway, so a lost notice does not keep a revoked Bot or app in a channel.
+4. **Who is woken.** Each Bot member sets `wake` to `mentions` (the default: woken only when a
+   message names it in `mentions[]`) or `all` (woken by every message another member posts). A
+   member that is not woken costs nothing. Wakes count toward the hourly wake limits of
+   `POST /v1/crew/bots/{bot_id}/wake`. A message an app posts carries the app's own text, so
+   when it would wake a Bot (a non-empty `mentions[]`, or a member whose `wake` is `all`) the
+   app needs `bots:chat` as well as `bots:wake`, and the Bot's turn runs under the rules of
+   `bots:chat`: the Bot's own tools and permissions, the grant's memory setting, and, for a
+   grant issued to a third party's product, only a Bot whose every tool it runs without asking
+   is read-only. A credential that lacks either scope wakes no Bot. The `bots:wake` consent text
+   is unchanged: `POST /v1/crew/bots/{bot_id}/wake` still passes only a reference number.
+5. **Two streams.** Each channel has its own event stream with an opaque cursor that keeps its
+   shape when more than one gateway writes the channel. The same events are also sent on the
+   instance stream of `GET /v1/crew/events`. A message event carries a preview, never the full
+   text; the full text is read from `GET .../messages/{message_id}`. On a channel stream,
+   `410 resync_required` carries `oldest_cursor` and `latest_cursor` instead of `oldest_seq` and
+   `latest_seq`.
+6. **Approvals.** A tool approval a Bot's channel turn waits on is announced on the channel as
+   `approval.requested` and is answered at `POST /v1/crew/owner/approvals/{approval_id}/decision`,
+   as any other.
+7. **Stop and budget.** Anyone allowed may pause a channel or one Bot in it; only the owner resumes
+   or sets a Bot's budget in a channel. A Bot that spends its budget is paused with reason
+   `budget_exhausted` after its running turn ends.
+8. **Limits.** A Bot may create any number of channels: a channel in which nobody posts runs
+   nothing, and its turns are bounded by the wake limits and budgets. An app's grant keeps at
+   most 1,000 channels it created, the number artifacts and conversations already use; past
+   that, `POST /v1/crew/channels` is 403 `channel_limit_reached`, and closing does not make
+   room, because a closed channel is kept. A stored message is at most 64 KiB (a proposal: the
+   crew log line limit).
+9. **Storage later.** Phase 1 of channels is one gateway on one machine. Sharing a channel across
+   machines needs a shared append-only store with one writer per lane. The cursor and the
+   operations do not change when the store does.
+
+| Method | Path | Scope | Phase | Purpose |
+|---|---|---|---|---|
+| GET | `/v1/crew/channels` | `channels:read` | 2 | List channels |
+| POST | `/v1/crew/channels` | `channels:write` | 2 | Create a channel |
+| GET | `/v1/crew/channels/{channel_id}` | `channels:read` | 2 | Read a channel |
+| PATCH | `/v1/crew/channels/{channel_id}` | `channels:write` | 2 | Change a channel's name, purpose, rules or memo |
+| POST | `/v1/crew/channels/{channel_id}/close` | `channels:write` | 2 | Close a channel |
+| GET | `/v1/crew/channels/{channel_id}/members` | `channels:read` | 2 | List a channel's members |
+| POST | `/v1/crew/channels/{channel_id}/members` | `channels:write` | 2 | Add a member |
+| PATCH | `/v1/crew/channels/{channel_id}/members/{member_id}` | `channels:write` | 2 | Change a member's role, admin mark or wake setting |
+| DELETE | `/v1/crew/channels/{channel_id}/members/{member_id}` | `channels:write` | 2 | Remove a member, or leave |
+| POST | `/v1/crew/channels/{channel_id}/members/{member_id}/read` | `channels:write` | 2 | Record how far a member has read |
+| POST | `/v1/crew/channels/{channel_id}/messages` | `channels:write` | 2 | Post a message |
+| GET | `/v1/crew/channels/{channel_id}/messages` | `channels:read` | 2 | Read messages after a cursor |
+| GET | `/v1/crew/channels/{channel_id}/messages/{message_id}` | `channels:read` | 2 | Read one message in full |
+| POST | `/v1/crew/channels/{channel_id}/messages/{message_id}/reactions` | `channels:write` | 2 | Add a reaction |
+| DELETE | `/v1/crew/channels/{channel_id}/messages/{message_id}/reactions/{emoji}` | `channels:write` | 2 | Remove one's own reaction |
+| GET | `/v1/crew/channels/{channel_id}/events` | `channels:read` | 2 | A channel's event stream |
+| POST | `/v1/crew/channels/{channel_id}/pause` | `channels:manage` | 2 | Pause a channel |
+| POST | `/v1/crew/channels/{channel_id}/members/{member_id}/pause` | `channels:manage` | 2 | Pause one Bot in a channel |
+| GET | `/v1/crew/boards` | `work:read` | 2 | List boards |
+| GET | `/v1/crew/boards/{board_id}` | `work:read` | 2 | Read a board |
+| PATCH | `/v1/crew/boards/{board_id}` | `work:write` | 2 | Change a board's goal |
+| GET | `/v1/crew/boards/{board_id}/items` | `work:read` | 2 | List a board's items |
+| POST | `/v1/crew/boards/{board_id}/items` | `work:write` | 2 | Create an item |
+| GET | `/v1/crew/boards/{board_id}/items/{item_id}` | `work:read` | 2 | Read an item and its history |
+| POST | `/v1/crew/boards/{board_id}/items/{item_id}/bind` | machine owner, lead or worker Bot only (no app scope) | 2 | Hand an item to a worker |
+| POST | `/v1/crew/boards/{board_id}/items/{item_id}/reports` | machine owner, lead or worker Bot only (no app scope) | 2 | A worker's report |
+| POST | `/v1/crew/boards/{board_id}/items/{item_id}/decision` | machine owner, lead or worker Bot only (no app scope) | 2 | The lead's next instruction |
+| POST | `/v1/crew/boards/{board_id}/items/{item_id}/verdict` | machine owner, lead or worker Bot only (no app scope) | 2 | Record a check's result |
+| POST | `/v1/crew/boards/{board_id}/items/{item_id}/close` | machine owner, lead or worker Bot only (no app scope) | 2 | Close an item |
+| GET | `/v1/crew/boards/{board_id}/events` | `work:read` | 2 | A board's event stream |
+
+Owner operations for channels and boards:
+
+| Method | Path | Caller | Phase | Purpose |
+|---|---|---|---|---|
+| POST | `/v1/crew/owner/channels/pause-all` | owner | 2 | Pause every channel |
+| POST | `/v1/crew/owner/channels/{channel_id}/resume` | owner | 2 | Resume a channel |
+| POST | `/v1/crew/owner/channels/{channel_id}/members/{member_id}/resume` | owner | 2 | Resume one Bot in a channel |
+| PATCH | `/v1/crew/owner/channels/{channel_id}/members/{member_id}/budget` | owner | 2 | Set a Bot's budget in a channel |
+| GET | `/v1/crew/owner/channel-invitations` | owner | 3 | Invitations for the owner's Bots |
+| POST | `/v1/crew/owner/channel-invitations/{invitation_id}/decision` | owner | 3 | Accept or decline an invitation |
+| POST | `/v1/crew/owner/boards/{board_id}/items/{item_id}/steer` | owner | 2 | Tell a worker something |
+
 ### 4. Errors, request id, quota headers, idempotency
 
 #### 4.1 Error shape and codes
@@ -428,7 +531,7 @@ Every refusal under `/v1/` uses this body, including refusals from middleware (c
 tier checks, rate limits), so a client parses one format. The one exception is
 `/v1/chat/completions`: it is frozen as it is, so the refusals it already has keep their shape and
 status. The body can carry extra fields:
-`entitlement`, `oldest_seq` and `latest_seq`, `retry_after`, `final`, and `limit` (which
+`entitlement`, `oldest_seq` and `latest_seq` (`oldest_cursor` and `latest_cursor` on a channel or board stream, planned), `retry_after`, `final`, and `limit` (which
 concurrency or wake limit was hit).
 
 | HTTP | `type` | `code` | When |
@@ -452,6 +555,8 @@ concurrency or wake limit was hit).
 | 403 | `permission_error` | `artifact_limit_reached` | Proposed, 2026-12-13: on `POST /v1/crew/artifacts`, the app's grant keeps 1,000 artifacts. A delete makes room. Not 429: waiting does not help |
 | 403 | `permission_error` | `conversation_limit_reached` | On `POST /v1/conversations`: the app's grant keeps 1,000 conversations with no turn in them. A turn in one or a delete makes room. Not 429: waiting does not help |
 | 403 | `permission_error` | `file_storage_full` | Proposed, 2026-12-16: on `POST /v1/files`, the grant's files hold 512 MiB, the ceiling of one dashboard upload, each file counting at least 64 KiB. A delete makes room. Not 429: waiting does not help |
+| 403 | `permission_error` | `channel_limit_reached` | Planned, proposed amendment, 2026-12-16: on `POST /v1/crew/channels`, the app's grant keeps 1,000 channels it created. Not 429: waiting does not help |
+| 403 | `permission_error` | `not_bound` | Planned, proposed amendment, 2026-12-16: a worker reported on a work-ledger item it is not bound to |
 | 404 | `not_found_error` | `not_found`, `model_not_found` | Missing, or the caller may not know it exists |
 | 404 | `not_found_error` | `idempotency_result_gone` | Proposed, 2026-12-03: the first result of this `Idempotency-Key` is no longer kept; it is not run again |
 | 405 | `invalid_request_error` | `method_not_supported` | A method this API does not support |
@@ -459,6 +564,7 @@ concurrency or wake limit was hit).
 | 409 | `conflict_error` | `approval_already_resolved` | Someone answered first; the body's `final` carries the result |
 | 409 | `conflict_error` | `idempotency_key_in_use` | Proposed, 2026-12-03: a request with the same `Idempotency-Key` and the same body is still running; with `Retry-After`. On `POST /v1/responses` the body's `response_id` names the turn once it can be read back |
 | 409 | `conflict_error` | `grant_request_already_resolved` | Owner tier only: the grant request named on `POST /v1/crew/owner/grant-requests/{request_id}/decision` was already answered |
+| 409 | `conflict_error` | `channel_paused`, `channel_closed` | Planned, proposed amendment, 2026-12-16: a Bot posted in a paused channel, or anyone posted or added a member in a closed one |
 | 410 | `resync_required_error` | `resync_required` | The event cursor is stale or untrustworthy; the body carries `oldest_seq` and `latest_seq` |
 | 413 | `invalid_request_error` | `payload_too_large` | Input too large |
 | 422 | `invalid_request_error` | `idempotency_key_reused` | The same `Idempotency-Key` with a different body |
