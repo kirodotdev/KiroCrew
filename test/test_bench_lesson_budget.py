@@ -39,6 +39,7 @@ def test_the_same_seed_gives_the_same_report() -> None:
     first, again = bench.run_lesson_budget(200, seed=0), bench.run_lesson_budget(200, seed=0)
     assert again == first
     assert bench.format_lesson_budget_report([again]) == bench.format_lesson_budget_report([first])
+    assert bench.synthetic_lessons(50, 0) != bench.synthetic_lessons(50, 1)
 
 
 def test_a_tag_is_never_a_word_of_another_lesson() -> None:
@@ -61,7 +62,7 @@ def test_no_read_of_the_temp_store_goes_to_a_pool_child(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(recall_pool, "pool_enabled", lambda: True)
     monkeypatch.setattr(recall_pool, "offload", _offload)
-    assert bench.run_lesson_budget(200, seed=0).reached["topic_index"] == 5
+    assert bench.run_lesson_budget(200, seed=0).reached["recall"] == 5
     assert offloads == []
     assert recall_pool.offload is _offload
 
@@ -89,3 +90,8 @@ def test_the_action_is_listed_and_runs_from_the_cli(
     assert "STORE 200 lessons (seed 0):" in out
     assert "standing rules, inferred     19 of 24" in out
     assert "brought back by recall         5 of 5" in out
+    assert "topic_index" not in out
+
+    seeded = _parser().parse_args(["bench", "lesson-budget", "--size", "200", "--seed", "1"])
+    assert bench_cmd(seeded) == 0
+    assert "STORE 200 lessons (seed 1):" in capsys.readouterr().out

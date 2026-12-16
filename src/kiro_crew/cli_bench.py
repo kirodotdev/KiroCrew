@@ -271,7 +271,7 @@ def register_bench_parser(sub: argparse._SubParsersAction) -> None:
         description=(
             "Counts the rules and findings the session-start block carries on a made-up "
             "store, and which path brings a left-out rule back: the first message, the "
-            "per-message read, the topic index or the recall call."
+            "per-message read or the recall call."
         ),
     )
     lb.add_argument(

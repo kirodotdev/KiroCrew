@@ -7,8 +7,9 @@ the block left out, which recovery path brings that rule back.
 
 The store is a throwaway ``VectorMemoryStore`` filled through ``write_lesson``, each row dated by
 ``lesson_recall._store_clock_at``. No embedder is set, so every row is stored without a vector,
-ranking is keyword-only, the topic index groups rules by category and is read outside any recall
-pool child, and a seed gives the same numbers. The production functions it drives:
+ranking is keyword-only, and a seed gives the same numbers. The topic index is not measured: with no
+vectors it groups the left-out rules by category, and every row of this store is ``knowledge``, so
+one topic would hold them all. The production functions it drives:
 
 * the session-start block: ``VectorMemoryStore.get_lessons_context`` with ``background=True``, the
   ``context_assembly.budget`` caps (``lessons``, ``lessons_startup``, ``lesson_experience``;
@@ -18,8 +19,6 @@ pool child, and a seed gives the same numbers. The production functions it drive
 * the per-message read (``memory.inject_lessons_per_turn`` on): ``VectorMemoryStore.turn_lessons``
   with ``store_admission``'s row and character bounds, its turn-lesson scrub, and a
   ``_ShownLessons`` record holding the session-start block;
-* the topic index (``memory.lesson_topic_index`` set to ``enforce``): the session-start call again;
-  a rule counts when a topic that ``memory_lesson_topic_index.render`` returns holds it;
 * the recall call: ``VectorMemoryStore.recall`` with the ``memory_recall`` cap of 3,000 characters.
 
 A rule counts as present in a text when its unique tag word is. Findings are the ``on_topic`` tier;
@@ -36,18 +35,13 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Iterator
 
-from kiro_crew import memory_lesson_topic_index as _topic_index
 from kiro_crew import recall_pool as _recall_pool
 from kiro_crew.config.fields import field_default
 from kiro_crew.config.memory_sections import MemoryConfig
 from kiro_crew.context_assembly import budget as _budgets
 from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import store_admission as _admission
-from kiro_crew.eval.bench.lesson_recall import (
-    _FIRST_RULE_WRITTEN_AT,
-    _store_clock_at,
-    _stored_rule_text,
-)
+from kiro_crew.eval.bench.lesson_recall import _FIRST_RULE_WRITTEN_AT, _store_clock_at
 from kiro_crew.vector_memory import LessonWriteOutcome, VectorMemoryStore
 
 DEFAULT_SIZES: tuple[int, ...] = (200, 2000)
@@ -56,13 +50,13 @@ RECALL_CAP = 3000  #: the ``memory_recall`` tool's default cap
 _WINDOW_TOKENS = 200_000  #: the caps are resolved for it; only ``protected_context`` reads it
 _STANDING_SHARE, _USER_TAUGHT_SHARE = 0.5, 0.6  #: standing among lessons; user-taught among those
 _FILLER_WORDS = 20
-PATHS: tuple[str, ...] = ("first_message", "per_message", "topic_index", "recall")
+PATHS: tuple[str, ...] = ("first_message", "per_message", "recall")
 
 _SYLLABLES = (
     "zor vek plin tash mur quet bral dov fen grix hal isk jorn kel lum nar osk pryd "
     "rask sul trev ulm vaud wex yarn brim clov drax elth gorv"
 ).split()
-_TOPICS = tuple(
+_SUBJECTS = tuple(
     "branch rebase worktree,fixture snapshot harness,migration schema index,pipeline runner "
     "artifact,endpoint payload header,timezone calendar cutoff,token vault rotation".split(",")
 )
@@ -75,7 +69,6 @@ class _Lesson:
     tag: str
     rule: str
     negative: str | None
-    category: str
     standing: bool
     user_taught: bool
     question: str
@@ -97,11 +90,11 @@ def synthetic_lessons(size: int, seed: int) -> list[_Lesson]:
             continue
         tags.add(tag)
         words = [_word(rng) for _ in range(_FILLER_WORDS)]
-        topic_index = rng.randrange(len(_TOPICS))
+        subject = _SUBJECTS[rng.randrange(len(_SUBJECTS))]
         event = rng.choice(_EVENTS)
         standing = rng.random() < _STANDING_SHARE
         rule = (
-            f"{rng.choice(_VERBS)} the {tag} {_TOPICS[topic_index]} step before {event}, "
+            f"{rng.choice(_VERBS)} the {tag} {subject} step before {event}, "
             f"then {' '.join(words)}."
         )
         negative = f"skip the {tag} check because {words[0]} passed" if rng.random() < 0.7 else None
@@ -110,7 +103,6 @@ def synthetic_lessons(size: int, seed: int) -> list[_Lesson]:
                 tag=tag,
                 rule=rule,
                 negative=negative,
-                category=f"topic{topic_index}",
                 standing=standing,
                 user_taught=standing and rng.random() < _USER_TAUGHT_SHARE,
                 question=f"Before {event}, what about {tag} with {words[0]} and {words[1]}?",
@@ -142,8 +134,7 @@ def _shown_and_total(lessons: list[_Lesson], text: str) -> tuple[int, int]:
 @contextmanager
 def _reads_in_process() -> Iterator[None]:
     """Keep every read of the temporary store in this process: a recall pool child would open the
-    store's database and keep it open, so the ``render`` observed below would not be the one that
-    ran, and the temporary folder could not be removed while the child holds the file."""
+    store's database, and the temporary folder could not be removed while the child holds it."""
     offload = _recall_pool.offload
     _recall_pool.offload = lambda *_args, **_kwargs: None
     try:
@@ -152,26 +143,7 @@ def _reads_in_process() -> Iterator[None]:
         _recall_pool.offload = offload
 
 
-@contextmanager
-def _topic_keys_named() -> Iterator[set[str]]:
-    """Collect the topic keys ``render`` names."""
-    named: set[str] = set()
-    original = _topic_index.render
-
-    def _render(*args, **kwargs):
-        index, shown = original(*args, **kwargs)
-        for topic in shown:
-            named.update(topic.keys)
-        return index, shown
-
-    _topic_index.render = _render
-    try:
-        yield named
-    finally:
-        _topic_index.render = original
-
-
-def _startup_block(store: VectorMemoryStore, query_text: str, topic_index: str = "off") -> str:
+def _startup_block(store: VectorMemoryStore, query_text: str) -> str:
     caps = _budgets._resolve_caps_cached(_WINDOW_TOKENS)
     return store.get_lessons_context(
         query_text=query_text,
@@ -183,30 +155,25 @@ def _startup_block(store: VectorMemoryStore, query_text: str, topic_index: str =
         authority_order=field_default(MemoryConfig, "rule_authority_order"),
         lesson_fold=field_default(MemoryConfig, "lesson_fold"),
         relevance_rule=field_default(MemoryConfig, "relevance_rule"),
-        lesson_topic_index=topic_index,
+        lesson_topic_index=field_default(MemoryConfig, "lesson_topic_index"),
     )
 
 
-def _write(store: VectorMemoryStore, lessons: list[_Lesson]) -> dict[str, _Lesson]:
-    """Write every lesson; return ``{stored key: lesson}``, refusing a merged write."""
+def _write(store: VectorMemoryStore, lessons: list[_Lesson]) -> None:
+    """Write every lesson, refusing a merged write."""
     for index, les in enumerate(lessons):
         with _store_clock_at(_FIRST_RULE_WRITTEN_AT + timedelta(microseconds=index)):
             result = store.write_lesson(
                 les.rule,
-                category=les.category,
                 negative=les.negative,
                 source="user_explicit" if les.user_taught else "consolidation",
                 applies="always" if les.standing else "on_topic",
             )
         if result.outcome is not LessonWriteOutcome.INSERTED or result.superseded:
             raise RuntimeError(f"synthetic lesson {index} was not stored as written")
-    by_rule = {les.rule: les for les in lessons}
-    return {row["key"]: by_rule[_stored_rule_text(row)] for row in store.get_lessons()}
 
 
-def run_lesson_budget(
-    size: int, *, seed: int = 0, questions: int = DEFAULT_QUESTIONS
-) -> LessonBudgetReport:
+def run_lesson_budget(size: int, *, seed: int = 0) -> LessonBudgetReport:
     """Build a *size*-lesson store from *seed* and measure the budget on it."""
     lessons = synthetic_lessons(size, seed)
     report = LessonBudgetReport(size=size, seed=seed)
@@ -214,7 +181,7 @@ def run_lesson_budget(
         store = VectorMemoryStore(db_path=Path(tmp) / "memory.db")
         try:
             store.init()
-            by_key = _write(store, lessons)
+            _write(store, lessons)
             base = _startup_block(store, "")
             report.startup_chars = len(base)
             user = [les for les in lessons if les.user_taught]
@@ -222,11 +189,8 @@ def run_lesson_budget(
             report.rules_user = _shown_and_total(user, base)
             report.rules_inferred = _shown_and_total(inferred, base)
             report.findings = _shown_and_total([les for les in lessons if not les.standing], base)
-            with _topic_keys_named() as named:
-                _startup_block(store, "", topic_index="enforce")
-            indexed = {by_key[key].tag for key in named if key in by_key}
             left_out = [les for les in lessons if les.standing and not _present(les, base)]
-            sample = random.Random(seed).sample(left_out, min(questions, len(left_out)))
+            sample = random.Random(seed).sample(left_out, min(DEFAULT_QUESTIONS, len(left_out)))
             report.questions = len(sample)
             for les in sample:
                 turn = store.turn_lessons(
@@ -240,7 +204,6 @@ def run_lesson_budget(
                 hits = {
                     "first_message": _present(les, _startup_block(store, les.question)),
                     "per_message": any(_present(les, f" {text} ") for _key, text in turn),
-                    "topic_index": les.tag in indexed,
                     "recall": _present(les, recalled.get("lessons_context") or ""),
                 }
                 for path, hit in hits.items():
