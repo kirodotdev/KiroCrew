@@ -122,6 +122,23 @@ class TestRegisterWidgets:
         assert widget_artifacts.register_widgets(text, "ts-8", "chat-1") == []
         assert store.list() == []
 
+    def test_widgets_after_a_glued_fence_close_are_registered(self, store: ArtifactStore) -> None:
+        """The chat draws every widget after a closing fence glued to prose.
+
+        Each needs the artifact its title and star probe for, under the slug of
+        the body the chat draws.
+        """
+        text = (
+            '```diff\n-old\n+new\n```**Summary**\n<mcwidget title="Summary"><b>Q3</b></mcwidget>\n'
+            '<mcwidget title="Code">\n```js\nlet a = 1\n```</mcwidget>\n'
+            '<mcwidget title="Chart">c</mcwidget>'
+        )
+        slugs = widget_artifacts.register_widgets(text, "ts-glued", "chat-1")
+        bodies = ["<b>Q3</b>", "```js\nlet a = 1\n```", "c"]
+        assert slugs == [derive_widget_body_slug("ts-glued", b) for b in bodies]
+        assert [store.get(s).content for s in slugs] == bodies
+        assert sorted(a.slug for a in store.list(session_key="chat-1")) == sorted(slugs)
+
     def test_store_failure_does_not_raise(
         self, store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
