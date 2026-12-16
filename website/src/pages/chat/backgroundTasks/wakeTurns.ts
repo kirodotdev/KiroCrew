@@ -9,10 +9,10 @@
 import type { ChatMessage } from '../../../types'
 import type { BackgroundTask } from '../../../api/client/backgroundTasks'
 import { isTurnEnd, opensRunTurn } from '../groupDisplayItems'
-import { wakeOrigin, type WakeOrigin } from './wakeRows'
+import { liveWakeStart, wakeOrigin, type LiveWake, type WakeOrigin } from './wakeRows'
 import { isSystemNoticeRow } from '../../../lib/systemNotice'
 
-export { wakeOrigin, wakeTurnStartingAt, type WakeOrigin } from './wakeRows'
+export { wakeOrigin, wakeTurnStartingAt, type LiveWake, type WakeOrigin } from './wakeRows'
 
 /** The newest row before *before* that opens a turn: a prompt, or a row a
  *  cron, a sub-agent delivery or a nudge opened its turn with. A steer joins
@@ -37,6 +37,14 @@ function currentWake(messages: readonly ChatMessage[], before = messages.length)
   return null
 }
 
+/** The announced wake turn (*live*) when row *at* is one of its rows: after
+ *  the point the announcement recorded, with no opener since. */
+function announcedWake(messages: readonly ChatMessage[], live: LiveWake | null, at = messages.length): WakeOrigin | null {
+  if (!live) return null
+  const start = liveWakeStart(messages, live, opensRunTurn)
+  return start >= 0 && at >= start ? live.origin : null
+}
+
 /**
  * The approval a turn the agent started for a finished task waits on: an
  * unresolved approval row after the last prompt whose newest reply segment
@@ -44,14 +52,14 @@ function currentWake(messages: readonly ChatMessage[], before = messages.length)
  * never taken for one; the task row then links to the card instead of saying
  * the same again.
  */
-export function pendingWakeApproval(messages: readonly ChatMessage[], tasks: readonly BackgroundTask[]): { taskId: string; toolCallId: string } | null {
+export function pendingWakeApproval(messages: readonly ChatMessage[], tasks: readonly BackgroundTask[], live: LiveWake | null = null): { taskId: string; toolCallId: string } | null {
   const u = lastOpenerIndex(messages)
   for (let k = messages.length - 1; k > u; k--) {
     const m = messages[k]
     if (m.role !== 'permission' || m.meta?.resolved) continue
     const id = m.meta?.tool_call_id
     if (typeof id !== 'string' || !id) continue
-    const wake = currentWake(messages, k)
+    const wake = currentWake(messages, k) ?? announcedWake(messages, live, k)
     if (!wake) return null
     const named = wake.taskId ? tasks.find(t => t.id === wake.taskId) : undefined
     const task = named ?? [...tasks].filter(t => t.status !== 'running' && t.ended_at)
@@ -63,9 +71,10 @@ export function pendingWakeApproval(messages: readonly ChatMessage[], tasks: rea
 }
 
 /** Whether the turn now running is one the agent started for a task: its
- *  newest reply segment says so. A turn with no segment yet is not taken for one. */
-export function turnIsWake(messages: readonly ChatMessage[]): boolean {
-  return currentWake(messages) !== null
+ *  newest reply segment says so, or, before it has one, *live* (the wake turn
+ *  `background_wake_turn` announced). Never a turn a prompt or other row opened. */
+export function turnIsWake(messages: readonly ChatMessage[], live: LiveWake | null = null): boolean {
+  return currentWake(messages) !== null || announcedWake(messages, live) !== null
 }
 
 const PROMPT_MAX = 80
