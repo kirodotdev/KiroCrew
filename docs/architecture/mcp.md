@@ -3190,6 +3190,9 @@ its stderr as `kirocrew: MCP server resolved program: ...`, the stream its
 unstartable line uses; the fallback logs it at INFO as `fallback: ...`. A miss
 is recorded before the refusal. The line carries no arguments or env values,
 and the home folder is written `~`. Pinned by `test/test_program_resolution.py`.
+With the runtime fabric on, on Windows only, the lazy launcher (`kas_mcp_lazy`) is a
+third: it prints the same line on its stderr from its own copy of the lookup and the
+format, pinned by `test/test_kas_env_shim_windows_copy.py`.
 
 ### Stub argument transport
 
