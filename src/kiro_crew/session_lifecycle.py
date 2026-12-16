@@ -220,6 +220,7 @@ class SessionLifecycleOwner(Protocol):
 
     _cfg: Any
     _provider_factory: ProviderFactory | None
+    _factory_cfg: Any
     _sessions: MutableMapping[str, _SessionEntry]
     _lock: asyncio.Lock
     _closing: bool

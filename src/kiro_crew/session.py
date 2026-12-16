@@ -899,6 +899,10 @@ class SessionManager:
         # whatever the last load in this process happened to publish.
         self._adopted_autocompact_pct = published_autocompact_pct()
         self._provider_factory = provider_factory
+        # The config the factory was built from. A change outside the factory's
+        # paths adopts ``_cfg`` alone, so a check of where a new session starts
+        # reads this one (``_live_session_off_slot_backend``).
+        self._factory_cfg = cfg
         # Installed by the dashboard once its state exists (set_subagent_probe);
         # None means "no dashboard, so no children can be attached".
         self._subagent_probe: "Callable[[str], bool | Awaitable[bool]] | None" = None
