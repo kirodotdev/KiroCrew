@@ -9429,6 +9429,7 @@
       "random_domain_note": "কন্টেন্ট একটি এলোমেলো *.cloudfront.net ডোমেইনে পরিবেশিত হয় — এমন কিছু প্রকাশ করবেন না যা আপনি খোলা ইন্টারনেটে রাখতে চাইবেন না।",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "আর্টিফ্যাক্ট ডিপ্লয় করতে WSL (Windows Subsystem for Linux)-এ {{productName}} গেটওয়ে চালাও। ডিপ্লয় স্ক্রিপ্টের জন্য bash শেল দরকার, যা নেটিভ Windows-এ নেই।",
       "recall_title": "সাইট প্রত্যাহার করবেন?",
       "recall_button": "সাইট প্রত্যাহার করুন",
       "destroy_title": "সাইট ডেস্ট্রয় করবেন?",

@@ -9245,6 +9245,7 @@
       "random_domain_note": "콘텐츠는 임의의 *.cloudfront.net 도메인에서 제공됩니다 — 공개 인터넷에 올리고 싶지 않은 것은 게시하지 마세요.",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "아티팩트를 배포하려면 WSL (Windows Subsystem for Linux)에서 {{productName}} 게이트웨이를 실행하세요. 배포 스크립트에는 bash 쉘이 필요한데 네이티브 Windows에는 없습니다.",
       "recall_title": "사이트를 회수하시겠습니까?",
       "recall_button": "사이트 회수",
       "destroy_title": "사이트를 파기하시겠습니까?",

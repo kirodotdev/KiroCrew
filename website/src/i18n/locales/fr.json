@@ -9613,6 +9613,7 @@
       "random_domain_note": "Le contenu est servi sur un domaine *.cloudfront.net aléatoire — ne publiez rien que vous ne mettriez pas sur l'Internet ouvert.",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "Lance la passerelle {{productName}} sous WSL (Windows Subsystem for Linux) pour déployer des artefacts. Les scripts de déploiement exigent un shell bash, absent de Windows natif.",
       "recall_title": "Retirer le site ?",
       "recall_button": "Retirer le site",
       "destroy_title": "Détruire le site ?",

@@ -9613,6 +9613,7 @@
       "random_domain_note": "El contenido se sirve en un dominio *.cloudfront.net aleatorio: no publiques nada que no pondrías en la Internet abierta.",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "Esta instalación no permite aprovisionar infraestructura en una cuenta en la nube, por lo que el despliegue de artefactos no está disponible. Ponte en contacto con tu administrador si crees que se trata de un error.",
+      "cloud_deployment_disabled_windows_detail": "Ejecuta el gateway de {{productName}} en WSL (Windows Subsystem for Linux) para desplegar artefactos. Los scripts de despliegue necesitan un shell bash, que Windows nativo no tiene.",
       "recall_title": "¿Retirar el sitio?",
       "recall_button": "Retirar el sitio",
       "destroy_title": "¿Destruir el sitio?",

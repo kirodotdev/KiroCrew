@@ -9245,6 +9245,7 @@
       "random_domain_note": "コンテンツはランダムな *.cloudfront.net ドメインで配信されます。オープンなインターネットに置きたくないものは公開しないでください。",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "アーティファクトをデプロイするには、WSL (Windows Subsystem for Linux) で {{productName}} のゲートウェイを実行してください。デプロイスクリプトには bash シェルが必要ですが、ネイティブの Windows にはありません。",
       "recall_title": "サイトを撤回しますか？",
       "recall_button": "サイトを撤回",
       "destroy_title": "サイトを完全に削除しますか？",

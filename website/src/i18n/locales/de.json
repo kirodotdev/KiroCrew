@@ -9429,6 +9429,7 @@
       "random_domain_note": "Inhalte werden unter einer zufälligen *.cloudfront.net-Domain bereitgestellt – veröffentliche nichts, was du nicht ins offene Internet stellen würdest.",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "Führe das {{productName}}-Gateway unter WSL (Windows Subsystem for Linux) aus, um Artefakte bereitzustellen. Die Bereitstellungsskripte brauchen eine Bash-Shell, die es unter nativem Windows nicht gibt.",
       "recall_title": "Website zurückziehen?",
       "recall_button": "Website zurückziehen",
       "destroy_title": "Website zerstören?",
