@@ -75,6 +75,7 @@ const {
 const { attachFrameLoadLogging } = require("./frame-load-log");
 const { attachWindowFocusLog } = require("./window-focus-log");
 const { attachPaneAssetJournal } = require("./pane-asset-journal");
+const { relayPaneLoadFailures } = require("./pane-load-failure");
 const { createMemoryWatchLog } = require("./memory-watch-log");
 const { createCageTrace } = require("./cage-trace");
 const { profilingEnabled } = require("./perf-metrics");
@@ -410,6 +411,7 @@ function createWindowLifecycle(options) {
     // A replaced renderer reads the font size captured in webPreferences above,
     // which predates any pick the user has made since. Re-push it per load.
     trackFontSizeChrome(view);
+    relayPaneLoadFailures(view.webContents); // a failed pane load reaches the dashboard
 
     // Teardown order is load-bearing: no embedded view may outlive the page it
     // is composited over. Close the dashboard WebContents only after releasing

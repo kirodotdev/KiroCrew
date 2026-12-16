@@ -1061,6 +1061,8 @@ describe("dashboard window wiring order", () => {
       // trackFontSizeChrome: a replaced renderer reads the font size captured
       // in webPreferences, so the stored size is re-pushed on every load.
       "view.on:did-finish-load",
+      // relayPaneLoadFailures: a pane's failed load reaches the dashboard.
+      "view.on:did-fail-load",
       "win.on:closed",
       "win.on:resize",
       "win.on:closed",
