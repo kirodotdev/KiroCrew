@@ -1215,9 +1215,10 @@ class TestWslLaunchers:
         assert refusal is not None
         assert refusal.code == name_grant.DISPATCHER
 
-    def test_an_alias_for_wslg_stays_refused(self, win, tmp_path):
+    @pytest.mark.parametrize("target", ["wslg.exe", "ubuntu.exe"])
+    def test_an_alias_for_a_launcher_stays_refused(self, apps, win, tmp_path, target):
         _, user_dir, _ = win
-        real = _file(tmp_path / "Program Files" / "WSL", "wslg.exe")
+        real = _file(tmp_path / "Program Files" / "WSL", target)
         try:
             os.symlink(real, user_dir / "runner.exe")
         except OSError:
