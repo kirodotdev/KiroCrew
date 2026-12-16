@@ -42,7 +42,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable
 
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
@@ -393,6 +393,8 @@ def desktop_app_running(root: Path | None = None) -> bool:
     root = install_dir() if root is None else root
     if root is None:
         return False
+    from kiro_crew.platform_compat import windows_powershell_env
+
     paths = "\n".join(str(root / name) for name in APP_EXECUTABLES)
     try:
         proc = subprocess.run(
@@ -402,7 +404,7 @@ def desktop_app_running(root: Path | None = None) -> bool:
             encoding="utf-8",
             errors="replace",
             timeout=_APP_PROBE_TIMEOUT_SECS,
-            env=_powershell_env(os.environ, KC_APP_PATHS=paths),
+            env=windows_powershell_env(os.environ, KC_APP_PATHS=paths),
             stdin=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError, DesktopUpdateError):
@@ -605,19 +607,11 @@ def _powershell() -> str:
     return found
 
 
-def _powershell_env(base: Mapping[str, str], **extra: str) -> dict[str, str]:
-    """*base* plus *extra*, without ``PSModulePath``, for a Windows PowerShell child.
-
-    Windows upper-cases ``os.environ`` keys, so the match ignores case.
-    """
-    env = {key: value for key, value in base.items() if key.upper() != "PSMODULEPATH"}
-    env.update(extra)
-    return env
-
-
 def read_signature(path: Path) -> dict[str, Any]:
     """``{"status", "signer", "timestamped"}`` from ``Get-AuthenticodeSignature``."""
-    env = _powershell_env(os.environ, KC_SIG_PATH=str(path))
+    from kiro_crew.platform_compat import windows_powershell_env
+
+    env = windows_powershell_env(os.environ, KC_SIG_PATH=str(path))
     try:
         proc = subprocess.run(
             [_powershell(), "-NoProfile", "-NonInteractive", "-Command", _SIGNATURE_SCRIPT],
@@ -1124,13 +1118,13 @@ def _spawn_detached(argv: list[str], env: dict[str, str] | None = None) -> int:
     """Start *argv* so it outlives this process; return its pid.
 
     *env*, when given, is the whole environment of the new process, else this
-    process's; either way without ``PSModulePath`` (:func:`_powershell_env`), and
+    process's; either way without ``PSModulePath`` (``windows_powershell_env``), and
     with the program lookup Kiro Crew's own starts keep, which ``os.environ`` does
     not hold (platform-compat.md, "Windows program lookup").
     """
     from kiro_crew import platform_compat
 
-    child_env = _powershell_env(os.environ if env is None else env)
+    child_env = platform_compat.windows_powershell_env(os.environ if env is None else env)
     if _on_windows() and platform_compat._NO_CWD_LOOKUP not in os.environ:
         child_env[platform_compat._NO_CWD_LOOKUP] = platform_compat._NO_CWD_LOOKUP_OURS
     # A hidden console, not DETACHED_PROCESS: Windows PowerShell started with no
@@ -1305,7 +1299,7 @@ def hand_off(
     env = None
     if restart:
         env = {**os.environ, **platform_compat.kept_for_reexec()}
-        # The helper runs without PSModulePath (_powershell_env), and its
+        # The helper runs without PSModulePath (windows_powershell_env), and its
         # environment becomes the successor's, so this gateway's own value
         # travels under another name for Restart-Gateway to put back.
         env.pop(SUCCESSOR_MODULE_PATH_ENV, None)

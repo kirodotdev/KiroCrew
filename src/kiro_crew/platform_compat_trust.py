@@ -25,7 +25,7 @@ import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 from kiro_crew.platform_compat_native import _ACCESS_HONOURS_EFFECTIVE_IDS, IS_POSIX, IS_WINDOWS
 
@@ -214,6 +214,20 @@ def windows_powershell_profile_paths() -> tuple[str, ...] | None:
     return tuple(
         os.path.join(documents, subdir, filename) for subdir, filename in _POWERSHELL_USER_PROFILES
     )
+
+
+def windows_powershell_env(base: Mapping[str, str], **extra: str) -> dict[str, str]:
+    """*base* plus *extra*, without ``PSModulePath``, for a Windows PowerShell 5.1 child.
+
+    A gateway started from a PowerShell 7 window inherits 7's module path, and
+    5.1 reading it loads 7's copies of shared modules, which can fail
+    (``Microsoft.PowerShell.Security`` does). Without the variable 5.1 builds its
+    own path from the registry. Windows upper-cases ``os.environ`` keys, so the
+    match ignores case.
+    """
+    env = {key: value for key, value in base.items() if key.upper() != "PSMODULEPATH"}
+    env.update(extra)
+    return env
 
 
 # Names already probed for the diagnostic below, so the message costs one PATH

@@ -48,7 +48,7 @@ from kiro_crew.platform_compat_proctable import (
     read_proc_stat,
     read_proc_status_int,
 )
-from kiro_crew.platform_compat_trust import trusted_system_bin
+from kiro_crew.platform_compat_trust import trusted_system_bin, windows_powershell_env
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 
@@ -1152,6 +1152,7 @@ def process_command_line(pid: int) -> str:
                     stderr=subprocess.DEVNULL,
                     timeout=10,
                     creationflags=_SUBPROCESS_NO_WINDOW,
+                    env=windows_powershell_env(os.environ),
                     **UTF8_TEXT,
                 )
                 text = "".join(chr(int(unit)) for unit in out.split())
