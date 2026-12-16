@@ -669,6 +669,19 @@ describe('Wrapped', () => {
     expect(screen.getByTestId('wrapped-save-row')).toBeEnabled()
   })
 
+  it('brings Share back on all 5 cards when the live policy permits a site', async () => {
+    dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: [] })
+    const { queryClient } = renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    const sheet = await screen.findByRole('dialog', { name: /2026/ })
+    fireEvent.click(within(sheet).getByRole('button', { name: /all 5/i }))
+    await waitFor(() => expect(screen.queryByTestId('wrapped-share')).toBeNull(), EXPORT_CHAIN)
+
+    dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: ['x'] })
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['dashboardConfig'] }) })
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+  })
+
   it('on all 5 cards, a failed site read at the tap says why and leaves no menu open', async () => {
     await openAllCards()
     const share = screen.getByTestId('wrapped-share')

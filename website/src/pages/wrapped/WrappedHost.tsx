@@ -208,14 +208,17 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   const [toast, setToast] = useState('')
   const [error, setError] = useState('')
   const [policy, setPolicy] = useState<Awaited<ReturnType<typeof readShareSites>> | null>(null)
-  // Read when the sheet opens and on every choice change, never inside the
-  // Share tap: a network wait there outlasts the tap's user activation.
+  const livePolicy = useSharePolicy()
+  const liveSites = livePolicy.sites?.join(',')
+  // Read when the sheet opens, on every choice change and when the live policy
+  // lists other sites, never inside the Share tap: a network wait there
+  // outlasts the tap's user activation.
   useEffect(() => {
     let live = true
     setPolicy(null)
     void readShareSites().then(read => { if (live) setPolicy(read) })
     return () => { live = false }
-  }, [mode, pick])
+  }, [mode, pick, liveSites])
   const currentPolicy = async () => {
     const read = await readShareSites()
     setPolicy(read)
@@ -303,7 +306,6 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   // then opens the site menu). The sheet's own read on a choice change must
   // permit them all too, so neither copy can widen it.
   const hasPanel = !!navigator.share && !!navigator.canShare
-  const livePolicy = useSharePolicy()
   const mayShareNatively = !held && hasPanel && livePolicy.state === 'allowed' && !livePolicy.settling
     && SHARE_SITES.every(s => !!livePolicy.sites?.includes(s))
     && !!policy && !policy.failed && SHARE_SITES.every(s => policy.sites.includes(s))
