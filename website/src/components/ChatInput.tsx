@@ -1068,8 +1068,8 @@ function ChatInput({
           fused to the composer's top shares its pane instead of meeting it at a
           seam; it is always mounted so an approval landing never remounts the
           editor. It wears the same neutral `glass-shadow` as every other glass
-          pane (its tint and shadow do not change on focus; a ring on its edge
-          shows the editor has focus, liquid-glass.css), and adds the approval glow
+          pane (and, like every glass pane, does not change on focus -- no theme
+          color, no step; the caret is the indicator), and adds the approval glow
           while a decision is pending: the glow takes the shadow slot. */}
       <Glass
         // A capsule in the one-row shape: the radius is half the row's height
@@ -1206,8 +1206,8 @@ function ChatInput({
         transition={{ type: 'spring', damping: 26, stiffness: 280, mass: 0.7 }}
         // This element clips its content for the height:0 exit, and it paints
         // no shadow of its own: it belongs to the Glass dock pane that wraps it
-        // (`.glass-shadow`, index.css) and sits outside this clip. On focus
-        // only the pane's edge changes (a ring, liquid-glass.css).
+        // (`.glass-shadow`, index.css) and sits outside this clip. The pane does
+        // not change on focus (maintainer decision; the caret is the indicator).
         // With an approval box attached above, that pane wears `approval-glow`,
         // whose warn glow takes the shadow slot.
         style={{ overflow: 'hidden' }}
@@ -1473,7 +1473,7 @@ function ChatInput({
           data-composer-typo
           // Chromium paints no `text-overflow` on a `::placeholder`, so the cut tail
           // fades out instead, the way the app's other cut edges do.
-          className={/* focus-cue-ok: the focus cue is on the glass dock holding this textarea (a ring on the pane edge while `[data-composer-input]` has focus, liquid-glass.css), not on the textarea itself. */ `relative block w-full [scrollbar-gutter:stable] bg-transparent border-none ${INPUT_TYPO} text-text outline-hidden min-h-[44px] max-h-[50vh] placeholder:text-muted resize-none ${placeholderIsHint ? 'placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:[mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)] placeholder:[-webkit-mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)]' : ''} ${manualHeight !== null ? 'flex-1' : ''} ${disabled ? 'opacity-40 pointer-events-none' : ''} ${optimizing ? 'opacity-30' : ''}`}
+          className={/* focus-cue-ok: maintainer decision -- the glass dock holding this textarea does not change on focus (no ring, no colour, no shadow step; index.css `.glass-shadow`), and a ring on the textarea itself is not wanted either; the caret is the composer's focus indicator. */ `relative block w-full [scrollbar-gutter:stable] bg-transparent border-none ${INPUT_TYPO} text-text outline-hidden min-h-[44px] max-h-[50vh] placeholder:text-muted resize-none ${placeholderIsHint ? 'placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:[mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)] placeholder:[-webkit-mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)]' : ''} ${manualHeight !== null ? 'flex-1' : ''} ${disabled ? 'opacity-40 pointer-events-none' : ''} ${optimizing ? 'opacity-30' : ''}`}
           style={{ unicodeBidi: 'plaintext', textAlign: 'start', ...(manualHeight !== null ? { height: '100%' } : {}) }}
           placeholder={activePlaceholder}
           // A disabled composer takes no keystrokes either: `pointer-events-none`

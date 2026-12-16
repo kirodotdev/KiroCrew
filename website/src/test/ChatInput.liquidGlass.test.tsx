@@ -1,7 +1,7 @@
 /**
  * The composer sits inside ONE Liquid Glass dock pane (`composer-dock`, built
  * from components/Glass.tsx): `--glass-tint` over the blurred transcript, the
- * `--glass-band` light bands, `--glass-edge` side lines, a ring only while the editor has focus, and the neutral
+ * `--glass-band` light bands, `--glass-edge` side lines, no ring, and the neutral
  * `glass-shadow` for depth. The pane also holds an approval bar fused to the composer's top and the
  * collapsed bar, so those share the material instead of meeting it at a seam;
  * the wrapper's own surface and border are therefore transparent in every mode
@@ -188,12 +188,13 @@ describe('composer liquid glass', () => {
     expect(FOLLOW_UP_BAR_SRC).toMatch(/className=\{`flex \$\{CHIP_ROW_GAP\} overflow-x-auto items-end py-1 -my-1`\}/)
   })
 
-  it('gives every solidified pane the same 1px --pane-edge outline', () => {
+  it('gives every solidified pane the same 1px --pane-edge outline, unchanged on focus', () => {
     // The material's edges live in the hidden layers, so a solid pane has no
     // edge of its own -- a white card on a white page vanished. One hairline of
-    // --pane-edge as an inset outline, the same on the composer and on a chip;
-    // only the composer's focus ring (pinned below) outranks it.
-    // prefers-contrast paints its own 1px --text outline.
+    // --pane-edge (--border in light, a 3:1 --muted mix in dark) as an inset outline, the same on the composer
+    // and on a chip, and nothing changes it on focus (a pane does not change
+    // on focus in any mode) -- as every card looked before the glass. prefers-contrast paints
+    // its own 1px --text outline.
     for (const block of [/@supports not \(\(backdrop-filter[\s\S]*?\n\}/, /@media \(prefers-reduced-transparency: reduce\)\{[\s\S]*?\n\}/]) {
       const rule = INDEX_CSS.match(block)?.[0] ?? ''
       expect(rule, String(block)).toContain('.liquid-glass{ outline:1px solid var(--pane-edge) !important; outline-offset:-1px }')
@@ -245,21 +246,18 @@ describe('composer liquid glass', () => {
 
   // Every glass surface, the session composer included, wears the neutral
   // `glass-shadow`, and the material does NOT change when a control inside it
-  // has focus: no accent glow, no brighter tint, no deeper shadow (each read as
-  // a second, paler box). The composer's one focus cue is a neutral ring on
-  // the pane edge while its editor has focus, in every material. A pending
+  // has focus: no accent glow or ring, no brighter tint, no darker side lines,
+  // no deeper shadow (maintainer decision -- a focused pane is the same glass
+  // as a resting one; the caret is the composer's focus indicator). A pending
   // approval takes the shadow slot for its warm glow.
-  it('rings the composer pane edge while its editor has focus, and changes nothing else', () => {
-    expect(INDEX_CSS).toContain('.liquid-glass:has([data-composer-input]:focus-visible){ outline:2px solid color-mix(in srgb, var(--text-strong) 60%, transparent) !important; outline-offset:-2px !important }')
-    // Specificity, not source order, keeps it over the solid blocks' `!important`
-    // pane outline: (0,3,0) against at most (0,2,1) for the mirror's selector.
-    expect(INDEX_CSS).not.toMatch(/html\[data-reduce-transparency="on"\] \.liquid-glass[^{]*:has\(/)
+  it('leaves every glass pane unchanged on focus, no accent glow', () => {
     expect(INDEX_CSS).toMatch(/\.glass-shadow \{ box-shadow: 0 0 18px rgba\(0, 0, 0, 0\.06\); transition: box-shadow 0\.18s ease; \}/)
     expect(INDEX_CSS).toMatch(/\[data-mode="dark"\] \.glass-shadow \{ box-shadow: 0 0 18px rgba\(0, 0, 0, 0\.30\); \}/)
     expect(INDEX_CSS).toMatch(/\.glass-shadow\.approval-glow \{ box-shadow: var\(--approval-shadow\); \}/)
     expect(INDEX_CSS).toMatch(/@media \(prefers-reduced-motion:reduce\)\{\.approval-glow\{animation:none;--glow-strength:\.6\}\}/)
     // No focus rule of any kind on the pane, and no focus form of any token.
     expect(INDEX_CSS).not.toMatch(/\.glass-shadow[^{]*:focus-within/)
+    expect(INDEX_CSS).not.toMatch(/\.liquid-glass:has\([^)]*:focus/)
     expect(INDEX_CSS).not.toContain('--glass-edge-focus')
     expect(INDEX_CSS).not.toContain('--glass-tint-focus')
     expect(INDEX_CSS).not.toContain('composer-halo')
@@ -311,8 +309,10 @@ describe('composer liquid glass', () => {
       // `aria-hidden` selector would delete it with the layers.
       expect(rule, String(block)).toContain('.liquid-glass>[data-liquid-glass-layer]{ display:none !important }')
       expect(rule, String(block)).not.toContain('[aria-hidden="true"]{ display:none')
-      // No focus-within rule in any solid block -- no 2px outline, no accent.
-      // The composer's one focus ring lives outside these blocks (pinned above).
+      // No extra ring on focus in any solid mode -- no 2px outline, no accent
+      // (the maintainer's rule holds in every mode; the composer had a 1px
+      // border before the glass and that is enough). A pane does not change
+      // on focus anywhere.
       expect(rule, String(block)).not.toMatch(/focus-within\{[^}]*var\(--accent\)/)
       expect(rule, String(block)).not.toMatch(/focus-within\{[^}]*outline:2px/)
     }
