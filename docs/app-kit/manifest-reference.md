@@ -1998,6 +1998,14 @@ dependencies, since `setup.onInstall` does not run for one. A failed
 
 App backends are accessible through the Gateway's reverse proxy at
 `/apps/{name}/api/{path}`, which avoids CORS issues for dashboard UI pages.
+A response there is served on the dashboard's own origin and counts as part of
+the app's page, so the route is for the UI's own `fetch()` calls. Never return
+bytes the app did not author (a workspace file, a proxied site, an upload) there
+as `text/html`, SVG or XML. Send them as `application/octet-stream` or with
+`Content-Disposition: attachment`, add the app's own
+`Content-Security-Policy: sandbox` (the proxy keeps the backend's own value of
+each of these headers), or serve such pages on `backend.webOrigin`, which by
+design cannot script the dashboard.
 
 `backend.signedPrincipal` grants the app no new access. It passes on an identity
 the gateway already authenticated. Only a request that a dashboard session cookie
