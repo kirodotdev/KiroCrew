@@ -7,7 +7,9 @@ writes decides what is later removed. Its completion event says where it worked
 and which commits it made (:func:`completion_note`). When the run's retention
 ends, at its prune, a clean worktree is removed and any other is kept
 (:func:`remove_recorded_worktree`): never when the worker finishes or the run is
-released, because a continuation goes to the run's recorded cwd.
+released, because a continuation goes to the run's recorded cwd. The folder is
+first recorded as not yet made, so the tree of an add killed partway is removed
+there too.
 
 The git work itself is :mod:`kiro_crew.crewmate_worktree`'s. Every function here
 blocks; callers run them off the event loop.
@@ -28,11 +30,13 @@ ISOLATE_WORKTREE = "worktree"
 def prepare_run_worktree(run_id: str, cwd: str) -> Any:
     """Make (or reuse) run *run_id*'s worktree from the checkout *cwd* is in; its ``RunWorktree``.
 
-    The worktree is recorded (path and base) in the run folder before it is
-    handed back. The folder must pass ``validate_cwd`` as any ``cwd`` does,
-    so a continuation is admitted there too. A run made again (a recovery
-    attempt) keeps the base it was first recorded with. Raises
-    ``WorktreeRefused`` with a plain reason, and leaves nothing it made behind.
+    A run with no record yet is first recorded as not made (path, empty base)
+    just before ``git worktree add``; the worktree is recorded (path and base)
+    in the run folder before it is handed back. The folder must pass
+    ``validate_cwd`` as any ``cwd`` does, so a continuation is admitted there
+    too. A run made again (a recovery attempt) keeps the base it was first
+    recorded with. Raises ``WorktreeRefused`` with a plain reason, and leaves
+    nothing it made behind.
     """
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.crewmate_worktree import WorktreeRefused, make_run_worktree
@@ -44,7 +48,14 @@ def prepare_run_worktree(run_id: str, cwd: str) -> Any:
     except Exception:  # noqa: BLE001 - fail closed, as the cwd gate does
         roots = []
     recorded = read_run_worktree_record(run_id)
-    made = make_run_worktree(cwd, run_id, roots)
+
+    def record_unmade(path: str) -> None:
+        try:
+            write_run_worktree_record(run_id, path, "")
+        except Exception as exc:  # noqa: BLE001 - an unrecorded add could never be removed
+            raise WorktreeRefused(f"isolate: the worktree could not be recorded ({exc})") from None
+
+    made = make_run_worktree(cwd, run_id, roots, pre_add=None if recorded else record_unmade)
     if recorded is not None and recorded[0] == made.path:
         made = replace(made, base=recorded[1])
     _resolved, refusal = validate_cwd(made.cwd, roots)
@@ -97,8 +108,10 @@ def remove_recorded_worktree(run_id: str, record: "tuple[str, str] | None") -> N
     """At the end of run *run_id*'s retention, remove its recorded worktree if clean.
 
     *record* is the gateway's own ``(path, base)`` from the run folder's
-    ``run-worktree.json``. A kept worktree, or a removal that fails, is logged and
-    left in place; this never raises, so it cannot block the prune.
+    ``run-worktree.json``; an empty base (never made) is removed only as an add
+    git still locks unfinished (``remove_run_worktree``). A kept worktree, or a
+    removal that fails, is logged and left in place; this never raises, so it
+    cannot block the prune.
     """
     if record is None:
         return
