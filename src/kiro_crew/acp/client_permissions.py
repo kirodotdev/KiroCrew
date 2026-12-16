@@ -23,7 +23,7 @@ Instance fields read: ``_acp_config_options``, ``_agent``,
 ``_tool_call_harness_tool_name``, ``_tool_call_identity_unreadable``,
 ``_tool_call_input_redacted``, ``_tool_call_inputs``, ``_tool_call_is_shell``,
 ``_tool_call_mcp_server``, ``_tool_call_params``, ``_tool_call_tool_name``,
-``_tool_call_unclassified``, ``_unasked_shell_tripwire``.
+``_tool_call_unclassified``, ``_unasked_shell_tripwire``, ``_work_dir``.
 """
 
 from __future__ import annotations
@@ -1635,6 +1635,9 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
         event.spec_shell_allowlist = getattr(self, "_spec_shell_allowlist", None)
         event.spec_write_allowlist = getattr(self, "_spec_write_allowlist", None)
         event.spec_write_cwd = str(getattr(self, "_spec_write_cwd", "") or "")
+    # The folder this client started its agent in: a Windows read of a share at or
+    # under it keeps the read-only auto-approval (``hooks.share_read_needs_card``).
+    event.session_cwd = str(getattr(self, "_work_dir", "") or "")
     # Whether the mark above can be trusted for this backend. ``None`` when the
     # attribute is unset, never ``""``: that is Kiro CLI's id.
     event.child_calls_marked = child_calls_marked(

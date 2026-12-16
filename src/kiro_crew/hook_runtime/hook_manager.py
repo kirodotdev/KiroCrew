@@ -389,6 +389,7 @@ class HookManager:
         spec_shell_allowlist: tuple[str, ...] | None = None,
         spec_write_allowlist: tuple[str, ...] | None = None,
         spec_write_cwd: str = "",
+        session_cwd: str = "",
         spec_denied_grant: Any = None,
         spec_unjudged_denies: tuple[dict[str, Any] | str, ...] = (),
         spec_shell_readonly: bool = False,
@@ -450,6 +451,7 @@ class HookManager:
                     None if spec_write_allowlist is None else tuple(spec_write_allowlist)
                 ),
                 spec_write_cwd=spec_write_cwd,
+                session_cwd=session_cwd,
                 spec_denied_grant=as_spec_denied_grant(spec_denied_grant),
                 spec_unjudged_denies=tuple(spec_unjudged_denies),
                 spec_shell_readonly=spec_shell_readonly is True,

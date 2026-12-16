@@ -311,6 +311,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.hooks import (  # noqa: F401
         _EDIT_TOOL_KIND,
         _normalize_tool_name,
+        approver_present,
         effective_denied_regexes_from_config,
         fire_tool_hooks,
         get_global_hook_store,
