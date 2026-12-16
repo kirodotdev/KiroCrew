@@ -1163,6 +1163,11 @@ class AcpEvent:
     #: never the agent's text. The read-only tier keeps auto-approving a Windows read
     #: of a share at or under it (``hooks.share_read_needs_card``). ``""`` elsewhere.
     session_cwd: str = ""
+    #: scratch_binding: the ``KIROCREW_SCRATCH`` value the host gave this session's
+    #: process (``work_scratch_dir``), stamped by the host, never by the agent. ``""``
+    #: when it has none or another process runs the call (``runs_in_session_shell``),
+    #: and the self-kill floor then reads the variable as on main.
+    scratch_binding: str = ""
     #: spec_denied_grant: on the same requests, the grants the agent's spec gets only
     #: once Crew checks its ``deniedCommands`` / write ``deniedPaths``, with those
     #: denies (``AcpSessionHandle.kas_spec_denies``, a
