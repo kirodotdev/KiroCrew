@@ -1788,6 +1788,9 @@ own spec. One record keyed by template name.
 - **No launch line from the agent.** An entry is the gateway-resolved server entry
   (`command`/`args`/`env` or `url`/`headers`, `type`, `timeout`) plus who approved it,
   when, and the card id. The caller builds the entry; the record only stores it.
+  For a managed server (such as the Settings sets) the merge launches the current
+  invocation instead of the stored one (`with_managed_launch`): the stored line names
+  the installed version's runtime, which an upgrade removes.
 - **No trust.** `autoApprove`, `allowedTools` and every key outside `ENTRY_KEYS` are
   refused on write and skipped on read. A merge adds the server and its `@server`
   mount in `tools`, never a grant, so its tools prompt until the user grants them

@@ -969,7 +969,8 @@ wait until that server has connected, and an addition that sets it is merged fir
 in `mcpServers`, so it starts in the engine's first connect batch. Where it is merged, ADD-only (a name the template already declares keeps its
 own entry, unless that entry declares only a restriction, `disabled` /
 `disabledTools`, which then narrows the approved entry), with its `@server` mount added to `tools` and nothing added to
-`allowedTools`:
+`allowedTools`; a managed server launches with its current invocation, not the stored one, which names an
+installed version's runtime (`with_managed_launch`):
 
 | Template | Merged by | Reaches |
 |---|---|---|
