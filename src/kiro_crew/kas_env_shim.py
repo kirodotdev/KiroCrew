@@ -40,10 +40,11 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, NoReturn
+from typing import Any, Mapping, NoReturn
 
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
+from kiro_crew.program_resolution import VIA_GIVEN, VIA_NOT_FOUND, resolution_record
 
 #: The crew data-home leaf the snapshots live in.
 SNAPSHOT_LEAF = "kas-mcp-launch"
@@ -255,13 +256,18 @@ def windows_child_command(command: str, env: dict[str, str]) -> str | None:
     name. ``PATHEXT`` still applies. A command with a directory part is used as
     given. ``None`` means nothing was found, and the caller must not start it.
     """
+    return windows_child_resolution(command, env)[0]
+
+
+def windows_child_resolution(command: str, env: Mapping[str, str]) -> tuple[str | None, str]:
+    """:func:`windows_child_command`'s answer and its ``via`` (``program_resolution``)."""
     if os.path.dirname(command):
-        return shutil.which(command) or command
-    for entry in env.get("PATH", "").split(os.pathsep):
+        return shutil.which(command) or command, VIA_GIVEN
+    for index, entry in enumerate(env.get("PATH", "").split(os.pathsep)):
         found = shutil.which(os.path.join(entry, command)) if os.path.isabs(entry) else None
         if found:
-            return found
-    return None
+            return found, f"path[{index}]"
+    return None, VIA_NOT_FOUND
 
 
 def _on_windows() -> bool:
@@ -389,7 +395,14 @@ def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
     runs in this process's job (:func:`windows_bind_children_to_self`), so its
     tree ends with the launcher.
     """
-    resolved = windows_child_command(argv[0], env)
+    resolved, via = windows_child_resolution(argv[0], env)
+    # The file that runs, on the stderr the refusal below uses: a wrong copy that
+    # starts would otherwise leave no sign of which one it was.
+    print(
+        f"kirocrew: MCP server {resolution_record(argv[0], resolved, via)}",
+        file=sys.stderr,
+        flush=True,
+    )
     if resolved is None:
         _unstartable(argv[0], FileNotFoundError(errno.ENOENT, "not found on its PATH"))
     windows_bind_children_to_self()

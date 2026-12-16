@@ -24,6 +24,7 @@ import * as composerCards from './chat/composerCards'
 import * as lifecycle from './chat/lifecycle'
 import * as mcpApps from './chat/mcpApps'
 import * as messages from './chat/messages'
+import * as bootChat from './chat/bootChat'
 import * as openCreatedSlot from './chat/openCreatedSlot'
 import * as paging from './chat/paging'
 import * as queue from './chat/queue'
@@ -184,6 +185,7 @@ const REEXPORTS: Array<[string, Record<string, unknown>, string[]]> = [
   ['windowWalk', windowWalk, ['WINDOW_WALK_MAX_PAGES']],
   ['lifecycle', lifecycle, ['PENDING_OPEN_LEASE_MS', 'captureForkOrigin', 'clearHistorySessions', 'createSlot', 'deleteHistorySession', 'fetchHistory', 'forkMayOpen', 'forkSlot', 'listForkedSlot', 'promoteSlot', 'resumeFromHistory', 'resumeStillOpening']],
   ['openCreatedSlot', openCreatedSlot, ['openCreatedSlot']],
+  ['bootChat', bootChat, ['isBootChat', 'primeBootChat']],
   ['state', chatState, ['hasSavedActivityOpen']],
 ]
 

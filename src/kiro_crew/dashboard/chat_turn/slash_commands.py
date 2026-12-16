@@ -1164,6 +1164,10 @@ async def _turn_compact_command(turn: _ChatTurn) -> None:
         # upstream.
         slot.purge_chunks()
         _drop_wire_tail(turn)
+        # Imported here: this function runs on chat_runner's globals.
+        from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+        _live_stream.drop(state, slot.key)
         turn.assistant_text = _cleared_segment_text(slot)
         turn._produced_visible_output = True
         await _send_chat_done(state, slot, continuing=True, ends_turn=False)

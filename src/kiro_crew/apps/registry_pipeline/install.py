@@ -58,7 +58,6 @@ from kiro_crew.apps.registry_pipeline.checkout import (
     _KILL_GRACE_PERIOD,
     _STRICT_SSH_ROUTE_CODE,
     _STRICT_SSH_ROUTE_REGISTRY_ERROR,
-    _communicate_with_timeout,
     _kill_process_group,
     _resolved_clone_commit,
 )
@@ -86,6 +85,7 @@ from kiro_crew.apps.registry_pipeline.install_rollback import (
     _unpoison_rejected_checkout,
 )
 from kiro_crew.apps.registry_pipeline.manifests import _contained_join, _fetch_app_manifest
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.recovery import (
     _restorable_or_none,
     _restore_moved_aside,

@@ -2660,6 +2660,150 @@ paths:
         cron tab''s display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after
         is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what
         the parameters allow.'
+  /v1/crew/chats/{chat_id}/stream:
+    get:
+      operationId: get_v1_crew_chats_chat_id_stream
+      summary: Follow the running turn of one of the user's chats
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: chat_id
+        in: path
+        required: true
+        description: A chat id from GET /v1/crew/chats.
+        schema:
+          type: string
+      - name: response_id
+        in: query
+        required: false
+        description: The id of the Response in this stream's response.created. With starting_after, resumes that
+          run of the turn. An id that is not the chat's running turn is 410 response_ended.
+        schema:
+          type: string
+          pattern: ^resp_[0-9a-f]{32}$
+      - name: starting_after
+        in: query
+        required: false
+        description: Leave out the events up to this sequence_number. Needs response_id.
+        schema:
+          type: integer
+          minimum: 0
+      responses:
+        '200':
+          description: The running turn as SSE, from its first event (or after starting_after), live until the
+            turn ends. The stream closes after the terminal event. An item whose text the turn withdraws (a model
+            fallback after a refusal, a clear, an agent switch) ends incomplete and is left out of the Response's
+            output.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: 'SSE. Each data: line is one ResponseStreamEvent JSON object.'
+              x-crew-sse-data:
+                $ref: ./components.yaml#/components/schemas/ResponseStreamEvent
+              x-crew-sse-events:
+              - response.created
+              - response.in_progress
+              - response.output_item.added
+              - response.content_part.added
+              - response.output_text.delta
+              - response.output_text.done
+              - response.content_part.done
+              - response.output_item.done
+              - response.completed
+              - response.failed
+              - response.incomplete
+              example: |
+                event: response.created
+                data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_0123456789abcdef0123456789abcdef","object":"response","status":"in_progress","metadata":{"chat":"chat_0123456789abcdef0123456789abcdef","turn":"3"}}}
+
+                event: response.output_text.delta
+                data: {"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_0123456789abcdef0123456789abcdef_0","output_index":0,"content_index":0,"delta":"Done"}
+
+                event: response.completed
+                data: {"type":"response.completed","sequence_number":9,"response":{"id":"resp_0123456789abcdef0123456789abcdef","object":"response","status":"completed"}}
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          description: 'not_found: no chat the list shows the caller has this id, the same answer for an unknown
+            id and one the list leaves out. turn_not_running: no turn runs in the chat now; its items hold the
+            reply.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '410':
+          description: 'response_ended: response_id is not the chat''s running turn. It ended, or a regenerate
+            reran the turn under a new id. Open the stream without response_id, or read the chat''s items.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '429':
+          description: 'concurrency_limit with limit: chat_streams and Retry-After: 1: the machine owner already
+            holds 64 open chat streams. Not counted among the event streams.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - The Responses stream events of POST /v1/responses.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2026-12-15, proposed: The running turn of one of the user''s dashboard chats, as
+        Server-Sent Events of the Responses subset, for the machine owner only; no scope reads it yet. Nothing is
+        stored. The stream starts with response.created and response.in_progress; the Response''s id names this
+        run of the turn, and its metadata carries chat and turn, the crew-log turn number of chat.turn.started and
+        chat.turn.completed. Each text segment of the reply (the text between two tool calls or approvals) is one
+        message output item. sequence_number counts within the run and is the same for every reader; with
+        response_id and starting_after=N a reader gets the events after N of that run. A regenerate reruns a turn
+        under its turn number with a new response id, so a cursor of the first run is 410 response_ended. The
+        stream ends with the turn''s terminal event, by its result, and closes; a stopped turn ends
+        response.incomplete with status cancelled. It also closes, with no event, when the chat leaves the list or
+        the credential fails its check. A run whose text passes 8 MiB, the most one event stream keeps, ends
+        response.incomplete there and the turn runs on. When no turn runs the answer is 404 turn_not_running and the chat''s
+        items hold the reply. Known limit: a tab whose turns the scheduler runs on its own cron session opens no
+        turn in the chat, so its stream is 404 turn_not_running while the list may say running (#53358). A client
+        reads the stream once and resumes with response_id and starting_after itself; in the TypeScript SDK that is
+        streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488).'
   /v1/crew/artifacts:
     get:
       operationId: get_v1_crew_artifacts

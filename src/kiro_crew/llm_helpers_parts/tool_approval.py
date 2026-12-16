@@ -553,10 +553,12 @@ def tool_input_screen(
             _prose_strings = frozenset(body for body in _bodies if body not in _other)
 
     # A remote workspace runs the command under its guest's ``sh``, whatever this
-    # gateway runs. Only ``build_permission_event`` tags a call as that guest's.
-    from kiro_crew.platform.guest_paths import guest_root
+    # gateway runs. Only ``build_permission_event`` tags a call as that guest's,
+    # and only a placed call is that guest's alone (``_posix_shell_only``).
+    from kiro_crew.platform.guest_paths import guest_posix_shell, guest_root
 
     _posix_shell = guest_root(getattr(event, "raw_tool_params", None)) is not None
+    _posix_shell_only = guest_posix_shell(getattr(event, "raw_tool_params", None))
 
     def _scan_off_loop() -> tuple[str, str, str, str] | None:
         # One worker hop for the title and the whole tool_input loop. Both are
@@ -586,6 +588,7 @@ def tool_input_screen(
             ),
             waived=waived,
             posix_shell=_posix_shell,
+            posix_shell_only=_posix_shell_only,
         )
         if title_hit is not None:
             return (title_hit[0], title_hit[1], judged_title, "always_deny")
@@ -645,6 +648,7 @@ def tool_input_screen(
                 prose=_prose_strings,
                 waived=waived,
                 posix_shell=_posix_shell,
+                posix_shell_only=_posix_shell_only,
             )
             if input_hit is not None:
                 if input_hit[0] == "oversize" and size_params is not None:
@@ -1019,11 +1023,16 @@ async def _resolve_permission(
             # restores the runaway this gate exists to catch.
             logger.debug("deny provenance unresolved; reporting unconditional", exc_info=True)
             return unconditional
-        from kiro_crew.platform.guest_paths import guest_root
+        from kiro_crew.platform.guest_paths import guest_posix_shell, guest_root
 
         # Read the probe as the screen read it: a remote workspace's ``sh`` runs it.
-        posix_shell = guest_root(getattr(event, "raw_tool_params", None)) is not None
-        if would_deny(probe, denied_regexes=_unpinned, posix_shell=posix_shell):
+        params = getattr(event, "raw_tool_params", None)
+        if would_deny(
+            probe,
+            denied_regexes=_unpinned,
+            posix_shell=guest_root(params) is not None,
+            posix_shell_only=guest_posix_shell(params),
+        ):
             return unconditional
         return "policy_deny"
 

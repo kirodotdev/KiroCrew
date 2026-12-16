@@ -1612,10 +1612,14 @@ all matter more to the operator than a pointer -- and those flags reach the stac
 - **No unverified remote scripts in bootstrap.** Node.js comes from the AL2023
   `dnf` repo when that meets the `NODE_MIN` floor (22.12.0, the build's
   compatibility floor). Otherwise the bootstrap installs a pinned official
-  nodejs.org tarball (`NODE_V`, currently v22.23.5) over pinned TLS and checks
+  nodejs.org tarball (`NODE_V`, currently v22.24.0) over pinned TLS and checks
   its per-arch SHA-256 before extracting it as root. `NODE_V` tracks the newest
   security release of the 22.x line, because host vulnerability scanners flag
-  an older patch release (for example v22.12.0) as an outdated Node.js. kiro-cli is the musl zip of the
+  an older patch release (for example v22.12.0) as an outdated Node.js. The
+  weekly `.github/workflows/kas-node-watch.yml` keeps one issue open while
+  nodejs.org lists a newer 22.x release than `NODE_V`; a person moves the pin
+  and both sums, after the release's `SHASUMS256.txt.asc` verifies against the
+  Node release keys. kiro-cli is the musl zip of the
   `packaging/kiro-cli-version` release, fetched from `prod.download.cli.kiro.dev`
   over `--proto '=https' --tlsv1.2` and checked against its
   `packaging/kiro-cli-sha256` SHA-256 before it is unzipped; the binary presence
@@ -1937,7 +1941,14 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   public access.
 - **Port-forward safety.** `connect()` and `login`'s callback refuse if the local
   port is already occupied (`port_is_free`), so a dashboard token / OAuth code can
-  never be routed to a foreign local listener. Both capture the forward's stdout
+  never be routed to a foreign local listener. `login`'s callback URL says
+  `localhost`, which a client may send to `[::1]` first while the tunnel binds
+  `127.0.0.1`, so it also refuses a port held on `[::1]`
+  (`port_is_free(port, host="::1")`) and then binds `[::1]:<port>` without
+  listening (`hold_loopback_port`) until `LoginPrompt.close()`: no stranger can
+  bind there, and a client trying `[::1]` is refused and falls back to IPv4. A
+  host with no IPv6 loopback skips the hold. `connect()` checks IPv4 only,
+  because its URL is pinned to `127.0.0.1`. Both capture the forward's stdout
   and count it as ready only once its own session-manager-plugin printed
   `Port <local port> opened for sessionId <id>.` (an exact port match, recorded
   for good by the stdout drain, see `ssm_forward_stdout.py`) **and** the port

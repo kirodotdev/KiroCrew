@@ -1872,13 +1872,18 @@ goes by it and calls the `kirocrew-mate` tool `update_self` with `display_name`
 Bot -- the member is derived from the caller's own pinned thread, never from an
 argument -- and only from a turn the user sent in the dashboard (`_turn_user_sent`,
 so the hidden welcome kickoff, a wake or a cron turn is refused 403
-`not_user_turn`). The name is cleaned (control and format characters dropped, spaces
-collapsed, refused when empty) and checked by `validate_member_name`
+`not_user_turn`). The name is cleaned (control and format characters dropped, an emoji-block
+code point this Python's table leaves unassigned kept, spaces collapsed, refused when empty
+or credential-shaped once that code point is out too) and checked by `validate_member_name`
 (`MEMBER_NAME_MAX_CHARS`); the reserved `default` member and the configured default
 crew are refused, and so is a name `members.check_crew_label` refuses: one another crew
 already shows (`400 name_taken`) or a credential-shaped one (`400 invalid_name`). The rename is a `member/config` event, so the open chat header,
 the roster and the switcher show the new name at once through the roster projection,
-with no reload and no confirm card. The kickoff says the user has typed nothing,
+with no reload and no confirm card. The `update_self` tool's answer names in `warnings` each
+control, joiner or bidi control taken out of a name or a description, by code point, as a
+`key_result_progress` answer does for a reading (`mcp_mate._cleaning_warnings`). It reads
+them from the arguments as the Bot wrote them: the tool's argument pass drops most of them
+before the gateway sees the text. The kickoff says the user has typed nothing,
 frames it as the Bot's first conversation with the user, so it greets as someone it is meeting for the first time, and allows a user name only when the User Preferences block
 or a memory result states one, never one inferred from a username, home path, email
 or host name. The kickoff carries exactly one language sentence: the preamble's
@@ -4389,7 +4394,9 @@ The restore keeps every key result the card kept exactly as it is now, readings
 recorded since the card included, and brings back from `restore` only the ones
 the card removed, with their ids, readings and current value. A card's goal
 text and key results are cleaned as the record stores them
-(`member_goals.clean_text`), so its after-read shows the write.
+(`member_goals.clean_text`, which keeps an emoji-block code point this Python's table
+leaves unassigned unless the text would need redaction once it is out), so its after-read
+shows the write.
 
 The side panel's **Dashboard** tab shows no goal summary: it is the Bot's
 own page, and the goal, its milestones and the reports are on the Goals tab

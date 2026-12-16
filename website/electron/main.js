@@ -62,6 +62,7 @@ const { createInstallSplash } = require("./runtime/update/install-splash");
 const { reregisterBundleIfManaged } = require("./mac-launch-services");
 const { initNativeLogging } = require("./native-logging");
 const { watchSessionLock } = require("./session-lock");
+const { watchDisplayJournal } = require("./display-journal");
 const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
@@ -511,7 +512,8 @@ if (!app.requestSingleInstanceLock()) {
 
   // Chromium reads the integrated-auth allowlist at network-service start, so
   // an edition's baked allowlist must reach the command line before app ready.
-  // The public build bakes none and this appends nothing.
+  // The public build bakes none and this appends nothing; Windows then follows
+  // its security-zone policy (see auth-allowlist.js).
   applyAuthServerAllowlist({
     appendSwitch: (name, value) => app.commandLine.appendSwitch(name, value),
     log: glog,
@@ -861,6 +863,21 @@ app.whenReady().then(async () => {
     watchSessionLock(electron.powerMonitor, () => electron.BaseWindow.getAllWindows(), glog);
   } catch (error) {
     glog("power: could not watch for screen lock: " + (error && error.message));
+  }
+
+  // Which displays existed and where the main window was at each sleep, wake,
+  // lock and display change: without it a window left blank by a wake on
+  // other displays leaves nothing in the log to read.
+  try {
+    watchDisplayJournal({
+      platform: process.platform,
+      powerMonitor: electron.powerMonitor,
+      screen: electron.screen,
+      getMainWindow: () => windows.getMainWindow(),
+      log: glog,
+    });
+  } catch (error) {
+    glog("display: could not watch power and display events: " + (error && error.message));
   }
 
   // Chromium has opened `--log-file` by now, so this is the moment the live log's

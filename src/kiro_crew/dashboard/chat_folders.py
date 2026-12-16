@@ -1380,6 +1380,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolve_folder_steering_dirs,
         _resolve_project_dir,
         _sensitive_refusal,
+        _share_as_drive,
         _share_of,
         _validate_project_dir,
         _validate_steering_dirs,

@@ -27,6 +27,7 @@ from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.context_assembly import aws_access as _aws_access
+from kiro_crew.context_assembly import delivery_records as _delivery_records
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
@@ -150,6 +151,7 @@ def build_message(
     sender_tags_from: int | None = None,
     auto_approves: bool = False,
     auto_reply_language: str = "",
+    slack_sender: str | None = None,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -179,6 +181,15 @@ def build_message(
     Set *judge_reply* on a turn that runs a Slack thread reply which names the bot
     nowhere and may go unanswered: the message then tells the agent, before the
     request, to judge who it is for before it answers (``sender_label.JUDGE_NOTE``).
+
+    Pass *slack_sender*, the Slack member id of the person whose Slack message
+    opened this turn, from a Slack door only (the two plain Slack turns and a
+    linked thread's row that carries a Slack sender). While the owner shares Slack
+    access with someone, the ``[CURRENT USER]`` line then carries the sender's role
+    word, a listed person's line is followed by the rule sentence, and their
+    ``[SLACK SENDER]`` block goes ahead of it when it is due
+    (``slack.sender_label.turn_sender``, ``delivery_records.slack_sender_due``).
+    ``None``, every other caller's value, changes nothing.
 
     Set *auto_approves* when the chat's own grant (YOLO or "Trust all tools")
     answers this turn's tool approvals, read from the helpers the tool gate
@@ -654,7 +665,7 @@ def build_message(
             )
             # The genuine [TOOL NAMES] block sits in this tail too, and its
             # markers are in the scrub set, so it is kept by its exact text.
-            _tool_names_block = _tool_names.tool_names_block(provider_type)
+            _tool_names_block = _tool_names.tool_names_block(provider_type, agent)
             if _rules_prefix is not None:
                 session_ctx = _rules_prefix + _markers._neutralize_context_payload(
                     session_ctx[len(_rules_prefix) :], keep=_tool_names_block
@@ -1167,6 +1178,10 @@ def build_message(
     skill_bodies_session = skill_bodies_session or session_key
     if skill_bodies_session and (is_new_session or needs_reinjection):
         self._dedup_triggered_bodies(skill_bodies_session, agent, reset=True, candidates=[])
+    if is_new_session or needs_reinjection:
+        # The same flag, for the same reason: the turn that spends it need not be
+        # the Slack sender's whose block the cut window held.
+        _delivery_records.forget_slack_senders(self, session_key)
 
     # Triggered skills (not for custom agents). A match injects the full body; an
     # unconfined skill with `inject_on_trigger: false` gets a pointer line instead.
@@ -1427,7 +1442,14 @@ def build_message(
     # natively even when this turn adds no blocks, so it counts as contextual.
     # Only a call with no session key keeps the user-text-first order.
     _has_native_history = bool(session_key and (resumed or not is_new_session))
-    _guidance_precedes_request = bool(parts) or _has_native_history
+    # The Slack sender's line and block, while the owner shares Slack access with
+    # someone. They ride the lines before the request, so such a turn always has them.
+    _slack = None
+    if slack_sender:
+        from kiro_crew.slack.sender_label import turn_sender
+
+        _slack = turn_sender(slack_sender, user_display_name)
+    _guidance_precedes_request = bool(parts) or _has_native_history or _slack is not None
     # The marked rules block as this message carries it, "" when it carries none.
     _rules_block = ""
 
@@ -1451,7 +1473,7 @@ def build_message(
                 )
             else:
                 parts.append(ctx._neutralize_structural_markers(thread_meta))
-        if user_display_name:
+        if user_display_name and _slack is None:
             parts.append(
                 f"[CURRENT USER] {ctx._neutralize_structural_markers(user_display_name)}\n"
             )
@@ -1478,6 +1500,20 @@ def build_message(
         )
         if _approval_note:
             parts.append(_approval_note)
+        if _slack is not None:
+            # Written after every scrub, like the request header, and from the two
+            # Slack records only: a copy of the block's head or end in an untrusted
+            # source was turned into ``[marker-removed]``. The block goes out when it
+            # is due; every message carries the line, and a listed person's the rule.
+            from kiro_crew.slack.sender_label import RULE_SENTENCE
+
+            if _slack.block and _delivery_records.slack_sender_due(
+                self, session_key, slack_sender or "", _slack.block
+            ):
+                parts.append(_slack.block)
+            parts.append(f"[CURRENT USER] {_slack.line}\n")
+            if _slack.block:
+                parts.append(RULE_SENTENCE)
         if judge_reply:
             # About this one message, so it sits by the request, outside the rules
             # block the engine is sent once per conversation.

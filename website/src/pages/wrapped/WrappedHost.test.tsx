@@ -404,6 +404,7 @@ describe('Wrapped', () => {
 
     expect(await within(sheet).findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent('config unreachable')
     expect(screen.getByTestId('wrapped-save-all')).toBeDisabled()
+    expect(screen.getByTestId('wrapped-save-row')).toBeDisabled()
     expect(screen.getByTestId('wrapped-share')).toBeDisabled()
     expect(toBlobMock).not.toHaveBeenCalled()
   })
@@ -607,5 +608,126 @@ describe('Wrapped', () => {
     const arg = (share.mock.calls[0] as unknown as [{ files: File[] }])[0]
     expect(arg.files.map(f => f.name)).toEqual([1, 2, 3, 4, 5].map(n => `kiro-crew-wrapped-2026-${n}.png`))
     expect(screen.queryByTestId('wrapped-share-menu')).toBeNull()
+    // Share never opens the menu here, so both saves stay in the row.
+    expect(screen.getByTestId('wrapped-save-all')).toBeEnabled()
+    expect(screen.getByTestId('wrapped-save-row')).toBeEnabled()
+  })
+
+  /** Opens the sheet on "All 5 cards" with no device share panel. */
+  const openAllCards = async () => {
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    const sheet = await screen.findByRole('dialog', { name: /2026/ })
+    fireEvent.click(within(sheet).getByRole('button', { name: /all 5/i }))
+    return sheet
+  }
+  /** The blob and file name of each download the page started. */
+  const downloads = () => {
+    const blobs = vi.mocked(URL.createObjectURL).mock.calls.map(c => c[0] as Blob)
+    return { blobs, names: clicked.map(a => a.download) }
+  }
+  let clicked: HTMLAnchorElement[] = []
+  beforeEach(() => {
+    clicked = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { clicked.push(this) })
+  })
+
+  it('saves all five cards as ONE zip download, in order', async () => {
+    await openAllCards()
+    const save = screen.getByTestId('wrapped-save-all')
+    expect(save).toHaveTextContent('Save all 5')
+    expect(save).toHaveClass('kw-primary')
+    await waitFor(() => expect(save).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(save)
+
+    expect(await screen.findByRole('status', {}, EXPORT_CHAIN)).toHaveTextContent('Saved 5 cards (kiro-crew-wrapped-2026.zip)')
+    const { blobs, names } = downloads()
+    expect(names).toEqual(['kiro-crew-wrapped-2026.zip'])
+    expect(blobs[0].type).toBe('application/zip')
+    const text = new TextDecoder('latin1').decode(await blobs[0].arrayBuffer())
+    const order = [1, 2, 3, 4, 5].map(n => text.indexOf(`kiro-crew-wrapped-2026-${n}.png`))
+    expect(order.every(i => i >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+  })
+
+  it('keeps both saves in the row: the Share menu on all 5 cards holds only the sites', async () => {
+    await openAllCards()
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(screen.getByTestId('wrapped-share'))
+    const menu = await screen.findByTestId('wrapped-share-menu', {}, EXPORT_CHAIN)
+
+    expect(within(menu).getAllByRole('menuitem').map(b => b.textContent)).toEqual(['X', 'LinkedIn', 'Instagram'])
+    expect(screen.getAllByTestId('wrapped-save-all')).toHaveLength(1)
+  })
+
+  it('draws no Share on all 5 cards when no site is allowed', async () => {
+    dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: [] })
+    await openAllCards()
+    await waitFor(() => expect(screen.getByTestId('wrapped-save-all')).toBeEnabled(), EXPORT_CHAIN)
+
+    await waitFor(() => expect(screen.queryByTestId('wrapped-share')).toBeNull(), EXPORT_CHAIN)
+    expect(screen.getByTestId('wrapped-save-row')).toBeEnabled()
+  })
+
+  it('brings Share back on all 5 cards when the live policy permits a site', async () => {
+    dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: [] })
+    const { queryClient } = renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    const sheet = await screen.findByRole('dialog', { name: /2026/ })
+    fireEvent.click(within(sheet).getByRole('button', { name: /all 5/i }))
+    await waitFor(() => expect(screen.queryByTestId('wrapped-share')).toBeNull(), EXPORT_CHAIN)
+
+    dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: ['x'] })
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['dashboardConfig'] }) })
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+  })
+
+  it('on all 5 cards, a failed site read at the tap says why and leaves no menu open', async () => {
+    await openAllCards()
+    const share = screen.getByTestId('wrapped-share')
+    await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(share)
+
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(/Couldn't check which sites/)
+    expect(screen.queryByTestId('wrapped-share-menu')).toBeNull()
+    expect(share).toHaveAttribute('aria-expanded', 'false')
+    // One more tap reads again and opens the menu.
+    await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(share)
+    expect(await screen.findByTestId('wrapped-share-menu', {}, EXPORT_CHAIN)).toBeInTheDocument()
+  })
+
+  it('a site post on all 5 cards saves the same zip as Save all 5, never the row image', async () => {
+    const tab = fakeTab()
+    vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+    await openAllCards()
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(screen.getByTestId('wrapped-share'))
+    const site = await screen.findByRole('menuitem', { name: 'X' })
+    await waitFor(() => expect(site).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(site)
+
+    expect(await screen.findByRole('status', {}, EXPORT_CHAIN)).toHaveTextContent('add the images to your post')
+    expect(downloads().names).toEqual(['kiro-crew-wrapped-2026.zip'])
+    expect(tab.location.href).toMatch(/^https:\/\/x\.com\/intent\/post\?text=/)
+  })
+
+  it('saves all five cards side by side as one image', async () => {
+    await openAllCards()
+    const save = screen.getByTestId('wrapped-save-row')
+    expect(save).toHaveTextContent('Save as a row')
+    // Its own line: the button row keeps two buttons, Save all 5 and Share.
+    const acts = screen.getByTestId('wrapped-save-all').parentElement!
+    expect(acts).not.toContainElement(save)
+    expect(within(acts).getAllByRole('button').map(b => b.textContent)).toEqual(['Save all 5', 'Share'])
+    await waitFor(() => expect(save).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(save)
+
+    expect(await screen.findByRole('status', {}, EXPORT_CHAIN)).toHaveTextContent('Saved kiro-crew-wrapped-2026-row.png')
+    expect(downloads().names).toEqual(['kiro-crew-wrapped-2026-row.png'])
+    const row = screen.getByTestId('wrapped-row')
+    expect(toBlobMock).toHaveBeenLastCalledWith(row, expect.anything())
+    expect(row.children).toHaveLength(5)
   })
 })

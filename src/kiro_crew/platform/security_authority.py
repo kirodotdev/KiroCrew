@@ -103,6 +103,7 @@ class PolicyAuthority:
         reason_notes: "dict[str, str] | None" = None,
         waived: "frozenset[str]" = frozenset(),
         posix_shell: bool = False,
+        posix_shell_only: bool = False,
     ) -> "str | None":
         """Evaluate a command/tool against the effective deny set.
 
@@ -128,6 +129,8 @@ class PolicyAuthority:
         overlay rule aside, even one whose text equals an operator rule's.
 
         ``posix_shell`` is forwarded opaquely: a POSIX ``sh`` runs the command.
+        So is ``posix_shell_only``: it changes only how the shipped rows'
+        narrowings read the command, so it cannot weaken the overlay either.
         """
         overlay_patterns = list(self._overlay.extra_deny_patterns())
         combined = overlay_patterns + list(extra_patterns or [])
@@ -138,6 +141,7 @@ class PolicyAuthority:
             reason_notes=reason_notes,
             waived=frozenset(waived) - set(overlay_patterns),
             posix_shell=posix_shell,
+            posix_shell_only=posix_shell_only,
         )
 
     @final

@@ -521,7 +521,8 @@ def write_task_script(cfg: PodConfig, name: str) -> Path:
     page can spell.
     """
     dst = task_script_path(cfg, name)
-    dst.parent.mkdir(parents=True, exist_ok=True)
+    # Owner-only before the wrapper and the ``.xml`` beside it are created.
+    cfg.make_owner_only_pods_dir()
     out_log, _ = log_paths(cfg, name)
     out_log.parent.mkdir(parents=True, exist_ok=True)
     body = render_task_script(cfg, name)

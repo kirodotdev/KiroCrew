@@ -32,7 +32,6 @@ from kiro_crew.apps.registry_pipeline.checkout import (
     _CLONE_TIMEOUT,
     _HOOKS_NEUTRALIZER_ARGV,
     _clone_origin_matches,
-    _communicate_with_timeout,
     _git_fetch_branch,
     _git_fetch_commit,
     _local_checkout,
@@ -58,6 +57,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _ssh_method_list_closes,
     _strip_git_target_userinfo,
 )
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.recovery import app_source_dir
 from kiro_crew.apps.registry_pipeline.sources import (
     _context_clone_sandbox_mode,

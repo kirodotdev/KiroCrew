@@ -38,6 +38,7 @@ from kiro_crew.instances.constants import (
 )
 from kiro_crew.instances.ssh_tunnel_manager_child_text import _strip_benign_ssh_noise
 from kiro_crew.platform_compat import kill_and_reap
+from kiro_crew.program_resolution import path_via, resolution_record
 from kiro_crew.security import redact
 from kiro_crew.ssh_auth_refusal import is_ssh_auth_refusal
 
@@ -528,6 +529,10 @@ def _build_ssh_argv(
     ]
 
 
+#: The :func:`resolve_ssh_bin` answers this process has logged.
+_SSH_BIN_LOGGED: set[str] = set()
+
+
 def resolve_ssh_bin() -> str:
     """Resolve ``ssh`` against the INHERITED ``PATH``, or return the bare name.
 
@@ -541,10 +546,18 @@ def resolve_ssh_bin() -> str:
 
     Scans the filesystem: call it off the event loop (:func:`ssh_spawn_argv_env`
     is the sync unit meant for ``asyncio.to_thread``).
+
+    Logs which file it found (:mod:`kiro_crew.program_resolution`) once per
+    process per distinct answer, so a log shows the ssh client that ran.
     """
     env_path = os.environ.get("PATH", "")
     found = shutil.which("ssh", path=env_path) if env_path else None
-    return found or "ssh"
+    head = found or "ssh"
+    if head not in _SSH_BIN_LOGGED:
+        _SSH_BIN_LOGGED.add(head)
+        via = path_via("ssh", found, env_path)
+        logger.info("ssh client %s", resolution_record("ssh", found, via))
+    return head
 
 
 def ssh_spawn_argv_env(argv: list[str]) -> tuple[list[str], dict[str, str]]:

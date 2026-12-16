@@ -122,7 +122,7 @@ def _hold_beyond_parks(
 def _park_baseline(self: AcpSessionHandle, now: float) -> float:
     """The time at *now* no call is charged for: the turn's consumer park and its holds.
 
-    *now* is on the park's own clock, ``time.monotonic()``, not the call's.
+    *now* is on ``platform_compat.awake_now()``, the clock of the parks and the calls' stamps.
 
     A park still open is included: a stamp can land while the consumer holds an
     event (a keepalive arrives over HTTP), and ``_parked_total`` banks a park only
@@ -152,7 +152,8 @@ def note_tool_call_activity(self: AcpSessionHandle, tool_call_id: object) -> boo
     state = self._held_state(tool_call_id)
     if state is None:
         return False
-    return stamp_activity(state, platform_compat.awake_now(), self._park_baseline(time.monotonic()))
+    now = platform_compat.awake_now()
+    return stamp_activity(state, now, self._park_baseline(now))
 
 
 def _retire_call_timer(self: AcpSessionHandle, tool_call_id: object) -> bool:
@@ -197,7 +198,7 @@ def note_subagent_frame(self: AcpSessionHandle) -> int:
     Returns how many calls it stamped.
     """
     now = platform_compat.awake_now()
-    parked = self._park_baseline(time.monotonic())
+    parked = self._park_baseline(now)
     stamped = 0
     for _call_id, state in self._tool_tracker.states():
         if state.silence_class == SILENCE_CLASS_SUBAGENT and stamp_activity(state, now, parked):
@@ -230,7 +231,7 @@ def note_tool_heartbeat(
     now = platform_compat.awake_now()
     mono_now = time.monotonic()
     at = now if activity_at is None else now - max(0.0, mono_now - float(activity_at))
-    parked = self._park_baseline(mono_now)
+    parked = self._park_baseline(now)
     calls = self._tool_tracker.states()
     key = liveness_key(tool_call_id) if tool_call_id else ""
     targets = [state for call_id, state in calls if key and call_id == key]
@@ -487,7 +488,7 @@ def _sync_silence_hold(self: AcpSessionHandle) -> bool:
     the time no park covers. Called where either can start or end, and before
     every timer read.
     """
-    now = time.monotonic()
+    now = platform_compat.awake_now()
     open_now = bool(getattr(self, "_hook_tasks", None)) or self._held_calls()[1]
     since = self._silence_held_since
     parked = _consumer_parked(self._parked_total, self._parked_since, now)
@@ -533,7 +534,7 @@ def _silent_tool_call(self: AcpSessionHandle, now: float) -> SilentCall | None:
     self._retire_unreachable_crew_timers()
     held, _unnamed = self._held_calls()
     child_call_open = bool(self._child_open_calls) or self._child_calls_overflow
-    paused = self._park_baseline(time.monotonic())
+    paused = self._park_baseline(now)
     found: SilentCall | None = None
     for call_id, state in self._tool_tracker.states():
         bound = silence_bound(self._watchdog, state.silence_class)

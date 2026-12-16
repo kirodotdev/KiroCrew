@@ -132,7 +132,7 @@ ERR_NO_SANDBOX = (
 )
 ERR_UNCONFINED_SESSION = (
     "An agent session that started while the sandbox was off is still running. Restart "
-    "the chat sessions, then start the private desktop."
+    "Kiro Crew, then start the private desktop."
 )
 ERR_UNSAFE_A11Y_CONFIG = (
     "The accessibility bus config {path} cannot be used: {detail}. Restore the file the "

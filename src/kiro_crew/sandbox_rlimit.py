@@ -33,6 +33,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
     from typing import Any
 
+    from kiro_crew.shell_quoting import WindowsCommandLine
+
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
 logger = logging.getLogger("kiro_crew.sandbox")
@@ -891,7 +893,7 @@ async def create_subprocess_limited(
 
 def _prepare_limited_spawn(
     argv: "Sequence[str]", profile: str, kwargs: "dict[str, Any]", caller: str
-) -> "tuple[list[str], Callable[[], None] | None]":
+) -> "tuple[list[str] | WindowsCommandLine, Callable[[], None] | None]":
     """Resolve *argv* into the command to spawn plus the ``preexec_fn`` to pass.
 
     Shared by :func:`run_limited` and :func:`popen_limited`, which differ only in
@@ -922,10 +924,15 @@ def _prepare_limited_spawn(
         raise ValueError(f"{caller} requires a command")
     prefix = spawn_shim_argv(profile)
     if not prefix:
+        from kiro_crew.shell_quoting import WindowsCommandLine
+
         # No shim (Windows, a no-op profile, or a truncated install): keep
         # whatever policy the profile carries on the legacy fork path. Dropping
-        # the caps silently would be worse than the fork hazard.
-        return list(argv), _preexec_for_profile(profile)
+        # the caps silently would be worse than the fork hazard. A
+        # ``WindowsCommandLine`` is already written for its program
+        # (``shell_quoting.windows_batch_command_line``) and is spawned as written.
+        spawn = argv if isinstance(argv, WindowsCommandLine) else list(argv)
+        return spawn, _preexec_for_profile(profile)
     if not _needs_path_search(argv):
         # Explicit path: exec resolves it, so stat-ing it here would only
         # pre-empt a failure exec reports anyway.
@@ -978,8 +985,10 @@ def run_limited(
     also ends the child's descendants and the call returns at about the timeout
     instead of when the last process holding its pipes exits.
     """
+    from kiro_crew.shell_quoting import WindowsCommandLine
+
     cmd, preexec = _prepare_limited_spawn(argv, profile, kwargs, "run_limited")
-    reported = list(argv)
+    reported = argv if isinstance(argv, WindowsCommandLine) else list(argv)
     # Windows only: the stdlib's timeout arm kills just the child and then waits
     # for every descendant holding its pipes. POSIX keeps subprocess.run.
     tree_timeout = platform_compat.IS_WINDOWS
@@ -1131,6 +1140,8 @@ def popen_limited(
     the handle) loses nothing by omitting it: the stop is observed after the
     spawn returns and the child is signalled then.
     """
+    from kiro_crew.shell_quoting import WindowsCommandLine
+
     cmd, preexec = _prepare_limited_spawn(argv, profile, kwargs, "popen_limited")
     for delay in _INTERPRETER_ENOENT_DELAYS:
         try:
@@ -1151,5 +1162,5 @@ def popen_limited(
         # caller unchanged, so a genuinely broken install still reports exactly
         # the error it reports today -- just ~4s later.
         proc = subprocess.Popen(cmd, preexec_fn=preexec, **kwargs)
-    proc.args = list(argv)
+    proc.args = argv if isinstance(argv, WindowsCommandLine) else list(argv)
     return proc

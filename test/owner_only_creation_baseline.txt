@@ -6,7 +6,7 @@
 # line to its real count and drops files that are gone; it never raises or adds.
 1 apps/builtins/dev_fleet/npm_preflight.py
 2 apps/marketplace_install.py
-2 config/paths.py
+1 config/paths.py
 1 dashboard/handlers/mcp.py
 1 dashboard/session_transfer_layers.py
 1 platform/wheel_engine.py

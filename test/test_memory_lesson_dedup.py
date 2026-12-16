@@ -2,8 +2,10 @@
 
 ``kiro_crew.memory_item_identity.same_item`` is the one rule; ``memory.member_lesson_dedup``
 decides what it changes: nothing under ``off``; under ``enforce`` (the default) a
-skipped textual copy at write time and a retired new near-copy when the backfill
-gives it a vector. A person's lesson is never folded.
+skipped textual copy at write time and, when the backfill gives a new near-copy its
+vector, a retired copy of a lesson that comes first in leader order (one a person
+taught, or a later one). A near-copy of an older inferred lesson is kept, so a
+correction is not lost. A person's lesson is never folded.
 """
 
 from __future__ import annotations
@@ -21,7 +23,12 @@ from kiro_crew import injection_receipts
 from kiro_crew import memory_item_identity as mii
 from kiro_crew import memory_lesson_dedup as mld
 from kiro_crew.config.section_builders import _build_memory_config
-from kiro_crew.vector_memory import VectorMemoryStore, _lesson_key, open_member_database
+from kiro_crew.vector_memory import (
+    LessonWriteOutcome,
+    VectorMemoryStore,
+    _lesson_key,
+    open_member_database,
+)
 
 _T0 = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
 _SIG = "test-space"
@@ -258,9 +265,9 @@ def _embedder(store, table: dict[str, list[float] | None]) -> None:
 
 
 def _near_pair(store, *, mode: str, near_angle: float = 0.1) -> tuple[str, str]:
-    """A stored lesson with a vector, then a new near-copy waiting for its vector."""
+    """A lesson a person taught, with a vector, then a new near-copy waiting for its vector."""
     _embedder(store, {RULE: _vec(0), RULE_NEAR: _vec(near_angle)})
-    _consolidate(store, [{"rule": RULE}], mode="off", n=1)
+    store.write_lesson(RULE, source="user_explicit")
     store.backfill_missing_embeddings(pace=False)
     _consolidate(store, [{"rule": RULE_NEAR}], mode=mode, n=2)
     return _lesson_key(RULE), _lesson_key(RULE_NEAR)
@@ -275,6 +282,50 @@ def test_enforce_retires_the_new_near_copy_and_leaves_the_leader(store, monkeypa
     assert _live(store)[old] == leader_before
     assert _counts(store, "enforce")["vector_folds"] == 1
     assert mld._kind_log._loads_list(mld._kind_log._read(store.db, mld.PENDING_KEY)) == []
+
+
+@pytest.mark.parametrize(
+    "older, later",
+    [
+        ("Set the request timeout to 30 seconds", "Set the request timeout to 300 seconds"),
+        ("Always run the linter before committing", "Never run the linter before committing"),
+    ],
+)
+def test_a_later_lesson_that_corrects_an_older_inferred_one_is_kept_and_served(
+    store, monkeypatch, older, later
+) -> None:
+    _mode(monkeypatch, "enforce")
+    _embedder(store, {older: _vec(0), later: _vec(math.acos(0.98))})
+    _consolidate(store, [{"rule": older}], mode="enforce", n=1)
+    store.backfill_missing_embeddings(pace=False)
+    _consolidate(store, [{"rule": later}], mode="enforce", n=2)
+    store.backfill_missing_embeddings(pace=False)
+    assert set(_live(store)) == {_lesson_key(older), _lesson_key(later)}
+    assert _counts(store, "enforce")["kept_newer"] == 1
+    # The rule block's fold visits the newer row first, so the Bot gets the correction.
+    block = store.get_lessons_context(
+        "",
+        background=True,
+        hard_cap=99_000,
+        directive_budget=20_000,
+        experience_budget=500,
+        lesson_fold="enforce",
+    )
+    assert later in block and older not in block
+
+
+def test_a_lesson_a_person_retaught_before_its_vector_is_kept(store, monkeypatch) -> None:
+    _mode(monkeypatch, "enforce")
+    _embedder(store, {RULE: _vec(0)})  # RULE_NEAR has no vector yet
+    _consolidate(store, [{"rule": RULE}], mode="enforce", n=1)
+    store.backfill_missing_embeddings(pace=False)
+    _consolidate(store, [{"rule": RULE_NEAR}], mode="enforce", n=2)
+    store.backfill_missing_embeddings(pace=False)
+    taught = store.write_lesson(RULE_NEAR, source="user_explicit")
+    assert taught.outcome is LessonWriteOutcome.UNCHANGED
+    _embedder(store, {RULE: _vec(0), RULE_NEAR: _vec(math.acos(0.96))})
+    store.backfill_missing_embeddings(pace=False)
+    assert set(_live(store)) == {_lesson_key(RULE), _lesson_key(RULE_NEAR)}
 
 
 def test_turning_the_flag_off_restores_the_retired_row(store, monkeypatch) -> None:
@@ -464,7 +515,9 @@ def test_enforce_logs_counts_only(store, monkeypatch) -> None:
     _consolidate(store, [{"rule": RULE_CASE}, {"rule": RULE_NEAR}], mode="enforce", n=2)
     store.backfill_missing_embeddings(pace=False)
     counts = _counts(store, "enforce")
-    assert counts["text_folds"] == 1 and counts["vector_folds"] == 1
+    # The near-copy's match is an older inferred lesson: kept, and counted.
+    assert counts["text_folds"] == 1 and counts["kept_newer"] == 1
+    assert "vector_folds" not in counts
     assert not [k for k in _meta(store) if ":ids:" in k or ":control:" in k], "no id or control row"
     text = json.dumps(_meta(store)).lower()
     assert "linter" not in text and "lesson." not in text, "counts only, never text or a key"
