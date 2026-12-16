@@ -46,7 +46,7 @@ import os
 import sys
 import threading
 import time
-from typing import Callable
+from typing import Any, Callable
 
 try:
     import resource as _resource
@@ -206,6 +206,71 @@ def _release_page(page: object) -> None:
     close_page()
 
 
+def _shown_box(page: Any) -> tuple[float, float, float, float] | None:
+    """The part of *page* a viewer shows, in PDF units: its CropBox clipped to its MediaBox.
+
+    ``None`` reads the whole page, as before: a rotated page, a MediaBox that does
+    not start at the origin, and boxes that are unreadable or do not overlap. On an
+    unrotated page whose MediaBox starts at the origin, every pdfplumber this child
+    supports gives a char the PDF's own coordinates (``x0``-``x1``, ``y0``-``y1``),
+    so pdfminer's raw boxes need no conversion. pdfplumber's own ``cropbox`` would:
+    0.10 reports the raw bottom-up array (or ``None``), 0.11 an ``(x0, top, x1,
+    bottom)`` box measured from the top-left corner.
+    """
+    if getattr(page, "rotation", None) != 0:
+        return None
+    try:
+        mx0, my0, mx1, my1 = (float(v) for v in page.page_obj.mediabox)
+        cx0, cy0, cx1, cy1 = (float(v) for v in page.page_obj.cropbox)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+    if (mx0, my0) != (0.0, 0.0):
+        return None
+    x0, x1 = max(min(cx0, cx1), 0.0), min(max(cx0, cx1), mx1)
+    y0, y1 = max(min(cy0, cy1), 0.0), min(max(cy0, cy1), my1)
+    return (x0, y0, x1, y1) if x0 < x1 and y0 < y1 else None
+
+
+def _dropped_chars(chars: list, box: tuple[float, float, float, float]) -> set[int]:
+    """Ids of the chars that lie wholly outside *box*; a glyph it cuts stays."""
+    dropped: set[int] = set()
+    for char in chars:
+        try:
+            x0, x1 = float(char["x0"]), float(char["x1"])
+            y0, y1 = float(char["y0"]), float(char["y1"])
+            a, b, c, d = char["matrix"][:4]
+            # pdfminer 20221105 (pdfplumber 0.10) boxes a slanted or turned glyph
+            # by two of its corners; the other two lie within one advance of it.
+            pad = abs(char["adv"]) * max(abs(a), abs(b), abs(c), abs(d)) if b or c else 0.0
+        except (KeyError, TypeError, ValueError):
+            continue
+        if x1 + pad <= box[0] or x0 - pad >= box[2] or y1 + pad <= box[1] or y0 - pad >= box[3]:
+            dropped.add(id(char))
+    return dropped
+
+
+def _page_text(page: Any) -> str:
+    """*page*'s text as a viewer shows it.
+
+    pdfplumber lays out every glyph the content stream paints, wherever it lands.
+    A scanned spread split into two pages over ONE stream would then give each
+    page both halves, labelled with this page's number. A page that paints
+    nothing outside what it shows takes the plain path; otherwise the view drops
+    the unseen chars, holding references to the page's objects, not copies.
+    """
+    box = _shown_box(page)
+    if box is None or not hasattr(page, "filter"):
+        return page.extract_text() or ""
+    dropped = _dropped_chars(getattr(page, "chars", None) or [], box)
+    if not dropped:
+        return page.extract_text() or ""
+    view = page.filter(lambda obj: id(obj) not in dropped)
+    try:
+        return view.extract_text() or ""
+    finally:
+        _release_page(view)
+
+
 def extract(data: bytes, *, max_chars: int, max_pages: int, pdfplumber_module: object) -> None:
     """Extract *data* to stdout under the caps. Raises whatever the parser raises."""
     import io
@@ -221,7 +286,7 @@ def extract(data: bytes, *, max_chars: int, max_pages: int, pdfplumber_module: o
                 break
             seen += 1
             try:
-                text = page.extract_text() or ""
+                text = _page_text(page)
             finally:
                 _release_page(page)
             if not text:

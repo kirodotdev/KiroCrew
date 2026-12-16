@@ -311,7 +311,12 @@ profile (`RLIMIT_AS` 1 GiB, `RLIMIT_CPU` 60 s; a Job object with the same memory
 number on Windows, failing closed when it cannot attach; the child's own peak-RSS
 watchdog at the same number on macOS, where `RLIMIT_AS` is not enforced; see
 `docs/architecture/resource-protection.md`) with the request deadline as its
-timeout. The child caps characters and pages itself and labels a hit `page N`. A
+timeout. The child caps characters and pages itself and labels a hit `page N`.
+A page reads only what it shows: a glyph wholly outside its CropBox, clipped to
+its MediaBox, is left out, so each page of a scanned spread split into two pages
+over one content stream reads its own half; a rotated page, one whose MediaBox
+does not start at the origin, and one whose CropBox misses its MediaBox are read
+whole. A
 child stopped by a ceiling — memory, CPU, deadline — is a document SKIPPED
 (counted in `skipped_docs`) and the answer is `truncated`; a document the parser
 refused yields no hit and no flag, like a workbook that is not a zip. The same
