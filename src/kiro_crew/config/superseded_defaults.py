@@ -176,16 +176,6 @@ def _written_before_memory_index_on(base: dict) -> bool:
     return _stamp_before_release(_stamp(base), (0, 16, 0))
 
 
-def _written_before_lesson_origin_gate_on(base: dict) -> bool:
-    """Whether a build before 0.16.0 last wrote *base*: only such a file can hold
-    ``memory.lesson_origin_gate: "off"`` as the default a full rewrite materialized.
-    Same release, and the same pre-release shortcut, as
-    :func:`_written_before_memory_index_on`; the row is report-only, so a misread
-    stamp costs one notice line, never a rewrite.
-    """
-    return _stamp_before_release(_stamp(base), (0, 16, 0))
-
-
 def _overlay_stt_provider() -> object:
     """``stt.provider`` as ``config.local.json`` states it, or ``_ABSENT``.
 
@@ -690,7 +680,9 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
     # no person sent becoming standing rules with bytes nobody chose.
     #
     # REPORT-ONLY: "off" is the documented rollback of the gate, so a stored off may
-    # be the owner's choice; the report names it so `--keep` reads as one.
+    # be the owner's choice; the report names it so `--keep` reads as one. No stamp
+    # gate: the gateway restamps config.json on start, which would end the report
+    # before anyone answered it, so only `--keep` (or a changed value) silences it.
     SupersededDefault(
         dotted_key="memory.lesson_origin_gate",
         old_default="off",
@@ -700,7 +692,6 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
             "off is the gate's rollback, and with it lessons from turns no person "
             "sent (another session, an auto-nudge, a cron run) can become standing rules"
         ),
-        applies=_written_before_lesson_origin_gate_on,
     ),
 )
 
