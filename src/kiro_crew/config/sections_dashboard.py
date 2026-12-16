@@ -1291,6 +1291,24 @@ class DashboardConfig:
             "and the Channels page itself are kept.",
         ),
     )
+    schedule_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Schedule Enabled",
+            "Show Schedule in the sidebar and in Search Everywhere. Off only hides "
+            "the sidebar row and the search result: scheduled jobs still run and the "
+            "Schedule page still opens from a link.",
+        ),
+    )
+    bots_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Bots Enabled",
+            "Show Bots in the sidebar and in Search Everywhere. Off only hides the "
+            "sidebar row and the search result: your Bots keep working and the Bots "
+            "page still opens from a link.",
+        ),
+    )
     # Literal enum rather than FOLDER_SORT_MODES: that constant lives in
     # sections_limits with the other write/load bounds, and this field spells the
     # same list. test_config_patch.py::TestFolderSortRoundTrip::

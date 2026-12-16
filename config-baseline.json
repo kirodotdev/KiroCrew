@@ -11753,6 +11753,8 @@
         "expand_linked_items": false,
         "command_bar_enabled": true,
         "channels_enabled": false,
+        "schedule_enabled": true,
+        "bots_enabled": true,
         "folder_sort": "custom",
         "session_sort": "date-desc",
         "unfiled_sessions_above_folders": false,
@@ -13709,6 +13711,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.schedule_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Schedule Enabled",
+      "help": "Show Schedule in the sidebar and in Search Everywhere. Off only hides the sidebar row and the search result: scheduled jobs still run and the Schedule page still opens from a link.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
+      "path": "dashboard.bots_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Bots Enabled",
+      "help": "Show Bots in the sidebar and in Search Everywhere. Off only hides the sidebar row and the search result: your Bots keep working and the Bots page still opens from a link.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.folder_sort",
