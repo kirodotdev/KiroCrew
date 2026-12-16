@@ -923,11 +923,12 @@ def test_only_a_kept_stop_swaps_the_arm_yourself_note(monkeypatch, reason, activ
 
 
 # Runtime fabric on (``conductor_patrol_fabric``): the gateway arms the fabric's text,
-# and the fire-time set also holds the three texts on runs armed.
+# and the fire-time set also holds the four texts on runs armed.
 ON_RUN_PATROL_FINGERPRINTS = (
     "a2d44d14fae34daf6ec08899a1a9ddeabb173943707ff370235228afc8f26373",
     "d5fe1660d11d98618dfac8971f31f746b3621ae7f9e1e6216289c53733a57753",
     "3b4c890273571fab4cefbdd87083d354b9864a71b285a017f79dd3d1c9bbfa8f",
+    "dde2bee0f8ff45e844322652177a1397b9e8cdecf786f3671958a65ba03b4d61",
 )
 
 

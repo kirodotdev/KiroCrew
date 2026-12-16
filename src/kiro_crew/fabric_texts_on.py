@@ -41,7 +41,9 @@ it. Then act by status, and only on three of them:
   genuine `pass` on unfinished work, and judging it would let you
   close an item under its worker. In a later step, once it has returned,
   settle a `pass` with one write, `work_ledger_record` `action=close`
-  `state=accepted` `verdict=pass`, and record any other answer with
+  `state=accepted` `verdict=pass`, except that a check item and the item it
+  checks pass only once the check file's first line reads `verdict: pass`
+  (the check-item rule), and record any other answer with
   `action=verdict`. Nothing a worker can write reaches
   `verdict`; that is the point of asking. A `git_commit` pass lists the files
   the commit changes and the untracked ones: that is your check of the commit,
@@ -136,7 +138,9 @@ item.
         "an item whose status is done. For done items call the accept_eval tool with no "
         "arguments: it reads each done item's bar from your ledger and returns the "
         "worker's report beside each verdict. Settle a pass with "
-        "one write, work_ledger_record action=close state=accepted verdict=pass; "
+        "one write, work_ledger_record action=close state=accepted verdict=pass, "
+        "except that a check item and the item it checks pass only once the check "
+        "file's first line reads verdict: pass; "
         "record any other answer with "
         "work_ledger_record action=verdict. With more than a few done items, call "
         "accept_eval with settle=true instead, but not for a done that finished a step "
