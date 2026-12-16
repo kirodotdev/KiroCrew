@@ -53,7 +53,6 @@ from .shell_normalizer_globs import (  # noqa: F401  (also re-exported for impor
     _glob_could_expand_to,
     _glob_to_regex,
 )
-from .shell_normalizer_line_ends import _lone_cr_as_newline
 from .shell_normalizer_options import _shell_option_run
 from .shell_normalizer_programs import (  # noqa: F401  (also re-exported for importers)
     _DATA_CONSUMER_PROGRAMS,
@@ -1043,7 +1042,10 @@ def _self_tokens(
             )
         elif _HEREDOC_RESET.get() and "<<" in command:
             command = _heredoc_body_quotes_literal(command)
-        command = _lone_cr_as_newline(command)
+        if "\r" in command:  # imported here so a helper server never loads it
+            from .shell_normalizer_line_ends import _lone_cr_as_newline
+
+            command = _lone_cr_as_newline(command)
         if "\n" in command:
             command = "".join(
                 " ; " if step.active and step.char == "\n" else step.text
