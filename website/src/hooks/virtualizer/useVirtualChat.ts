@@ -331,6 +331,7 @@ export function useVirtualChat<T>(
   const measurement = useRowMeasurement({
     itemsRef, getKeyRef, streamingIndexRef, eagerFirstMeasureRef, elIndexRef, resizeObserverRef,
     trailingRef, heightIndexRef, canMeasure, windowRangeRef, scrollerRef, grace, sync, follow, firedAnchorRef,
+    getStableIdRef, getAltIdRef,
   })
 
   // Layout effects, pre-paint: the shift compensation's consumers, then
