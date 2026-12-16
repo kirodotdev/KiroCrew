@@ -37,7 +37,6 @@ logger = logging.getLogger("kiro_crew.discord.client")
 _T = TypeVar("_T")
 
 
-# Sniffed MIME determines the canonical inline-rendering extension.
 _API_BASE = "https://discord.com/api/v10"
 
 
