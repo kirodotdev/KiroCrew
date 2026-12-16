@@ -21,11 +21,11 @@ from kiro_crew import platform_compat
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.checkout import (
     _HOOKS_NEUTRALIZER_ARGV,
-    _communicate_with_timeout,
     _rmtree_force_settled,
 )
 from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
 from kiro_crew.apps.registry_pipeline.manifests import _contained_join
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.recovery import (
     _STALE_CHECKOUT_RETENTION_DAYS,
     _restore_moved_aside,

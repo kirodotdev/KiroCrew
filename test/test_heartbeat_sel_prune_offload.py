@@ -157,7 +157,7 @@ class TestSelPruneFailureIsLoud:
 
         # Work after the prune branch still ran, so the failure was swallowed
         # rather than propagated out of the cycle.
-        consolidator.check_idle_sessions.assert_called_once_with()
+        consolidator.check_idle_sessions.assert_called_once_with(persistence_disabled=False)
 
     @pytest.mark.asyncio
     async def test_telemetry_fault_does_not_stop_the_heartbeat(
@@ -177,4 +177,4 @@ class TestSelPruneFailureIsLoud:
 
         await svc._beat()
 
-        consolidator.check_idle_sessions.assert_called_once_with()
+        consolidator.check_idle_sessions.assert_called_once_with(persistence_disabled=False)

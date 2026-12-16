@@ -566,7 +566,9 @@ Request flow:
      around the files.
    - Use a masked harness (OpenAI Codex, OpenCode or GitHub Copilot CLI): the
      Windows harness mask keeps the data folder's secrets, the local secret
-     included, unreadable to it. One gap remains open while a script cron runs.
+     included, unreadable to it. The copy of the local secret that a script
+     cron run puts in `%TEMP%` is unreadable to it too, unless its folder
+     cannot be labelled; the gateway log then warns.
    - Declare `agent.sandbox_allow_unsandboxed_exec=false`. KAS chat is then
      refused on Windows, and MCP servers, app backends, script crons and hooks
      report a sandbox error: the setting refuses these spawns, it does not
@@ -960,6 +962,10 @@ under `crew_api.chats.items.list` and in no key of `APP_SERVED_ROUTES`, and pass
 `403 owner_only` before the handler, and the handler then asks for the machine owner
 (`_host_owner_refusal`), so a person the owner let into a Shared Crew is refused too.
 Its scope-table row names no scope.
+`GET /v1/crew/chats/{chat_id}/stream` (`crew_api_chat_stream_route`) is in
+`OWNER_ONLY_PUBLIC_ROUTES` under `crew_api.chats.stream.read` and passes no `app_route`:
+no app credential reaches it, and its handler asks for the machine owner, so a Shared
+Crew teammate gets `403 owner_only`.
 `GET /v1/crew/grant` is the one Public route not behind `owner_route`: its handler
 calls `crew_api_scopes.require_scope` with its own key, reads the grant named by the
 verified credential, and answers a first-party session `404 not_found`.

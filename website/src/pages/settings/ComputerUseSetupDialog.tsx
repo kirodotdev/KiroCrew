@@ -6,7 +6,6 @@ import { Btn } from '../../components/ui'
 import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from '../../components/AgentSpecNotRewrittenNotice'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
-import RestartButton from '../../components/RestartButton'
 import { api, ApiError } from '../../api/client'
 import type { ComputerUseConfigData, ComputerUseSetupAction, ComputerUseSetupDoc, ComputerUseSetupStep } from '../../api/client'
 import type { ComputerUseSessionCause } from '../../api/client/browserAndComputerUse'
@@ -102,9 +101,10 @@ const PRIVATE_PROBLEM_TITLE_KEY: Record<string, string> = {
   private_desktop_stuck: 'pages.settings.computerUsePrivateDesktop.stuck_title',
 }
 
-/** The restart a stuck private desktop's text names: the same `POST /api/restart`
- *  and two-step button the About tab uses. A failure goes to the dialog's own error
- *  line through `onError`, which an empty string clears. */
+/** The restart of Kiro Crew that a stuck private desktop's text, and a refusal that
+ *  waits on it, name: the same `POST /api/restart` and two-step button the About tab
+ *  uses. A failure goes to the dialog's own error line through `onError`, which an
+ *  empty string clears. */
 function RestartGatewayAction({ onError }: { onError: (message: string) => void }) {
   const [restarting, setRestarting] = useState(false)
   const failed = i18nT('pages.settings.aboutPanel.restart_failed')
@@ -146,15 +146,13 @@ interface PrivateDesktopViewProps {
   checkAgainBtn: ReactNode
   /** Shows a restart's failure on the dialog's error line; an empty string clears it. */
   onActionError: (message: string) => void
-  /** Reads the setup document again. */
-  reread: () => void
 }
 
 /** The view while the private desktop of a Linux gateway with no desktop session
  *  decides the document: Start, or why it cannot run. Of the setup actions it posts
  *  only Start; the document that answers it, and each read while it starts, is what
  *  shows next. */
-function privateDesktopView({ doc, problem, busy, pending, run, close, checkAgainBtn, onActionError, reread }: PrivateDesktopViewProps): {
+function privateDesktopView({ doc, problem, busy, pending, run, close, checkAgainBtn, onActionError }: PrivateDesktopViewProps): {
   title: string
   /** What the title names, for the tip beside it; none when the title says enough. */
   hint?: string
@@ -163,12 +161,10 @@ function privateDesktopView({ doc, problem, busy, pending, run, close, checkAgai
 } {
   const code = doc.problem?.code ?? ''
   const on = doc.private_desktop !== undefined && doc.private_desktop.state !== 'off'
-  // A refusal that waits on a restart, which its reason asks for, offers that restart
-  // first and as the one primary, since Start is refused again until it ran: the chat
-  // sessions' (Settings › Connections' Apply & Restart, after which the document is read
-  // again), or Kiro Crew's, as for a stuck desktop.
-  const restart = code === 'private_desktop_failed' ? doc.private_desktop?.restart : ''
-  const restarts = restart === 'sessions' || restart === 'gateway'
+  // A refusal that waits on a restart of Kiro Crew, which its reason asks for, offers
+  // that restart first and as the one primary, as for a stuck desktop, since Start is
+  // refused again until it ran.
+  const restarts = code === 'private_desktop_failed' && doc.private_desktop?.restart === 'gateway'
   // A start that runs is only waited on: a second Start would ask for the same start.
   const startBtn = privateDesktopStarting(doc) ? checkAgainBtn : (
     <Btn type="button" primary={!restarts} onClick={() => run('start_private_desktop')} disabled={busy} busy={pending === 'start_private_desktop'} data-testid="cu-private-start">
@@ -214,7 +210,7 @@ function privateDesktopView({ doc, problem, busy, pending, run, close, checkAgai
   if (restarts) {
     actions = (
       <>
-        {restart === 'sessions' ? <RestartButton onRestarted={reread} /> : <RestartGatewayAction onError={onActionError} />}
+        <RestartGatewayAction onError={onActionError} />
         {actions}
       </>
     )
@@ -743,7 +739,6 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
         close,
         checkAgainBtn,
         onActionError: setActionError,
-        reread: () => void setupQ.refetch(),
       })
       title = shown.title
       hint = shown.hint ?? null

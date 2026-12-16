@@ -46,6 +46,7 @@ import { usePaneLayoutState, usePanelLayout } from './chat/page/paneLayout'
 import { usePageSelectionActions, useMessageActions } from './chat/page/messageActions'
 import { useTranscriptPins } from './chat/page/transcriptPins'
 import { useTranscriptRendering } from './chat/page/transcriptRendering'
+import { useReplyUnreadMark } from './chat/page/replyUnreadMark'
 import { useSessionsDrawer } from './chat/page/sessionsDrawer'
 import { useWelcomeState } from './chat/page/welcomeState'
 import { useSessionRosters } from './chat/page/sessionRosters'
@@ -99,6 +100,9 @@ import { slotApprovalMode } from '../utils/slotApprovalMode'
 import { isComposerSendHeld, useComposerSendHeld } from '../utils/composerSendHolds'
 
 import JumpRevealContext from '../hooks/JumpRevealContext'
+import SearchHighlightContext from '../hooks/SearchHighlightContext'
+import type { ChatHistoryHostActions } from '../components/chatHistorySearch/ChatHistorySearch'
+import type { ChatHistoryHit } from '../api/client'
 import { useJumpMark } from './chat/page/jumpMark'
 import { useChatProjectDir } from '../components/sessionEnvironmentHooks'
 import { loadChatConfig, CONTENT_WIDTH, type ChatConfig } from './chat/ChatSettings'
@@ -1056,7 +1060,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   )
   const {
     messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, turnStepActive, turnRailDrawn, setTurnRailDrawn, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
-    handleJumpToPin, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
+    handleJumpToPin, handleJumpToSearchHit, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
   } = useTranscriptPins({
     embedded, dispatch, isMobile, activeSlot, messages, messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
     isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, rowOfMessage, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
@@ -1088,20 +1092,32 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     markJump,
     handleJumpToPinnedMessage,
   })
+  // The history search's text, marked in this transcript while the search is
+  // open (`ChatHistorySearch` reports '' as it clears or closes).
+  const [historyTerm, setHistoryTerm] = useState('')
+  const transcriptHighlight = useMemo(() => ({
+    term: search.isOpen ? historyTerm : '', caseSensitive: false, currentMessageIdx: -1, currentOccurrenceIdx: -1,
+  }), [search.isOpen, historyTerm])
+  // "Show in chat" scrolls this transcript, which Split View does not draw.
+  const transcriptShown = !(splitMode && splitFeatureEnabled)
   // Quote and fork on the messages the history search previews,
   // offered where the transcript's own rows offer them.
   const closeHistorySearch = search.close
-  const historyActions = useMemo(() => ({
+  const historyActions = useMemo<ChatHistoryHostActions>(() => ({
+    onQueryChange: setHistoryTerm,
+    onShowInChat: transcriptShown ? (hit: ChatHistoryHit) => handleJumpToSearchHit(hit.ts ?? '', hit.mid) : undefined,
     onQuoteMessage: activeSlot && pageOwnsComposer ? messageQuote.quoteMessage : undefined,
     onForkMessage: embedded && !popout ? undefined : async (mid: string) => {
       const opened = await handleFork(0, mid)
       if (!opened) closeHistorySearch()
       return opened
     },
-  }), [activeSlot, pageOwnsComposer, messageQuote.quoteMessage, embedded, popout, handleFork, closeHistorySearch])
+  }), [activeSlot, pageOwnsComposer, messageQuote.quoteMessage, embedded, popout, handleFork, closeHistorySearch, transcriptShown, handleJumpToSearchHit])
+  const replyUnread = useReplyUnreadMark(activeSlot)
   const {
     activeSlotTitle, renderMessage, renderTurnItem, renderFarmItem,
   } = useTranscriptRendering({
+    ...replyUnread,
     embedded, mode, popout, filteredSlots, connected, activeSlot, voiceRecoverySlot, appToolCallIds, mcpAppPanel, messages, messagesRef, slotRunning, toolDisclosure, setToolDisclosureFor,
     activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, chatConfig, activeSlotRemoteBound, automationId, setAutomationOpen, handleArtifactOpen, handleFileOpen,
     handleFolderOpen, handleOpenDiff, handleSubagentPanelOpen, sessionTitles, handleFork, forkDirectionChoice, highlightTs, landedTs, jumpMid, selectSessionTab, linkPreviewsOn, socialShareOn, connectionsUiOn, planTaskId, showRefusedPress, handleOpenCrewTab,
@@ -1317,6 +1333,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               onPromote={promote} promoting={promoting} onOpenSearch={search.open}
             />
             <ChatDropOverlay active={dragOver} />
+            {/* The open history search's text, marked in the rows as the
+                preview marks it; no current match, so nothing here scrolls. */}
+            <SearchHighlightContext.Provider value={transcriptHighlight}>
             <ChatTranscriptView
               embedded={embedded} popout={popout} steerOnly={!!(currentCrewRoot && currentSlot)} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} activityOpen={activityOpen}
               completedTurnCount={completedTurnCount} cursorIsForActiveSlot={cursorIsForActiveSlot} kiroCrewVersion={kiroCrewVersion} loadingOlder={loadingOlder} olderFailed={olderFailed}
@@ -1332,6 +1351,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               spinnerNearTop={spinnerNearTop} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} onTurnRailDrawnChange={setTurnRailDrawn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
               renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem}
             />
+            </SearchHighlightContext.Provider>
             {/* An app's ChatPanel reports the rows this transcript drew, from the committed snapshot. */}
             {/* Not while a reading-position restore hides the rows behind the skeleton (ChatTranscriptView). */}
             <DrawnTranscriptReport messages={renderedTranscript.messages} loaded={renderedTranscript.loaded && !virt.restoreGate} />

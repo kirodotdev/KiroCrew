@@ -788,7 +788,13 @@ non-credential data to an arbitrary host. Redaction blunts the credential case
 and the `network.egress` governance scope can bound hosts where a policy is
 configured, but there is no default-on egress boundary. A network namespace
 (Linux) or host firewall rules with a trusted-destination allowlist would close
-it.
+it. On Windows, opening a network share (`\\host\share`) signs in to that host,
+so a read of a share outside the usual places (the session's project folder, the
+home folder, a mapped drive's share, a WSL distro, the gateway's own folders)
+asks first rather than running as a read. Redaction does not cover the sign-in
+Windows sends, an approved read still opens the share, and a share named through
+a variable is not followed; the OS controls (blocking outbound TCP 445, restricting
+outgoing NTLM to a list of servers) are what cover every program.
 
 **Regex and tokenizer command matching is not a shell parser.** The command gate
 normalizes aggressively (quoting, empty-string concatenation, `$HOME`/tilde,
@@ -875,10 +881,11 @@ directories its manifest declares in `agentReadOnlyDirs`, and hides the files
 it declares in `credentialMasks` and the few app data paths Kiro Crew's own
 tables hide; the agent's file-edit tools refuse those and a few more app data
 files the core tables list (with the app's record while it holds such a fence). The registry checkouts
-under `app-sources/` are sealed whole, but the gateway does not run an app from
-its checkout: installs and updates copy it into `apps/<name>/`, and the rest of
-that tree (the backend, `ui/`, `dist/`, skills and agents) is writable from a
-sandboxed shell. The gateway runs code from it later. In-process hooks and
+under `app-sources/` are sealed whole, but the gateway starts an app's backend
+and loads its hooks and seams from the copy installs and updates make under
+`apps/<name>/`, not from its checkout, and the rest of that tree (the backend,
+`ui/`, `dist/`, skills and agents) is writable from a sandboxed shell. The
+gateway runs code from it later. In-process hooks and
 route handlers run inside the gateway with its privileges, and the hook
 reconciler reloads them when their files change on disk, with no restart. A
 file backend runs the changed code on its next start, under the `standard`
@@ -1055,16 +1062,30 @@ with systemd, the agent-scope reaper keeps an intentional detached server left
 after its agent runtime exits
 ([session.md § Reaping abandoned agent scopes](../system-specs/modules/session.md#reaping-abandoned-agent-scopes)).
 A later build that connects to it, or a window or command that a later `tmux`
-or `screen` call opens in it, runs under that confinement, not its own.
+or `screen` call opens in it, runs under that confinement, not its own. A
+tmux server started in the sandbox keeps its socket in
+`/tmp/kirocrew-<uid>/tmux-<uid>/` (`/private/tmp/...` on macOS), so the
+user's own `tmux` and `tmux -L <socket-name>` do not reach it; only a call
+that names its socket path does
+([security.md](../system-specs/modules/security.md), "Sandboxed commands get a
+tmux socket directory of their own"). A sandboxed command that names the
+user's socket path itself (`tmux -S`) still reaches the user's server, by
+design: hiding the user's socket directory would stop agents from working in the
+user's own tmux pane.
 Only Gradle has a guard, on Linux: the launcher adds
 `-Dorg.gradle.daemon=false` to `GRADLE_OPTS`. No other tool has one and the
 macOS path has none, because each guard covers one tool and the class is
 open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
-`mvnd --stop`, `bazel shutdown`, `tmux -L <socket-name> kill-server`,
+`mvnd --stop`, `bazel shutdown`,
+`tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> kill-server`,
 `screen -S <session> -X quit`) ends it, with no reboot. To find a multiplexer
-server, `tmux -L <socket-name> display -p '#{pid}'` prints a tmux server's pid
-(the socket names are the files in tmux's socket directory, `/tmp/tmux-<uid>/`
-by default) and `screen -ls` lists screen's sessions. On Linux with systemd,
+server,
+`tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> display -p '#{pid}'`
+prints a tmux server's pid (the socket names are the files in that directory;
+where the gateway could not make the directory, it is tmux's own choice,
+`$TMUX_TMPDIR/tmux-<uid>/` when the command was handed one and
+`/tmp/tmux-<uid>/` otherwise, and `-L <socket-name>` reaches it) and
+`screen -ls` lists screen's sessions. On Linux with systemd,
 the `kept scopes:` row of `kirocrew doctor` names each runtime scope the reaper
 keeps, with the `systemctl --user stop <unit>` command that ends everything
 left in it ([cli.md](../system-specs/modules/cli.md) doctor item 24).

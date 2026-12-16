@@ -258,6 +258,24 @@ function createIpcRegistrar({
     state.suppressed += 1;
   }
 
+  // Windows that show the local dashboard without being dashboard windows (a
+  // panel a shell owner opens on the dashboard's own origin and session). The
+  // gate resolves such a sender to its window, so the same three checks apply
+  // to it; any other sender still resolves to no window and is refused.
+  const admittedSurfaces = new WeakMap();
+  function admitLocalSurface(webContents, win) {
+    if (!webContents || typeof webContents !== "object" || !win) return () => {};
+    admittedSurfaces.set(webContents, win);
+    return () => {
+      if (admittedSurfaces.get(webContents) === win) admittedSurfaces.delete(webContents);
+    };
+  }
+  const gateWindowFor = (sender) => (
+    windows.windowForWebContents(sender)
+    || (sender && typeof sender === "object" ? admittedSurfaces.get(sender) : null)
+    || null
+  );
+
   // Shared local-dashboard gate — used by both registerShell() and
   // registerUpdater() so the contract test finds a single spelling.
   // See the comment block inside registerShell() for the full rationale.
@@ -273,7 +291,7 @@ function createIpcRegistrar({
       );
       throw new Error(`${channel} is restricted to the local dashboard`);
     }
-    const owner = windows.windowForWebContents(event.sender);
+    const owner = gateWindowFor(event.sender);
     if (!windows.security.isGatewayLocalForWindow(owner)) {
       logGateRejection(
         event.sender,
@@ -737,6 +755,7 @@ function createIpcRegistrar({
   return Object.freeze({
     registerShell,
     assertLocalDashboard,
+    admitLocalSurface,
     bindGlobalHotkey,
     unregisterGlobalHotkey,
     registerUpdater,

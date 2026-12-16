@@ -197,6 +197,8 @@ from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
 )
 from kiro_crew.dashboard.file_api.office_preview import (  # noqa: F401
     _cap_slides,
+    _groups,
+    _lay_out,
     _PreviewUnsupported,
     _redact_block,
     _redact_blocks,
@@ -385,7 +387,7 @@ from kiro_crew.dashboard.upload_limits import (  # noqa: F401
     knowledge_ceiling_bytes,
     upload_max_bytes,
 )
-from kiro_crew.doc_blocks import extract_blocks  # noqa: F401
+from kiro_crew.doc_blocks import extract_blocks, join_laid  # noqa: F401
 from kiro_crew.doc_parser import extract_slides, extract_text, join_slides  # noqa: F401
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,

@@ -265,7 +265,8 @@ def _build_export_zip(
         src = mc / component_source(mc, fname)
         if src.is_file() and not src.is_symlink():
             archived = CRONS_ARCHIVE_FILE if fname == CRONS_HOME_FILE else fname
-            zf.write(str(src), f"{prefix}/{archived}")
+            with open(src, "rb") as fh:
+                _pf._add_from_fd(zf, fh.fileno(), f"{prefix}/{archived}")
             contents_summary[archived] = src.stat().st_size
 
     # The crewmate team list: one document in its own directory. Written by name like
@@ -273,7 +274,8 @@ def _build_export_zip(
     # file is this host's runtime state), so the pinned tree walk below is not needed.
     teams_src = mc / "crew-teams" / "teams.json"
     if not memory_only and teams_src.is_file() and not teams_src.is_symlink():
-        zf.write(str(teams_src), f"{prefix}/crew-teams/teams.json")
+        with open(teams_src, "rb") as fh:
+            _pf._add_from_fd(zf, fh.fileno(), f"{prefix}/crew-teams/teams.json")
         contents_summary["crew-teams/teams.json"] = teams_src.stat().st_size
 
     # SQLite databases via backup API

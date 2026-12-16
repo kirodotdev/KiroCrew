@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import hashlib
+import json
 import logging
 import re
 import secrets
@@ -65,6 +67,12 @@ def _safe_reason(message: object) -> str:
     if not isinstance(message, str):
         return ""
     return _redact_external(message)[:_MAX_REASON_CHARS]
+
+
+def _bundle_sha256(bundle: list[tuple[str, str]]) -> str:
+    """sha256 over a bundle's (path, contents) pairs in served order; json escapes any text."""
+    pairs = [[path, text] for path, text in bundle]
+    return hashlib.sha256(json.dumps(pairs).encode("ascii")).hexdigest()
 
 
 # Slug validation for skill installation (filesystem safety).
@@ -485,7 +493,7 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
             {"error": "Request body must be a JSON object", "code": "body_not_object"},
             status=400,
         )
-    for _field in ("provider", "skill_id", "name"):
+    for _field in ("provider", "skill_id", "name", "bundle_sha256"):
         if not isinstance(body.get(_field, ""), str) and body.get(_field) is not None:
             return web.json_response(
                 {"error": f"'{_field}' must be a string", "code": "invalid_field_type"},
@@ -495,6 +503,8 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
     provider_name = (body.get("provider") or "").strip()
     skill_id = (body.get("skill_id") or "").strip()
     custom_name = (body.get("name") or "").strip()
+    # The preview's ``bundle_sha256``, when the dashboard read one.
+    previewed_sha = body.get("bundle_sha256") or ""
     # overwrite gates a destructive rmtree of an existing install, so demand a
     # real JSON boolean: bool("false") is True in Python, which would turn an
     # explicitly false-like value into consent to delete local edits.
@@ -652,6 +662,30 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
     elif content and len(content.encode("utf-8")) > max_bundle_size:
         return web.json_response(
             {"error": "Skill content exceeds size limit", "code": "skill_too_large"}, status=413
+        )
+
+    # The provider serves the install its own download, so a preview's digest is
+    # what ties the files written here to the files that preview showed.
+    bundle_sha = await asyncio.to_thread(_bundle_sha256, bundle or [("SKILL.md", content or "")])
+    if previewed_sha and bundle_sha != previewed_sha:
+        _sel().log_tool_invocation(
+            session_key=request.get("session_key", "dashboard"),
+            tool_name="install_skill_from_provider",
+            tool_kind="skill_provider_install",
+            outcome="denied",
+            downstream_service=provider_name,
+            resources=f"key={key}",
+            error="bundle_changed_since_preview",
+        )
+        return web.json_response(
+            {
+                "error": (
+                    "This skill changed after its preview, and nothing was installed. "
+                    "The preview has been reloaded; install the skill if it looks right."
+                ),
+                "code": "bundle_changed",
+            },
+            status=409,
         )
 
     # RFC D13, LTS only: each skill the package holds is checked against the
@@ -858,7 +892,7 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
         outcome="success",
         downstream_service=provider_name,
         resources=f"key={key}",
-        metadata={"kind": kind, "skill_id": skill_id},
+        metadata={"kind": kind, "skill_id": skill_id, "bundle_sha256": bundle_sha},
     )
     return web.json_response(
         {
@@ -980,6 +1014,7 @@ async def api_skills_discover_preview(request: web.Request) -> web.Response:
     # and the full file manifest for the detail panel.
     content: str | None = None
     files: list[str] = []
+    bundle: list[tuple[str, str]] | None = None
     try:
         if hasattr(provider, "fetch_skill_bundle"):
             bundle = await asyncio.wait_for(provider.fetch_skill_bundle(skill_id), timeout=10.0)
@@ -1056,6 +1091,12 @@ async def api_skills_discover_preview(request: web.Request) -> web.Response:
     # the REDACTED text, because capping first can cut a credential at the
     # boundary into fragments no redaction regex matches.
     safe_content = await asyncio.to_thread(_redact_external, content)
+    # What the install sends back to be sure it writes these files: a skills.sh row
+    # names no commit, where a GitHub row pins one.
+    bundle_sha = ""
+    if isinstance(provider, SkillsShProvider):
+        shown = bundle or [("SKILL.md", content)]
+        bundle_sha = await asyncio.to_thread(_bundle_sha256, shown)
     return web.json_response(
         {
             "description": _redact_external(meta.get("description", "")),
@@ -1065,5 +1106,6 @@ async def api_skills_discover_preview(request: web.Request) -> web.Response:
             "content": safe_content[:max_preview],
             "files": [_redact_external(f) for f in files[:200]],
             "file_count": len(files),
+            **({"bundle_sha256": bundle_sha} if bundle_sha else {}),
         }
     )

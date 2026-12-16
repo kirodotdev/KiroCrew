@@ -97,9 +97,41 @@ export interface ComputerUseConfigSave {
   /** Merged key by key into `computer_use.live`, so either field may be sent alone. */
   live: Partial<Pick<ComputerUseLiveSetting, 'enabled' | 'max_fps'>>
   keep_screen_awake: boolean
+  /** Keystone leaf: the desktop agent may send screenshots. Only `true` turns it on. */
+  desktop_agent_screenshots: boolean
   allowed_apps: string[]
   extra_denied_apps: string[]
 }
+
+/** What the desktop agent's run is doing (`State.run`). `reason` says why it
+ *  last stopped or paused: the person, their own input to the target app, Computer
+ *  Use turning off, or the turn ending. `target_app` names the app of the last
+ *  mutating step. */
+export interface DesktopAgentRun {
+  state: 'idle' | 'running' | 'paused' | 'stopped'
+  reason: '' | 'person' | 'takeover' | 'computer_use_off' | 'done'
+  target_app: string
+}
+
+/** `GET /api/computer-use/desktop-agent`, and the `data` of each `desktop_agent_state` frame. */
+export interface DesktopAgentState {
+  available: boolean
+  /** Why `available` is false: `not_macos` or `computer_use_off`; empty otherwise. */
+  reason: string
+  screenshots: boolean
+  speak_replies: boolean
+  /** The current desktop chat, empty when there is none yet. */
+  slot: string
+  session_key: string
+  run: DesktopAgentRun
+}
+
+/** The answer to `POST /api/computer-use/desktop-agent/ask`: the slot the panel
+ *  sends to, or the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
+ *  `desktop_agent_stopped`). */
+export type DesktopAgentAskResult =
+  | { ok: true; slot: string; session_key: string }
+  | { ok: false; error: string }
 
 /** The answer to a live view visibility post. `session_key` is the gateway's own
  *  spelling of the session, which every live frame and state event carries. */
@@ -158,10 +190,10 @@ export interface ComputerUsePrivateDesktop {
   /** Apps open on it while it runs. */
   apps: number
   reason: string
-  /** The restart the host check's refusal waits on: the chat sessions (one started
-   *  while the agent sandbox was off still runs), the gateway (its folder was removed
-   *  while it ran), or none. */
-  restart: '' | 'sessions' | 'gateway'
+  /** The restart the host check's refusal waits on: the gateway's (an agent process
+   *  that started while the agent sandbox was off still runs, or its folder was
+   *  removed while it ran), or none. */
+  restart: '' | 'gateway'
 }
 
 export interface ComputerUseSetupStep {
@@ -232,6 +264,29 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
     /** The panel painted frame `seq` of `stream`; the gateway sends the next one after this. */
     computerUseLiveAck: (sessionKey: string, stream: string, seq: number) =>
       post('/api/computer-use/live/ack', { session_key: sessionKey, stream, seq }).then(j) as Promise<{ ok: boolean; acked: boolean }>,
+    // The desktop agent (owner only, macOS only). `ask` readies the desktop chat
+    // and answers its slot; the panel then sends the words through the chat
+    // send every composer uses. Its 409 is an answer, not a failure.
+    getDesktopAgentState: () => get('/api/computer-use/desktop-agent').then(j) as Promise<DesktopAgentState>,
+    summonDesktopAgent: () =>
+      post('/api/computer-use/desktop-agent/summon', {}).then(j) as Promise<{ front_app: { name: string; bundle_id: string } | null }>,
+    askDesktopAgent: async (fresh: boolean): Promise<DesktopAgentAskResult> => {
+      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true })
+      if (r.status === 409) {
+        const body: unknown = await r.json().catch(() => null)
+        const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined
+        return { ok: false, error: typeof error === 'string' ? error : '' }
+      }
+      const data = await j(r) as { slot?: unknown; session_key?: unknown }
+      const slot = typeof data?.slot === 'string' ? data.slot : ''
+      return slot ? { ok: true, slot, session_key: typeof data.session_key === 'string' ? data.session_key : '' } : { ok: false, error: '' }
+    },
+    stopDesktopAgent: () => post('/api/computer-use/desktop-agent/stop', {}).then(j) as Promise<DesktopAgentState>,
+    pauseDesktopAgent: () => post('/api/computer-use/desktop-agent/pause', {}).then(j) as Promise<DesktopAgentState>,
+    resumeDesktopAgent: () => post('/api/computer-use/desktop-agent/resume', {}).then(j) as Promise<DesktopAgentState>,
+    /** Tell the gateway the person just pressed a key or the pointer in the panel, so
+     *  the run does not read that input as a takeover of the app it drives. */
+    noteDesktopAgentPanelInput: () => post('/api/computer-use/desktop-agent/panel-input', {}).then(j) as Promise<{ ok: true }>,
   }
 
   return { hostAutomation }

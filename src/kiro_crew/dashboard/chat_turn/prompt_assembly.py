@@ -68,6 +68,7 @@ if TYPE_CHECKING:
         _get_skills,
         _maybe_inject_persona,
         _MemoryUnavailable,
+        _share_as_drive,
         capabilities_of,
         context_omissions,
         embed_startup_query,
@@ -420,7 +421,7 @@ def _resolve_prompt_mention(
     # by that name would return — so a project shipping
     # ``.kiro/prompts/creds.md -> ~/.aws/credentials`` would pass a check on the
     # link and have its target injected into the turn.
-    resolved = validate_file_path(match["path"])
+    resolved = validate_file_path(_share_as_drive(match["path"]))
     if resolved is None:
         return message, "blocked", ""
 
@@ -450,7 +451,7 @@ def _resolve_prompt_mention(
         return message, "not_found", ""
     try:
         raw = safe_read_file_bytes_nolink(
-            resolved,
+            _share_as_drive(resolved),
             within_root=read_root,
             max_bytes=MAX_PROMPT_BYTES,
         )
@@ -1342,6 +1343,15 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         _slack_user_kwargs: dict[str, Any] = (
             {"user_display_name": _slack_user} if _slack_user else {}
         )
+        if _slack_user:
+            # A Slack message opened this turn: its sender's role line and block,
+            # and the owner's one notice that the people they share with are guests.
+            # A row whose fields name different people names nobody.
+            from kiro_crew.slack import roles_notice
+            from kiro_crew.slack.turn_requester import row_sender_id
+
+            _slack_user_kwargs["slack_sender"] = row_sender_id(_current_replay_message)
+            await roles_notice.send_if_due(state.slack_client)
         # A Slack thread reply that names the bot nowhere and may go unanswered
         # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
         if turn._mirror_reply_only and turn._directive_channel_origin:

@@ -61,7 +61,7 @@ def rewrite_kwargs(cfg: KiroCrewConfig, stub_servers: frozenset[str]) -> dict[st
     from kiro_crew.config.loader import _session_work_dir
     from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
     from kiro_crew.mcp_gateway.backend import _windows_work_dir
-    from kiro_crew.mcp_gateway.folder_use import edition_folder_free
+    from kiro_crew.mcp_gateway.folder_use import edition_folder_free, edition_per_chat
     from kiro_crew.mcp_gateway.rewriter import default_socket_path, resolve_overlay_dir
 
     cfg_gw = cfg.mcp_gateway
@@ -80,6 +80,7 @@ def rewrite_kwargs(cfg: KiroCrewConfig, stub_servers: frozenset[str]) -> dict[st
         "cwd_answers": cfg_gw.cwd_use,
         "cwd_bindings": cfg_gw.cwd_use_launch,
         "folder_free": edition_folder_free(),
+        "per_chat": edition_per_chat(stub_servers),
     }
 
 

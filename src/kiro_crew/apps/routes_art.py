@@ -545,7 +545,7 @@ async def _fetch_git_blob(
     # host the owner configured as a registry); this is rebinding-proof because
     # it gates on the hostname, not its resolvable IP.
     from kiro_crew.apps.registry import is_clone_host_trusted
-    from kiro_crew.apps.registry_pipeline.checkout import _communicate_with_timeout
+    from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 
     if not await asyncio.to_thread(is_clone_host_trusted, git_url):
         logger.warning(

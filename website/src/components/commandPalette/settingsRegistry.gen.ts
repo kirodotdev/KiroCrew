@@ -2945,6 +2945,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
+    "label": "Give each bot its own Slack app and full Slack tools",
+    "labelKey": "pages.developer.featurePreviewsTab.channel_servers",
+    "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.jev-api-key",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_api_key_label",
     "tab": "developer",
@@ -3062,6 +3074,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Pages read through the Crew API",
     "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
     "hint": "An artifact's version list is read through the Crew API. It shows the same versions as before. Off: every page reads as it does today.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
+    "id": "developer.pause-agent-work-until-your-usage-limit-resets",
+    "label": "Pause agent work until your usage limit resets",
+    "labelKey": "pages.developer.featurePreviewsTab.usage_limit_pause",
+    "hint": "When your plan's usage limit runs out and says when it resets, Kiro Crew's own sub-agents, scheduled jobs and background tasks wait for the reset instead of failing. You get one notice per limit.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

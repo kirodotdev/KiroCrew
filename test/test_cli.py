@@ -94,6 +94,19 @@ class TestDoctor:
         assert "kiro-cli 1.0.0" in out
         assert out.endswith("✅ Kiro Crew is ready!\n")
 
+    def test_doctor_under_ollama_passes_with_a_runtime_this_cpu_refuses(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """The Ollama server backend never uses the in-process runtime, so its refusal is no issue."""
+        import kiro_crew.cli_doctor as _doc
+        import kiro_crew.embeddings as _emb
+
+        monkeypatch.setattr(_doc, "_load_llama_class", lambda: None)
+        monkeypatch.setattr(_doc, "_platform_libs_dirname", lambda: "linux_x86_64")
+        ollama = {"embedding_provider": "ollama_http"}
+        monkeypatch.setattr(_emb, "_read_memory_config", lambda: ollama)
+        self.test_doctor_with_kiro(tmp_path, capsys, monkeypatch)
+
     @staticmethod
     def _stt_config(monkeypatch, **fields):
         """Re-enable STT on the pinned default config, with *fields* applied.

@@ -485,7 +485,12 @@ def encoded_query(query: IssueQuery) -> str:
     if query.raw:
         terms.extend(raw_terms(query.raw))
     column = "sys_created_on" if query.sort == "created" else "sys_updated_on"
-    terms.append(f"{'ORDERBY' if query.order == 'asc' else 'ORDERBYDESC'}{column}")
+    direction = "ORDERBY" if query.order == "asc" else "ORDERBYDESC"
+    # Both times are whole seconds, so a bulk change ties many records, and the
+    # instance may order a tie differently on each page's query. The unique
+    # sys_id breaks every tie, so a tie cannot make offset pages repeat or skip
+    # a record. It runs in the time's direction, so one index can serve both.
+    terms += [f"{direction}{column}", f"{direction}sys_id"]
     return "^".join(terms)
 
 

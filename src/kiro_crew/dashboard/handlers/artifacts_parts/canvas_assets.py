@@ -15,7 +15,11 @@ from aiohttp import web
 
 from kiro_crew.artifacts import ArtifactError, ArtifactNotFoundError, get_default_store
 from kiro_crew.artifacts_canvas_assets import MAX_CANVAS_ASSET_BYTES
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session, read_capped_body
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    read_capped_body,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _audit,
     _err,
@@ -71,6 +75,9 @@ async def api_canvas_asset_upload(request: web.Request) -> web.Response:
 
 
 async def api_canvas_asset_read(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.canvas_asset_read")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     name = request.match_info.get("name", "")
     store = get_default_store()

@@ -12,7 +12,6 @@ vi.mock('../../api/client', () => ({
     getComputerUseSetup: vi.fn(),
     runComputerUseSetupAction: vi.fn(),
     restartGateway: vi.fn(),
-    restartSessions: vi.fn(),
   },
   ApiError: class ApiError extends Error {},
 }))
@@ -24,12 +23,10 @@ import { privateDesktopAsks, retriesCheck, SETUP_POLL_MAX_MS, SETUP_POLL_MS, vie
 import { COMPUTER_USE_SETUP_QK } from '../../hooks/useComputerUseSetup'
 import { securityHints } from './SecurityPanelConfigPending'
 import { i18nT } from '../../i18n/t'
-import { confirmAction } from '../../test/confirmAction'
 
 const getSetup = api.getComputerUseSetup as ReturnType<typeof vi.fn>
 const runAction = api.runComputerUseSetupAction as ReturnType<typeof vi.fn>
 const restartGateway = api.restartGateway as ReturnType<typeof vi.fn>
-const restartSessions = api.restartSessions as ReturnType<typeof vi.fn>
 
 // Every test sets its own answers: none reaches the next test.
 beforeEach(() => {
@@ -67,6 +64,12 @@ const VERIFY_FAILED: ComputerUseSetupDoc['steps'] = [
  *  where that switch is. */
 const OFFER_RISK =
   "Only this computer account can reach it. Apps the agent opens there can use this account's files and network until you turn off Private desktop in Settings › Computer Use."
+
+/** The two refusals that clear only once Kiro Crew restarts, as the gateway words them. */
+const UNCONFINED_LINE =
+  'An agent session that started while the sandbox was off is still running. Restart Kiro Crew, then start the private desktop.'
+const FOLDER_LINE =
+  "The private desktop's folder /home/me/.kiro/crew/computer-use-desktop was removed or replaced while the gateway ran. Restart the gateway to use the private desktop."
 
 /** The row's line while the desktop waits for a call, and while Computer Use is off. */
 const IDLE_LINE = "Starts on the agent's next Computer Use action."
@@ -454,44 +457,18 @@ describe('the setup dialog on a Linux gateway with no desktop session', () => {
   })
 
   it.each([
-    ['off', 'Check again'],
-    ['failed', 'Start private desktop'],
-  ] as const)('offers Apply & Restart beside the refusal of a chat session the sandbox does not hold, key %s', async (state, next) => {
-    const dialog = await openDialog(linuxDoc('error', { code: 'private_desktop_failed', block: { state, restart: 'sessions' } }))
+    ['a session the sandbox does not hold', 'off', UNCONFINED_LINE, 'Check again'],
+    ['a session the sandbox does not hold', 'failed', UNCONFINED_LINE, 'Start private desktop'],
+    ['a folder removed while it ran', 'off', FOLDER_LINE, 'Check again'],
+    ['a folder removed while it ran', 'failed', FOLDER_LINE, 'Start private desktop'],
+  ] as const)('offers the restart of Kiro Crew, not Apply & Restart, beside %s, key %s', async (_what, state, line, next) => {
+    const doc = linuxDoc('error', { code: 'private_desktop_failed', block: { state, restart: 'gateway', reason: line } })
+    const dialog = await openDialog({ ...doc, problem: { code: 'private_desktop_failed', message: line, recoverable: true } })
     expect(dialog).toHaveAttribute('data-view', 'private_desktop')
-    expect(footerButtons(dialog)).toEqual(['Apply & Restart', next])
-    // The restart is the one primary: Start is refused again until it ran.
-    expect(within(dialog).getByRole('button', { name: next })).not.toHaveClass('busy-cue-primary')
-    restartSessions.mockResolvedValue({ ok: true })
-    const reads = getSetup.mock.calls.length
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Apply & Restart' }))
-    await confirmAction(/apply & restart/i)
-    await waitFor(() => expect(restartSessions).toHaveBeenCalledTimes(1))
-    // The document is read again, so the refusal clears and Start shows without Check again.
-    await waitFor(() => expect(getSetup.mock.calls.length).toBeGreaterThan(reads))
-    expect(runAction).not.toHaveBeenCalled()
-  })
-
-  it('offers no Apply & Restart for any other refusal or failed start, nor beside another problem', async () => {
-    const dialog = await openDialog(linuxDoc('error', { code: 'private_desktop_failed', block: { state: 'failed' } }))
-    expect(footerButtons(dialog)).toEqual(['Start private desktop'])
-    expect(within(dialog).getByTestId('cu-private-start')).toHaveClass('busy-cue-primary')
-    cleanup()
-    const off = await openDialog(linuxDoc('error', { code: 'private_desktop_failed' }))
-    expect(footerButtons(off)).toEqual(['Check again'])
-    cleanup()
-    // Three stops lead with Start again, whatever the host check says now.
-    const latched = await openDialog(linuxDoc('error', { code: 'private_desktop_crash_loop', block: { state: 'latched', restart: 'sessions' } }))
-    expect(footerButtons(latched)).toEqual(['Start private desktop'])
-    expect(within(latched).getByTestId('cu-private-start')).toHaveClass('busy-cue-primary')
-  })
-
-  it.each([
-    ['off', 'Check again'],
-    ['failed', 'Start private desktop'],
-  ] as const)('offers the restart of Kiro Crew beside a folder removed while it ran, key %s', async (state, next) => {
-    const dialog = await openDialog(linuxDoc('error', { code: 'private_desktop_failed', block: { state, restart: 'gateway' } }))
+    expect(dialog.textContent?.split(line)).toHaveLength(2)
     expect(footerButtons(dialog)).toEqual(['Restart Kiro Crew', next])
+    expect(within(dialog).queryByRole('button', { name: 'Apply & Restart' })).toBeNull()
+    // The restart is the one primary: Start is refused again until it ran.
     expect(within(dialog).getByTestId('cu-private-restart')).toHaveClass('busy-cue-primary')
     expect(within(dialog).getByRole('button', { name: next })).not.toHaveClass('busy-cue-primary')
     restartGateway.mockResolvedValue({ ok: true })
@@ -499,8 +476,27 @@ describe('the setup dialog on a Linux gateway with no desktop session', () => {
     fireEvent.click(restart)
     fireEvent.click(restart)
     await waitFor(() => expect(restartGateway).toHaveBeenCalledTimes(1))
-    expect(restartSessions).not.toHaveBeenCalled()
     expect(runAction).not.toHaveBeenCalled()
+  })
+
+  it('offers no restart for any other refusal or failed start, nor beside another problem', async () => {
+    const dialog = await openDialog(linuxDoc('error', { code: 'private_desktop_failed', block: { state: 'failed' } }))
+    expect(footerButtons(dialog)).toEqual(['Start private desktop'])
+    expect(within(dialog).getByTestId('cu-private-start')).toHaveClass('busy-cue-primary')
+    cleanup()
+    const off = await openDialog(linuxDoc('error', { code: 'private_desktop_failed' }))
+    expect(footerButtons(off)).toEqual(['Check again'])
+    cleanup()
+    // The gateway's restart is the one a refusal waits on: a block word the gateway never
+    // sends names no restart, so nothing but the reason's own step is offered.
+    const other = await openDialog(linuxDoc('error', { code: 'private_desktop_failed', block: { state: 'failed', restart: 'sessions' as unknown as Block['restart'] } }))
+    expect(footerButtons(other)).toEqual(['Start private desktop'])
+    expect(within(other).getByTestId('cu-private-start')).toHaveClass('busy-cue-primary')
+    cleanup()
+    // Three stops lead with Start again, whatever the host check says now.
+    const latched = await openDialog(linuxDoc('error', { code: 'private_desktop_crash_loop', block: { state: 'latched', restart: 'gateway' } }))
+    expect(footerButtons(latched)).toEqual(['Start private desktop'])
+    expect(within(latched).getByTestId('cu-private-start')).toHaveClass('busy-cue-primary')
   })
 
   it('restarts Kiro Crew for a stuck desktop on the second press, as the About tab does', async () => {

@@ -243,7 +243,17 @@ a thread with no time at all never does. Null frames, socket cleanup and
 elapsed time alone never start work. The open-task check reads the small
 session and work ledgers before the history, and a too-recent result's away
 anchor is cached in memory, compared against the away time in force on each
-frame, so repeated focus frames stay cheap. A return while the thread runs a turn
+frame, so repeated focus frames stay cheap. The brief's original request is the
+newest genuine user request at or before the task's durable start (its open work
+items' first creation, else the conductor record's, else the session's), else the
+newest genuine request. The history read is the live chain; only for that
+request and the owner's last message time is the chain read again with each
+member's size-rotated archive head first
+(`derive_messages_chained_full_with_keys`), when no live genuine request is
+at or before the start (none at all, for a task with no start) and the transcript
+has archived rows (`archived_prefix.count` is not 0), or when a later chain member
+rotated (`chain_mid_rotation`). An archive
+that cannot be read leaves the live rows' answer. A return while the thread runs a turn
 waits for the turn to end, up to 30 minutes, while the owner keeps the thread
 on screen. Each skip logs one debug line with the thread key and a fixed reason.
 `dashboard.warm_task_brief` (default off) turns the brief on or off: off, a return that
@@ -7330,7 +7340,22 @@ that token's basename carries both the prefix and the suffix `sandbox_argv.py` g
 launcher tempfile with, its DIRECTORY is `sandbox.namespace_launcher_script_dir()`, and at
 least one token follows. A plain `python foo.py kiro-cli` fails three of the five. The
 suffix is carried because the `.sb` seatbelt profile is written beside the launcher under
-the same prefix.
+the same prefix. The `<interpreter>` is `supervised_tree.running_interpreter_path()`: on
+Linux the program the gateway runs, by the path the kernel gives for it (for CPython its
+own file, `python3.<minor>`, never a virtual environment's `bin/python`; see
+[security](security.md), "On Linux the interpreters a sandboxed spawn starts outside the
+sandbox"), and `sys.executable` elsewhere. Both are CPython spellings, so the gate keeps
+recognising the launcher; `test_the_reclaim_gate_recognises_the_launcher_it_builds` and
+`test_the_argv_the_wrap_really_builds_is_recognised` run it on the argv the wrap builds.
+Once that path names another file (the runtime was replaced while the gateway runs) the
+`<interpreter>` is `/proc/<gateway pid>/exe`, whose basename `exe` is no CPython
+spelling, so the first condition also accepts an `argv[0]` that is exactly that:
+`/proc/`, decimal digits with no leading zero, `/exe`
+(`session_pid._names_a_running_program_by_pid`). `/proc/self/exe`, `/proc/12a/exe`,
+`/proc/1234/exe/x`, `/tmp/proc/1234/exe` and `/proc/1234/cwd` are refused, and the other
+four conditions are unchanged. The orphan-MCP sweep (`_is_orphan_mcp`) reads that
+`argv[0]` as the launcher's interpreter only beside the sandbox artifact prefix, so a
+launcher left behind by its gateway is still reached.
 
 The directory comparison is EXACT and lexical in both directions, and the normalization
 that makes that sound happens on the WRITER's side:

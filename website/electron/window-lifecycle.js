@@ -183,6 +183,12 @@ function createWindowLifecycle(options) {
     // or null when this launch runs a local gateway that owns sharing, or when
     // the preview is off.
     desktopSharing = null,
+    // Another shell owner's tray menu items, read on every tray rebuild
+    // (close-hide-notice.js places them).
+    trayExtraItems = () => [],
+    // Whether a webContents's mic request may raise macOS's one-shot prompt
+    // (runtime/window/session-security.js).
+    mayAskForMic = () => true,
   } = options || {};
 
   if (!electron) throw new Error("createWindowLifecycle: electron is required");
@@ -302,6 +308,7 @@ function createWindowLifecycle(options) {
     shell,
     isMac: IS_MAC,
     partition: BROWSER_PARTITION,
+    mayAskForMic,
   });
 
   // BaseWindow.fromWebContents does not exist. Match the dashboard view
@@ -817,6 +824,7 @@ function createWindowLifecycle(options) {
     app, Menu, Notification: electron.Notification, store, platform, log: glog, stopsGatewayOnQuit,
     getMainWindow: () => mainWindow, getTray: () => tray, showMainWindow, onShow: showFromTray, onQuit: requestQuit,
     onNewConnection: () => openNewConnectionWindow(), onOpenConfig: () => openPathHardened(shell, store.path),
+    trayExtraItems,
   });
 
   function createTray() {

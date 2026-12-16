@@ -94,8 +94,8 @@ beforeEach(() => {
   })
 })
 
-async function refuse(slug: string, reason: string) {
-  connectionsMintState.mockResolvedValue({ slug, state: 'failed', reason, token: 'tok1' })
+async function refuse(slug: string, reason: string, extra: object = {}) {
+  connectionsMintState.mockResolvedValue({ slug, state: 'failed', reason, token: 'tok1', ...extra })
   mount()
   fireEvent.click(await waitFor(() => within(card(slug)).getByRole('button', { name: 'Connect' })))
   return waitFor(() => within(card(slug)).getByRole('alert'))
@@ -146,6 +146,15 @@ describe('a sign-in the provider refused', () => {
     const alert = await refuse('atlassian', 'crew_oauth_callback_server_error')
     await waitFor(() => expect(alert).toHaveTextContent('Atlassian did not complete the sign-in.'))
     expect(card('atlassian').querySelector('a[href*="connections.md#"]')).toBeNull()
+  })
+})
+
+describe('a sign-in whose callback port is in use', () => {
+  it('names the port and what to check instead of the generic setup failure', async () => {
+    const alert = await refuse('notion', 'crew_oauth_callback_port_busy', { port: 48100 })
+    await waitFor(() => expect(alert).toHaveTextContent(
+      'Action failed: Sign-in could not open local port 48100. Another program is using it, or Windows has reserved it. Close that program, or on Windows check the reserved ranges with netsh interface ipv4 show excludedportrange protocol=tcp (and ipv6). Then connect again.',
+    ))
   })
 })
 

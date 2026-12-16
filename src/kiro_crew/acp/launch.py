@@ -331,13 +331,15 @@ def _resolve_node_adapter_argv(
     bin_name: str,
     override_env: str,
     vendored_entry: Callable[[], str | None],
+    package_entry: Path,
 ) -> tuple[list[str] | None, str]:
     """Find a Node stdio adapter's entry and the PATH searched for it.
 
     ONE ladder for every adapter published as an npm package -- claude-agent-acp,
     codex-acp and pi-acp today -- so an operator debugging one is debugging all of
-    them, and a harness added later is one call with three arguments rather than a
-    fourth copy. The first item is argv suitable for subprocess use
+    them, and a harness added later is one call with four arguments rather than a
+    fourth copy. *package_entry* is the adapter's entry script inside its package
+    (``<package>/dist/index.js``). The first item is argv suitable for subprocess use
     (``["node", "script.js"]`` or ``["/path/to/binary"]``), or ``None`` when nothing
     was found; the second is the PATH searched at the last rung. Node is resolved
     explicitly rather than left to a ``#!/usr/bin/env node`` shebang, which fails
@@ -357,6 +359,12 @@ def _resolve_node_adapter_argv(
       4. Direct glob under mise installs (fallback if mise exec fails), the
          highest numbered Node version first.
       5. Augmented PATH (includes mise shims, nvm, fnm, volta, npm -g).
+
+    On Windows a candidate that is the ``.cmd`` shim ``npm i -g`` wrote for the
+    adapter (:func:`_npm_windows_shim_target`) is never returned: the argv is the
+    script it launches under the ``node.exe`` beside it, as the shim itself would
+    pick, else under the ``node`` Crew finds on PATH. With no node, the candidate is
+    skipped.
     """
     # Read through the client at call time: its unit tests rebind
     # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``, and that rebind has
@@ -407,6 +415,17 @@ def _resolve_node_adapter_argv(
         candidates.append(on_path)
 
     for script in candidates:
+        shim_target = (
+            _npm_windows_shim_target(script, bin_name, package_entry)
+            if platform_compat.IS_WINDOWS and Path(script).suffix.casefold() in (".cmd", ".bat")
+            else None
+        )
+        if shim_target:
+            beside = Path(script).parent / "node.exe"
+            shim_node = str(beside) if beside.is_file() else shutil.which("node", path=search_path)
+            if shim_node:
+                return [shim_node, str(Path(shim_target).resolve())], search_path
+            continue
         resolved = str(Path(script).resolve())
         node = _resolve_node_for_script(resolved)
         if node:

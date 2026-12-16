@@ -756,7 +756,7 @@ Both ends of a tmp-file-plus-rename handoff lose to a handle on Windows. The wri
 `os.replace` fails with `PermissionError` (WinError 5 / 32) while anything holds the
 destination, and the reader's open fails the same way for a moment after `exists()`
 turns true (PR #42005 lost a product write; PR #42007 and #42072 lost a test read).
-Two checks hold the line:
+Three checks hold the line:
 
 - **Reader (tests).** Never wait on `p.exists` and then read `p`. Make the read the
   predicate:
@@ -767,10 +767,18 @@ Two checks hold the line:
 - **Writer (product code).** Rename through `kiro_crew.atomic_write.replace_with_retry`
   (`rename_with_retry` for a move that must not overwrite). `test/test_bare_rename_ratchet.py`
   fails a change that adds a bare `os.replace` / `os.rename` / one-argument
-  `path.replace` / `path.rename` to a product file under `src/`, against that file's
-  count at the merge-base. A rename that is safe bare carries
-  `# rename-ok: <reason>` on its line. `test/test_windows_replace_retry_sweep.py`
+  `path.replace` / `path.rename` to a product file under `src/` or a test file under
+  `test/`, against that file's count at the merge-base. A rename that is safe bare
+  carries `# rename-ok: <reason>` on its line. `test/test_windows_replace_retry_sweep.py`
   lists the writers already converted; add a converted writer there.
+- **Writer (tests).** A test that rewrites a file the code under test has already
+  read renames through `replace_with_retry` as well. The read leaves the file to a
+  scanner, and the test's own `staged.replace(config)` between two builds then fails
+  with `[WinError 5]` (`test_context_one_config_memo_entry.py` on main, PR #52703,
+  PR #53701). `replace_with_retry` makes a single attempt on a thread with a running
+  event loop, so an async test calls the writer through
+  `await asyncio.to_thread(...)`. A test that stands in for a foreign writer racing the
+  code may keep the bare rename with `# rename-ok: <reason>`.
 
 ### Host tool dialects
 
@@ -2442,7 +2450,7 @@ measures, never above.
   not just asked for: the **rootdir** `conftest.py` (distinct from
   `test/conftest.py`, which only applies to `test/` — `testpaths` also collects
   `src/kiro_crew/apps/builtins` and `src/kiro_crew/crew_image`) pins `$XDG_CONFIG_HOME` to a tmp
-  dir so `dev_fleet._dropin_path()` cannot name the operator's real
+  dir so `gateway_cutover.service._dropin_path()` cannot name the operator's real
   `~/.config/systemd/user/kirocrew.service.d/` (or `kirocrew-gateway.service.d/`
   on a host whose live unit has that name), and traps every stdlib
   spawn funnel (`subprocess.Popen.__init__`,
@@ -4939,19 +4947,12 @@ command below. `agent._KIROCREW_BIN` keeps the first resolved `kirocrew` launche
 that patched a resolution step (`IS_WINDOWS`, `sys.exec_prefix`) left a launcher chosen
 under that patch, and a later `test_mcp_gateway_control_plane_repair.py` test on the same
 worker compared the managed launch in that spelling (`kirocrew.EXE`) with the stub's
-on-disk `kirocrew.exe`. Dev Fleet's `runtime._TRUSTED_BIN_CACHE` is the same leak in a
-dict: `test_every_verb_answers_an_unusable_checkout` patches `IS_WINDOWS` off, the pod
-route's checkout discovery resolves `git` with no `.exe` suffix and caches `None`, and a
-later `test_git_config_hooks.py` dev_fleet test on that Windows worker got "no trusted
-executable for 'git'". Both are cleared by one floor entry, `_forget_resolved_bins` in
+on-disk `kirocrew.exe`. It is cleared by a floor entry, `_forget_resolved_bins` in
 `test/conftest_resets_launcher.py` (#44659, #45151): a cache that keeps a resolved program path
-goes there, whether it is a scalar or a dict. The same entry unloads
-`runtime._GIT_TRUSTED_HELPERS`, the credential helpers Dev Fleet reads from `git config`
-once per process: a test whose stubbed `git config` answered with helpers would otherwise
-hand them to every later Dev Fleet git env on the worker.
+goes there, whether it is a scalar or a dict.
 
-**A dict memo is counted whatever its name.** The cache-name pattern sees a leak like
-`_TRUSTED_BIN_CACHE` only through its name, so the ratchet also counts a module-level
+**A dict memo is counted whatever its name.** The cache-name pattern sees a dict leak
+only when its name says it is a cache, so the ratchet also counts a module-level
 empty dict (`{}`, `dict()`, `OrderedDict()`, `defaultdict(...)`, annotated or not) that a
 function in the same module writes with `_NAME[key] = ...` (or `+=` and its kin) or
 `_NAME.setdefault(...)`. A dict with keys at import, one no function writes, one filled by

@@ -185,6 +185,9 @@ STDLIB_CONNECT_SITES = {
         "Research Lab's old campaigns database, copied once into the app's data directory"
     ),
     "taskq/store.py": "the task queue database, which only the stdlib driver opens",
+    "whatsapp/client.py": (
+        "whatsmeow's session store, opened read-only to ask whether it holds a paired device"
+    ),
 }
 
 

@@ -116,7 +116,7 @@ def _find_slice_before_redact_offenders(path: Path) -> list[str]:
     behavioral straddle tests carry those shapes. Numeric bounds under 10
     are ignored to keep the legitimate line-list idiom (``splitlines()[-1:]``)
     out of scope: a whole-line cut severs no secret, it is the CHAR slice that
-    does. Shared by the themes and dev_fleet redact-before-bound tests.
+    does. Shared by the themes and the stderr redact-then-tail tests.
     """
     offenders: list[str] = []
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))

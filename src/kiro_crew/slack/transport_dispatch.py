@@ -65,7 +65,7 @@ from kiro_crew.platform import current_context
 from kiro_crew.security import redact, redact_local_paths
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation import SessionClosingError
-from kiro_crew.slack import thread_trust
+from kiro_crew.slack import roles_notice, thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
 from kiro_crew.slack.channel_crew import (
     chat_runs_bot,
@@ -1112,6 +1112,9 @@ async def handle_message_transport(
 
             midturn.open_transcript(session_key if _logged_user_turn else "", session_key)
 
+        # The owner is told once that the people they share Slack access with are guests.
+        await roles_notice.send_if_due(slack)
+
         # ── Build message with context ──
         if context_builder:
             # This conversation's own silo, from the session's RECORDED binding and
@@ -1158,6 +1161,8 @@ async def handle_message_transport(
                 # the same text as the current request.
                 exclude_last_n=1 if _logged_user_turn else 0,
                 tab_notices=_tab_notices,
+                # A Slack message opened this turn: its sender's role line and block.
+                slack_sender=user_id,
                 _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             )
         else:

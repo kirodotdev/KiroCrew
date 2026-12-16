@@ -68,6 +68,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "artifact_deploy",
     "bot_chat_app_tools",
     "bridge_approvals",
+    # Has server behavior: kiro_crew.channel_host.boot starts the channel servers
+    # (channel_servers.servers) at gateway start only while it is on.
+    "channel_servers",
     "chat_runtime_sharing",
     # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
     # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
@@ -101,6 +104,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
     # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
     "usage_limit_windows",
+    # Has server behavior: kiro_crew.usage_limit_pause.usage_limit_pause_on makes a
+    # spent usage limit that names its reset hold sub-agents, crons and background
+    # passes until then.
+    "usage_limit_pause",
     "visual_refresh",
     "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
@@ -1294,6 +1301,24 @@ class DashboardConfig:
             "room, in the sidebar and in Search Everywhere. Off by default; off only "
             "hides the sidebar row and the search result, so the channels you made "
             "and the Channels page itself are kept.",
+        ),
+    )
+    schedule_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Schedule Enabled",
+            "Show Schedule in the sidebar and in Search Everywhere. Off only hides "
+            "the sidebar row and the search result: scheduled jobs still run and the "
+            "Schedule page still opens from a link.",
+        ),
+    )
+    bots_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Bots Enabled",
+            "Show Bots in the sidebar and in Search Everywhere. Off only hides the "
+            "sidebar row and the search result: your Bots keep working and the Bots "
+            "page still opens from a link.",
         ),
     )
     # Literal enum rather than FOLDER_SORT_MODES: that constant lives in

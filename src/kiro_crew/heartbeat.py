@@ -1,7 +1,8 @@
 """Heartbeat service — periodic background tasks.
 
 Runs on a configurable interval (default 60s):
-- Reads HEARTBEAT.md for pending tasks → sends to agent
+- Reads HEARTBEAT.md for pending tasks → sends to agent (unless
+  ``KIROCREW_HEARTBEAT_TASKS`` turns task turns off)
 - Rebuilds FTS index every 15 min
 """
 
@@ -23,6 +24,7 @@ from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.executors import maintenance_executor
 from kiro_crew.llm_helpers import append_fallback_story
+from kiro_crew.log_gate import info_past_default_gate
 from kiro_crew.memory import MemoryStore, workspace_dir
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.owner_only_files import (
@@ -371,6 +373,13 @@ class HeartbeatService:
         await asyncio.to_thread(_ensure_heartbeat_file, heartbeat_path())
         self._task = asyncio.create_task(self._loop())
         logger.info("Heartbeat started (interval=%ds)", self._interval)
+        if not tasks_enabled():
+            # Past the default gate: the person who turned tasks off runs at it.
+            info_past_default_gate(
+                logger,
+                "HEARTBEAT.md tasks off (KIROCREW_HEARTBEAT_TASKS is 0/false/no): "
+                "tasks stay in the file until it is turned back on",
+            )
 
     def stop(self) -> None:
         self._memory_backup_stop.set()
@@ -435,8 +444,7 @@ class HeartbeatService:
         except MemoryStartupUnavailable:
             # Healthy member backups and idle consolidation remain eligible
             # while this gateway's Global memory awaits owner recovery.
-            if self._consolidator:
-                self._consolidator.check_idle_sessions()
+            await self._check_idle_sessions()
             return
         self._schedule_heartbeat_file()
 
@@ -446,13 +454,15 @@ class HeartbeatService:
             logger.info("FTS index rebuilt: %d files", count)
 
         if self._tick % _PRUNE_TICKS == _PRUNE_OFFSET:
-            max_days = KiroCrewConfig.load().memory.history_max_days
+            # Loaded in a thread, like every config read in this beat: see _check_idle_sessions.
+            cfg = await asyncio.to_thread(KiroCrewConfig.load)
+            max_days = cfg.memory.history_max_days
             loop = asyncio.get_running_loop()
             from kiro_crew.memory_provider import resolver as _memory_provider
 
             # Paused while a provider replaces Crew's memory, so switching back
             # finds every day that was there when it was switched away.
-            if _memory_provider.builtin_background_allowed():
+            if _memory_provider.builtin_background_allowed(config=cfg):
                 await loop.run_in_executor(
                     maintenance_executor(),
                     functools.partial(self._memory.prune_history, keep_days=max_days),
@@ -485,8 +495,21 @@ class HeartbeatService:
                     pass
 
         # Check for idle sessions needing history consolidation (every tick)
-        if self._consolidator:
-            self._consolidator.check_idle_sessions()
+        await self._check_idle_sessions()
+
+    async def _check_idle_sessions(self) -> None:
+        """Run the idle sweep with the memory write switch read in a worker thread.
+
+        The switch is a config load, and loading stats the config files. On a disk
+        whose scanner holds a just-written file that stat can take tens of seconds,
+        which on the loop freezes every task until the loop watchdog ends the gateway.
+        """
+        if not self._consolidator:
+            return
+        from kiro_crew import history_consolidation
+
+        disabled = await asyncio.to_thread(history_consolidation._persistence_disabled)
+        self._consolidator.check_idle_sessions(persistence_disabled=disabled)
 
     def _schedule_heartbeat_file(self) -> None:
         """Start one HEARTBEAT.md pass unless the previous one is still running.
@@ -494,8 +517,10 @@ class HeartbeatService:
         The tick does not await it: a task turn can run for
         ``HEARTBEAT_TASK_TIMEOUT_SECS``, and the rest of the beat must not wait
         that long. A tick that finds a pass in flight skips the file, so two
-        passes never overlap.
+        passes never overlap. With HEARTBEAT.md tasks off it starts none.
         """
+        if not tasks_enabled():
+            return
         if self._processing or (self._process_task is not None and not self._process_task.done()):
             return
         self._process_task = asyncio.create_task(self._run_heartbeat_file())
@@ -709,6 +734,11 @@ class HeartbeatService:
                         await self._on_cycle_end()
                     except Exception:
                         logger.warning("Heartbeat: on_cycle_end callback failed", exc_info=True)
+
+
+def tasks_enabled() -> bool:
+    """On by default. ``KIROCREW_HEARTBEAT_TASKS=0`` (or false/no) starts no task turn."""
+    return os.environ.get("KIROCREW_HEARTBEAT_TASKS", "1").lower() not in ("0", "false", "no")
 
 
 def _keep_backoff_enabled() -> bool:

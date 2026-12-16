@@ -32,11 +32,12 @@ from pathlib import Path
 from typing import Any, Mapping, NoReturn
 
 from kiro_crew import platform_compat
-from kiro_crew.kas_env_shim import windows_bind_children_to_self, windows_child_command
+from kiro_crew.kas_env_shim import windows_bind_children_to_self, windows_child_resolution
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.stub_bridge import logger
 from kiro_crew.mcp_gateway.stub_register import _crew_home, _parse_env_file, _resolve_target_args
+from kiro_crew.program_resolution import resolution_record
 
 
 def _keep_socket_across_exec(writer: asyncio.StreamWriter) -> None:
@@ -298,7 +299,8 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
     runs no cleanup handlers and flushes nothing, and a ``SystemExit`` raised
     here would have to survive the teardown of the stub's own event loop.
     """
-    resolved = windows_child_command(argv[0], exec_env)
+    resolved, via = windows_child_resolution(argv[0], exec_env)
+    logger.info("fallback: %s", resolution_record(argv[0], resolved, via))
     if resolved is None:
         raise FileNotFoundError(errno.ENOENT, "not found on its PATH", argv[0])
     # Our own buffers, not the child's: it inherits the same fds, so anything

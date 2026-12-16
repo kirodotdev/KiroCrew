@@ -435,6 +435,7 @@ async def test_the_owners_dashboard_still_lists_and_stops_a_grants_session(tmp_p
     """A grant's turn is another caller's on the Crew API routes only. Its session is
     a dashboard session of the owner's gateway: the owner's slot list names it and the
     owner's Stop ends its turn."""
+    from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
     from test_app_token_stop_source import (
         _dashboard_state,
@@ -451,7 +452,14 @@ async def test_the_owners_dashboard_still_lists_and_stops_a_grants_session(tmp_p
     slot = _running(state.get_or_create_slot(key, app=CLAIM))
     slot._dashboard_card_exempt = True  # as ``POST /v1/responses`` marks it
     lines = _fences(monkeypatch, state, events=[])
-    app = _wire_route(state, app_name="")  # the owner: a caller with no app scope
+    app = _wire_route(state, app_name="")  # a caller with no app scope
+
+    @web.middleware
+    async def _the_owner(request, handler):
+        request["user"] = "local-app"  # the owner, with no owner id configured
+        return await handler(request)
+
+    app.middlewares.append(_the_owner)
     app.router.add_get("/api/chat/slots", api_chat_slots)
     async with TestClient(TestServer(app)) as client:
         listed = await client.get("/api/chat/slots")
