@@ -40,6 +40,9 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     _tool(bin1, "second")
     _tool(bin1, "first")  # shadowed: index 0 answers first
     _tool(outside, "outside")
+    # A cwd-relative PATH entry that really holds the tool: both lookups skip it.
+    monkeypatch.chdir(tmp_path)
+    _tool(tmp_path / "rel", "reltool")
     path = os.pathsep.join([str(bin0), "relative-entry", str(bin1), str(outside)])
     return {
         "home": str(home),
@@ -57,6 +60,7 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             ("second", {"PATH": path, "PATHEXT": ".EXE;.CMD"}),
             ("missing", {"PATH": path, "PATHEXT": ".EXE"}),
             ("outside", {"PATH": os.pathsep.join(["", str(outside)])}),
+            ("reltool", {"PATH": os.pathsep.join(["rel", str(bin0)])}),
         ],
     }
 
@@ -66,6 +70,7 @@ def test_the_two_lookups_answer_the_same_file_and_via(tree: dict[str, Any]) -> N
         ours = kas_mcp_lazy.windows_child_resolution(command, dict(env))
         assert ours == kas_env_shim.windows_child_resolution(command, dict(env)), command
         assert kas_mcp_lazy.windows_child_command(command, dict(env)) == ours[0]
+    assert kas_mcp_lazy.windows_child_resolution("reltool", {"PATH": "rel"}) == (None, "not_found")
 
 
 class _Stop(Exception):
