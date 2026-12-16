@@ -14955,6 +14955,8 @@
         "api_standards_md": "api-standards.md",
         "cancel": "キャンセル",
         "clear_search": "検索をクリア",
+        "cloud_read_only": "Kiro から同期（一覧表示のみ）。内容はここには表示されません。Kiro で変更してください。",
+        "cloud_truncated": "Kiro が同期するファイルの一部は、この一覧に表示されません。",
         "content": "コンテンツ",
         "create": "作成",
         "delete": "削除",

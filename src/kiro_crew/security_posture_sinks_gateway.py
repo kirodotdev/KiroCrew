@@ -988,6 +988,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redacting it would overwrite the user's own file with markers.",
     ),
     (
+        "Kiro cloud steering listing",
+        "dashboard/handlers/steering_cloud.py",
+        "Descriptions, declared front-matter values and display paths of the steering "
+        "Kiro cloud syncs, in the /api/steering listing, through the Steering tab's "
+        "_redact_meta. No document body leaves this route.",
+    ),
+    (
         "Per-chat steering list",
         "dashboard/handlers/chat_steering.py",
         "Display paths in the /api/chat/slots/{slot}/steering listing, through the "
