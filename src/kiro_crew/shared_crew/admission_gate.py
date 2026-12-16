@@ -1764,11 +1764,14 @@ def _load_limits() -> EffectiveLimits:
 
 
 def _open_default_store() -> WorkStore | None:
+    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.config.paths import data_home
-    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable, start_writer
+    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable, gateway_network_fs, start_writer
 
+    path = TaskStore.default_path(data_home())
+    mode = gateway_network_fs(KiroCrewConfig.load().agent.task_store_journal_mode, path)
     try:
-        tasks = start_writer(TaskStore(TaskStore.default_path(data_home())).open())
+        tasks = start_writer(TaskStore(path, network_fs=mode).open())
     except TaskStoreUnavailable:
         logger.warning("shared crew: the durable work store is unavailable", exc_info=True)
         return None

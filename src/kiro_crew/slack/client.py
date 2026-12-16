@@ -51,10 +51,10 @@ _HISTORY_PAGE_SIZE = 200
 # credential stays inside Slack either way.
 _SLACK_FILE_DOMAIN = "slack.com"
 
-# A download that stalls holds an ingest slot and a temp file. 60s is generous
-# for the 20 MiB document ceiling in ``messaging/attachments.py`` while still
-# bounded, where aiohttp's 5-minute default is not.
-_FILE_DOWNLOAD_TIMEOUT_SECS = 60
+# A stalled download holds an ingest slot and a temp file, so a silent peer is cut
+# at the idle bound; the total fits ``files._LIMITS``' 50 MiB cap at ~0.7 Mbit/s.
+_FILE_DOWNLOAD_TIMEOUT_SECS = 600
+_FILE_DOWNLOAD_IDLE_SECS = 60
 
 # Redirect hops ``download_file`` follows by hand. Slack's file and sign-in
 # redirects take one or two; more than this is a loop.
@@ -1514,7 +1514,11 @@ class RealSlackClient(SlackClientOps):
         _check_slack_file_url(url, "refusing non-Slack file URL")
 
         headers = {"Authorization": f"Bearer {self._web.token}"}
-        timeout = aiohttp.ClientTimeout(total=_FILE_DOWNLOAD_TIMEOUT_SECS)
+        timeout = aiohttp.ClientTimeout(
+            total=_FILE_DOWNLOAD_TIMEOUT_SECS,
+            sock_connect=_FILE_DOWNLOAD_IDLE_SECS,
+            sock_read=_FILE_DOWNLOAD_IDLE_SECS,
+        )
         redirected = False
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for _ in range(_FILE_DOWNLOAD_MAX_REDIRECTS + 1):

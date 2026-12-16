@@ -897,6 +897,7 @@ async def test_intermittent_movement_restarts_the_remote_quiet_clock(
     """A stream that moves bytes on every other probe is never cut off, even
     though each flat probe in between carries the remote_flat tag."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(
         check_after_secs=0.01,
         tool_stall_suspect_secs=999.0,
@@ -922,7 +923,11 @@ async def test_intermittent_movement_restarts_the_remote_quiet_clock(
 
 @pytest.mark.asyncio
 async def test_a_slow_working_probe_does_not_shorten_the_remote_window():
-    """The quiet stretch starts when the WORKING probe returns, not when it began."""
+    """The quiet stretch starts when the WORKING probe returns, not when it began.
+
+    Both stamps read platform_compat.awake_now(), the clock the dispatch loop
+    measures the window on, so the gap compares like with like on every OS.
+    """
     wd = WatchdogSettings(
         check_after_secs=0.01,
         tool_stall_suspect_secs=999.0,
@@ -935,7 +940,7 @@ async def test_a_slow_working_probe_does_not_shorten_the_remote_window():
         seen["n"] += 1
         if seen["n"] == 1:
             time.sleep(0.4)
-            seen["working_done"] = time.monotonic()
+            seen["working_done"] = platform_compat.awake_now()
             return VERDICT_WORKING, "mcp subtree active (io +10B cpu +0t)"
         return _REMOTE
 
@@ -943,7 +948,7 @@ async def test_a_slow_working_probe_does_not_shorten_the_remote_window():
     cancelled_at = {}
 
     async def _cancel(*args, **kwargs):
-        cancelled_at.setdefault("t", time.monotonic())
+        cancelled_at.setdefault("t", platform_compat.awake_now())
         handle._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
 
     handle._runtime.send_notification = AsyncMock(side_effect=_cancel)

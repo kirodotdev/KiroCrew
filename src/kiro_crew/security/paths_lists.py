@@ -53,6 +53,8 @@ _SENSITIVE_HOME_DIRS: list[str] = [
     ".ssh",
     ".gnupg",
     ".gpg",
+    # GnuPG for Windows' default home, ``%APPDATA%\gnupg``.
+    "AppData/Roaming/gnupg",
     ".config/gcloud",
     ".azure",
     ".docker/config.json",
@@ -396,6 +398,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # (``computer_use.check_record``). As ``browser-harness``: READONLY in-sandbox and fenced from
     # file tools, so nothing sandboxed can swap the driver or a record, or record a check as passed.
     "computer-use",
+    # The private desktop's cookie copy, bus sockets and app home; sandbox-masked too.
+    "computer-use-desktop",
     # The Harness daemon's runtime directory: its IPC socket (the Windows port file
     # carries the IPC token), pid file and log (``browser_harness.supervisor``).
     # Whoever can open the socket drives the user's Chrome, so only the gateway may.
@@ -727,6 +731,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # directly.
     "update-staging",
     "import-staging",
+    # The in-app update's pending approval nonce (``update_stepup``), masked the same way.
+    "update-approval",
     # Mediated-secret owner-signed egress policy: writable, it would let an agent try
     # to authorize its own origin. Only the gateway and owner CLI open it, directly.
     "secret-request-policy",

@@ -10,19 +10,26 @@ the worktree for anything the removal would lose that ``git worktree remove`` do
 not itself refuse for: what ``status`` lists, a change a config or an index flag
 hides from it, what the worktree's own git folder holds, a submodule folder's
 files, a commit, tag, tree or blob only that git folder reaches. Anything it
-cannot read keeps the worktree too. Every function here blocks; callers run them
-off the event loop.
+cannot read keeps the worktree too. :func:`remove_dead_add` removes a tree a
+``git worktree add`` that died left partial, while it holds only HEAD's own files.
+Every function here blocks; callers run them off the event loop.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import logging
 import os
 import stat
 import tempfile
+import time
 
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.platform_compat_links import is_link_or_junction
 from kiro_crew.subprocess_utf8 import utf8_path_stdout
+
+logger = logging.getLogger(__name__)
 
 #: ``-c`` overrides for every git read in :func:`is_provably_disposable`: a command-line
 #: ``-c`` beats repository and user config, so neither can hide a worktree's state
@@ -92,6 +99,217 @@ def is_provably_disposable(
     except Exception as exc:  # noqa: BLE001 - a check that cannot finish proves nothing
         why = f"it could not be checked ({type(exc).__name__})"
     return not why, why
+
+
+def remove_dead_add(wt, repo: str, dest: str) -> str:
+    """Remove the worktree *dest* left locked ``initializing`` by a dead add; "" or why it is kept.
+
+    Git writes that lock before its add checks out a file and lifts it when the
+    checkout ends. The caller holds the lookup's lock for *dest*, so only a git that
+    outlived its gateway could still be adding there, and no add runs past
+    ``_GIT_TIMEOUT``: a ``locked`` file older than that was left by an add that died.
+    Its tree goes only while it holds nothing but HEAD's own files as HEAD has them
+    (:func:`_beyond_heads_files`), all that a dying add checks out (every one, whole,
+    once git wrote the index, which it does only after its checkout), and its own git
+    folder nothing that is not the add's (:func:`_dead_add_git_keep_reason`): a build
+    before the refusal handed such a tree to the Bot's worker, and work done in it
+    keeps it. The folder goes by descriptor along *dest*, which is real as made, so a
+    link on that path removes nothing, and only while it is the folder whose lock was
+    read; then git drops the registration with its lock. A younger lock, one that
+    cannot be read, a platform that cannot pin a tree walk (Windows) or a removal that
+    leaves anything keeps it.
+    """
+    from kiro_crew import pinned_fs
+
+    try:
+        folder = _own_git_folder(wt, dest)
+        here = os.lstat(dest)
+        locked = os.stat(os.path.join(folder, "locked")) if folder else None
+        if locked is None:
+            return "git could not read its lock"
+        if time.time() - locked.st_mtime <= wt._GIT_TIMEOUT:
+            return f"its add may still be running (locked under {wt._GIT_TIMEOUT} s ago)"
+        if why := _dead_add_git_keep_reason(wt, repo, dest, folder):
+            return why
+        if (exec_kept := _exec_bit_kept(dest)) is None:
+            return "could not check whether its filesystem keeps the executable bit"
+        finished = os.path.lexists(os.path.join(folder, "index"))
+
+        def checked(root_fd: int, _tree: object) -> str | None:
+            if not os.path.samestat(os.fstat(root_fd), here):
+                return "it is not the folder checked"
+            try:
+                return _beyond_heads_files(wt, dest, root_fd, exec_kept, finished)
+            except Exception as exc:  # noqa: BLE001 - a check that cannot finish proves nothing
+                return f"it could not be checked ({type(exc).__name__})"
+
+        removal = pinned_fs.remove_tree_pinned(
+            dest, what="unfinished Bot worktree", approve=checked, refusal=OSError
+        )
+    except (OSError, wt.SandboxUnavailable) as exc:
+        return f"it could not be removed ({exc})"
+    if not removal.removed:
+        return removal.reason or f"{removal.survivors} of its entries could not be removed"
+    if not wt._deregister_missing(repo, dest):
+        return "git still lists it"
+    logger.warning("Bot worktree %s was from an add that did not finish; making it again", dest)
+    return ""
+
+
+def _dead_add_git_keep_reason(wt, repo: str, dest: str, folder: str) -> str:
+    """Why the worktree *dest*'s own git *folder* keeps it, ``""`` when it holds only the add's.
+
+    The folder goes with the tree, so it is asked what :func:`is_provably_disposable`
+    asks of one: that *dest* is on a branch, that the folder holds only entries known
+    to be safe (the add's own ``locked`` and the empty ``index.lock`` its checkout
+    leaves among them: git writes the index into that file only after the checkout,
+    so one with content, or that is not a plain file, is a write git did not finish),
+    that an index, where there is one, stages nothing beyond HEAD, that the worktree
+    has no settings of its own, and that no commit, tag, tree or blob only the folder
+    reaches would be lost. A check that cannot finish keeps it.
+    """
+    try:
+        entry = _worktree_entry(wt, repo, dest)
+        if entry is None:
+            return "git does not list it as a worktree of its repository"
+        if not entry.get("branch"):
+            return "its HEAD is detached"
+        if os.path.lexists(os.path.join(folder, "index")):
+            staged = wt._run_git(
+                ["diff-index", "--cached", "--quiet", "--ignore-submodules=none", "HEAD", "--"],
+                dest,
+                env=_offline_env(),
+            )
+            if staged.returncode == 1:
+                return "its index stages changes HEAD does not hold"
+            if staged.returncode != 0:
+                return "git could not read its index"
+        with contextlib.suppress(FileNotFoundError):
+            index_lock = os.lstat(os.path.join(folder, "index.lock"))
+            if not stat.S_ISREG(index_lock.st_mode) or index_lock.st_size:
+                return "its own git folder holds index.lock, an index write git did not finish"
+        return (
+            _git_folder_keep_reason(folder, also_safe=("locked", "index.lock"))
+            or _worktree_settings_keep_reason(wt, repo, dest, folder)
+            or _commit_keep_reason(wt, repo, dest)
+        )
+    except Exception as exc:  # noqa: BLE001 - a check that cannot finish proves nothing
+        return f"it could not be checked ({type(exc).__name__})"
+
+
+def _beyond_heads_files(wt, dest: str, root_fd: int, exec_kept: bool, finished: bool) -> str | None:
+    """What the tree open at *root_fd* holds beyond HEAD's own files as HEAD has them, else None.
+
+    Each file and link in it, git's own ``.git`` file aside, must be one HEAD lists at
+    that path, of that kind, with that blob, or for a file the start of it: git creates
+    a file and then writes it, so the add's death can cut one short
+    (:func:`_holds_heads_file`). With *finished* (git wrote the index, so its checkout
+    had ended) none is cut short and none of HEAD's is missing: either is a worker's
+    change. A file's executable bit must be HEAD's where the
+    filesystem keeps one (*exec_kept*, :func:`_exec_bit_kept`). A link's blob is its
+    target, never followed. Folders are walked, not compared: an empty one loses
+    nothing. A file git converted on checkout (an ``eol`` or ``ident`` attribute)
+    differs from its blob and keeps the tree, as does a HEAD git cannot list or a
+    folder the walk cannot open (the caller turns that raise into a refusal). Git
+    reads here are offline (:func:`_offline_env`): an object a partial clone left out
+    keeps the tree rather than being fetched.
+    """
+    listed = wt._run_git(
+        ["ls-tree", "-r", "-z", "--full-tree", "HEAD"],
+        dest,
+        env=_offline_env(),
+        stdout_decoder=utf8_path_stdout,
+    )
+    if listed.returncode != 0:
+        return "git could not list its HEAD"
+    heads: dict[str, tuple[str, str]] = {}
+    for line in listed.stdout.split("\0"):
+        if not line:
+            continue
+        meta, _, path = line.partition("\t")
+        mode, _, oid = meta.split()
+        heads[path] = (mode, oid)
+    seen: set[str] = set()
+    for top, dirs, files, top_fd in os.fwalk(
+        ".", dir_fd=root_fd, follow_symlinks=False, onerror=_raise
+    ):
+        for name in (*dirs, *files):
+            rel = os.path.normpath(os.path.join(top, name))
+            kind = os.stat(name, dir_fd=top_fd, follow_symlinks=False).st_mode
+            if stat.S_ISDIR(kind) or rel == ".git":
+                continue
+            mode, oid = heads.get(rel, ("", ""))
+            if stat.S_ISLNK(kind) and mode == "120000":
+                target = os.fsencode(os.readlink(name, dir_fd=top_fd))
+                held = _blob_id(oid, target) == oid
+            elif stat.S_ISREG(kind) and mode in ("100644", "100755"):
+                executable = (mode == "100755") if exec_kept else None
+                held = _holds_heads_file(wt, dest, name, top_fd, (oid, executable), finished)
+            else:
+                held = False
+            if not held:
+                return f"it holds {rel}, which is not HEAD's"
+            seen.add(rel)
+    missing = [p for p, (m, _) in heads.items() if m != _GITLINK_MODE and p not in seen]
+    if finished and missing:
+        return f"it lacks {min(missing)}, which HEAD has"
+    return None
+
+
+#: The largest HEAD file whose start a cut-short write is compared with: git reads that
+#: blob back whole. A larger one cut short keeps the tree.
+_CUT_SHORT_MAX = 64 << 20
+
+
+def _holds_heads_file(
+    wt, dest: str, name: str, dir_fd: int, blob: tuple[str, bool | None], finished: bool
+) -> bool:
+    """Whether the file *name* in *dir_fd* holds HEAD's *blob* (id, executable) or its start.
+
+    Opened without following a link. Its executable bit must be HEAD's unless that is
+    ``None``: git makes the file with its mode before it writes it. Its content is
+    hashed; one that is not the blob is compared with the start of the blob git reads
+    back, offline, when the blob is longer and at most :data:`_CUT_SHORT_MAX` bytes,
+    and never when *finished*.
+    """
+    oid, executable = blob
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+    with open(os.open(name, flags, dir_fd=dir_fd), "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        if executable is not None and bool(info.st_mode & stat.S_IXUSR) != executable:
+            return False
+        digest = _blob_hash(oid, info.st_size)
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+        if digest.hexdigest() == oid:
+            return True
+        if finished or info.st_size >= _CUT_SHORT_MAX:
+            return False
+        handle.seek(0)
+        start = bounded_read(handle, info.st_size + 1)
+    env = _offline_env()
+    sized = wt._run_git(["cat-file", "-s", oid], dest, env=env)
+    size = int(sized.stdout) if sized.returncode == 0 and sized.stdout.strip().isdigit() else -1
+    if not len(start) < size <= _CUT_SHORT_MAX:
+        return False
+    read = wt._run_git(["cat-file", "blob", oid], dest, env=env, stdout_decoder=utf8_path_stdout)
+    whole = read.stdout.encode("utf-8", "surrogateescape")
+    return read.returncode == 0 and len(whole) == size and whole.startswith(start)
+
+
+def _blob_hash(oid: str, size: int) -> "hashlib._Hash":
+    """A hash of git's blob header for *size* bytes, in the algorithm *oid* is written in."""
+    algo = "sha1" if len(oid) == 40 else "sha256"
+    return hashlib.new(algo, b"blob %d\0" % size, usedforsecurity=False)
+
+
+def _blob_id(oid: str, body: bytes) -> str:
+    """The git blob id of *body*, in the algorithm *oid* is written in."""
+    digest = _blob_hash(oid, len(body))
+    digest.update(body)
+    return digest.hexdigest()
 
 
 def _keep_reason(

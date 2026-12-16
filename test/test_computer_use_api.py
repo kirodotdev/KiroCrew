@@ -19,8 +19,11 @@ async-gen fixture: the CI-pinned ``pytest-asyncio`` is incompatible with the
 pinned ``pytest`` for async fixtures.
 
 This module pins the config GET and PUT, the permission probe, the invoke leg and its
-loopback secret, the route wiring, the config section and the machine-readable error
-codes. The live-view frame ingress and relay live in ``test_computer_use_api_frame.py``;
+loopback secret, the route wiring, the config section, the machine-readable error
+codes, and ``computer_use.live``: the owner's live view setting, a display preference
+in ``config.json`` that fails toward off (a value that is not a real ``true`` reads as
+off, a frame rate nobody can read falls back to the default ceiling) and that the
+strict Settings PUT refuses rather than writes when malformed. The live-view frame ingress and relay live in ``test_computer_use_api_frame.py``;
 the keystone save's guards (app tokens, an all-or-nothing mixed save, the session restart
 and spec rebuild an enable flip triggers, a malformed keystone) in
 ``test_computer_use_api_keystone.py``; the shared fixtures and app builders in
@@ -61,6 +64,12 @@ from kiro_crew.computer_use.types import (
     PLATFORM_MACOS,
     STATE_KEY_ALLOWED_APPS,
     STATE_KEY_ENABLED,
+)
+from kiro_crew.config.sections_computer_use import (
+    COMPUTER_USE_LIVE_MAX_FPS_DEFAULT,
+    ComputerUseConfig,
+    ComputerUseLiveConfig,
+    computer_use_live_max_fps_resolution,
 )
 from kiro_crew.dashboard.handlers import computer_use as cu_api
 
@@ -190,6 +199,7 @@ class TestPermissionProbe:
             {
                 "accessibility": "missing",
                 "screen_recording": PERMISSION_GRANTED,
+                "responsible": {"kind": "terminal", "name": "Terminal"},
                 "responsible_hint": "Grant them to Terminal",
             }
         ).encode()
@@ -211,10 +221,13 @@ class TestPermissionProbe:
 
         monkeypatch.setattr("asyncio.create_subprocess_exec", _spawn)
         result = await _REAL_PROBE(PLATFORM_MACOS)
+        # The responsible app is passed on as a kind and a name; English from the
+        # child never reaches the page, so the hint field stays empty.
         assert result == {
             "accessibility": "missing",
             "screen_recording": PERMISSION_GRANTED,
-            "responsible_hint": "Grant them to Terminal",
+            "responsible": {"kind": "terminal", "name": "Terminal"},
+            "responsible_hint": "",
         }
 
     @pytest.mark.asyncio
@@ -799,6 +812,8 @@ class TestConfigSection:
         # accident. ``cursor_motion`` is purely visual (a drawn overlay), which is
         # why it is allowed to live here rather than on the keystone. ``refresh_diff``
         # only shapes the reply: the same actions are allowed with it on or off.
+        # ``live`` is the owner's live view, a display preference that grants no
+        # capability.
         assert names == {
             "max_tree_nodes",
             "max_tree_depth",
@@ -808,6 +823,7 @@ class TestConfigSection:
             "screenshot_jpeg_quality",
             "cursor_motion",
             "refresh_diff",
+            "live",
         }
 
     def test_section_is_known_and_round_trips(self, home):
@@ -876,7 +892,8 @@ class TestErrorCodes:
     def test_the_ratchet_can_actually_fail(self) -> None:
         """Self-check: a scan matching nothing would pass the assertion above vacuously."""
         coded = [f for f in self._findings() if f.bucket == "compliant"]
-        assert len(coded) == 20, f"scanner reached {len(coded)} coded sites, expected 20"
+        # 21: the twenty-first is the PUT's refusal of a malformed ``live`` object.
+        assert len(coded) == 21, f"scanner reached {len(coded)} coded sites, expected 21"
         # The PUT's keystone-field refusal answers with the code ``keystone_patch``
         # raised (``KeystoneFieldRefused.code``), and its pending-file refusal with
         # ``PendingEditBlocksSave.code``, so those two sites have no literal.
@@ -1132,3 +1149,128 @@ class TestKeepScreenAwakePolicyLock:
             resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": False})
         assert resp.status == 200
         assert json.loads(state_file.read_text(encoding="utf-8"))["keep_screen_awake"] is False
+
+
+# ── the live view setting ──
+
+
+class TestTheSetting:
+    def test_defaults_are_off_at_five_frames(self) -> None:
+        live = ComputerUseConfig().live
+        assert live.enabled is False
+        assert live.max_fps == COMPUTER_USE_LIVE_MAX_FPS_DEFAULT == 5
+
+    @pytest.mark.parametrize("raw", [None, [], "on", 1, {}])
+    def test_a_missing_or_malformed_section_builds_the_defaults(self, raw: object) -> None:
+        assert ComputerUseLiveConfig.from_raw(raw) == ComputerUseLiveConfig()
+
+    @pytest.mark.parametrize("value", ["true", 1, "yes", None, [True]])
+    def test_only_a_real_true_turns_it_on(self, value: object) -> None:
+        assert ComputerUseLiveConfig.from_raw({"enabled": value}).enabled is False
+        assert ComputerUseLiveConfig.from_raw({"enabled": True}).enabled is True
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [(1, 1), (2, 2), (5, 5), (2.0, 2), ("2", 2), (" 1 ", 1)],
+    )
+    def test_each_accepted_spelling_of_a_choice(self, value: object, expected: int) -> None:
+        assert computer_use_live_max_fps_resolution(value) == expected
+
+    @pytest.mark.parametrize("value", [True, False, 0, 3, 10, 60, 2.5, "fast", "²", "9" * 50, None])
+    def test_anything_else_reads_as_the_default(self, value: object) -> None:
+        assert computer_use_live_max_fps_resolution(value) == COMPUTER_USE_LIVE_MAX_FPS_DEFAULT
+
+    def test_unknown_keys_are_ignored(self) -> None:
+        built = ComputerUseLiveConfig.from_raw({"enabled": True, "max_fps": 2, "audience": "all"})
+        assert built == ComputerUseLiveConfig(enabled=True, max_fps=2)
+
+    def test_the_loader_builds_it_from_config_json(self) -> None:
+        from kiro_crew.config import section_builders
+
+        built = section_builders._build_computer_use_config(
+            {"live": {"enabled": True, "max_fps": 1}}
+        )
+        assert built.live == ComputerUseLiveConfig(enabled=True, max_fps=1)
+        assert section_builders._build_computer_use_config({}).live == ComputerUseLiveConfig()
+
+    def test_it_round_trips_through_to_dict(self) -> None:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        assert KiroCrewConfig().to_dict()["computer_use"]["live"] == {
+            "enabled": False,
+            "max_fps": 5,
+        }
+
+
+class TestSettingsReadsAndSavesIt:
+    @pytest.mark.asyncio
+    async def test_get_reports_the_stored_values_and_the_choices(self, config_file: Path) -> None:
+        config_file.write_text(
+            json.dumps({"computer_use": {"live": {"enabled": True, "max_fps": 2}}}),
+            encoding="utf-8",
+        )
+        async with _client() as client:
+            body = await (await client.get("/api/computer-use/config")).json()
+        assert body["live"] == {"enabled": True, "max_fps": 2, "max_fps_choices": [1, 2, 5]}
+
+    @pytest.mark.asyncio
+    async def test_put_merges_into_the_nested_object(self, config_file: Path) -> None:
+        config_file.write_text(
+            json.dumps({"computer_use": {"cursor_motion": True, "live": {"max_fps": 2}}}),
+            encoding="utf-8",
+        )
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"live": {"enabled": True}})
+            body = await resp.json()
+        assert resp.status == 200, body
+        stored = json.loads(config_file.read_text(encoding="utf-8"))["computer_use"]
+        # The frame rate saved earlier and the sibling key both survive.
+        assert stored["live"] == {"enabled": True, "max_fps": 2}
+        assert stored["cursor_motion"] is True
+        assert body["live"]["enabled"] is True
+
+    @pytest.mark.asyncio
+    async def test_put_over_a_non_object_live_value_replaces_it(self, config_file: Path) -> None:
+        config_file.write_text(json.dumps({"computer_use": {"live": "on"}}), encoding="utf-8")
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"live": {"max_fps": 1}})
+        assert resp.status == 200
+        stored = json.loads(config_file.read_text(encoding="utf-8"))["computer_use"]
+        assert stored["live"] == {"max_fps": 1}
+
+    @pytest.mark.parametrize(
+        "live",
+        [
+            "on",
+            True,
+            [],
+            {},
+            {"enabled": "true"},
+            {"enabled": 1},
+            {"max_fps": 3},
+            {"max_fps": True},
+            {"max_fps": 2.0},
+            {"max_fps": "2"},
+            {"enabled": True, "audience": "everyone"},
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_put_refuses_a_malformed_live_value_and_writes_nothing(
+        self, config_file: Path, live: object
+    ) -> None:
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"live": live})
+            body = await resp.json()
+        assert resp.status == 400, body
+        assert body["code"] == "invalid_field_type"
+        assert not config_file.exists()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_live_value_refuses_the_whole_save(self, config_file: Path) -> None:
+        async with _client() as client:
+            resp = await client.put(
+                "/api/computer-use/config",
+                json={"cursor_motion": True, "live": {"enabled": "yes"}},
+            )
+        assert resp.status == 400
+        assert not config_file.exists()

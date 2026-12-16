@@ -22,17 +22,24 @@ The app will:
    the port is checked again as a new holder. If the wait times out with the
    port still held, the app adopts the draining gateway anyway and leaves it to
    liveness recovery, which reconnects or spawns fresh once it has exited.
-   Before reusing a same-family gateway on a fixed-path
-   POSIX install, the app detects whether its sole listener is an older gateway
-   from the current bundled backend path. If so, it warns that updated features
-   may be unavailable and offers Continue or Quit, with instructions to stop the
-   old gateway before reopening the app. When that gateway is a macOS orphan
-   (launchd is its parent but runs no job for it, so nothing restarts it), it
-   also offers Stop and restart, which runs `kirocrew stop --port <port>` and
-   starts the bundled backend. It does not restart or force-stop the gateway
-   without the user's choice. Remote tunnels, separate CLI installs, unknown
-   owners, same or newer versions, Windows, and moved AppImages retain existing
-   behavior
+   Before reusing a same-family gateway on a packaged POSIX install, the app checks whether it is an older gateway it may
+   replace: the port's sole listener, a plain local Kiro Crew gateway that
+   holds this data folder's `gateway.lock`, with no service manager or
+   supervisor loop behind it (whatever path it runs from, a separate CLI
+   install included). It asks that
+   gateway whether work is running. One that stays idle when asked to hold new
+   turns, and proves that no cron run would be cut, is replaced with no
+   dialog. One that is running work, or cannot say or prove it,
+   gets one dialog with two choices: stop the work and update, or keep using
+   the old version. The app never stops a gateway that may be running work
+   without the user's choice. An older gateway from the current bundled
+   backend path that it does not replace (service-managed, supervised, or
+   holding no lock for this data folder) keeps the warning it always had:
+   updated features may be unavailable, Continue or Quit, with instructions to
+   stop the old gateway before reopening the app, and Stop and restart for a
+   macOS orphan that nothing restarts. Any other older gateway it does not
+   replace is reused as it is, with no dialog. Remote tunnels, unknown owners, same or newer versions, and Windows
+   are outside this replacement. Details: `docs/build/desktop-app.md`
 2. When nothing answers the first health check but the port is held by this
    app's own data-folder gateway (`gateway.lock` names its pid and that pid holds
    the lock) and it keeps failing for 15 seconds, offer Stop and restart or Quit
@@ -92,7 +99,7 @@ and each facade composes cohesive owners under `runtime/<area>/`:
 
 | Facade (what `main.js` and `ipc-registrar.js` require) | Runtime owners it composes | What stays in the facade |
 |---|---|---|
-| `gateway-supervisor.js` (`createGatewaySupervisor`) | `runtime/gateway/launch-preflight.js` (backend binary, bundle completeness, project dir, sandbox-profile advice, launchd `PATH`, relaunch target) · `port-holders.js` (lsof/ps/netstat probes, the macOS launchd job check that tells a service from an orphan, trusted Windows gateway commands, incumbent snapshot and exit wait, force-stop) · `family-takeover.js` (quitting the other release family's app, or stopping its gateway that outlived it) · `token-sources.js` (the local-secret mint and the SSH token fetch) · `remote-crew-prompt.js` (the Add / Edit Remote Crew form) · `home-lock.js` (whether a pid holds this data folder's `gateway.lock`, the CLI's pid-pinned stop, the CLI's port stop of an orphaned gateway, the `gateway-pid` lock probe) · `holder-decision.js` (what a launch does about a gateway already on its port: adopt, wait out a drain, warn about an older bundled one, stop and restart an orphaned older one or a stuck one, refuse one it cannot attribute) · `successor-handoff.js` (restarting through a successor copy that must serve before this one exits, whether the failure dialog may offer Start Local Gateway, the `/api/health`, any-responder and `/api/ready` probes) · `failure-dialog.js` (the gateway-failure window and its installing auto-retry, the restart-required dialog, the reveal before the token prompt and both dialogs) · `shutdown.js` (the graceful and pre-update stops, the bounded and the wedge tree kills) · `reconnect.js` (the liveness recoveries that wait instead of killing: an external gateway, an adopted one) · `remote-switch.js` (first-run setup's switch to a crew on another machine: stop the gateway this app spawned, save the crew, turn the local gateway off, reconnect) · `respawn-owner.js` (the one respawn in flight that liveness recovery, the failure dialog's retries and a failed update install's recovery all join, and its hand-over to an update install) · `user-restart.js` (Settings → About's Restart gateway: stop the gateway this app spawned with liveness disarmed, respawn it, reconnect the main window to the page it was on) · `fallback-restart.js` (that restart, run on its own when the main window shows the gateway's fallback page, the gateway is this app's child and its idle check answers idle) | All gateway state (child, ownership, start failure, liveness monitor, update handoff) and the getters and setters owners reach it through, the spawn site and its environment, the port occupancy and identity probes every decision reads, the launch and connect flows and their failure wording, the liveness monitor, and the choice of recovery with the kill-and-respawn of its own child |
+| `gateway-supervisor.js` (`createGatewaySupervisor`) | `runtime/gateway/launch-preflight.js` (backend binary, bundle completeness, project dir, sandbox-profile advice, launchd `PATH`, relaunch target) · `port-holders.js` (lsof/ps/netstat probes, the macOS launchd job check that tells a service from an orphan, trusted Windows gateway commands, incumbent snapshot and exit wait, force-stop) · `family-takeover.js` (quitting the other release family's app, or stopping its gateway that outlived it) · `token-sources.js` (the local-secret mint and the SSH token fetch) · `remote-crew-prompt.js` (the Add / Edit Remote Crew form) · `home-lock.js` (whether a pid holds this data folder's `gateway.lock`, the CLI's pid-pinned stop, the CLI's stop of a gateway nothing restarts (a macOS orphan, or this home's older lock holder, pinned to its pid on Linux), the `gateway-pid` lock probe) · `holder-decision.js` (what a launch does about a gateway already on its port: adopt, wait out a drain, warn about an older bundled one, stop and restart an orphaned older one or a stuck one, refuse one it cannot attribute) · `successor-handoff.js` (restarting through a successor copy that must serve before this one exits, whether the failure dialog may offer Start Local Gateway, the `/api/health`, any-responder and `/api/ready` probes) · `failure-dialog.js` (the gateway-failure window and its installing auto-retry, the restart-required dialog, the reveal before the token prompt and both dialogs) · `shutdown.js` (the graceful and pre-update stops, the bounded and the wedge tree kills) · `reconnect.js` (the liveness recoveries that wait instead of killing: an external gateway, an adopted one) · `remote-switch.js` (first-run setup's switch to a crew on another machine: stop the gateway this app spawned, save the crew, turn the local gateway off, reconnect) · `respawn-owner.js` (the one respawn in flight that liveness recovery, the failure dialog's retries and a failed update install's recovery all join, and its hand-over to an update install) · `user-restart.js` (Settings → About's Restart gateway: stop the gateway this app spawned with liveness disarmed, respawn it, reconnect the main window to the page it was on) · `fallback-restart.js` (that restart, run on its own when the main window shows the gateway's fallback page, the gateway is this app's child and its idle check answers idle) | All gateway state (child, ownership, start failure, liveness monitor, update handoff) and the getters and setters owners reach it through, the spawn site and its environment, the port occupancy and identity probes every decision reads, the launch and connect flows and their failure wording, the liveness monitor, and the choice of recovery with the kill-and-respawn of its own child |
 | `window-lifecycle.js` (`createWindowLifecycle`) | `runtime/window/chrome.js` (traffic lights, title-bar overlay, native theme, zoom, focus-mode chrome) · `prompts.js` (New Connection Window port prompt, Rename Window) · `session-security.js` (session permission policy, microphone and screen-recording recovery dialogs) · `linux-captions.js` (frameless Linux caption controls) · `browser-panels.js` (per-window native browser panels and their agent command channel) · `relaunch-windows.js` (the connection windows a relaunch reopens) | Window creation and state restore, the drag band, fullscreen handling, close-to-tray and every show path, the tray, the remote-host prompt, the menu, window-control admission, and the browser IPC routing |
 | `auto-update.js` (`initAutoUpdate` and 18 policy exports) | `runtime/update/state-reporter.js` (channel, lane pair, lifecycle pushes, replayable info) · `feed-lane.js` (electron-updater discovery, download, staged install, and the download-time freshness gate that re-checks the feed before a click's download) · `linux-manifest.js` (composed by the feed lane: a Linux download is staged only when its bytes match a manifest signed by the pinned release key) · `freshness-gate.js` (composed by the feed lane: the check lifecycle (claim, settle, abandon) and `verifyStageIsLatest`, the pre-install verdict that reads the feed so only the newest build is installed) · `managed-lane.js` (the marker-driven check, the arm click and the quit-time apply) · `managed-exec.js` (the hardened marker-command executor, shared by the lane and the start-time apply) · `update-arm.js` (the armed-update record in the app's store) · `armed-apply.js` + `startup-apply.js` (the apply of a leftover arm at the next app start, before the gateway spawns) · `install-splash.js` (the boot splash window shown while that apply's command runs; `main.js` composes it, as it does `runtime/update/gateway-probe.js`) · `gateway-arm.js` (best-effort client for the gateway's own armed record) · `policy-channel.js` (the release channel an LTS build must follow, or none) · `policy-source.js` (whether the security policy pins an update provider, read by `startup-apply.js`) | Channel and feed policy (`KNOWN_CHANNELS`, `channelHasLane`, `channelForVersion`, `buildFeedBase`, `manualDownloadUrl`), the update-policy flags, the `EXTERNALLY-MANAGED` marker reader and its caps, the narrowed marker-command `PATH`, the install-shape probes, and the gates that choose a lane |
 | `crash-collector.js` (`armCrashCollector`, `collectCrashReports`, `crashNoticeSummary`) | `runtime/crash/ownership.js` · `artifact-parsers.js` · `candidates.js` · `persistence.js` · `scan.js` | The export surface and `crashNoticeSummary`, the one renderer-facing view |
@@ -469,6 +476,15 @@ left as the user set it.
   has none without an extension). It stays off while
   **Show tray icon** is off. The choice is the `minimizeToTray` key; only
   `true` turns it on (`minimize-to-tray.js`).
+- **Hide pets from screen capture** (on by default, macOS and Windows) keeps
+  the Crew Companion and Mochi pet overlays, and every app's `overlay` window
+  (`app-window-host.js`, which draws an adopted Crew Companion's avatar), out of
+  screenshots, recordings and screen sharing. Some macOS display setups do not
+  draw such a window at all; turning the switch off shows the pet there, on the
+  overlays already open and on every later one. Windows that are never shown
+  (the companion's hidden notification window, an app's `background` page)
+  stay protected either way. The choice is the `petContentProtection` key; only
+  `false` turns it off (`pet-content-protection.js`).
 - **GPU rendering.** Hardware acceleration is on by default, except in a
   Windows RDP session (`SESSIONNAME` starting with `RDP-`), where it starts
   off. The decision, first match wins (`disable-gpu.js`):
@@ -551,3 +567,43 @@ left as the user set it.
 - Desktop leaves the child `PATH` unchanged; the gateway-side prerequisite
   service independently probes Kiro CLI's supported user-local, Homebrew,
   macOS app-bundle, and Windows MSI locations
+
+### Sharing this computer
+
+Connected computers is a default-off, Linux-only preview. Without a local
+gateway, the Connection menu offers Share This Computer, Sharing Status and
+Turn Off Sharing. The target is the focused window's saved Remote Crew
+connection, never a renderer-supplied host or folder. The desktop host reads
+the crew name and local tools, the app asks for a folder and each local tool
+in native dialogs, and the host writes the grant from those answers. The
+gateway has no route that grants, so nothing holding its internal secret can
+share a folder.
+
+`runtime/gateway/connected-computers-host.js` supervises the Python desktop host
+on a private stdin/stdout pipe. The same local controller, OS keyring, grant
+store and controller lock are used by both launch paths. Quitting ends the pipe
+and stops connectors; turning sharing off revokes grants. macOS and Windows
+start no host. Shared Crews do not permit this preview.
+
+The preview query is `kirocrew connected-computer preview`. It reads through
+`connected_computers.flag.local_enabled`, including edition and Shared Crew
+exclusions; Electron never interprets the config key itself. It runs
+asynchronously (never on the main thread, so no window waits on it), in the
+data home the app hands its gateway. Its `switch` field is `null` when the
+configuration could not be read: that, a failed or timed-out query, and an
+unparsable answer all read as unknown, which starts no host and is never
+recorded as the user's Off (only an Off revokes saved shares on the next
+start). Off and unknown start no desktop host, so every sharing menu item
+stays hidden. The host also checks the flag before every share.
+
+The bounded facade owners include `runtime/gateway/connect-flow.js` for loading
+and connection recovery, `runtime/ipc/shell.js` for shell channel registration,
+and `runtime/window/contents.js` and `remote-host.js` for dashboard view wiring
+and the Remote Crew form. Their facade functions retain signatures and pass
+call-time accessors to the same state, including write-through accessors for
+mutable bindings. Source-contract readers use `test/source-with-owners.js` to
+follow these bodies; runtime tests continue loading the actual modules.
+
+The supervisor repeats the effective preview query immediately before each host
+spawn, including delayed respawns. Switching the preview off after app launch
+therefore prevents a later connection edit or retry from starting a new host.

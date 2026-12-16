@@ -530,3 +530,96 @@ def test_a_remote_diff_block_path_is_anchored_as_the_guest_reads_it(diff_path, a
     found = edit_target_candidates(GuestPathParams({}, root=ROOT), diff_path, tool_kind="edit")
     assert found.unanchored is not anchored
     assert (diff_path in found) is anchored
+
+
+# ── a remote command meets the push floor as the guest's sh reads it ─────────
+
+
+def _screen(event):
+    from kiro_crew.llm_helpers import tool_input_screen
+
+    hit = tool_input_screen(event, None, event.title, event.title, None)
+    return None if hit is None else hit[1]
+
+
+def _hook_gate(event):
+    from denied_builtins_on import manager_with_builtins_on
+
+    result = manager_with_builtins_on().on_tool_call(
+        event.title, **ToolCall.from_event(event).kwargs()
+    )
+    return result.reason if result.action == hooks.TOOL_DENY else None
+
+
+@pytest.mark.parametrize("judge", [_screen, _hook_gate])
+@pytest.mark.parametrize(
+    "command, remote_refused, local_refused",
+    [
+        # ``sh`` splits ``$d`` into ``x push origin main``: a push of main.
+        ("d='x push origin main'; git -C $d push origin feature", True, False),
+        ("git -C $d push origin feature", True, False),
+        ("git push origin main", True, True),
+        ("git push origin feature", False, False),
+        ('git -C "$d" push origin feature', False, False),
+    ],
+)
+def test_a_remote_command_is_split_as_the_guests_sh_splits_it_on_a_windows_gateway(
+    monkeypatch, judge, command, remote_refused, local_refused
+):
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    remote = _event("run_command", "execute", {"command": command})
+    # The same command as this gateway's own shell call, which PowerShell runs: it
+    # does not split a variable.
+    local, _ = build_permission_event(
+        JsonRpcMessage(
+            id=1,
+            method="session/request_permission",
+            params={
+                "toolCall": {"toolCallId": "tc-1", "title": command, "kind": "execute"},
+                "options": [{"optionId": "a", "kind": "allow_once"}],
+            },
+        ),
+        raw_params_cache={"tc-1": {"command": command}},
+        shell_cache={"tc-1": True},
+    )
+    for event, refused in ((remote, remote_refused), (local, local_refused)):
+        assert event is not None and event.title == command
+        reason = judge(event)
+        assert (reason is not None) is refused, (event is remote, reason)
+        assert reason is None or "git-publish" in reason, reason
+
+
+@pytest.mark.asyncio
+async def test_a_remote_push_refused_on_a_windows_gateway_is_counted_as_on_a_posix_one(
+    monkeypatch,
+):
+    # The resolver labels a refusal by re-checking it; a label from the gateway's
+    # own reading would count this refusal as policy state, not a security block.
+    from unittest.mock import AsyncMock, MagicMock
+
+    from denied_builtins_on import manager_with_builtins_on
+
+    from kiro_crew import platform_compat
+    from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
+
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: MagicMock())
+
+    async def labels(windows: bool) -> list[str]:
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        decisions: list[str] = []
+        approved = await _resolve_permission(
+            SimpleNamespace(approve_tool=AsyncMock(return_value=True), reject_tool=AsyncMock()),
+            _event("run_command", "execute", {"command": "git -C $d push origin feature"}),
+            ToolApprovalPolicy.AUTO_APPROVE,
+            hooks=manager_with_builtins_on(),
+            session_key="test-session",
+            on_decision=lambda _outcome, mechanism, _why, _tier: decisions.append(mechanism),
+        )
+        assert approved is False
+        return decisions
+
+    posix = await labels(False)
+    assert posix and "policy_deny" not in posix, posix
+    assert await labels(True) == posix

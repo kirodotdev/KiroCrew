@@ -19,7 +19,8 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
 ``_mimocode_governed_stop``,
 ``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
-``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_worker_stub_names``, ``_pid``,
+``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_switched_off_tools``,
+``_pi_worker_stub_names``, ``_pid``,
 ``_process``, ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
 ``_prompt_or_tool_seen``, ``_resume_session_id``, ``_resumed``, ``_retryable_stderr_line``,
 ``_sandbox_cleanup``,
@@ -72,7 +73,7 @@ from kiro_crew.acp.transport_errors import (
 )
 from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.mcp_gateway.claim import forget_agent_binding, schedule_claim
+from kiro_crew.mcp_gateway.claim import RekeyHandoff, forget_agent_binding, schedule_claim
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.sandbox import (
     BoundWorkspaceMismatch,
@@ -150,8 +151,12 @@ def rekey(
     channel_id: str | None = None,
     crew_agent: str = "",
     watchdog: object | None = None,
-) -> None:
+) -> RekeyHandoff:
     """Re-key this client for a different session (used by warm pool).
+
+    Returns the identity hand-off it started: the claim and the signed-mapping
+    publication. The async caller awaits them with
+    ``mcp_gateway.claim.await_rekey_handoff`` before the session's first request.
 
     ``crew_agent`` and ``watchdog`` exist only for signature parity with
     AcpSessionProvider.rekey (session_allocation_parts/get_or_create.py calls
@@ -180,9 +185,9 @@ def rekey(
     # ``session_key`` so every MCP stub connection under it carries the
     # right ``_meta.caller`` immediately — event-driven replacement for
     # the stub-side recaller poll (whose bounded budget stranded pool
-    # runtimes claimed late). Fire-and-forget; no-ops without a gateway
-    # socket or a live process.
-    schedule_claim(
+    # runtimes claimed late). No-ops without a gateway socket or a live
+    # process.
+    claim_task = schedule_claim(
         self._mcp_gateway_socket,
         self._process.pid if self._process else None,
         session_key,
@@ -198,8 +203,9 @@ def rekey(
     # session. Without this, a child spawned for the previous session resolves
     # its token to that session's key until the first turn republishes — and
     # the claiming session's first tool call is exactly what happens in
-    # between. Fire-and-forget; offloads its own file I/O.
-    schedule_session_token_publish(self._stub_session_token, session_key)
+    # between. Offloads its own file I/O.
+    publication = schedule_session_token_publish(self._stub_session_token, session_key)
+    return claim_task, publication
 
 
 def reclaim(self: AcpClient) -> None:
@@ -710,6 +716,7 @@ def _reset_state(self: AcpClient) -> None:
     self._pi_mcp_handoff = ("", b"")
     self._pi_mcp_server_names = ()
     self._pi_mcp_refused = ()
+    self._pi_switched_off_tools = frozenset()
     if handoff_path:
         try:
             os.remove(handoff_path)

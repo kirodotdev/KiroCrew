@@ -523,6 +523,24 @@ def neutralize_pinned_memory_frame(text: str) -> str:
     )
 
 
+# The closers of the frames ``messaging.attachments`` mints around a file a person
+# forwards: ``[End of file]``, ``[End of document]`` and ``[End of attached file]``.
+# Not in ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the genuine frames
+# ride the user turn. A file's shown text, name and declared type are scrubbed of these
+# before the frame is minted, so a file cannot end its frame early and read as the
+# sender's words. The openers are left: forging one only nests another frame inside it.
+_ATTACHMENT_FRAME_CLOSER_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*END\s*OF\s*(?:(?:ATTACHED\s*)?FILE|DOCUMENT)\s*\]", re.IGNORECASE),
+)
+
+
+def neutralize_attachment_frame(text: str) -> str:
+    """*text* with every look-alike attachment frame closer neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _ATTACHMENT_FRAME_CLOSER_RES, drop_controls=True)
+    )
+
+
 # The frame the webhook intake (``dashboard.handlers.hooks_webhook_intake``) mints
 # around a hook's saved context: ``=== Restored Context (from prior session) ===``
 # ... ``=== End Restored Context ===``. Not in ``_STRUCTURAL_MARKER_RES``, for the

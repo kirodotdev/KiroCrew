@@ -393,6 +393,54 @@ confirmed by Slack: remove them, or fix what their row says, first.
   deactivated account or someone in another workspace (Slack Connect included) on
   the list can act as the owner too: keep the list right yourself. The page marks
   each such row "On your list" and shows no name.
+- **Names and roles.** Each person on the list has a role, **Guest** or
+  **Member**, and a name the owner can give them; both are set on the same page.
+  A person new to the list starts as a guest with no name, and removing someone
+  drops their role and name. Making someone a member needs a confirm. The page
+  also shows the permission lines saved for each person and for everyone on the
+  list. A role decides one thing so far, the agent's memory tools (see **Memory
+  by role** below); in everything else, everyone on the list still acts as the
+  owner, and the permission lines limit nobody yet. Names and roles are kept in the
+  Kiro Crew data folder (`routing/slack-people.json` and
+  `routing/slack-permissions.json`), not in `config.json`, and the agent's file
+  tools cannot open that folder.
+- **Changing a role or a permission line from Slack.** With people on the list,
+  the owner can ask in their own Slack message: "make Ana a member", "from now on
+  Sam may ask for PRs in the docs repo", "Sam may no longer ask for PRs",
+  "everyone may ask questions about the code", "show the permission list". The
+  bot posts a card that names the person (mention, Slack ID and stored name) and
+  shows the whole change. Nothing is saved until the owner presses **Save**; a
+  card lapses after one hour, and a restart ends every waiting card. Only the
+  owner's own Slack message can ask for a card and only the owner can press it:
+  a listed person, a dashboard chat, a scheduled run and a helper agent get one
+  sentence saying so. A plain name is matched against the names stored on the
+  setup page (the whole name or its first word), so name a person who has no
+  stored name by @-mention. Ask in a thread or in your DM with the bot: no card
+  is posted at a channel's top level, and the list is shown only in your DM. A
+  person holds at most 5 lines of 120 characters, 500 in total (`everyone`: 5
+  lines, 400 in total). A new line is compared with the saved ones first, so a
+  line that is already covered is not saved twice and a wider line can replace
+  several. Lines are saved now and do not yet limit what a listed person can do.
+  A role decides the agent's memory tools only (see **Memory by role** below).
+- **Moving old permission lessons.** Before roles and lines, a grant such as
+  "Sam may ask to build PRs" was kept as a saved lesson. To turn those into
+  roles and lines, first give each person a name on the setup page, then say
+  "move my permission lessons" in your DM with the bot. The bot posts one card
+  per person. Each card shows every lesson whole, where it came from, and what
+  the press would save: the role `member`, or lines. It has three buttons:
+  **Save and remove the lessons**, **Save, keep the lessons** and **Cancel**.
+  Nothing is saved or removed until you press one. A lesson is removed only
+  after the save, only by the first button, and only while its stored text is
+  still the text on the card; the pressed card keeps that text, so you can save
+  the lesson again from it. A lesson's "may not" half is not kept, because lines
+  only allow, and the card says so. The bot cannot tell whose words a lesson
+  holds: a lesson a helper agent saved from a thread a listed person wrote in
+  can be on a card, so save only a grant you gave. A lesson is left out, and the
+  bot is told why, when a member saved it as their own tip, when it is longer
+  than 1,500 characters, or when it holds text the bot would redact. One ask
+  covers at most 20 lessons and a card shows at most 8; ask again for the rest.
+  The move works on Kiro Crew's own lesson store only: with a memory provider
+  that keeps the lessons, nothing is moved.
 - **Checking with Slack.** Set `slack.shared_access.verify_with_slack` to `true`
   to have each ID checked with Slack (`users.info`, which needs `users:read`)
   before it is used: same workspace as the bot (`auth.test`), a person rather than
@@ -450,6 +498,34 @@ confirmed by Slack: remove them, or fix what their row says, first.
   and with a private "not authorized" note in one not yet bound, and they cannot
   open one). Other buttons answer a shared user with "Only the bot owner can do
   that."
+- **Memory by role.** Each person on the list is a **Member** or a **Guest** (a
+  guest unless you say otherwise). A session a shared person writes in is refused
+  the Crew tools that reach your other conversations, saved memory, lessons,
+  artifacts, runs and schedules. A session only members wrote in keeps two of
+  them: looking up memory and listing lessons. In a turn a member's own message
+  opened, the agent can also save a lesson for them. It is kept as a tip: stored
+  with the member's Slack ID and name, as a past finding and never a standing
+  rule, and it cannot change, replace or remove a lesson you typed. Like any
+  other finding, it can replace a similar finding the agent learned by itself.
+  A tip needs the vector memory store: on the file store, and with a memory
+  provider that replaces Crew's memory, the save is refused. Each such save
+  writes one security log row with the member's ID and no lesson text. Changing
+  and removing lessons, and opening the conversation behind a memory, stay
+  yours. If a guest writes in a member's thread, memory closes for that thread
+  until you write there yourself. After a restart, memory stays closed in a thread
+  a shared person wrote in before it, until you write there yourself. When a role
+  cannot be read, the person counts as a guest.
+- **What a shared thread teaches.** History consolidation takes no lesson and no
+  fact about you (`pref.*`, `user.*`, the preferences file) from a stretch of a
+  conversation a listed person wrote in, member or guest. Notes of the chat and
+  project facts are still kept in Crew's own memory. With a memory provider that
+  takes extracted items, no fact is kept from such a stretch, only the notes. A
+  member who wants something kept asks the agent
+  to remember it. Conversations no listed person wrote in are learned from as
+  before. This holds while the person is on the list: once you remove someone or
+  turn sharing off, a later consolidation run reads their earlier messages like
+  anyone else's. A memory provider that takes whole conversations is not
+  filtered.
 - **Changes apply to the next event.** Removing someone, or turning the switch
   off, stops their next message, including one already waiting in the Slack
   queue (one already queued on a linked dashboard chat still runs). No restart

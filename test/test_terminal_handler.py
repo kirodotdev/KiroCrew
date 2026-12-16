@@ -16,6 +16,7 @@ import os
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -27,6 +28,7 @@ from terminal_handler_helpers import (  # noqa: F401 -- the autouse fixture regi
 )
 
 from kiro_crew import platform_compat
+from kiro_crew.config.schema import SCHEMA_REGISTRY
 from kiro_crew.dashboard.handlers import terminal, terminal_lifecycle
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
@@ -268,6 +270,20 @@ class TestResolveShell:
         assert shell.endswith("powershell.exe")
         assert rejected == "C:\\typo.exe"
 
+    def test_shell_hints_name_the_windows_default(self, monkeypatch):
+        # Windows ignores $SHELL, so both hints for an empty value name what it starts.
+        monkeypatch.setattr(terminal.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setenv("SHELL", "C:\\Git\\bin\\bash.exe")
+        self._pin_which(monkeypatch, {})
+        assert terminal._resolve_shell({}) == ("powershell.exe", None)
+        schema_help = next(e.help for e in SCHEMA_REGISTRY if e.path == "dashboard.terminal.shell")
+        catalog = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.manual.json"
+        manual = json.loads(catalog.read_text(encoding="utf-8"))
+        ui_hint = manual["pages"]["settings"]["displayPanel"]["terminal_shell_hint"]
+        for hint in (schema_help, ui_hint):
+            assert "$SHELL on macOS and Linux" in hint
+            assert "Windows PowerShell on Windows" in hint
+
 
 # ── _get_config ──
 
@@ -348,6 +364,57 @@ class TestGetConfig:
         terminal._enabled_cache[0] = True
         terminal._enabled_cache[1] = 0.0
         assert terminal._is_enabled(_make_request()) is True
+
+    def test_is_enabled_keeps_off_while_the_overlay_is_held(self, tmp_path, monkeypatch):
+        # On Windows a program holding config.local.json open makes the read fail; the
+        # switch it sets to off must not read as the default "on", nor be cached so.
+        from windows_sim import read_text_sharing_violation
+
+        local = tmp_path / "config.local.json"
+        local.write_text(json.dumps({"dashboard": {"terminal": {"enabled": False}}}))
+        monkeypatch.setattr(terminal, "config_path", lambda: tmp_path / "config.json")
+        monkeypatch.setattr(terminal, "config_local_path", lambda: local)
+        terminal._enabled_cache[1] = float("-inf")
+        assert terminal._is_enabled(_make_request()) is False
+        terminal._enabled_cache[1] = float("-inf")
+        with read_text_sharing_violation(match=local.name, times=10) as reads:
+            assert terminal._is_enabled(_make_request()) is False
+        assert reads["n"] >= 1, "the injected sharing violation never fired"
+        assert terminal._enabled_cache[1] == float("-inf")
+
+    def test_is_enabled_keeps_a_readable_off_while_the_other_file_is_held(
+        self, tmp_path, monkeypatch
+    ):
+        # A held config.json must not replace the "off" config.local.json still reads as.
+        from windows_sim import read_text_sharing_violation
+
+        main = tmp_path / "config.json"
+        main.write_text("{}")
+        local = tmp_path / "config.local.json"
+        local.write_text(json.dumps({"dashboard": {"terminal": {"enabled": False}}}))
+        monkeypatch.setattr(terminal, "config_path", lambda: main)
+        monkeypatch.setattr(terminal, "config_local_path", lambda: local)
+        assert terminal._enabled_cache[0] is True
+        terminal._enabled_cache[1] = float("-inf")
+        with read_text_sharing_violation(match=main.name, times=10) as reads:
+            assert terminal._is_enabled(_make_request()) is False
+        assert reads["n"] >= 2, "the held config.json was not read twice"
+        assert terminal._enabled_cache[1] == float("-inf")
+
+    @pytest.mark.asyncio
+    async def test_a_switch_off_holds_while_the_overlay_is_held(self, tmp_path, monkeypatch):
+        # Switched off, then held by another program before the next read: the held
+        # read keeps the answer the switch-off applied, not the "on" cached before it.
+        from windows_sim import read_text_sharing_violation
+
+        local = tmp_path / "config.local.json"
+        local.write_text(json.dumps({"dashboard": {"terminal": {"enabled": False}}}))
+        monkeypatch.setattr(terminal, "config_path", lambda: tmp_path / "config.json")
+        monkeypatch.setattr(terminal, "config_local_path", lambda: local)
+        assert terminal._enabled_cache[0] is True
+        await terminal.apply_terminal_enabled({}, {"enabled": False})
+        with read_text_sharing_violation(match=local.name, times=10):
+            assert terminal._is_enabled(_make_request()) is False
 
     def test_returns_empty_when_no_terminal_key(self, tmp_path, monkeypatch):
         cfg_file = tmp_path / "config.json"
@@ -1182,26 +1249,6 @@ class TestApiTerminalCreateWindowsFailFast:
         # Guard against regressing the POSIX happy path.
         req = _make_request()
         monkeypatch.setattr(terminal.platform_compat, "IS_WINDOWS", False)
-        with patch.object(terminal, "_get_config", return_value={"enabled": True}), \
-             patch.object(terminal, "_sel") as mock_sel:
-            mock_sel.return_value.log_api_access = MagicMock()
-            resp = await terminal.api_terminal_create(req)
-        assert resp.status == 200
-        body = json.loads(resp.body)
-        assert "session_id" in body
-
-
-@pytest.mark.skipif(
-    not platform_compat.IS_WINDOWS,
-    reason="Real-host Windows-only assertion; the monkeypatched suite above "
-           "covers the same code path on Linux CI.",
-)
-class TestApiTerminalCreateWindowsUnmocked:
-    """Windows-only unmocked coverage: create succeeds (ConPTY-backed)."""
-
-    @pytest.mark.asyncio
-    async def test_real_windows_returns_session_id(self):
-        req = _make_request()
         with patch.object(terminal, "_get_config", return_value={"enabled": True}), \
              patch.object(terminal, "_sel") as mock_sel:
             mock_sel.return_value.log_api_access = MagicMock()

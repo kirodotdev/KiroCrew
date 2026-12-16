@@ -173,7 +173,10 @@ from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
     _turn_close_crew_log,
 )
 from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
-from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
+from kiro_crew.dashboard.chat_turn.deny_chokepoints import (  # noqa: F401
+    _redact_display_text,
+    _steer_policy_notice,
+)
 from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
     _keep_claimed_session,
     _resolve_slot_bindings,
@@ -181,7 +184,10 @@ from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
     _slot_binding,
     _slot_claim,
     _slot_session_start,
+    eager_spawn_is_starting,
+    hold_eager_spawn,
     prewarms_beyond,
+    release_eager_spawn,
     schedule_eager_spawn,
     stop_eager_spawns,
     trim_prefetches_for_pressure,
@@ -251,6 +257,7 @@ from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     settle_drained_subagent_notices,
     subagents_hold_user_messages,
 )
+from kiro_crew.dashboard.chat_turn.queue_hold import turn_end_starts  # noqa: F401
 from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
     MIRROR_ECHO_OWED_META_KEY,
     _authorize_recipient,
@@ -380,7 +387,13 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     unanswered_turn_opener,
 )
 from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
-from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _turn_stop_hook
+from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (  # noqa: F401
+    _PROJECT_HOOK_ROWS,
+    PROJECT_HOOKS_NOTICE_OFF,
+    _cut_hook_command,
+    _project_hook_rows,
+    _turn_stop_hook,
+)
 from kiro_crew.dashboard.chat_turn.turn_stats import (  # noqa: F401
     _MAX_MODEL_ID_LEN,
     _broadcast_live_context,
@@ -584,6 +597,7 @@ from kiro_crew.slack.handler import _reply_by_voice, post_linked_approval
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.steering_plan import entries_matching_a_file
 from kiro_crew.tracing import turns as trace_turns
+from kiro_crew.tracing.turn_anomalies import is_visible_output
 from kiro_crew.trust_patterns import (  # noqa: F401 -- compatibility re-export
     _mask_quoted_separators,
 )
@@ -725,9 +739,9 @@ _name_grant_refusal_off_loop = refusal_for_command_off_loop
 
 
 # Global cap on concurrent speculative spawns. Bounds the process/RSS burst
-# when many slots fire signals at once (bulk restore, slot surfing); a spawn
-# that cannot get a permit simply skips — the first message cold-starts as
-# it does today, so the cap only ever degrades back to current behavior.
+# when many slots fire signals at once (bulk restore, slot surfing); a
+# speculative spawn that cannot get a permit skips and the first message
+# cold-starts. The focus prefetch and FOREGROUND starts wait for a permit.
 _EAGER_SPAWN_MAX_CONCURRENT = 2
 _eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 
@@ -738,6 +752,11 @@ _eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 # on TTL fire, on eviction, or lazily when an eviction attempt finds the
 # session already claimed/gone.
 _armed_prefetches: "dict[str, object]" = {}
+
+_starting_spawns: "dict[asyncio.Task[Any], str]" = {}
+_superseded_starts: "set[asyncio.Task[Any]]" = set()
+_start_registrations: "dict[asyncio.Task[Any], object]" = {}
+_focus_holders: "dict[asyncio.Task[Any], int]" = {}
 
 # Bumped at every registration (_cap_armed_prefetches). An admission carries
 # the generation current when its SLOT SIGNAL arrived and may only evict
@@ -1339,6 +1358,10 @@ async def _run_chat(
             if _timed:
                 turn_timing.mark("first_event")
             turn._first_event.mark("event")
+            if is_visible_output(event):
+                # Thinking excluded: the first text or tool call ends the wait
+                # the person sees (``first_visible_ms`` beside ``ttft_ms``).
+                turn._ttft_visible.mark_visible()
             prompt_answered(slot)
             _disarm_first_event_notice(turn)
             # A usage_update moves the counts without an event of its own, so

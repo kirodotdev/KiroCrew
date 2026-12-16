@@ -117,7 +117,9 @@ class AgentConfig:
             "Optional per-task-class model overrides. Keys: 'background' "
             "(lite / heartbeat background workers), 'subagent' (spawned "
             "sub-agents), 'subagent_light' (sub-agents a spawn marks "
-            "light, while Light Sub-agent Tier is on) and 'optimizer' (Optimize "
+            "light, while Light Sub-agent Tier is on), 'subagent_coding', 'subagent_research', "
+            "'subagent_writing' and 'subagent_review' (sub-agents a spawn names that kind of work "
+            "for, spawn_run task_kind; each outranks 'subagent') and 'optimizer' (Optimize "
             "prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default "
             "(agent.model) and then to the provider default, so an unpinned "
             "role stays usable on every subscription tier. Pin a cheaper model "
@@ -134,7 +136,8 @@ class AgentConfig:
         metadata=_meta(
             "Per-role reasoning effort",
             "Optional per-task-class reasoning effort, paired with role_models "
-            "(keys: 'background', 'subagent', 'subagent_light', 'optimizer'). Empty for a role inherits the chat "
+            "(same keys as role_models; a task-kind effort outranks the 'subagent' one). "
+            "Empty for a role inherits the chat "
             "default (agent.reasoning_effort) and then the provider/model default; "
             "an empty 'optimizer' runs Optimize prompt at the 'background' effort. "
             "Only applies on reasoning-capable models. A 'subagent' effort "
@@ -618,15 +621,15 @@ class AgentConfig:
     sweep_agents_backups: bool = field(
         default=False,
         metadata=_meta(
-            "Sweep foreign agent backups",
-            "When true, the agents-directory janitor also deletes aged backup "
-            "files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) "
-            "from the shared kiro agents directory. OFF by default: Kiro Crew "
-            "does not author those backups, so every one it would delete belongs "
-            "to another tool whose retention policy is not ours to decide. The "
-            "orphaned atomic-write TEMP sweep (24h) always runs and reclaims most "
-            "of the growth at near-zero risk; enable this only if you also want "
-            "foreign backups in that directory reaped.",
+            "Sweep agent backups",
+            "When true, the agents-directory janitor also deletes aged backup files "
+            "(*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro "
+            "agents directory, including a JSON template's recovery copy (<name>.json.bak.<epoch>, "
+            "not a symlink) aged from the delete, or from its last edit if the delete could not "
+            "reset its timestamp. OFF by default: every other such backup belongs to another tool "
+            "whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep "
+            "(24h) always runs and reclaims most of the growth at near-zero risk; enable this only "
+            "if you also want the backups in that directory reaped.",
         ),
     )
     sandbox: str = field(
@@ -1751,8 +1754,9 @@ class AgentConfig:
             "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, "
             "summarize) as light. A light spawn runs on the model in "
             "agent.role_models.subagent_light and the effort in "
-            "agent.role_efforts.subagent_light for whichever of the two its call "
-            "left unset; a model or effort the call names always wins. A spawn "
+            "agent.role_efforts.subagent_light for whichever of the two both its call and "
+            "its task-kind role pin (subagent_<kind>) left unset; a model or effort the "
+            "call names always wins, then the task-kind pin. A spawn "
             "that names an agent, a crew or a backend is not changed. A pinned "
             "model or effort decides whether the sub-agent shares its parent's "
             "process the way any per-spawn pin does. Off by default: with it off "
@@ -1973,7 +1977,10 @@ def _read_skip_permissions(agent_data: dict) -> bool:
             value = agent_data[key]
             if isinstance(value, bool):
                 return value
-            logger.warning(
+            # Once per disk read of the config files: ``load()`` runs this on every call.
+            from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+            _warn_agent_field_once(
                 "agent.%s must be a real boolean, got %r — treating as unset",
                 key,
                 value,

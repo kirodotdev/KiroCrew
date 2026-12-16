@@ -1,9 +1,10 @@
 """``/api/remote-control``: the personal Remote Control setting, its notice, one-click off.
 
 ``GET`` reports what the setting asks for, whether this build locks it, whether
-the relay is connected now, (``problem``) why config keeps it from starting, and
-(``restart_needed``) whether only a restart connects it. ``cannot_host_yet`` is
-added when a personal Crew on only by default cannot host yet.
+the relay is connected now, (``problem``) why config keeps it from starting,
+(``stop_reason``) why the relay stopped, and (``restart_needed``) whether only a
+restart connects it. ``cannot_host_yet`` is added when a personal Crew on only by
+default cannot host yet.
 
 ``PUT {"enabled": false}`` is one-click off: it writes an explicit ``false`` (so it
 stays off across a restart), answers, and then stops a running relay once the
@@ -49,6 +50,7 @@ async def _view(request: web.Request) -> dict[str, Any]:
     problem = await asyncio.to_thread(setting.start_problem) if requested and not locked else None
     guard = guard_mod.current_guard()
     connected = connecting = cannot_host_yet = False
+    stop_reason = ""
     # No relay client in this gateway, and none refused at start: the relay was not
     # selected at boot, or the guard stopped it on an off. Only a restart starts one.
     waits = guard is None
@@ -56,7 +58,16 @@ async def _view(request: web.Request) -> dict[str, Any]:
         try:
             connected = await guard.connected()
             connecting = not connected and await guard.connecting()
-            waits = await guard.waits_for_restart()
+            stop_reason = guard.stop_reason()
+            # A relay client on changed lease settings that pass its check waits too:
+            # they are restart-only. So does a start its lease settings refused, once
+            # config names ones that pass. A start refused past them (a bind it cannot
+            # reach) keeps its error and gets no offer: a restart meets it again.
+            waits = await guard.waits_for_restart() or (
+                not connected
+                and guard.settings_moved()
+                and (await guard.running() or guard.refused_on_settings())
+            )
             # Someone who ran ``on``, and a team Crew, keep the not-connected line.
             cannot_host_yet = (
                 not connected
@@ -76,10 +87,13 @@ async def _view(request: web.Request) -> dict[str, Any]:
         # that ended in error is not.
         "running": connected,
         **({"problem": problem} if problem else {}),
-        # Still starting (waiting for its first host token): it connects on its own.
-        "connecting": connecting,
-        # Turned on since this gateway started, or off and on again: only a restart
-        # connects it.
+        # The relay stopped and does not retry: the Tunnel tile's error.
+        **({"stop_reason": stop_reason} if stop_reason else {}),
+        # Still starting (waiting for its first host token): it connects on its own,
+        # unless a restart is needed to adopt a changed setting, which the card offers.
+        "connecting": connecting and not restart_needed,
+        # Turned on since this gateway started, off and on again, or a lease setting
+        # changed since: only a restart connects it.
         "restart_needed": restart_needed,
         # A personal Crew on only by default that waits on its own sign-in or
         # account: nothing is connected, and the card says what it needs.

@@ -1,19 +1,21 @@
 """The live-row probe that reads the live checkout from the systemd unit.
 
-``live._service_live_worktree`` asks the live unit for ``WorkingDirectory``, then
-for the ``path=`` of ``ExecStart``, and keeps a path only when it is a checkout.
-Every ``systemctl`` call goes to a scripted ``_run_cmd`` queue, and every file is
-under ``tmp_path``.
+Kiro Crew's ``_service_live_worktree`` (``gateway_cutover``, driven through
+``gateway_cutover_facade``) asks the live unit for ``WorkingDirectory``, then for the
+``path=`` of ``ExecStart``, and keeps a path only when it is a checkout. Every
+``systemctl`` call goes to a scripted ``_run_cmd`` queue, and every file is under
+``tmp_path``.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import gateway_cutover_facade as cutover_mod
 import pytest
-from dev_fleet_app_helpers import _checkout
+from dev_fleet_cutover_helpers import _checkout
 
-from kiro_crew.apps.builtins.dev_fleet import live, runtime
+from kiro_crew.apps.builtins.dev_fleet import runtime
 from kiro_crew.gateway_cutover import service as live_service
 
 
@@ -32,8 +34,8 @@ def _run_cmd_queue(monkeypatch, results: list[tuple[int, str, str]]) -> list[lis
 @pytest.fixture(autouse=True)
 def _isolate(_floor_monkeypatch):
     """Reset the live-row cache and the recorded running unit."""
-    _floor_monkeypatch.setattr(live, "_LIVE_WORKTREE", None)
-    _floor_monkeypatch.setattr(live, "_LIVE_CHECK_AT", 0.0)
+    _floor_monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", None)
+    _floor_monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", 0.0)
     _floor_monkeypatch.setattr(live_service, "_LIVE_GATEWAY_UNIT_RUNNING", None)
 
 
@@ -42,9 +44,9 @@ async def test_live_worktree_path_reads_an_execstart_path_with_a_space(monkeypat
     """systemctl puts `` ; `` between ExecStart fields, so a path with a space resolves whole."""
     checkout = _checkout(tmp_path / "check out")
     exe = checkout / ".venv" / "bin" / "kirocrew"
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-    monkeypatch.setattr(live.sys, "platform", "linux")
-    monkeypatch.setattr(live.shutil, "which", lambda name: "/bin/systemctl")
+    monkeypatch.setattr(cutover_mod.live_target, "read_target", lambda: None)
+    monkeypatch.setattr(cutover_mod.sys, "platform", "linux")
+    monkeypatch.setattr(cutover_mod.shutil, "which", lambda name: "/bin/systemctl")
     _run_cmd_queue(
         monkeypatch,
         [
@@ -57,7 +59,7 @@ async def test_live_worktree_path_reads_an_execstart_path_with_a_space(monkeypat
         ],
     )
 
-    assert await live._live_worktree_path(fresh=True) == str(checkout.resolve())
+    assert await cutover_mod._live_worktree_path(fresh=True) == str(checkout.resolve())
 
 
 def _installer_unit_host(monkeypatch, tmp_path, exec_start: Path) -> tuple[Path, list[list[str]]]:
@@ -71,9 +73,9 @@ def _installer_unit_host(monkeypatch, tmp_path, exec_start: Path) -> tuple[Path,
     unit_dir.mkdir(parents=True)
     (unit_dir / "kirocrew.service").write_text("[Service]\n")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-    monkeypatch.setattr(live.sys, "platform", "linux")
-    monkeypatch.setattr(live.shutil, "which", lambda name: "/bin/systemctl")
+    monkeypatch.setattr(cutover_mod.live_target, "read_target", lambda: None)
+    monkeypatch.setattr(cutover_mod.sys, "platform", "linux")
+    monkeypatch.setattr(cutover_mod.shutil, "which", lambda name: "/bin/systemctl")
     seen = _run_cmd_queue(
         monkeypatch,
         [
@@ -94,9 +96,9 @@ async def test_live_worktree_path_is_the_running_checkout_when_the_unit_names_ho
     home, seen = _installer_unit_host(
         monkeypatch, tmp_path, tmp_path / "home" / ".local" / "bin" / "kirocrew"
     )
-    monkeypatch.setattr(live, "_running_checkout", lambda: running)
+    monkeypatch.setattr(cutover_mod, "_running_checkout", lambda: running)
 
-    got = await live._live_worktree_path(fresh=True)
+    got = await cutover_mod._live_worktree_path(fresh=True)
 
     assert got == str(running)
     assert got != str(home.resolve())
@@ -109,6 +111,6 @@ async def test_live_worktree_path_reads_execstart_when_the_unit_names_home(monke
     which the installer's unit points into the checkout's venv."""
     checkout = _checkout(tmp_path / "co")
     _installer_unit_host(monkeypatch, tmp_path, checkout / ".venv" / "bin" / "kirocrew")
-    monkeypatch.setattr(live, "_running_checkout", lambda: None)
+    monkeypatch.setattr(cutover_mod, "_running_checkout", lambda: None)
 
-    assert await live._live_worktree_path(fresh=True) == str(checkout.resolve())
+    assert await cutover_mod._live_worktree_path(fresh=True) == str(checkout.resolve())

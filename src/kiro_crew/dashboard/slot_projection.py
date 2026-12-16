@@ -55,6 +55,15 @@ def _run_started_ts(slot: Any) -> float | None:
     return round(started_wall, 3)
 
 
+def _turn_started_ts(slot: Any) -> float | None:
+    """The epoch second *slot*'s running turn started at, or None when no turn task holds it."""
+    read = getattr(slot, "turn_started_wall", None)
+    started_wall = read() if callable(read) else None
+    if not isinstance(started_wall, (int, float)):
+        return None
+    return round(started_wall, 3)
+
+
 def summary_rows(slot: Any) -> list[Any]:
     """The rows a slot's sidebar summary reads, without loading a pending window.
 
@@ -400,6 +409,7 @@ class SlotProjection:
         strip_options: Callable[[str], str],
         parse_cls_meta: Callable[[str], dict | None],
         is_turn_interrupted: Callable[[list[dict]], bool],
+        holds_conversation: Callable[..., bool],
         is_interruption_stale: Callable[[list[dict], float], bool],
         newest_error_is_sign_in: Callable[[list[dict]], bool],
         is_system_notice: Callable[[str, dict], bool],
@@ -681,10 +691,18 @@ class SlotProjection:
             # stays available; ``admission_queued`` says it has not started.
             "running": in_flight,
             "admission_queued": _admission_queued(slot.key),
+            # The same for a turn waiting for a background-turn permit
+            # (``DashboardState.run_background_turn``).
+            "background_queued": bool(getattr(slot, "_background_waits", 0)),
             # Epoch seconds the running run started (the stamp its final
-            # ``chat_done`` measures ``run_seconds`` from), for the chat's live
-            # clock; null while no turn is in flight or the run has no stamp.
+            # ``chat_done`` measures ``run_seconds`` from); null while no turn is
+            # in flight or the run has no stamp.
             "run_started_ts": _run_started_ts(slot) if in_flight else None,
+            # Epoch seconds the running turn started, for the chat's live clock: a
+            # loop's wake turn counts from its own start, not its run's. Null while
+            # no turn task runs here: a send's reservation, or a finished task the
+            # slot still holds.
+            "turn_started_ts": _turn_started_ts(slot) if slot.turn_running else None,
             # A loop wake is opening this running turn and its row is not in the
             # transcript yet: a structured monitor writes that row only once the
             # runner accepts the turn. Rides the same frame as `running`, so a
@@ -743,6 +761,15 @@ class SlotProjection:
             # A change card, guide offer or browser ask: ChatEmbed cannot draw them.
             "needs_full_chat": bool(needs_full_chat),
             "interrupted": interrupted,
+            # ``_has_conversation``'s answer on the rows this row reads: the
+            # composer offers Continue from it when the rows it loaded hold no floor.
+            "has_conversation": holds_conversation(
+                rows,
+                older_rows=bool(
+                    getattr(slot, "_disk_older_count", 0)
+                    or getattr(slot, "_disk_older_durable_count", 0)
+                ),
+            ),
             "interrupted_stale": interrupted_stale,
             "interrupted_by_sign_in": interrupted_by_sign_in,
             "stop_state": slot._stop_state,

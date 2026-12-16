@@ -10,7 +10,7 @@ scrubbed before they land beside a trusted frame, and every name callers rebind 
 :mod:`kiro_crew.context` is read through it at call time.
 
 Builder state read: ``hooks``, ``skills``, ``conversation_log``, ``channel_history``,
-``_decisions_loop``, ``_session_memory_modes`` and the audit bounds
+``dashboard_state``, ``_decisions_loop``, ``_session_memory_modes`` and the audit bounds
 ``_SKILL_DELIVERY_AUDIT_NAMES`` and ``_SKILL_DELIVERY_AUDIT_NAME_LEN``. Every other step
 goes through the builder's own methods, so a class or instance patch of one of them
 applies.
@@ -277,6 +277,10 @@ def build_message(
     # re-sends what a compaction may have taken.
     reinjection_mark_read = needs_reinjection is not None
     needs_reinjection = bool(needs_reinjection)
+    # A slim resume whose restored history still holds what the last full send gave
+    # (set in the resume branch below): what that conversation acknowledged then is
+    # adopted, so unchanged member essentials and send-once lines are not re-sent.
+    _held_resume = False
     from kiro_crew.agent_sdk import context_provider_of
     from kiro_crew.essential_delivery import (
         PROJECT_SLOT,
@@ -504,7 +508,9 @@ def build_message(
             if not ctx._desk_withheld(execution_context, desk_member):
                 from kiro_crew import dashboard_agentic
 
-                _dashboard_notice = dashboard_agentic.unresolved_notice(_member_slug, member)
+                _dashboard_notice = dashboard_agentic.unresolved_notice(
+                    _member_slug, member, getattr(self, "dashboard_state", None)
+                )
                 if _dashboard_notice:
                     parts.append(_dashboard_notice + "\n\n")
 
@@ -522,6 +528,23 @@ def build_message(
         # member re-injection below cannot drift onto a stale [PERMANENT RULES].
         slim_resume = _member_turn.lifecycle is ctx.MemberLifecycle.SLIM_RESUME
         reinject_on_resume = slim_resume and needs_reinjection
+        # Preferences, lessons, steering and the member's essentials leave a native
+        # conversation only through a compaction. On a harness that reports its
+        # compactions, each one arms ``needs_reinjection`` (in memory, and in the
+        # session map across a restart), which takes the re-injecting leg instead:
+        # with the mark read and unset here, the history still holds what the last
+        # full send gave. A caller that never read the mark, a harness Crew cannot
+        # see compact, or no provider to ask may have lost them, so they are re-sent
+        # (fail toward a second copy, never toward a lost rule).
+        # shortcut: a hard kill inside the session map's debounced flush can lose a
+        # fresh mark; the compaction paths flush it first.
+        _held_resume = (
+            slim_resume
+            and not reinject_on_resume
+            and reinjection_mark_read
+            and context_provider is not None
+            and getattr(context_provider, "reports_compaction", False) is True
+        )
         if slim_resume and session_key:
             # A resume runs on a backend spawned from the spec as it is now, and
             # switching Computer Use rebuilds that spec and resets every session.
@@ -674,25 +697,9 @@ def build_message(
                             "copy in the restored history above.]\n"
                             + ctx._neutralize_structural_markers(_member_section)
                         )
-                # Preferences, lessons and steering carry rules the user set; only a
-                # compaction takes them out of the restored history. On a harness
-                # that reports its compactions, each one arms ``needs_reinjection``
-                # (in memory, and in the session map across a restart), which takes
-                # the re-injecting leg instead: with the mark read and unset here,
-                # the history still holds what the last full send gave. A caller
-                # that never read the mark, a harness Crew cannot see compact, or no
-                # provider to ask may have lost them, so they are re-sent (fail
-                # toward a second copy, never toward a lost rule).
-                # shortcut: a hard kill inside the session map's debounced flush
-                # can lose a fresh mark; the compaction paths flush it first.
-                _history_holds_rules = (
-                    reinjection_mark_read
-                    and context_provider is not None
-                    and getattr(context_provider, "reports_compaction", False) is True
-                )
-                _resend_rules = (
-                    not minimal_context and not reinject_on_resume and not _history_holds_rules
-                )
+                # Preferences, lessons and steering carry rules the user set; a held
+                # resume (``_held_resume`` above) has them in its restored history.
+                _resend_rules = not minimal_context and not reinject_on_resume and not _held_resume
                 # Names no place for the session start: an engine that holds the
                 # agent prompt as its own never had it in the history, and a head
                 # re-send puts it before this note.
@@ -706,7 +713,7 @@ def build_message(
                     + (
                         "; the owner's preferences, standing lessons and steering "
                         "are still in the stored history, and still apply.]\n"
-                        if _history_holds_rules and not reinject_on_resume
+                        if _held_resume
                         else ", and the owner's preferences, standing lessons and steering, "
                         "when there are any, are re-sent after them.]\n"
                     )
@@ -1560,6 +1567,13 @@ def build_message(
             logger.debug("Crew context extents: %s", reading)
     except Exception:
         logger.debug("Context extent metric emission failed", exc_info=True)
+    if delivery is not None and context_provider is not None:
+        # Receipts outlive this provider under the native session they were earned
+        # in, so a held resume of that session takes them over instead of
+        # re-sending what its restored history holds.
+        delivery.name_conversation(session_key, getattr(context_provider, "session_id", ""))
+        if _held_resume:
+            delivery.adopt_retained(context_provider.context_incarnation)
     if delivery is not None and _essentials and context_provider is not None:
         lifecycle = ctx.member_lifecycle(
             is_new_session=is_new_session,
@@ -1588,7 +1602,10 @@ def build_message(
                 delivery.settled("model_window", model_window),
                 ctx._agent_includes_crew_context(agent),
             ),
-            force=lifecycle is not ctx.MemberLifecycle.WARM,
+            # A held resume keeps the receipt it adopted: its digest still tells a
+            # changed snapshot (a rule edited while the session idled) from the
+            # one the restored history holds.
+            force=lifecycle is not ctx.MemberLifecycle.WARM and not _held_resume,
             incarnation=context_provider.context_incarnation,
             native_envelope=(
                 _native_envelopes[0].translate(ctx._MULTIBYTE_TABLE) if essentials_native else None

@@ -10,7 +10,7 @@ import { PREVIEW_FOLDER_CONDUCTOR } from '../utils/previewFlags'
 import { useStore } from 'react-redux'
 import { useAppDispatch, useAppSelector } from '../store'
 import type { RootState } from '../store'
-import { useConnected } from '../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { fetchHistory, deleteHistorySession, switchSlot, clearHistorySessions, requestFolderReveal } from '../store/chatSlice'
 import { SharedCrewReadNotices, useSharedCrewListView } from './chat-sidebar/CreatorFilter'
 import { useSidebarCreators } from './chat-sidebar/creators'
@@ -339,6 +339,7 @@ function ChatSidebarBody({
   } = useSessionStatusFilters({ activeFilters, pausedFilters, enableFilter, localSlots, disableFilter })
   const creatingSlot = useAppSelector(s => s.chat.creatingSlot)
   const connected = useConnected()
+  const gatewayConnecting = useGatewayConnecting()
   // Shared Crew "Started by" filter: a client-side filter dimension like the
   // model one (`./chat-sidebar/creators`). The selection is remembered per Crew;
   // a personal Crew shows no section, chip or bylines.
@@ -1091,7 +1092,7 @@ function ChatSidebarBody({
     clearClosedSessionsWithConfirm, clearHiddenFilters, clearModelFilter, clearTagFilter, closeColumnPopover,
     closeRefused, collapseAllFolders, collapsedCrews, collapsedHistoryGroups, collapsedSpaces, collapsible, columnEditId,
     columnMatches, columnPopoverImeLatch, columnPopoverRef, columnsError, columnsFailed, columnsReady, commitRecentAmount, creatorFilter,
-    conductorExpanded, conductorMatching, conductorRows, conductorView, connected, createChatInFolder,
+    conductorExpanded, conductorMatching, conductorRows, conductorView, connected, gatewayConnecting, createChatInFolder,
     createAppSessionMutation, createChatMutation, createEphemeralChatMutation, createFolderMutation, createRemoteChatMutation,
     creatingSlot, crewEnable, cycleLane, defaultAgent, deleteColumnWithConfirm,
     deleteFolderWithConfirm, deleteHistorySessionWithConfirm, derivedHintCol, disarmHold, dismissSortError, dismissUnfiledAboveFoldersError, dispatch,

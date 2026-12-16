@@ -388,7 +388,34 @@ at `%USERPROFILE%\.kiro\crew\config.json`:
 ```
 
 A declared value always wins over the platform default, in either direction, and
-a `sandbox.min_level` governance floor overrides both fleet-wide.
+a `sandbox.min_level` governance floor overrides both fleet-wide. The floor does
+not stop the Kiro CLI delegation above: those spawns are left to kiro-cli's own
+sandbox, which Kiro Crew does not check on Windows. Each one's audit record names
+the floor, and so does the gateway log's delegation warning when the floor is
+already set at the first delegation.
+
+**An unconfined agent can also obtain an owner dashboard credential.** On
+Windows the gateway's local sign-in route admits any process of your account
+that holds the gateway's local secret, because this platform has no check that
+tells your own programs from an agent's
+([dashboard token auth](../system-specs/modules/dashboard-token-auth.md)). An
+unconfined agent, a KAS chat's shell included, can read that secret. The same
+process can read the data folder's other secrets directly, so the sign-in route
+is not the only way to an owner credential. These opt-ins narrow it; none is on
+by default:
+
+- Turn on the built-in rule `credential-exfil-kirocrew-token` in **Settings →
+  Security**. It is a command check on what the agent's shell runs, not a fence
+  around the files.
+- Use Codex, OpenCode or Copilot CLI, behind the
+  [harness mask](#codex-opencode-and-copilot-cli-the-harness-mask), which keeps
+  the data folder's secrets unreadable. One gap remains open while a script cron
+  runs.
+- Declare the opt-out above. It refuses KAS chat and the spawns listed above;
+  it does not confine them.
+- Run Kiro Crew in a Linux VM, or in WSL 2 with
+  [Windows interop turned off](#windows-interop-in-the-wsl-install) for the
+  distro.
 
 **`kirocrew setup` surfaces this decision.** Because Windows has no OS-level
 sandbox backend, the wizard detects that and states the exposure once, then offers
@@ -537,13 +564,13 @@ on native Windows.
 | Feature | Status on Windows |
 |---------|-------------------|
 | OpenAI Codex, OpenCode and GitHub Copilot CLI harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-and-copilot-cli-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
-| Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); the Kiro CLI harness delegates to Kiro CLI's built-in sandbox only while the installed kiro-cli runs its v2 engine, and once kiro-cli offers v3 a Kiro CLI pick runs on KAS, unconfined or refused like any KAS chat (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
+| Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); the Kiro CLI harness delegates to Kiro CLI's built-in sandbox only while the installed kiro-cli runs its v2 engine, and once kiro-cli offers v3 a Kiro CLI pick runs on KAS, unconfined or refused like any KAS chat (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |
 | LLM cron jobs (the `message` kind) | works |
 | Script cron jobs | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) — they run through `wrap_argv`, which permits them on Windows because no backend is installable. With that opt-out declared the job fails with a message naming the setting |
 | Command cron jobs (`sh -c "…"`) | not supported on Windows — the stored command is vetted under POSIX-sh semantics, and Windows ships no shell whose language matches: cmd.exe is not POSIX at all, and Git-for-Windows's `sh.exe` is bash. Routing a string vetted for one language through a shell that widens it is the hazard, so the resolver refuses rather than picking a shell. (Brace expansion is refused separately, at storage time and on every fire; the refusal here rests on the shell language being wider than the one the vet was written against.) Creating one (`cron_add`, `kirocrew cron add --command`, an app's manifest or cron SDK) is refused up front with that explanation and stores nothing; a command cron that arrives by import is kept paused, `kirocrew restore` lists it apart from the jobs you can resume, and it fails closed with the same explanation if it is resumed and fires. Use a **script cron** or an LLM `message` cron on this platform |
-| Script hooks (Customize → Hooks) | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) (like script crons — the hook command routes through `wrap_argv`, which permits them on Windows because no backend is installable; with that opt-out declared the hook returns that message as its `error`). They run in **cmd.exe** language: a hook `command` runs as `%ComSpec% /c "<command>"`, so read the context env vars as `%KIROCREW_HOOK_EVENT%` / `%KIROCREW_HOOK_CONTEXT%` (not `$VAR`), and group arguments with double quotes only (cmd.exe gives `'…'` no meaning). The line reaches cmd.exe verbatim, so a quoted interpreter path with a space works. A hook authored on macOS/Linux is not portable and must be rewritten |
+| Script hooks (Customize → Hooks) | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) (like script crons — the hook command routes through `wrap_argv`, which permits them on Windows because no backend is installable; with that opt-out declared the hook returns that message as its `error`). They run in **cmd.exe** language: a hook `command` runs as `%ComSpec% /c "<command>"`, so write an env var as `%KIROCREW_HOOK_EVENT%` (not `$VAR`), and group arguments with double quotes only (cmd.exe gives `'…'` no meaning). The line reaches cmd.exe verbatim, so a quoted interpreter path with a space works. Read the event's text (a prompt, a reply, a tool call) from the hook-event JSON on stdin, in a Python or PowerShell script the command starts, and keep `%KIROCREW_HOOK_CONTEXT%` out of the command and out of any `.bat` or `.cmd` file: cmd.exe puts a variable's value into the line before it parses the line, so a `&` or a `"` in that text would be read as part of the command. A hook authored on macOS/Linux is not portable and must be rewritten |
 | Pull-request source drawer provider fetch/check/resolve | runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it), like script crons and hooks. The drawer keeps its own async, sandbox-routed spawn (`source_providers.runner._run_json`); Windows has no OS sandbox backend, so it reaches the same no-backend policy, and `sandbox_allow_unsandboxed_exec` resolves true on win32. With that opt-out declared, `sandboxed_spawn_argv` refuses with a message naming the setting. The provider-CLI **trust** check applies here too (see Issue Radar below), and the allowlisted executable, env allowlist, output cap, timeout and audit still bound every call |
 | Issue Radar | installs from its own repository, not from the package. Its `gh` calls run through the gateway (`ctx.github_cli`, the same runner with the same Windows ACL check in place of the POSIX `st_uid` + write-bit walk), and its `glab` and `az` go through the backend SDK's provider-binary check, so a binary any principal outside `{you, SYSTEM, Administrators, TrustedInstaller}` can replace is refused. GitHub only on this platform unless `glab` is installed. **If a `gh` you trust is refused**, `KIROCREW_GH_BIN` re-enters the same check rather than bypassing it, so the recourse is to install `gh` somewhere only you and the system can write (a per-user `%LOCALAPPDATA%` install is accepted) |
 | Spec Builder | works, except **Duplicate** — crash-safe copy publication pins a staging directory and uses the platform's atomic no-replace rename (`renameat2(RENAME_NOREPLACE)` on Linux, `renameatx_np(RENAME_EXCL)` on macOS). Windows provides neither that native contract nor CPython's directory-descriptor operations, so the backend reports the capability as unavailable and the dashboard omits Duplicate instead of falling back to a check-then-rename race or a junction-prone path write. Approval, per-task runs, labels, archive/restore, chat, and whole-plan execution work normally |
@@ -556,7 +583,7 @@ on native Windows.
 | Voice reply | works out of the box on the default `system` provider: it drives `System.Speech` through Windows PowerShell 5.1, needs no install, and deliberately does NOT route through `wrap_argv`, so the missing sandbox backend does not block it. `polly` DOES route through `wrap_argv` and therefore runs unconfined under this platform's default; declare `sandbox_allow_unsandboxed_exec=false` and synthesis returns no audio, with the log naming that setting |
 | Launching a cloud crew | `kirocrew cloud launch` works. The dashboard's **Add Crew → Set up a new Crew** launcher does not: it needs a Linux or macOS gateway, and the form says so instead of checking AWS. See [Launch a cloud crew from Windows](#launch-a-cloud-crew-from-windows) |
 | `kirocrew cloud` tunnel (remote dashboard) | works — `kirocrew cloud connect` (alias `tunnel`) forwards the dashboard over an AWS Systems Manager session, not OpenSSH, so there is no SSH client requirement. It needs the AWS [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) on the machine you run `kirocrew cloud connect` from. The built-in installer covers macOS/Linux only, so on Windows install the plugin from AWS's page yourself |
-| Instances SSH tunnel (`ssh -N -L` transport) | not yet — needs the OpenSSH client on `PATH` and a signal-handling audit |
+| Instances SSH tunnel (`ssh -N -L` transport) | needs the OpenSSH client on `PATH`; a signal-handling audit is still open. The dashboard badges the option "Needs OpenSSH client" on a Windows gateway |
 | MCP server tool listing (dashboard MCP page, `kirocrew doctor`) | **built-in servers work, no opt-in** — `kirocrew-core` / `-cron` / `-computer` are probed for real: their command line is derived entirely inside the package (never user-config text), so the first-party carve-out spawns the handshake probe unconfined (env-scrubbed, SEL-audited as `unconfined`) even with no sandbox backend. When that probe cannot run (a transient sandbox failure, a governance sandbox floor, or a customized command for the server), the listing falls back to reading the package's own tool declaration and logs a WARNING noting that `ok` then means "declared" rather than "handshake succeeded". A **third-party** server has no declaration to read and never gets the carve-out, so its listing needs the `agent.sandbox_allow_unsandboxed_exec` opt-in — its binary is named by config and spawning it is what the sandbox exists to confine. The third-party server itself is unaffected: kiro-cli launches it from the agent config without this probe, so its tools still work in chat |
 | MCP gateway (opt-in, OFF by default) | works — a named-pipe transport replaces the AF_UNIX socket, and the peer check uses `GetNamedPipeClientProcessId` + a SID comparison in place of `SO_PEERCRED`. Still opt-in: set `mcp_gateway.enabled` to turn it on |
 | Papyrus (LaTeX editor, App Store app) | works, and compiling and git run unconfined under this platform's default — unlike official Kiro, these processes have no proven internal sandbox, so `wrap_argv` applies the ordinary Windows no-backend policy, which permits them. With `sandbox_allow_unsandboxed_exec=false` declared, compile and clone/commit/push/pull answer a clear 422 (`compiler_sandbox_unavailable` / `git_sandbox_unavailable`) naming the remedy rather than a bare "internal error". The managed Tectonic compiler is Windows-pinned (`x86_64-pc-windows-msvc`); Windows-on-ARM has no upstream asset and keeps the manual install path |
@@ -611,6 +638,27 @@ they are.
 The WSL gateway listens on port 5476, the same default as the Windows desktop
 app. Quit the desktop app first, or start the WSL gateway on another port with
 `KIROCREW_PORT=5477 kirocrew gateway`.
+
+### Windows interop in the WSL install
+
+WSL 2 lets Linux programs start Windows programs. The sandbox of the Linux
+install does not turn that off, so a Windows program started from an agent
+shell runs as your Windows user, outside the sandbox
+([Known gaps](../architecture/security-deep-dive.md#known-gaps)). To stop that,
+turn interop off for the distro. Inside Ubuntu, add this to `/etc/wsl.conf`
+(editing it needs `sudo`):
+
+```ini
+[interop]
+enabled = false
+```
+
+Then run `wsl --shutdown` in PowerShell, open Ubuntu again and start
+`kirocrew gateway` again. Interop is then off for every shell in the distro,
+yours included: `explorer.exe`, `code` and other Windows commands no longer start
+from Ubuntu. Set `enabled = true` and run `wsl --shutdown` again to turn it back
+on. Neither the gap nor this setting has been tested with Kiro Crew on a WSL 2
+host yet.
 
 ## Secret-at-rest posture on Windows
 
@@ -1060,8 +1108,8 @@ second one, so you can switch between the browser and the app without stopping
 anything.
 
 What this does **not** give you is supervision. `kirocrew service install` has
-no Windows backend: it prints that service management is supported only on
-systemd and launchd. A gateway started this way stops when you sign out or close
+no Windows backend: it exits 2 and points you to the desktop app or this
+section. A gateway started this way stops when you sign out or close
 its window, does not start at boot, and is not restarted if it exits.
 
 ### Updating a gateway that runs without the desktop app

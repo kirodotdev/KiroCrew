@@ -79,6 +79,61 @@ def _forget_chat_turn_event_writes():
 
 
 @per_test_guard
+def _forget_chat_list_event_books():
+    """Start and end each test with no chat list book, served state,
+    pending compare or started turn (``crew_api_chat_list_events``).
+
+    Each is keyed weakly by a state or slot object, but a state a module-scoped
+    fixture keeps across tests would carry an earlier test's book (read from that
+    test's data home) into a later one. Read from ``sys.modules``, so the floor does
+    not import the module.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.crew_api_chat_list_events")
+        if module is not None:
+            module._BOOKS.clear()
+            module._WAITING.clear()
+            module._SERVED.clear()
+            module._SOON.clear()
+            module._STARTED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _forget_chat_event_streams():
+    """Start and end each test with no gateway chat-stream log and no chat-stream
+    state (``crew_api_chat_event_records``, ``crew_api_chat_events``).
+
+    The log holds one data home's file ends, open markers, closed flag and the loop
+    its waits belong to; the publisher's tables hold each state's opened chats and id
+    key and each slot's running turn. Read from ``sys.modules``, so the floor does not
+    import the modules.
+    """
+
+    def clear():
+        records = sys.modules.get("kiro_crew.dashboard.crew_api_chat_event_records")
+        if records is not None:
+            with records._gateway_lock:
+                records._gateway = None
+        events = sys.modules.get("kiro_crew.dashboard.crew_api_chat_events")
+        if events is not None:
+            for table in (events._CHATS, events._TURNS, events._SEEN, events._TURN_CHATS):
+                table.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_creator_titles():
     """Give every test an EMPTY last-known-title registry (``dashboard.creator_titles``).
 
@@ -243,3 +298,25 @@ def _reset_crew_workers_cache():
     if mod is not None:
         mod._reset_for_tests()
     yield
+
+
+@per_test_guard
+def _forget_app_event_declarations():
+    """Start and end each test with no app in ``ws_event_scope._declared_cache``.
+
+    It keeps each app's enablement, declared events and token cutoff for 30 s, keyed by
+    the app's name, and tests reuse names under a fresh home, so an entry one test read
+    would decide a later test's socket. Read from ``sys.modules``, so it never loads the
+    module for a test.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.ws_event_scope")
+        if module is not None:
+            module._declared_cache.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

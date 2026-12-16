@@ -23,6 +23,9 @@ Rules the note is held to:
 * **Kiro Crew's own route is named, for after a failed lookup.** A chat that can
   read the owner's files needs no hand-out (``aws_vend``), so the note says to
   run ``aws`` first and to call the access tool when that finds nothing.
+* **An AWS project's sign-in is handed to the owner.** ``aws login`` can ask for a
+  code, so the note says to hand the command over as a run-it-yourself block and
+  never to ask for the code in a chat.
 
 Builder state read and written: ``_aws_access_told`` and ``_aws_access_lock``.
 """
@@ -67,7 +70,7 @@ def note_text(*, bound_folders: bool = False) -> str:
         f"{AWS_ACCESS_HEADER} What works for AWS in this chat. Run `aws` plainly first: "
         f"it uses the owner's default setup. {deny_guidance.AWS_PROFILE_LINE} "
         f"{deny_guidance.AWS_TIER_LINE} {deny_guidance.AWS_HIDDEN_LINE} "
-        f"{deny_guidance.AWS_HANDOUT_LINE}"
+        f"{deny_guidance.AWS_HANDOUT_LINE} {deny_guidance.AWS_PROJECT_LOGIN_LINE}"
         f"{_BOUND_LINE if bound_folders else ''}\n\n"
     )
 

@@ -79,6 +79,7 @@ from kiro_crew.config.sections import (
     SESSION_SORT_MODES,
     SHARED_CREW_BOUNDS,
     STRANDS_PROVIDER_CHOICES,
+    TASK_KINDS,
     TITLE_INSTRUCTIONS_MAX_CHARS,
     TITLE_REFRESH_EVERY_TURNS_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
@@ -236,6 +237,17 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
+    # The task-kind roles (spawn_run task_kind), one ``subagent_<kind>`` row per kind
+    # in ``TASK_KINDS``, with the same grammar and validation as the rows above.
+    **{
+        f"agent.role_models.subagent_{_kind}": {
+            "type": "str",
+            "max_len": _MODEL_PIN_MAX_LEN,
+            "pattern": _MODEL_PIN_PATTERN,
+            "validate_fn": _validate_role_model,
+        }
+        for _kind in TASK_KINDS
+    },
     # Throttle-exhaustion fallback model. Single value: "auto" (default) defers
     # to the backend's availability-aware routing; a concrete id is tried first
     # with "auto" as the final fallthrough; "" disables the feature. Same
@@ -265,6 +277,11 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # The task-kind roles' efforts, paired with their model rows.
+    **{
+        f"agent.role_efforts.subagent_{_kind}": {"type": "enum", "values": ["", *EFFORT_LEVELS]}
+        for _kind in TASK_KINDS
+    },
     # Optimize prompt's rewrite instructions, free text; "" = the built-in ones.
     "agent.optimizer_instructions": {"type": "str", "max_len": OPTIMIZER_INSTRUCTIONS_MAX_CHARS},
     "agent.approval_mode": {"type": "enum", "values": ["auto", "interactive"]},
@@ -759,7 +776,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     },
     # The Preview tab's allowlist (Settings -> Browser -> Local preview). A list
     # of `host:port` loopback origins, or owner-typed dev names (`myapp.test:80`)
-    # for the agent's browser only; `item_pattern` refuses any other shape at
+    # and RFC 1918 IPv4 addresses (`10.0.0.1:80`, a router) for the agent's
+    # browser only; `item_pattern` refuses any other shape at
     # the write so the editor can say so, and the loader's
     # `coerce_browser_local_origins` drops anything that still slips in (a
     # hand-edited file). Bounded like the other `str_list` entries. TWO readers:

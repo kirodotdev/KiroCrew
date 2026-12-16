@@ -1452,6 +1452,14 @@ class TestHoldsEveryLoopbackFamily:
         state = self._state({"primary": (1, "0.0.0.0", "s"), "secondary": (1, "::1", "s")})
         assert _holds_every_loopback_family(state) is False  # type: ignore[arg-type]
 
+    def test_a_v6_wildcard_primary_is_uncovered_even_with_both_claims(self) -> None:
+        from kiro_crew.dashboard.server import _holds_every_loopback_family
+
+        # The mirror case: its 127.0.0.1 is its own namespace's, so a container
+        # publishing only v6 leaves the browser's 127.0.0.1 free.
+        state = self._state({"primary": (1, "::", "s"), "secondary": (1, "127.0.0.1", "s")})
+        assert _holds_every_loopback_family(state) is False  # type: ignore[arg-type]
+
     def test_nothing_published_yet_is_uncovered(self) -> None:
         from kiro_crew.dashboard.server import _holds_every_loopback_family
 

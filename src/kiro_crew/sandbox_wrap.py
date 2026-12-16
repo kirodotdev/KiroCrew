@@ -982,6 +982,7 @@ def wrap_argv(
                 sandbox_level,
                 strip_python_env=strip_python_env,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
+                governance_floor=governance_floor,
             )
             if delegated is not None:
                 return delegated

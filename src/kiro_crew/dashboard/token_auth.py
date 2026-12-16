@@ -759,7 +759,9 @@ def token_auth_middleware(
                         # Records a TCP caller whose declared key nothing attests.
                         # In the default "log" mode the request goes on exactly as
                         # before; in "enforce" (opt-in) the unattested key is refused.
+                        # Kept on the request: the ledger routes refuse it in either mode.
                         _unattested = await _note_unattested_tcp_session_key(request)
+                        request["unattested_session_key"] = _unattested is True
                         if _unattested and unattested_session_key_mode() == "enforce":
                             _sel = _sel_fn()
                             _sel.log_api_access(
@@ -1043,7 +1045,7 @@ def token_auth_middleware(
         if path in _BYPASS_EXACT:
             return await handler(request)  # type: ignore[operator]
         # Method-scoped exact bypasses; other methods meet the ordinary token gate.
-        if _exact_method_bypass(path, request.method):
+        if _exact_method_bypass(path, request.method, request):
             return await handler(request)  # type: ignore[operator]
         # Icon files: anchored regex with bounded digit count to prevent
         # ReDoS and ensure only legitimate PWA icon paths bypass auth.
@@ -1730,6 +1732,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CONNECTOR_CONNECT_PATH,
         CREW_OAUTH_CALLBACK_PATH,
         CSRF_EXEMPT_EXACT_METHODS,
+        ENTRY_TOKEN_PATH,
         LOCAL_AUTH_AUTHORIZE_PATH,
         LOCAL_AUTH_METADATA_PATH,
         LOCAL_AUTH_REVOKE_PATH,
@@ -1796,6 +1799,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         generate_app_secret,
         is_consumed,
         issue_in_process_app_token,
+        issued_after_cutoff,
         mark_consumed,
         owner_mint_extra,
         parse_duration,

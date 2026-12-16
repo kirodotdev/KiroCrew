@@ -200,6 +200,63 @@ def test_declared_fallback_applies_after_governance_composes(profiles_dir, monke
     ).permitted, "declared fallback must apply once governance composes, without a file change"
 
 
+_CRON_BIND = {"name": "cron", "bind": {"type": "surface", "id": "cron"}}
+
+
+def test_a_declared_fallback_standing_in_is_recorded(profiles_dir, monkeypatch):
+    # The declared fallback is looser than deny-all, so standing in for a broken
+    # profile raises a governance-health incident and a governance_degraded SEL
+    # record, once per set of broken profiles. The fallback still applies, and
+    # deny-all records neither.
+    from unittest import mock
+
+    import kiro_crew.platform.governance_health as gh
+    from kiro_crew.platform.governance import parse_policy
+
+    incidents: list = []
+    monkeypatch.setattr(
+        gh, "mark_governance_incident", lambda k, detail="": incidents.append((k, detail))
+    )
+    _write(profiles_dir, "cron", {**_CRON_BIND, "tools": {"mode": "banana"}})
+    fake_sel = mock.MagicMock()
+    with mock.patch("kiro_crew.sel.sel", return_value=fake_sel):
+        _install_ceiling(monkeypatch, parse_policy({"version": 1, "boot": {"fail_closed": True}}))
+        gp.resolve_active_scope("cron:job-1:run-1")
+        assert incidents == [] and not fake_sel.log_governance_degraded.called
+
+        _install_ceiling(
+            monkeypatch,
+            parse_policy(
+                {
+                    "version": 1,
+                    "boot": {"fail_closed": True},
+                    "fallback": {"apps": {"mode": "allow", "allow": []}},
+                }
+            ),
+        )
+        prof = gp.resolve_active_scope("cron:job-1:run-1")
+        assert resolve(None, prof, "tools", "read").permitted
+        assert incidents == [("degraded", "fallback_profile:cron")]
+        fake_sel.log_governance_degraded.assert_called_once()
+        sel_kwargs = fake_sel.log_governance_degraded.call_args.kwargs
+        assert sel_kwargs["chokepoint"] == "fallback_profile"
+        assert sel_kwargs["scope"] == "cron"
+
+        # A later reload that substitutes the same profile records nothing new...
+        _write(
+            profiles_dir, "other", {"name": "other", "bind": {"type": "surface", "id": "heartbeat"}}
+        )
+        gp.resolve_active_scope("cron:job-1:run-1")
+        assert len(incidents) == 1 and fake_sel.log_governance_degraded.call_count == 1
+        # ...and once the file is fixed, breaking it again records again.
+        _write(profiles_dir, "cron", _CRON_BIND)
+        gp.resolve_active_scope("cron:job-1:run-1")
+        _write(profiles_dir, "cron", {**_CRON_BIND, "tools": {"mode": "banana"}})
+        gp.resolve_active_scope("cron:job-1:run-1")
+    assert incidents == [("degraded", "fallback_profile:cron")] * 2
+    assert fake_sel.log_governance_degraded.call_count == 2
+
+
 _DASHBOARD = {"type": "surface", "id": "dashboard"}
 
 

@@ -522,12 +522,12 @@ class BackendPool:
         # burst of distinct keys cannot all pass ``add``'s door at once; at most
         # one per digest because the per-key spawn lock serialises spawns.
         self._resident_pending: dict[str, ResidentSlot] = {}
-        # Strong refs to fire-and-forget LRU-eviction shutdown tasks. The
-        # event loop keeps only a weak reference to a bare create_task, so
-        # without this an evicted backend's shutdown task can be GC'd before
+        # Strong refs to fire-and-forget shutdown tasks, each with the backend it
+        # reaps. The event loop keeps only a weak reference to a bare create_task,
+        # so without this an evicted backend's shutdown task can be GC'd before
         # it reaps the subprocess — leaking the process + its pipes, the exact
-        # exhaustion eviction exists to prevent. Discarded via a done-callback.
-        self._shutdown_tasks: set[asyncio.Task[None]] = set()
+        # exhaustion eviction exists to prevent. Dropped via a done-callback.
+        self._shutdown_tasks: dict[asyncio.Task[None], "Backend"] = {}
         # Counters surfaced via :meth:`stats` for tests and operator tooling.
         # Mutations happen under ``_lock`` (or inside the ``get_or_create``
         # spawn-lock for ``spawns``) so they are race-free.
@@ -563,6 +563,9 @@ class BackendPool:
         # spawn of any other server is not made to respawn for nothing. Keyed by
         # server name; an entry exists only for a server an operator recycled.
         self._server_drain_epochs: dict[str, int] = {}
+        # Set whenever a backend joins or leaves the sets live_backend_identities
+        # reads (a reaped one once it is down); the backend record writer waits on it.
+        self.live_set_changed = asyncio.Event()
 
     @property
     def max_backends(self) -> int:
@@ -662,8 +665,9 @@ class BackendPool:
 
     def live_backend_identities(self) -> list[tuple[int, Optional[str]]]:
         """``(pid, start_id)`` of every pooled, draining and connection-private
-        backend. Each is a session leader (``start_new_session=True``, so
-        ``pid == pgid``), and the heartbeat persists these out-of-band so a
+        backend, and of every one a tracked shutdown (:meth:`spawn_shutdown`) is
+        still taking down. Each is a session leader (``start_new_session=True``, so
+        ``pid == pgid``), and the record writer persists these out-of-band so a
         supervising manager or the next daemon can reap survivors of a gatewayd
         that died without running :meth:`shutdown_all`.
 
@@ -679,6 +683,7 @@ class BackendPool:
         # the reuse index and the capacity budget does not make them any less
         # orphanable by a SIGKILLed gatewayd.
         backends.extend(self._exclusive.values())
+        backends.extend(self._shutdown_tasks.values())
         return [(b.pid, b.start_id) for b in backends if b.pid is not None]
 
     async def add(
@@ -745,6 +750,7 @@ class BackendPool:
                         f"backend to evict for {key.human_readable()}"
                     )
             self._backends[digest] = backend
+            self.live_set_changed.set()
             if reserve:
                 # Reserve UNDER the insert lock so a concurrent add() under
                 # capacity pressure can't LRU-evict this brand-new idle,
@@ -848,7 +854,8 @@ class BackendPool:
                     # and spawn a duplicate backend.
                     stale = await self.evict(key, keep_spawn_lock=True)
                     if stale is not None:
-                        await stale.shutdown(timeout=2.0)
+                        # Tracked, so the record keeps it until it is down.
+                        await asyncio.shield(self.spawn_shutdown(stale))
 
                 # Circuit breaker: refuse to respawn a server that is
                 # crash-looping, so the gateway stops churning spawns against a
@@ -994,9 +1001,14 @@ class BackendPool:
         returned task through ``asyncio.shield`` to preserve its own ordering.
         """
         task = asyncio.create_task(_safe_shutdown(backend))
-        self._shutdown_tasks.add(task)
-        task.add_done_callback(self._shutdown_tasks.discard)
+        self._shutdown_tasks[task] = backend
+        task.add_done_callback(self._shutdown_done)
         return task
+
+    def _shutdown_done(self, task: "asyncio.Task[None]") -> None:
+        # The backend is down: only now may the record drop it.
+        self._shutdown_tasks.pop(task, None)
+        self.live_set_changed.set()
 
     async def acquire_exclusive(
         self,
@@ -1023,6 +1035,7 @@ class BackendPool:
             async with self._lock:
                 existing = self._exclusive.pop(stub_uuid, None)
                 self._exclusive[stub_uuid] = backend
+                self.live_set_changed.set()
                 self._spawns += 1
         except BaseException:
             # Between spawn() returning and registration completing the child is
@@ -1161,6 +1174,7 @@ class BackendPool:
                 # do not evict the innocent freshly-installed newcomer.
                 return None
             backend = self._backends.pop(digest, None)
+            self.live_set_changed.set()
             if not keep_spawn_lock:
                 self._spawn_locks.pop(digest, None)
             # Do NOT clear _reserved_digests here. Reservations are a balanced
@@ -1228,10 +1242,10 @@ class BackendPool:
                 backend.pool_key.human_readable(),
                 time.monotonic() - backend.last_used_at,
             )
-            try:
-                await backend.shutdown(timeout=2.0)
-            except Exception:  # pragma: no cover — shutdown is defensive
-                logger.exception("shutdown failed during idle eviction")
+        # Tracked reaps, handed out before the first await (as drain_server does).
+        reaps = [self.spawn_shutdown(backend) for _, backend in stale]
+        if reaps:
+            await asyncio.shield(asyncio.gather(*reaps))
         return len(stale)
 
     async def _evict_lru_locked(self) -> Optional["Backend"]:
@@ -1256,11 +1270,8 @@ class BackendPool:
             backend._now() - backend.last_used_at,
         )
         # Shut down outside the lock — but the caller is already inside it.
-        # Schedule on the event loop so we do not block ``add``; the task
-        # is fire-and-forget, errors logged via the backend's own code.
-        task = asyncio.create_task(_safe_shutdown(backend))
-        self._shutdown_tasks.add(task)
-        task.add_done_callback(self._shutdown_tasks.discard)
+        # A tracked task, so ``add`` is not blocked.
+        self.spawn_shutdown(backend)
         return backend
 
     def _pick_lru_idle_locked(self) -> Optional[tuple[str, "Backend"]]:
@@ -1439,7 +1450,6 @@ class BackendPool:
         """
         now = time.monotonic()
         reaped: list["Backend"] = []
-        surviving: list[_DrainingBackend] = []
         async with self._lock:
             for entry in self._draining:
                 expired = now >= entry.deadline
@@ -1451,26 +1461,24 @@ class BackendPool:
                 reserved = entry.digest in self._reserved_digests
                 if expired or (entry.backend.refcount == 0 and not reserved):
                     reaped.append(entry.backend)
-                else:
-                    surviving.append(entry)
-            self._draining = surviving
-        started = 0
-        try:
-            for backend in reaped:
-                if backend.refcount > 0:
-                    # Deadline expired with stubs still attached — broadcast gone
-                    # so stubs can transparently respawn onto a fresh backend.
-                    await backend._broadcast_backend_gone(
-                        "draining deadline expired (credential-rotation cutover)"
-                    )
-                reap = self.spawn_shutdown(backend)
-                started += 1
-                # Track the reap so daemon shutdown can join it if this sweeper is cancelled.
-                await asyncio.shield(reap)
-        finally:
-            # A cancel above must still leave every removed backend with a tracked reap.
-            for backend in reaped[started:]:
-                self.spawn_shutdown(backend)
+        for backend in reaped:
+            if backend.refcount > 0:
+                # Deadline expired with stubs still attached — broadcast gone
+                # so stubs can transparently respawn onto a fresh backend.
+                await backend._broadcast_backend_gone(
+                    "draining deadline expired (credential-rotation cutover)"
+                )
+        async with self._lock:
+            # Only those still draining (shutdown_all may have taken the rest), by
+            # identity: Backend is a dataclass, so ``==`` would compare its fields.
+            chosen = {id(backend) for backend in reaped}
+            reaped = [e.backend for e in self._draining if id(e.backend) in chosen]
+            self._draining = [e for e in self._draining if id(e.backend) not in chosen]
+            # Each leaves _draining with a tracked reap and no await between, so the
+            # record keeps it until it is down and a cancel leaves none untracked.
+            reaps = [self.spawn_shutdown(backend) for backend in reaped]
+        if reaps:
+            await asyncio.shield(asyncio.gather(*reaps))
         return reaped
 
     @property

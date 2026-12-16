@@ -1,7 +1,8 @@
 """The spawn audit's benign-spawn rows for the desktop: computer use, speech and voice.
 
-These spawns run on the user's own desktop session: the computer-use overlay and app
-launches, the speech and transcription helpers, and the host voice list.
+These spawns run on a desktop session, the user's own or the private desktop: the
+computer-use overlay, app launches and private desktop trees, the speech and
+transcription helpers, and the host voice list.
 ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS`` is the union of this table, the agent
 harness table in ``spawn_audit_agent_spawns.py`` and the rest of the package's rows. A
 row is keyed by ``<relpath>::<enclosing function>``, and a comment above a row or a run
@@ -91,6 +92,8 @@ BENIGN_DESKTOP_SPAWNS: frozenset[str] = frozenset(
         # every field code removed; the caller supplies only the NAME that selects
         # the entry (pinned by test_computer_use_launch_linux.py).
         "computer_use/launch_linux.py::spawn_detached",
+        # The private desktop's tied trees: fixed helper argv and the launch targets above.
+        "computer_use/private_desktop.py::_spawn_tree",
         # Apple on-device speech (macOS only). None of these takes an agent-authored
         # command: the argv is a fixed toolchain path or the helper Kiro Crew itself
         # compiled. `_build_helper` runs swiftc over a file that ships inside the
@@ -189,5 +192,11 @@ BENIGN_DESKTOP_SPAWNS: frozenset[str] = frozenset(
         # Fixed argv + trusted-directory binary + read-only output ⇒ benign, not
         # routed.
         "voice_reply.py::list_system_voices",
+        # Asking the same Windows PowerShell for its language mode before the
+        # engine is reported: the binary is the ``trusted_system_bin`` one above,
+        # every argument is a module constant, nothing is written to stdin, and
+        # the one output line is compared, never run. Fixed argv + read-only
+        # output => benign, not routed.
+        "voice_reply.py::_powershell_full_language",
     }
 )

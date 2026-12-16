@@ -15,7 +15,7 @@ from aiohttp import web
 
 from kiro_crew.artifacts import ArtifactError, ArtifactNotFoundError, get_default_store
 from kiro_crew.artifacts_canvas_assets import MAX_CANVAS_ASSET_BYTES
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import _is_restricted_session, read_capped_body
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _audit,
     _err,
@@ -24,21 +24,6 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _run_off_loop,
     logger,
 )
-
-
-async def _read_capped_body(request: web.Request, limit: int) -> bytes | None:
-    """The request body, or ``None`` once it passes *limit* bytes (nothing more is read)."""
-    declared = request.content_length
-    if declared is not None and declared > limit:
-        return None
-    chunks: list[bytes] = []
-    size = 0
-    async for chunk in request.content.iter_chunked(64 * 1024):
-        size += len(chunk)
-        if size > limit:
-            return None
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 async def api_canvas_asset_upload(request: web.Request) -> web.Response:
@@ -56,7 +41,7 @@ async def api_canvas_asset_upload(request: web.Request) -> web.Response:
             extra={"slug": slug},
         )
         return _err("restricted session cannot add images to artifacts", status=403)
-    data = await _read_capped_body(request, MAX_CANVAS_ASSET_BYTES)
+    data = await read_capped_body(request, MAX_CANVAS_ASSET_BYTES)
     if data is None:
         return _err(f"image exceeds {MAX_CANVAS_ASSET_BYTES} bytes", status=413)
     store = get_default_store()

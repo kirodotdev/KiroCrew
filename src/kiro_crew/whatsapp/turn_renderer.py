@@ -61,7 +61,12 @@ from kiro_crew.messaging.approval import (
     open_approval,
 )
 from kiro_crew.messaging.display_safety import joins_to_a_credential
-from kiro_crew.messaging.markup import open_table_start, open_thinking_start, strip_thinking_tags
+from kiro_crew.messaging.markup import (
+    INLINE_CODE_RE,
+    open_table_start,
+    open_thinking_start,
+    strip_thinking_tags,
+)
 from kiro_crew.messaging.outbound_files import (
     Rejection,
     hide_complete_local_refs,
@@ -74,6 +79,7 @@ from kiro_crew.messaging.renderer import (
     count_redaction_tags,
     redaction_notice,
     repaired_after_a_sent_tail,
+    take_back_buffered,
 )
 from kiro_crew.messaging.split import close_open_fence, iter_fence_spans
 from kiro_crew.messaging.transport import TransportCapabilities
@@ -149,17 +155,12 @@ def _shown(chunks: list[str]) -> str:
     return "".join("".join(chunks).translate(_MARKS).split())
 
 
-def _clean_cut(text: str, following: str) -> int:
-    """The latest offset in *text* where a fold may seal it without splitting anything.
+def _open_construct_start(text: str) -> int:
+    """Where the first construct still open at the end of *text* starts, else its length.
 
-    *following* is the text after it, "" when none follows; a word counts as
-    finished only when whitespace follows it or nothing does.
-
-    Before any construct still open at the end (an image reference, a thinking
-    block, a code fence, a protocol trailer such as ``[OPTIONS: ...`` or a control
-    tag), each read by the helper that renders it, so this cannot disagree with
-    what a frame hides or closes; then back past a word still arriving, so neither
-    a half word nor half a key is left in the sealed bubble.
+    An image reference, a thinking block, a code fence, a protocol trailer such as
+    ``[OPTIONS: ...`` or a control tag, each read by the helper that renders it, so
+    this cannot disagree with what a frame hides or closes.
     """
     starts = [len(text), len(split_trailing_protocol_suffix(text)[0])]
     starts.append(len(strip_control_comments(text, hide_partial=True)))
@@ -168,13 +169,41 @@ def _clean_cut(text: str, following: str) -> int:
             starts.append(opener)
     if close_open_fence(text) != text:
         starts.append(list(iter_fence_spans(text))[-1][0])
-    cut = min(starts)
-    if (text[cut:] + following)[:1].isspace() or (cut == len(text) and not following):
-        return cut
-    # A walk, not a ``\S*\Z`` search: that is tried at every offset of the run, so
-    # a long base64 blob or URL before the cut would cost its square.
-    while cut > 0 and not text[cut - 1].isspace():
-        cut -= 1
+    return min(starts)
+
+
+def _clean_cut(text: str, following: str, *, final: bool = False) -> int:
+    """The latest offset in *text* where a fold may seal it without splitting anything.
+
+    *following* is the text after it, "" when none follows; a word counts as
+    finished only when whitespace follows it or nothing does. With *final* the
+    turn is over, so the cut's line counts as known though no newline ends it.
+
+    Before any construct still open at the end (:func:`_open_construct_start`);
+    then back past a word still arriving, so neither a half word nor half a key is
+    left in the sealed bubble; then to the start of the line when an inline code
+    span on it runs across the cut, or, while the line is still arriving, a
+    backtick before the cut pairs with nothing yet, since a span cut in two reads
+    as prose on both sides, a thinking tag in it included. Only to a line start
+    that is clear of every construct, so a fence's closing line or a closer of a
+    block that began on an earlier line stays above the fold; when the span's line
+    cannot move, no cut is left (0), so nothing is sealed.
+    """
+    cut = _open_construct_start(text)
+    if not (text[cut:] + following)[:1].isspace() and not (cut == len(text) and not following):
+        # A walk, not a ``\S*\Z`` search: that is tried at every offset of the run,
+        # so a long base64 blob or URL before the cut would cost its square.
+        while cut > 0 and not text[cut - 1].isspace():
+            cut -= 1
+    line = text.rfind("\n", 0, cut) + 1
+    rest = (text[cut:] + following).split("\n", 1)
+    if final or len(rest) > 1 or not rest[0]:
+        spans = INLINE_CODE_RE.finditer(text[line:cut] + rest[0])
+        split = any(span.start() < cut - line < span.end() for span in spans)
+    else:
+        split = "`" in INLINE_CODE_RE.sub("", text[line:cut])
+    if split:
+        return line if _open_construct_start(text[:line]) == line else 0
     return cut
 
 
@@ -408,7 +437,7 @@ class WhatsAppRenderer(Renderer):
             return  # nothing follows the fold yet: a fast path of the blank-text wait
         # Off the loop: the construct reads scan the whole segment.
         end = self._segment_start + await asyncio.to_thread(
-            _clean_cut, raw[self._segment_start : fold], raw[fold:]
+            _clean_cut, raw[self._segment_start : fold], raw[fold:], final=final
         )
         # Read as it will be shown: by a frame while the turn runs, so a control tag
         # still arriving is not text, and as the finished reply at the end.
@@ -530,6 +559,22 @@ class WhatsAppRenderer(Renderer):
         if self._fold_at is not None:
             return
         self._buf.clear()
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        """Drop the refused text; the open bubble is edited into what is left.
+
+        Only while nothing is final, as :meth:`retract_text`: a sealed chunk or a
+        fold cannot be taken back, and their offsets index this buffer. A flush in
+        flight settles first, so the guards read what it sealed.
+        """
+        await self._cancel_flush()
+        taken = (
+            not (self._sealed_count or self._sealed_segments or self._segment_start)
+            and self._fold_at is None
+            and take_back_buffered(self._buf, text)
+        )
+        self._schedule_flush()
+        return taken
 
     def _schedule_flush(self) -> None:
         """Arm one coalescing flush. Single-flight by construction.

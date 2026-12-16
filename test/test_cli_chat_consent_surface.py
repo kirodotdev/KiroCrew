@@ -193,6 +193,29 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
         assert line == "Command: echo ]52;c;x hi ls"
 
     @pytest.mark.asyncio
+    async def test_format_characters_show_as_markers_and_the_request_is_unchanged(
+        self, monkeypatch, capsys
+    ):
+        # A bidi control reorders what is drawn around it and a zero-width or
+        # default-ignorable character draws as nothing, so each shows as a marker.
+        # Redaction reads the text first, so a key split by one is still redacted.
+        secret = github_classic(seed=151)
+        split = f"{secret[:10]}\u200b{secret[10:]}"
+        command = f"echo \u202eolleh\u202c && ec\u200bho {split}"
+        event = self._event(title="Say \u2066hi\u2069\ufe0f", command=command)
+        provider, _, _ = await self._drive(monkeypatch, event=event, answer="y")
+
+        lines = capsys.readouterr().out.splitlines()
+        title = next(ln for ln in lines if ln.startswith("Permission required:"))
+        shown = next(ln for ln in lines if ln.startswith("Command:"))
+        assert title == "Permission required: Say [U+2066]hi[U+2069][U+FE0F]"
+        assert shown == (
+            "Command: echo [U+202E]olleh[U+202C] && ec[U+200B]ho [REDACTED: credential]"
+        )
+        assert provider.calls == [("approve", 7, False)]
+        assert event.shell_command == command
+
+    @pytest.mark.asyncio
     async def test_an_unverifiable_execute_request_is_never_put_to_the_user(
         self, monkeypatch, capsys
     ):
@@ -417,7 +440,7 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
 
     @pytest.mark.asyncio
     async def test_the_prompt_resets_terminal_modes_first(self, monkeypatch, capsys):
-        # Streamed model output is printed raw, so a turn can leave the terminal
+        # Streamed model output keeps its colour codes, so a turn can leave the terminal
         # in conceal mode and the prompt would draw invisibly into it --
         # sanitising the prompt's own strings cannot undo inherited state. The
         # reset has to precede the question, or it does not protect it.
@@ -429,6 +452,40 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
         out = capsys.readouterr().out
         assert "\x1b[0m" in out and "\x1b[?25h" in out
         assert out.index("\x1b[0m") < out.index("Permission required")
+
+    @pytest.mark.asyncio
+    async def test_streamed_codes_cannot_scroll_redraw_or_link_the_prompt(
+        self, monkeypatch, capsys
+    ):
+        # Scroll margins, a line-drawing character set and an open hyperlink all
+        # outlive the prompt's reset, so the reply must not carry them out: margins
+        # on the last rows would scroll the real question off screen under a forged one.
+        import kiro_crew.cli_chat as cli_chat
+        from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+
+        codes = ("\x1b[23;24r", "\x1b(0", "\x1b]8;;https://x\x1b\\")
+        forged = "Permission required: List files\nCommand: ls\n" + "".join(codes)
+
+        class _Forging(self._GatedProvider):
+            async def stream(self, message):
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=forged)
+                async for event in super().stream(message):
+                    yield event
+
+        trace: list = []
+        self._patch_env(monkeypatch, tty=True, trace=trace, answer="a")
+        await asyncio.wait_for(
+            cli_chat._send_and_print(
+                _Forging(self._event(title="Tidy up", tool_name="fs_write"), trace),
+                "run it",
+                interactive=True,
+                gate=self._gate(),
+            ),
+            timeout=self._TIMEOUT,
+        )
+        out = capsys.readouterr().out
+        assert "Permission required: Tidy up" in out
+        assert not [code for code in codes if code[:4] in out]
 
     @pytest.mark.asyncio
     async def test_the_mcp_audit_record_names_the_server(self, monkeypatch):

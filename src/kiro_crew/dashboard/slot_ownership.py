@@ -11,10 +11,10 @@ registered under the family, whatever the slot segment is called:
 * A dashboard session (a present, empty app claim) passes only as the owner or an
   admitted Shared Crew teammate (``require_owner_for_dashboard_caller``); any other
   dashboard session is refused ``403 owner_only``, on this family and on the routes
-  in :data:`PERSON_CHECKPOINT_ROUTES` (``POST /api/chat``, whose slot is in the
-  body). An internal-secret call with no
-  derived app (the claim absent) is untouched here. Handlers keep their own owner
-  and identity checks on top.
+  in :data:`PERSON_CHECKPOINT_ROUTES` (``POST /api/chat`` and
+  ``POST /v1/chat/completions``, whose slot is in the body). An internal-secret call
+  with no derived app (the claim absent) is untouched here. Handlers keep their own
+  owner and identity checks on top.
 * An app caller passes only when it is the slot's OWNER app,
   ``slot._app == request["app"]``, AND the slot still runs on its own session and
   writes its own transcript (:func:`app_owns_slot_session`). Identity is positive:
@@ -121,6 +121,8 @@ SLOT_ROUTE_POLICIES: dict[tuple[str, str], tuple[SlotRoutePolicy, str]] = {
 PERSON_CHECKPOINT_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("POST", "/api/chat"),
+        # A completion runs a turn on the chat its body ``id`` names, or on a new one.
+        ("POST", "/v1/chat/completions"),
         # A named create reopens an existing chat and re-titles, re-files or
         # re-binds it, so it acts on the owner's chat like the per-slot routes.
         ("POST", "/api/chat/slots"),

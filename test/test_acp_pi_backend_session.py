@@ -49,7 +49,7 @@ def _pi_session_frames() -> list[dict]:
 
 
 def _pi_effort_frames() -> list[dict]:
-    """The live max capture: claude-opus-4-8 (maps max), then claude-sonnet-4-5."""
+    """The live max capture: claude-opus-4-8 (maps max), then claude-opus-4-5."""
     path = ROOT / "test" / "fixtures" / "acp_frames" / "pi" / "effort-live.jsonl"
     return [json.loads(line) for line in path.read_text().splitlines()[1:]]
 

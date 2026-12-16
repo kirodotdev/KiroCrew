@@ -128,6 +128,8 @@ declare global {
     setGlobalHotkey?: (accelerator: string) => Promise<ElectronGlobalHotkeyInfo>
     /** Evict the HTTP cache of one loopback pane origin; resolves to whether a purge ran. */
     clearPaneHttpCache?: (origin: string) => Promise<boolean>
+    /** A remote-crew pane failed to load a document (its URL). Absent on a remote gateway window and an older shell. */
+    onPaneLoadFailed?: (cb: (url: string) => void) => () => void
     /** Memory and CPU of the remote Crews loaded in this window. Absent on a remote gateway window and an older shell. */
     remoteCrewUsage?: (origins: string[]) => Promise<RemoteCrewUsage>
     /** Copy the image drawn at a main-frame point (CSS pixels). Optional: absent on an older shell. */
@@ -172,6 +174,13 @@ declare global {
     set: (on: boolean) => Promise<MinimizeToTrayState>
   }
 
+  /** Whether the desktop pets' overlays are hidden from screen capture. On by
+   *  default; the answer is the value the main process holds. */
+  interface PetContentProtectionAPI {
+    get: () => Promise<boolean>
+    set: (on: boolean) => Promise<boolean>
+  }
+
   /** First-run setup's "connect to a crew on another machine" exit. `start`
    *  opens the desktop app's remote-crew form; on "switching" the window is
    *  about to leave this page for the crew's dashboard. */
@@ -196,6 +205,14 @@ declare global {
    *  another machine's gateway. */
   interface DesktopSignInAPI {
     signInAgain: () => Promise<{ tokenAccepted: boolean; ownerOk: boolean }>
+  }
+
+  /** Has macOS ask for Computer Use's Accessibility grant, from a setup click,
+   *  for the gateway the desktop app runs (`electron/computer-use-grant.js`).
+   *  Resolves one word; see `GrantAnswer` in pages/settings/computerUseSetup.ts.
+   *  macOS desktop app only. */
+  interface ComputerUseGrantAPI {
+    ask: (grant: 'accessibility') => Promise<string>
   }
 
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in
@@ -244,14 +261,17 @@ declare global {
   }
 
   /**
-   * The OS-native folder chooser (desktop shell only). Neither call takes an
-   * argument: the dialog's options are fixed in the main process.
+   * The OS-native folder chooser (desktop shell only). The dialog's options are
+   * fixed in the main process; the page can only suggest where it starts.
    */
   interface FolderPickAPI {
     /** Whether this window's gateway runs on this machine, so a pick can work. */
     available: () => Promise<boolean>
-    /** The chosen absolute folder, or null when the user cancels; rejects when no dialog could be shown. */
-    pick: () => Promise<string | null>
+    /**
+     * The chosen absolute folder, or null when the user cancels; rejects when no dialog could be shown.
+     * `startFolder` is where the dialog opens; the shell uses the home folder unless it is an existing local directory.
+     */
+    pick: (startFolder?: string) => Promise<string | null>
   }
 
   interface WakaTimeConnectAPI {
@@ -453,9 +473,11 @@ declare global {
     closeActionAPI?: CloseActionAPI
     trayIconAPI?: TrayIconAPI
     minimizeToTrayAPI?: MinimizeToTrayAPI
+    petContentProtectionAPI?: PetContentProtectionAPI
     remoteCrewSetupAPI?: RemoteCrewSetupAPI
     gatewayRestartAPI?: GatewayRestartAPI
     desktopSignInAPI?: DesktopSignInAPI
+    computerUseGrantAPI?: ComputerUseGrantAPI
     remoteCrewPaneAPI?: RemoteCrewPaneAPI
     crashReportsAPI?: CrashReportsAPI
     wslAPI?: WslAPI

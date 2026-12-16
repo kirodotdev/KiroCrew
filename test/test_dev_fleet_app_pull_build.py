@@ -13,11 +13,16 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _LAST_CLEANUP_PATHS, _SYNC_REPO, _run_sync, _sync_step_argvs
+from dev_fleet_app_helpers import (
+    _LAST_CLEANUP_PATHS,
+    _STAGED_SYNC_PREFIXES,
+    _SYNC_REPO,
+    _run_sync,
+    _sync_step_argvs,
+)
 from host_path_text import mentions, split_root_elements, use_split_root
 
 import kiro_crew
@@ -40,7 +45,7 @@ async def test_sync_preflights_between_fetch_and_merge(monkeypatch):
     The incoming lockfile is knowable only once fetch lands, and fetch moves
     nothing but remote refs, so that is the one moment a refusal costs nothing.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     _, cmd, steps = await _run_sync(mod, [])
     labels = [s["label"] for s in steps]
 
@@ -57,7 +62,7 @@ async def test_sync_preflights_between_fetch_and_merge(monkeypatch):
 @pytest.mark.asyncio
 async def test_sync_preflight_probes_the_incoming_ref_not_the_working_tree(monkeypatch):
     """It must read the lockfile from the FETCHED ref, not the working tree."""
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     argvs = await _sync_step_argvs(monkeypatch)
     probe = [a for a in argvs if any("npm_preflight" in str(x) for x in a)]
     assert probe, f"no preflight step in {argvs}"
@@ -73,9 +78,22 @@ async def test_sync_preflight_probes_the_incoming_ref_not_the_working_tree(monke
 
 
 @pytest.mark.asyncio
+async def test_sync_names_the_checkouts_static_dist_to_the_preflight(monkeypatch):
+    """The snapshot imports nothing that knows the checkout's layout, so the sync names
+    the folder its build fingerprint is in, under the running package's own name."""
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
+    _, _cmd, steps = await _run_sync(mod, [])
+    probe = next(s["argv"] for s in steps if s["label"] == mod._PREFLIGHT_LABEL)
+    package = Path(kiro_crew.__file__).resolve().parent.name
+    expected = Path(_SYNC_REPO, "src", package, "static", "dist")
+    assert probe[probe.index("--static-dist") + 1] == str(expected), probe
+    assert "--emit-frontend-skip" in probe, probe
+
+
+@pytest.mark.asyncio
 async def test_sync_skips_the_preflight_on_an_edition_checkout(monkeypatch):
     """The edition path runs no npm, so a probe could only produce a false refusal."""
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: True)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: True)
     _, cmd, steps = await _run_sync(mod, [])
     assert mod._PREFLIGHT_LABEL not in [s["label"] for s in steps]
 
@@ -87,7 +105,7 @@ async def test_npm_ci_step_carries_a_node_modules_stash(monkeypatch):
     It cannot be a later "restore" step: the runner is fail-fast, so nothing runs
     after the failed step that needs the restore.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     _, cmd, steps = await _run_sync(mod, [])
     stashed = {s["label"]: s["stash"] for s in steps if s.get("stash")}
     assert list(stashed) == ["npm ci"], stashed
@@ -106,7 +124,7 @@ async def test_sync_never_runs_an_operator_supplied_command(monkeypatch):
     path. Adding one needs its own threat model.
     """
     monkeypatch.setenv("KIROCREW_DEVFLEET_NPM_AUTH_REPAIR", "/bin/sh -c true")
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     _, cmd, steps = await _run_sync(mod, [])
 
     assert not any("repair" in s["label"] for s in steps), steps
@@ -324,7 +342,7 @@ async def test_a_stashed_tree_is_recovered_before_any_step_runs(monkeypatch):
     unclaimed; if recovery waited for earlier steps, a failing preflight would
     leave it missing. Reconciliation therefore happens before the step loop.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     from kiro_crew.apps.builtins.dev_fleet import sync_runner
 
     _, cmd, steps = await _run_sync(mod, [])
@@ -337,8 +355,8 @@ async def test_a_stashed_tree_is_recovered_before_any_step_runs(monkeypatch):
         "run_steps("
     ), "the stashed tree must be reclaimed before any step runs"
     enter = src.split("def __enter__", 1)[1].split("def __exit__", 1)[0]
-    assert "os.rename(self.stash, self.backup)" in enter
-    assert "os.rename(self.backup, self.stash)" not in enter
+    assert "rename_with_retry(self.stash, self.backup)" in enter
+    assert "(self.backup, self.stash)" not in enter
 
 
 @pytest.mark.asyncio
@@ -372,7 +390,7 @@ async def test_runner_refuses_when_a_tree_and_a_backup_both_exist(monkeypatch):
     A kill during npm ci and a stale backup after a good sync look identical on
     disk, so any pick destroys the good copy in one case.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     _, cmd, _ = await _run_sync(mod, [])
     assert cmd is not None
 
@@ -393,7 +411,7 @@ async def test_only_the_preflight_step_may_assert_a_diagnosis(monkeypatch):
     Every step but the preflight runs worktree-controlled code that can exit any
     number, so a forged 41 would claim a registry-credential failure.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     _, cmd, _ = await _run_sync(mod, [])
     assert cmd is not None
 
@@ -441,7 +459,7 @@ async def test_probe_and_merge_consume_one_immutable_commit(monkeypatch):
     _NET_REFRESH_S seconds, so resolving that name twice could certify one
     revision and install another.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     _, cmd, steps = await _run_sync(mod, [])
 
     by_label = {}
@@ -702,6 +720,36 @@ async def test_prune_clears_dead_sync_refs_and_spares_live_ones(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_prune_reads_a_pid_it_cannot_probe_as_alive(monkeypatch):
+    """Only a ``False`` from the gateway's liveness probe deletes a ref.
+
+    ``pid_identity_alive`` answers ``None`` for a PID this host cannot probe. Unsure
+    means do not touch, so that ref is kept exactly as a live PID's is.
+    """
+    answers = {101: None, 102: True, 103: False}
+    listed = "\n".join(f"refs/kirocrew/sync-base-{pid}" for pid in answers)
+    calls: list[tuple] = []
+    probed: list[tuple] = []
+
+    async def fake_git(_repo, *args, **_kw):
+        calls.append(args)
+        return listed if args[0] == "for-each-ref" else ""
+
+    def fake_alive(pid, pid_domain, start_id):
+        probed.append((pid, pid_domain, start_id))
+        return answers[pid]
+
+    monkeypatch.setattr(repository_mod, "_git", fake_git)
+    monkeypatch.setattr(worktree_ops_mod, "pid_identity_alive", fake_alive)
+
+    await mod._prune_dead_sync_base_refs("/repo")
+
+    deleted = [args[-1] for args in calls if args[:2] == ("update-ref", "-d")]
+    assert deleted == ["refs/kirocrew/sync-base-103"]
+    assert probed == [(101, None, None), (102, None, None), (103, None, None)]
+
+
+@pytest.mark.asyncio
 async def test_prune_runs_before_the_fetch_step_is_built(monkeypatch):
     """The prune runs before the steps are built, so it cannot race our fetch."""
     calls: list[str] = []
@@ -710,7 +758,7 @@ async def test_prune_runs_before_the_fetch_step_is_built(monkeypatch):
         calls.append(repo)
 
     monkeypatch.setattr(worktree_ops_mod, "_prune_dead_sync_base_refs", spy)
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     _, cmd, steps = await _run_sync(mod, [])
 
     assert calls, "the sync never pruned stale pinned refs"
@@ -730,7 +778,7 @@ async def test_preflight_runs_a_snapshot_not_the_editable_source(monkeypatch):
     under ``-I``. This step is trusted because its binary is ours, so it runs a
     snapshot by path; npm_preflight imports only stdlib.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     argvs = await _sync_step_argvs(monkeypatch)
     probe = [
         a
@@ -890,7 +938,7 @@ async def test_the_preflight_snapshot_is_registered_for_cleanup(monkeypatch):
     Cleanup falls back to rmdir, which needs an empty directory, so the FILE must
     be registered ahead of its directory.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     await _run_sync(mod, [])
 
     paths = list(_LAST_CLEANUP_PATHS)
@@ -914,7 +962,7 @@ async def test_a_full_tmpdir_refuses_the_sync_instead_of_raising(monkeypatch, tm
     destructive path. In the write case mkdtemp already succeeded and nothing is
     registered for cleanup, so the refusal must remove the directory itself.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     boom = OSError(28, "No space left on device")
     # Direct the REAL mkdtemp under this test's tmp_path, so even a regression
     # that reintroduces the leak cannot litter the host running the suite.
@@ -951,6 +999,161 @@ async def test_a_full_tmpdir_refuses_the_sync_instead_of_raising(monkeypatch, tm
     assert not leaked, f"the refusal left {leaked} behind; every failed sync would leak one"
 
 
+def _stage_under(monkeypatch, tmp_path) -> None:
+    """Direct the sync's real mkdtemp under *tmp_path*, so a leak is visible and local."""
+    real_mkdtemp = worktree_ops_mod.tempfile.mkdtemp
+    monkeypatch.setattr(
+        worktree_ops_mod.tempfile,
+        "mkdtemp",
+        lambda *a, **kw: real_mkdtemp(*a, **{**kw, "dir": str(tmp_path)}),
+    )
+
+
+def _staged_in(tmp_path) -> list[str]:
+    """The sync's own snapshot directories under *tmp_path*, by prefix (the test's
+    crew home lives in tmp_path too)."""
+    return sorted(
+        p.name.rsplit("-", 1)[0]
+        for p in tmp_path.iterdir()
+        if p.name.startswith(_STAGED_SYNC_PREFIXES)
+    )
+
+
+def _scan_and_preparation_errors() -> list:
+    from kiro_crew.apps.builtins.dev_fleet._host import GitHookScanError, SandboxUnavailableError
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    refused = "git hook config refused: "
+    unavailable = "sandbox unavailable: "
+    no_backend = SandboxUnavailableError("no OS sandbox backend", "no_backend", "probe")
+    composition = PlatformCompositionError("companion missing")
+    return [
+        ("scan", GitHookScanError("too many hook names"), refused + "too many hook names"),
+        ("scan", ValueError("git is not executable"), refused + "git is not executable"),
+        ("scan", no_backend, unavailable + "no OS sandbox backend"),
+        ("scan", composition, unavailable + "companion missing"),
+        ("prepare", no_backend, unavailable + "no OS sandbox backend"),
+        ("prepare", composition, unavailable + "companion missing"),
+    ]
+
+
+@pytest.mark.parametrize("where, error, wording", _scan_and_preparation_errors())
+@pytest.mark.asyncio
+async def test_a_step_that_cannot_be_scanned_or_prepared_removes_what_was_staged(
+    monkeypatch, tmp_path, where, error, wording
+):
+    """Every error the hook-name scan or a step's spawn preparation raises refuses the
+    sync in ``_run_cmd``'s wording, and removes the preflight and dependency-sync
+    snapshots already staged, which nothing will run: none may escape as a 500 or
+    leak a temp directory per Pull + Build."""
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
+    _stage_under(monkeypatch, tmp_path)
+    staged_at_refusal: list[str] = []
+
+    def _refuse():
+        staged_at_refusal[:] = _staged_in(tmp_path)
+        raise error
+
+    def _scan(cmd, cwd, env=None, mode="standard"):
+        if where == "scan":
+            _refuse()
+        return list(cmd)
+
+    def _prepare(cmd, *, mode, env=None):
+        _refuse()
+
+    monkeypatch.setattr(runtime_mod, "_with_config_hooks_off", _scan)
+    result, cmd, _steps = await _run_sync(
+        mod, ["/fake/.venv/bin/kirocrew"], prepare=_prepare if where == "prepare" else None
+    )
+
+    assert result == {"ok": False, "error": wording}
+    assert cmd is None, "the sync started a run despite the refusal"
+    assert staged_at_refusal == ["kirocrew-dep-sync", "kirocrew-npm-preflight"]
+    assert _staged_in(tmp_path) == [], "the refusal left the staged snapshots behind"
+
+
+@pytest.mark.parametrize("refusal", ["dep-sync staging", "runner source", "runner staging"])
+@pytest.mark.asyncio
+async def test_an_early_refusal_removes_what_was_staged(monkeypatch, tmp_path, refusal):
+    """A refusal before any run exists removes every temporary staged so far.
+
+    Once the dependency-sync snapshot, the runner source check or the runner's own
+    staging refuses, nothing will run what was staged before it (the preflight and
+    dependency-sync snapshots and each step's spawn temporaries), so the refusal
+    must remove them itself, keeping its own wording.
+    """
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
+    _stage_under(monkeypatch, tmp_path)
+    boom = OSError(28, "No space left on device")
+    staged_before: list[str] = []
+    spawn_temporaries: list[Path] = []
+
+    def _prepare(cmd, *, mode, env=None):
+        staged_before[:] = _staged_in(tmp_path)
+        temp = tmp_path / f"spawn-temporary-{len(spawn_temporaries)}"
+        temp.touch()
+        spawn_temporaries.append(temp)
+        return cmd, env or {}, str(temp)
+
+    if refusal == "dep-sync staging":
+        expected = "could not stage the dependency-only sync: No space left on device"
+
+        def _fail_copy(src, dst, **kw):
+            staged_before[:] = _staged_in(tmp_path)
+            raise boom
+
+        monkeypatch.setattr(worktree_ops_mod.shutil, "copyfile", _fail_copy)
+    elif refusal == "runner source":
+        expected = "the sync runner's own source could not be read at startup"
+        monkeypatch.setattr(runtime_mod, "_SYNC_RUNNER_SOURCE", None)
+    else:
+        expected = "could not stage the sync runner: No space left on device"
+        real_write = Path.write_bytes
+
+        def _fail_write(self, data):
+            if self.name == "sync_runner.py":
+                raise boom
+            return real_write(self, data)
+
+        monkeypatch.setattr(Path, "write_bytes", _fail_write)
+
+    result, cmd, _steps = await _run_sync(mod, ["/fake/.venv/bin/kirocrew"], prepare=_prepare)
+
+    assert result.get("ok") is False and result["error"].startswith(expected), result
+    assert cmd is None, "the sync started a run despite the refusal"
+    assert staged_before == ["kirocrew-dep-sync", "kirocrew-npm-preflight"]
+    assert _staged_in(tmp_path) == [], "the refusal left the staged snapshots behind"
+    assert not [p for p in spawn_temporaries if p.exists()], "a step's spawn temporary leaked"
+
+
+@pytest.mark.asyncio
+async def test_a_build_path_the_sdk_refuses_removes_what_was_staged(monkeypatch, tmp_path):
+    """The SDK's build argv refuses a path that names no single place (here a bare
+    ``npm``) before any list is built. The sync answers with that refusal, starts no
+    run, and removes the preflight and dependency-sync snapshots staged before it."""
+    from kiro_crew.apps.builtins.dev_fleet import worktree_ops_sync as sync_mod
+
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
+    monkeypatch.setattr(runtime_mod, "_toolchain_bin", lambda name: name)
+    _stage_under(monkeypatch, tmp_path)
+    staged_at_refusal: list[str] = []
+    real_argv = sync_mod.frontend_build_argv
+
+    def _build_argv(*args, **kwargs):
+        staged_at_refusal[:] = _staged_in(tmp_path)
+        return real_argv(*args, **kwargs)
+
+    monkeypatch.setattr(sync_mod, "frontend_build_argv", _build_argv)
+    result, cmd, _steps = await _run_sync(mod, ["/fake/.venv/bin/kirocrew"])
+
+    assert result.get("ok") is False, result
+    assert result["error"].startswith("refusing to sync: npm "), result
+    assert cmd is None, "the sync started a run despite the refusal"
+    assert staged_at_refusal == ["kirocrew-dep-sync", "kirocrew-npm-preflight"]
+    assert _staged_in(tmp_path) == [], "the refusal left the staged snapshots behind"
+
+
 @pytest.mark.asyncio
 async def test_the_snapshot_is_written_from_bytes_captured_at_import(monkeypatch):
     """The probe's snapshot must be of the code THIS gateway is running.
@@ -958,7 +1161,7 @@ async def test_the_snapshot_is_written_from_bytes_captured_at_import(monkeypatch
     Copying the file at sync time would let a source rewritten after gateway
     start run as the one step trusted to assert a failure cause.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     written: dict = {}
     real_write = Path.write_bytes
 
@@ -985,7 +1188,7 @@ async def test_sync_refuses_when_the_probe_source_could_not_be_captured(monkeypa
     A frozen or zipimported install has no readable ``__file__``; a re-read at
     sync time would reopen the window the import-time capture closes.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     monkeypatch.setattr(runtime_mod, "_PREFLIGHT_SOURCE", None)
 
     result, cmd, steps = await _run_sync(mod, [])
@@ -1002,7 +1205,7 @@ async def test_every_stash_presence_gate_uses_lexists(monkeypatch):
     With ``isdir`` a DANGLING node_modules reads as absent and the backup-only
     ``os.rename`` fails ENOTDIR on every sync; a symlinked tree is never stashed.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     from kiro_crew.apps.builtins.dev_fleet import sync_runner
 
     _, cmd, _ = await _run_sync(mod, [])

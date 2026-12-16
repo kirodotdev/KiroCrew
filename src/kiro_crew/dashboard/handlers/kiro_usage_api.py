@@ -108,6 +108,7 @@ from kiro_crew import hooks
 # The kiro-cli store is also read in this process through the shim; one SQLite
 # library keeps the other readers' locks when this connection closes.
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.dashboard.handlers.kiro_usage_fields import plan_fields, user_id_field, with_windows
 from kiro_crew.identity_stores import (
     AUTH_EXTERNAL_IDP_TOKEN_KEY,
     AUTH_TOKEN_KEYS,
@@ -1072,24 +1073,7 @@ def _map_response(data: dict) -> dict | None:
     if cost is not None:
         result["cost_usd"] = cost
 
-    sub = data.get("subscriptionInfo")
-    if not isinstance(sub, dict):
-        sub = {}
-    plan_name = sub.get("subscriptionTitle") or sub.get("type")
-    # Only a non-empty string may reach the dashboard as usage.plan — an object
-    # or array here would be cached and handed to React, crashing the usage UI.
-    # Bound the length defensively too.
-    if isinstance(plan_name, str) and plan_name:
-        result["plan"] = plan_name[:100]
-
-    ts = data.get("nextDateReset")
-    if ts is not None:
-        try:
-            result["resets"] = datetime.fromtimestamp(
-                float(ts), tz=timezone.utc
-            ).strftime("%Y-%m-%d")
-        except (ValueError, OSError, OverflowError, TypeError):
-            pass
+    result.update(plan_fields(data))
 
     # Best-effort bonus / free-trial pools. GetUsageLimits can carry additional
     # breakdown entries (promotional / welcome or free-trial pools) that are spent
@@ -1301,7 +1285,7 @@ def _get_usage(
     except ValueError:
         logger.debug("Kiro usage API returned a non-JSON body")
         return _Attempt(None, "non-JSON body")
-    mapped = _map_response(body)
+    mapped = with_windows(_map_response(body), body)
     if mapped is None:
         # A shape problem, not an auth one: another token would return the same
         # body, so the caller stops here.
@@ -1322,6 +1306,9 @@ def _get_usage(
         email = _user_email(body)
         if email:
             mapped["email"] = email
+    if token_type != TOKEN_TYPE_API_KEY:
+        # The id the account panel offers to copy. A key has no signed-in user.
+        mapped.update(user_id_field(body))
     # Coupling metadata for the caller's identity check (private -- stripped
     # before the payload is cached or served). None for individual accounts.
     mapped["_profile_arn"] = arn

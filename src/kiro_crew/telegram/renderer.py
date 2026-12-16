@@ -665,6 +665,13 @@ class TelegramRenderer(Renderer):
         self._buf = []
         if sealed:
             self._open_new_message()
+        else:
+            # Nothing was sealed, so a live bubble here carries only a transient
+            # frame (a "🔧 {tool}…" line). It was posted before the follow-up, so
+            # reusing it would put the answer above the follow-up, edited in
+            # silently. Delete it instead: the answer opens a new message below
+            # the follow-up and no tool-line message is left behind.
+            await self._retire_live_frame()
 
     async def _rotate_on_length(self) -> None:
         """Rotate when the segment exceeds one Telegram message. Uses
@@ -1046,10 +1053,9 @@ class TelegramRenderer(Renderer):
             # belonged to a turn in progress. Leaving it makes that footer the
             # turn's final message, sitting above the picture forever.
             #
-            # Gated on ``files`` deliberately: an empty segment with NOTHING to
-            # ship is the separate case where a tool-footer bubble must be KEPT,
-            # so a steered continuation replaces it in place rather than orphaning
-            # it (pinned by test_tool_only_message_not_orphaned_at_steer_boundary).
+            # Gated on ``files``: an empty segment with NOTHING to ship leaves the
+            # bubble to the caller. At a steer, ``on_steer_consumed`` retires it
+            # (pinned by test_tool_only_message_retired_at_steer_boundary).
             await self._retire_live_frame()
         await self._send_uploads(files)
 
@@ -1514,6 +1520,7 @@ class TelegramRenderer(Renderer):
 
     # Bound from renderer_live: chunk intake and the live frame.
     on_text_chunk = _renderer_live.on_text_chunk
+    on_refusal_hop = _renderer_live.on_refusal_hop
     _materialize_chip = _renderer_live._materialize_chip
     _rotate_at_markers = _renderer_live._rotate_at_markers
     _open_new_message = _renderer_live._open_new_message

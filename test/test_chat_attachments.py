@@ -22,6 +22,7 @@ from image_destination_helpers import md_image_dest
 from kiro_crew.chat_attachments import (
     MAX_ATTACHMENT_BYTES,
     _encode_destination,
+    _same_dir,
     attachments_dir,
     persist_inline_images,
     purge_staged_attachments,
@@ -29,6 +30,7 @@ from kiro_crew.chat_attachments import (
     same_text_modulo_images,
     stage_attachments_removal,
 )
+from kiro_crew.messaging.outbound_files import md_destination, strip_url_syntax
 
 # A one-pixel PNG: real magic bytes, so nothing here depends on a fake payload.
 PNG_BYTES = bytes.fromhex(
@@ -915,6 +917,90 @@ def test_a_posix_destination_is_returned_by_identity():
     posix = "/home/me/.kiro/crew/sessions/chat.attachments/0123456789abcdef-shot.png"
     assert _encode_destination(posix, angle_wrapped=False) == posix
     assert _commonmark_unescape(posix) == posix
+
+
+@pytest.mark.parametrize("angle_wrapped", [False, True], ids=["bare", "wrapped"])
+@pytest.mark.parametrize(
+    ("written", "names"),
+    [
+        (r"\\?\C:\pics\shot.png", "C:/pics/shot.png"),
+        (r"\\?\UNC\nas\team\shot.png", "//?/UNC/nas/team/shot.png"),
+        (r"\\nas\team\shot.png", "//nas/team/shot.png"),
+        (r"C:\pics\shot.png", "C:/pics/shot.png"),
+    ],
+    ids=["extended-drive", "extended-unc", "plain-unc", "plain-drive"],
+)
+def test_an_extended_length_path_reads_back_as_the_file_it_names(written, names, angle_wrapped):
+    r"""The markdown reader gets a path naming the file, never ``\?\`` cut at ``?``.
+
+    A data home spelled ``\\?\D:\crew`` keeps the prefix, so stored copies and
+    screenshots carry it. The reader unescapes the prefix's leading ``\\``, so
+    the backslash spelling of the prefix cannot survive the parse in either form.
+    """
+    encoded = _encode_destination(written, angle_wrapped=angle_wrapped)
+    markup = f"<{encoded}>)" if angle_wrapped else f"{encoded})"
+
+    assert strip_url_syntax(md_destination(markup)) == names
+
+
+def test_a_directory_matches_its_extended_length_spelling():
+    r"""A stored destination is written plain, its data home may be ``\\?\``-prefixed."""
+    assert _same_dir(Path(r"\\?\D:\crew\sessions"), Path(r"D:\crew\sessions"))
+    assert _same_dir(Path(r"\\?\UNC\nas\team"), Path(r"\\nas\team"))
+    assert not _same_dir(Path(r"\\?\D:\crew\sessions"), Path(r"D:\crew\other"))
+
+
+@pytest.mark.parametrize(
+    "data_home",
+    [r"\\?\UNC\nas\team\crew", r"\\nas\team\crew"],
+    ids=["extended-share", "plain-share"],
+)
+def test_a_share_picture_path_passes_the_unc_gate_under_its_data_home(monkeypatch, data_home):
+    """The destination read back from the markup is admitted by the dashboard's UNC gate.
+
+    The gate compares text against the data home in the spelling it was given, so
+    a share picture must read back in a spelling that normalizes to that root.
+    """
+    import ntpath
+    import types
+
+    from kiro_crew import hooks
+
+    monkeypatch.setattr(hooks._config_paths, "peek_data_home", lambda: Path(data_home))
+    monkeypatch.setattr(
+        hooks,
+        "os",
+        types.SimpleNamespace(
+            name="nt",
+            sep="\\",
+            environ=os.environ,
+            path=types.SimpleNamespace(normcase=ntpath.normcase, normpath=ntpath.normpath),
+        ),
+    )
+    stored = data_home + r"\sessions\s1-attachments\shot.png"
+    encoded = _encode_destination(stored, angle_wrapped=False)
+
+    assert hooks.unc_probe_allowed(strip_url_syntax(md_destination(f"{encoded})")))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the extended-length prefix is a Windows spelling")
+def test_a_row_under_an_extended_length_data_home_is_a_fixed_point(tmp_path):
+    """Re-persisting a stored row neither changes its text nor copies the image again."""
+    sessions = Path("\\\\?\\" + str(tmp_path)) / "sessions"
+    sessions.mkdir()
+    source = _write_png(tmp_path / "scratch" / "shot.png")
+
+    once = persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
+    twice = persist_inline_images(once, sessions_dir=sessions, stem=STEM)
+
+    assert twice == once
+    assert len(_stored_files(sessions)) == 1
+
+
+def test_an_extended_length_path_with_no_plain_form_is_left_as_written():
+    """A volume GUID path has no drive spelling, so the prefix is not stripped."""
+    volume = r"\\?\Volume{0b1c2d3e-0000-0000-0000-000000000000}\shot.png"
+    assert _encode_destination(volume, angle_wrapped=True) == volume
 
 
 @pytest.mark.skipif(os.name != "nt", reason="a drive-letter path is absolute on Windows only")

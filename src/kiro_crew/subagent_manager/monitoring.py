@@ -1386,6 +1386,7 @@ class OrphanStallMonitor(ManagerComponent):
                 self._manager._admission.taskq_reopen_if_due()
             except Exception:
                 logger.debug("Reaper: task-store re-open failed", exc_info=True)
+            await self._manager._admission.taskq_reopen_if_wal_deleted()
             # An owed-report replay the store refused is retried here; a no-op
             # once one replay has read every owed row.
             try:

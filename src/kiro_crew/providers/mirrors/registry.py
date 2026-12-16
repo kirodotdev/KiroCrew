@@ -348,7 +348,11 @@ PROJECTIONS: dict[str, McpProjection] = {
             "crewmate session holds Crew's pooled tools and the spec's own servers, "
             "reachably, held to the spec's tools allowlist. What it does not hold is a "
             "server with a switched-off tool: pi has no per-call deny channel, so such a "
-            "server is withheld whole rather than narrowed. A same-named server in pi's "
+            "server is withheld whole rather than narrowed. Any other server the handoff "
+            "carries, an ordinary session's pooled stubs included, has each switched-off "
+            "tool set hidden in its toolExposure, which pi registers but neither declares "
+            "nor lets a call reach, or is left out whole when pi cannot spell the entry "
+            "(pi_mcp_handoff_payload). A same-named server in pi's "
             "own mcp.json outranks an extension's registration; the extension refuses "
             "that name's tools"
         ),
@@ -528,7 +532,7 @@ HARNESS_GUARANTEES: dict[tuple[str, str], tuple[GuaranteeClaim, ...]] = {
     (ACP_BACKEND_KAS, ROUTE_BUNDLE): (
         GuaranteeClaim(
             guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
-            min_version=(0, 66, 157),
+            min_version=(0, 66, 173),
             fixtures=(
                 "kas/tools-allowlist-default-live.jsonl",
                 "kas/tools-allowlist-mcp-json-files-live.jsonl",

@@ -281,6 +281,101 @@
       }
     },
     {
+      "name": "git ls-files: an exclude pattern is not the folder listed",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "git ls-files -x '*.pyc' src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
+      "name": "eza: a tree depth is not the folder listed",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "eza -T -L 2 src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
+      "name": "ls: a sort key is not the folder listed",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ls --sort size src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
+      "name": "du: a size threshold at the end of a bundle is not the folder listed",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "du -sht 1M src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
+      "name": "tree: a time format is not the folder listed",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "tree --timefmt %F src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "list_files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "List files in src",
+        "kind": "read",
+        "derived": true
+      }
+    },
+    {
       "name": "python -c is arbitrary code, raw",
       "input": {
         "kind": "execute",
@@ -647,6 +742,86 @@
       }
     },
     {
+      "name": "rg: a dash word after -- is the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg -n -- --no-verify src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "--no-verify",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search '--no-verify' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "rg: --files after -- is a pattern, not the listing option",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg -- --files src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "--files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search '--files' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "rg: a dash word after the pattern and -- is the path",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg TODO -- -dir"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "-dir"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in -dir",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "rg: --files as the value of -e is the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg -e --files src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "--files",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search '--files' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
       "name": "find -name",
       "input": {
         "kind": "execute",
@@ -662,6 +837,84 @@
         },
         "more": 0,
         "title": "Search '*.py' in .",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "find: no start path names no folder",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find -name '*.py'"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "*.py"
+        },
+        "more": 0,
+        "title": "Search '*.py'",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "find: a test's value is not a start path",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find -type f -name '*.py'"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "*.py"
+        },
+        "more": 0,
+        "title": "Search '*.py'",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "find: a link option before the start path keeps the folder",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find -L src -name '*.py'"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "*.py",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search '*.py' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "find: a -- before the start path keeps the folder",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find -- src -name '*.py'"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "*.py",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search '*.py' in src",
         "kind": "search",
         "derived": true
       }
@@ -983,6 +1236,66 @@
         },
         "more": 0,
         "title": "Search 'parse_command' in codex-rs",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "fd: a depth value is not the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "fd -d 2 config src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "config",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'config' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "fd: a bundle ending in a value option",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "fd -Hd 2 config src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "config",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'config' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "fd: a time value is not the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "fd --changed-within 2d config src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "config",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'config' in src",
         "kind": "search",
         "derived": true
       }
@@ -2405,6 +2718,146 @@
         "title": "fd txt -x rm",
         "kind": "execute",
         "derived": false
+      }
+    },
+    {
+      "name": "ag: a depth is not the pattern searched for",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ag --depth 2 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ack: a file type is not the pattern searched for",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ack --type python TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "pt: a context length is not the pattern searched for",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "pt -A 3 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ag: a bundle that ends in -g still names what its value searches for",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ag -ig readme src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "readme",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'readme' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ag: a context length after -C is not the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ag -C 3 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ack: a context length after --context is not the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ack --context 3 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ag: a -C that is another option's value takes no number",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ag -G -C 3 TODO"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "3",
+          "path": "TODO"
+        },
+        "more": 0,
+        "title": "Search '3' in TODO",
+        "kind": "search",
+        "derived": true
       }
     },
     {

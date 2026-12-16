@@ -14,13 +14,14 @@ and check its IP literal or locally resolved addresses, without checking its Hos
 block; a literal name with no local DNS answer is left for the proxy to resolve.
 A route-cleared name has the same standing as a DNS-cleared name: outer
 ``-F``/``-S``/``rsync -e`` routing remains the documented network-fence residual.
-Config bytes and Includes are sandbox-read into a snapshot fed to ssh -G on stdin.
+Config bytes and Includes are read at the configured sandbox tier (unconfined when
+that tier is off) into a snapshot fed to ssh -G on stdin.
 NUL, lone CR and whitespace other than space, tab and newline refuse before
 parsing; CRLF line endings are accepted.
 The proof runs ssh, sh and head from trusted system directories, never through PATH.
 An Include inside a block is inlined there, and its file may not open a block
-of its own. Unreadable files, unsafe Match criteria and absent sandboxing or
-trusted executables refuse. Runs off-loop; failures cannot retain
+of its own. Unreadable files, unsafe Match criteria, a sandbox tier no backend can
+confine, and missing trusted executables refuse. Runs off-loop; failures cannot retain
 a route-only allow.
 """
 
@@ -126,11 +127,17 @@ def _has_match_exec(text: str) -> bool:
 
 
 def _sandbox_mode() -> "str | None":
-    """The agent's sandbox tier after the governance clamp, or None when it confines nothing."""
+    """The tier the agent's own commands run at, after the governance clamp.
+
+    ``"off"`` is returned as is: the operator chose no Kiro Crew sandbox, so the
+    proof reads and runs unconfined. What it learns is one allow-or-refuse answer,
+    still held to every own-host check below. None when a sandbox tier was asked
+    for but no backend can confine it, so nothing is read or run.
+    """
     from kiro_crew import sandbox_tiers, sandbox_wrap
 
     mode = sandbox_tiers.effective_sandbox_mode(sandbox_tiers.configured_sandbox_mode())
-    if mode == "off" or sandbox_wrap.detect_backend(mode) == "none":
+    if mode != "off" and sandbox_wrap.detect_backend(mode) == "none":
         return None
     return mode
 
@@ -531,7 +538,7 @@ def _ssh_g(host: str, snapshot: str, mode: str) -> "dict[str, str] | None":
 def route_is_not_self(host: str) -> bool:
     """True only when ssh's effective config proves no hop to *host* is this machine."""
     try:
-        # No sandbox to confine the reads and ssh -G: nothing is read or run.
+        # A sandbox tier no backend can confine: nothing is read or run.
         mode = _sandbox_mode()
         if mode is None or platform_compat.trusted_system_bin("ssh") is None:
             return False

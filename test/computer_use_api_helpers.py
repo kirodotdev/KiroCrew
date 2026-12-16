@@ -30,6 +30,7 @@ from kiro_crew.platform import governance_profiles as gp
 _GRANTED = {
     "accessibility": PERMISSION_GRANTED,
     "screen_recording": PERMISSION_GRANTED,
+    "responsible": {"kind": "unknown", "name": ""},
     "responsible_hint": "",
 }
 

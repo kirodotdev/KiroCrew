@@ -44,17 +44,28 @@ def _path_denied(target: str, patterns: Sequence[str], cwd: str) -> bool | None:
     resolved through a link. A relative target with no session directory, or a
     resolution that stalls or fails, is unknown. On Windows a local-drive alias
     (``\\?\C:\...``) is also judged as its plain spelling where Win32 opens one file
-    for both (:func:`paths_resolver._fold_same_file_alias`).
+    for both (:func:`paths_resolver._fold_same_file_alias`), and a spelling outside a
+    verbatim ``\\?\`` or ``\??`` prefix also with its names' trailing dots and spaces
+    dropped, as Win32 opens it (:func:`paths_resolver._trim_windows_name_ends`).
     """
     from kiro_crew.security.paths_resolver import (
         PathResolutionStalled,
         _fold_same_file_alias,
         _resolved_forms_bounded,
+        _trim_windows_name_ends,
     )
 
     expanded = os.path.expanduser(target)
     plain = _fold_same_file_alias(expanded)
     if plain != expanded and _path_denied(plain, patterns, cwd) is True:
+        return True
+    normal = os.path.normpath(expanded)  # Win32 resolves ``..`` before it trims
+    trimmed = _trim_windows_name_ends(normal)
+    if (
+        trimmed != normal
+        and not expanded.startswith(("\\\\?\\", "\\??"))
+        and _path_denied(trimmed, patterns, cwd) is True
+    ):
         return True
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
@@ -103,14 +114,25 @@ def _is_write(call: ToolCall, names: tuple[str, ...]) -> bool:
 def shell_denies_match(patterns: tuple[str, ...], command: str | None) -> bool | None:
     """The refusal row's shell judgement: match, definite no-match, or unknown.
 
-    A redirect or unsplittable command is unknown. A ``#`` or ``[[`` in a chain
-    can change which pieces execute, so those chains are unknown too. A match
+    The plain redirects the grant check takes off come off here first
+    (``allowed_commands.split_redirects``, as ``chain_matches_all`` applies it),
+    so ``yes > out.log 2>&1`` is judged as ``yes``; what a redirect opens is not
+    judged here (``platform.redirect_floor`` does that). A command a redirect came
+    off is never a definite no-match: kiro-cli reads a deny against the whole line,
+    redirect included, so ``.*touch [a-z]+.*`` names ``mkdir folder > touch file``
+    though no word left after the redirect does. Any other redirect, or a command
+    that does not split into plain commands, is unknown. A ``#`` or ``[[`` in a
+    chain can change which pieces execute, so those chains are unknown too. A match
     wins over an unknown piece, preserving the ordinary session's refusal.
     """
-    pieces = allowed_commands.chain_commands(command) or ()
+    split = allowed_commands.split_redirects(command)
+    if split is None:
+        return None
+    rest = split[0]
+    pieces = allowed_commands.chain_commands(rest)
     if not pieces or (len(pieces) > 1 and ("#" in str(command) or "[[" in str(command))):
         return None
-    unknown = False
+    unknown = rest != command
     for piece in pieces:
         answer = allowed_commands.denied_match(patterns, piece, word_bounded=True)
         if answer is True:
@@ -124,10 +146,12 @@ def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
     ``deniedCommands`` or write ``deniedPaths`` names it. A ``deny_policy``: the
     refusal is the spec's state, as for ``spec-shell-allowlist``.
 
-    A chain is judged one command at a time (``allowed_commands.chain_commands``)
+    A chain is judged one command at a time (``allowed_commands.chain_commands``),
+    its plain redirects taken off first (``allowed_commands.split_redirects``),
     and refused when a deny names any of them. A command that does not split there
     (a quote, a backslash, a non-ASCII character, PowerShell's ``--%``, ``#`` or
-    ``[[`` in a chain, a redirect, ``$(...)``, a backtick) is not refused here."""
+    ``[[`` in a chain, any other redirect, ``$(...)``, a backtick) is not refused
+    here."""
     grant = call.spec_denied_grant
     if grant is None or call.mcp_server:
         return None
@@ -478,6 +502,26 @@ def _canonical_prefix_holds(literal: str, canonical: str, collapse: str = "") ->
     return form is not None and canonical.startswith(form)
 
 
+def _asked_may_cover(grant: SpecDeniedGrant, command: object) -> bool:
+    """Whether a scoped shell rule *grant* lifted may cover *command*: one of its
+    ``match`` patterns may match it (``denied_match``; unknown counts) and, for a
+    rule with an ``exclude``, none of those patterns matches the plain command whole.
+    A command that is not plain may be covered by any of them."""
+    rules = grant.asked_rules
+    if grant.asked_commands:
+        rules = ((grant.asked_commands, ()), *rules)
+    for match, exclude in rules:
+        if allowed_commands.denied_match(match, command) is False:
+            continue
+        if not (
+            isinstance(command, str)
+            and allowed_commands.plain_command(command)
+            and allowed_commands.matches_any(exclude, command)
+        ):
+            return True
+    return False
+
+
 def denied_grant_applies(call: ToolCall, names: tuple[str, ...]) -> bool:
     """Whether *call*'s ``spec_denied_grant`` grants it: a name it lifted (or a
     command one of its ``allowedCommands`` matches), and every deny that applies to
@@ -508,12 +552,10 @@ def denied_grant_applies(call: ToolCall, names: tuple[str, ...]) -> bool:
     if shell and grant.denied_commands:
         if allowed_commands.denied_match(grant.denied_commands, call.command) is not False:
             return False
-    if shell and grant.asked_commands:
+    if shell and (grant.asked_commands or grant.asked_rules):
         # A scoped shell ask: only a command KAS matched to no rule on this request,
-        # and none of the asked globs may match, is answered; the rest keep the prompt.
-        if call.command != grant.kas_unmatched or (
-            allowed_commands.denied_match(grant.asked_commands, call.command) is not False
-        ):
+        # and none of the asked rules may cover, is answered; the rest keep the prompt.
+        if call.command != grant.kas_unmatched or _asked_may_cover(grant, call.command):
             return False
     if _is_write(call, names) and grant.denied_write_paths:
         if _write_denied(call, grant) is not False:

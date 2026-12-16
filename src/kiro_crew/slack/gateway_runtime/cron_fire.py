@@ -78,6 +78,10 @@ class _CronCapture(NamedTuple):
     # of a capture that selected a member, read before a crewmate's worker swap.
     # "" for any other capture.
     bot_member_id: str = ""
+    # The job's work and allowed deny rules as this fire captured them
+    # (``cron_deny_allow.run_view``): an edit while the run awaits cannot lend
+    # it another version's waivers. None: no waiver applies.
+    deny_view: Any = None
 
 
 def _cron_extra_env(job: CronJob) -> dict[str, str] | None:
@@ -534,6 +538,10 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
     # helper picks stable vs ephemeral session key; a persistent job's previous
     # result is carried separately, framed as data, ahead of the request.
     session_key, msg = build_cron_session_context(job)
+    from kiro_crew.dashboard.cron_deny_allow import run_view
+
+    # Taken with the prompt, before any await, so the waivers match what runs.
+    deny_view = run_view(job)
     # A single-agent retry runs on the key of the run it retries (``_cron_run_single``).
     retry_key = getattr(job, "_cron_retry_session_key", None)
     if isinstance(retry_key, str) and retry_key:
@@ -752,6 +760,11 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
         else:
             cron_agent = _default_agent
             _default_substituted = True
+    from kiro_crew.dashboard.cron_deny_allow import same_work
+
+    # The capture awaited above: a job edited meanwhile runs with no waiver.
+    if not same_work(deny_view, job):
+        deny_view = None
     return _CronCapture(
         session_key,
         msg,
@@ -763,6 +776,7 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
         prior_result,
         _gate_alias or cron_agent,
         _bot_member_id,
+        deny_view,
     )
 
 

@@ -275,6 +275,10 @@ STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 #: because on macOS and Windows the hold also keeps the screen saver and the
 #: screen lock that follows it from starting.
 STATE_KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
+#: Run a private desktop on a Linux gateway with no desktop session. Owner-only and
+#: default off: only the Start and Stop setup actions write it, because the apps
+#: Computer Use opens there run outside the agent's sandbox.
+STATE_KEY_VIRTUAL_DESKTOP = "virtual_desktop"
 
 # ── Snapshot index lifecycle ──
 # Element indices address a LIVE UI, so a cached snapshot is only usable for a
@@ -1237,15 +1241,15 @@ class BackendStatus:
 class PermissionProbe:
     """ADVISORY macOS permission hints for the Settings UI.
 
-    Never a gate. ``responsible_hint`` names the process a user should actually
-    grant, because macOS attributes a TCC grant to the responsible parent of
-    the process tree (the packaged app, or the terminal that launched a dev
-    gateway) rather than to the sidecar that asks.
+    Never a gate. The app a user should actually grant is not part of a driver's
+    answer: macOS attributes a TCC grant to the process it holds responsible for the
+    tree (the packaged app, or the terminal that launched a dev gateway) rather than
+    to the sidecar that asks, and
+    :func:`~kiro_crew.computer_use.permissions.responsible_app` reads that.
     """
 
     accessibility: str = PERMISSION_UNKNOWN
     screen_recording: str = PERMISSION_UNKNOWN
-    responsible_hint: str = ""
 
 
 @dataclass(frozen=True)

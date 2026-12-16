@@ -65,6 +65,7 @@ from kiro_crew.llm_helpers import (
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.security.redaction_switch import always_scan
 from kiro_crew.session_directive import strip_quoted_markers
+from kiro_crew.unattended_fail_closed import unattended_kwargs
 from kiro_crew.workflows import WorkflowStepInterrupted, shared_nodes
 from kiro_crew.workflows.shared_nodes import acquire_step_session
 
@@ -569,6 +570,18 @@ def step_gate_app_kwargs(app: str) -> dict[str, Any]:
     return {"app": app} if app else {}
 
 
+def step_gate_agent(sessions: Any, key: str, requested: Optional[str]) -> str:
+    """The agent the gate judges a step's tool calls as, so a profile bound to it applies.
+
+    The agent the live session on *key* runs, when the session manager records one: a
+    ``session=`` step can reuse a session another agent started. Otherwise the agent
+    the step asked for, or ``""`` when it names none.
+    """
+    get_agent = getattr(sessions, "get_agent", None)
+    live = get_agent(key) if callable(get_agent) else ""
+    return live if isinstance(live, str) and live else requested or ""
+
+
 def build_agent_fn(
     sessions: Any,
     *,
@@ -635,6 +648,7 @@ def build_agent_fn(
             backend_kwargs=backend_kwargs,
             named=not ephemeral,
             memory_scope=memory_scope,
+            on_notice=opts.get("_on_notice"),
             **shared_nodes.owning_app_kwargs(app),
         )
         shared = shared_nodes.is_placed(key)
@@ -690,7 +704,9 @@ def build_agent_fn(
                     on_complete=stop.on_complete,
                     on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
                     spec_hooks=SessionSpecGate(provider, key),
+                    agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
                     **step_gate_app_kwargs(app),
+                    **(await unattended_kwargs()),
                 )
             text = step_text(refusals, text, opts)
             stop.raise_if_interrupted()

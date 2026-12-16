@@ -188,12 +188,12 @@ Switches that change what is written or injected:
 | `memory.pref_kind_routing: "enforce"` | Consolidation is told `pref.*` and `user.*` are only for your own preferences and who you are, and skips a `pref.*` or `user.*` item that is the status of tracked work (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
 | `memory.extraction_instructions: "<text>"` | Consolidation is asked to follow your text about what to keep and what never to store; an empty value (default) changes nothing | Unchanged |
 | `memory.lesson_origin_gate: "enforce"` (default) | A lesson from turns no person sent is saved as an `on_topic` finding, never a standing rule; a span with a message from you keeps its tiers, and judging each lesson by your own words is `memory.lesson_tier_policy` (`"off"` lets such a lesson keep the tier it was given) | Unchanged |
-| `memory.fact_origin_gate: "enforce"` | Consolidation of turns no person sent writes no `pref.*` or `user.*` fact and leaves the preferences file alone; `project.*` facts and episodes are written as before (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
-| `memory.defer_unattended_consolidation: true` | An automatic consolidation pass over turns no person sent waits, with no model call, for a pass that includes a message from you, and runs anyway at 120 waiting rows or once the oldest is 24 hours old; a manual consolidate and messaging-channel sessions never wait, and nothing waits while `memory.fact_origin_gate` or `memory.lesson_origin_gate` is `"enforce"`, the origin gate's default (default `false` consolidates as before) | Unchanged |
+| `memory.fact_origin_gate: "enforce"` (default) | Consolidation of turns no person sent writes no `pref.*` or `user.*` fact and leaves the preferences file alone; `project.*` facts and episodes are written as before (`"off"` writes them as before) | Unchanged |
+| `memory.defer_unattended_consolidation: true` | An automatic consolidation pass over turns no person sent waits, with no model call, for a pass that includes a message from you, and runs anyway at 120 waiting rows or once the oldest is 24 hours old; a manual consolidate and messaging-channel sessions never wait, and nothing waits while `memory.fact_origin_gate` or `memory.lesson_origin_gate` is `"enforce"`, the default of both (default `false` consolidates as before) | Unchanged |
 | `memory.lesson_tier_policy: "enforce"` | A new consolidation lesson is a standing rule only when your own words in a message say what the rule says; otherwise it is saved as an `on_topic` finding (`"shadow"` only counts, with one extra small model call per pass that has an `always` lesson; default `"off"` does neither) | Unchanged |
 | `memory.lesson_fold: "enforce"` (default) | Unchanged | A rule that repeats another one takes no room in the rule block; the block says how many were folded, `learn_list` shows all, and rules you taught are never folded (`"off"` keeps every copy) |
 | `memory.rule_authority_order: "enforce"` (default) | Unchanged | Rules saved as yours (`learn_add`, dashboard, CLI) come first in the rule block, then inferred rules (`"off"` keeps the old order) |
-| `memory.member_lesson_dedup: "enforce"` | A private store skips a lesson that copies a stored one, and retires a new near-copy before a dashboard turn sees it (turning it off restores them); lessons you taught are never folded (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
+| `memory.member_lesson_dedup: "enforce"` (default) | A private store skips a lesson that copies a stored one, and retires a new near-copy before a dashboard turn sees it (turning it off restores them); lessons you taught are never folded (`"off"` keeps every copy) | Unchanged |
 | `memory.relevance_rule: "enforce"` (default) | Unchanged | Past findings, task facts and project and history sections join a new session only when they share a word of 3 or more letters, or a two-character Chinese, Japanese or Korean pair, with your first message; a fact also needs the private store's evidence check. The rule block is unchanged (`"off"` lets any shared word in, even a short one) |
 | `memory.dream: "propose"` | While no chat runs, an offline pass lists copies, near-copies, work status, old untagged rules, experiences no chat used for 30 days, and groups of three or more rules that say one topic in different words that it would clean up; read the list with `kirocrew memory dream list`, and mark a sample agree or disagree with `kirocrew memory dream label`. Nothing is applied, and lessons you taught are never proposed for change | Unchanged |
 | `memory.inject_memory: false` | Unchanged | Stored memory block withheld |
@@ -420,6 +420,14 @@ model's context instead of failing it.
   `memory.embedding_dim`, so switching provider or model regenerates every
   stored embedding in the background, the same as a model change in Settings.
   Moving the server to another URL does not.
+- **A server behind IAM.** For Ollama behind API Gateway (or another endpoint
+  that wants AWS Signature Version 4), set `memory.ollama_auth` to
+  `aws_sigv4` and `memory.ollama_aws_region`. Every request, the readiness
+  check included, is then signed. Credentials come from the AWS default chain,
+  or from the profile named in `memory.ollama_aws_profile`; config stores only
+  names. `memory.ollama_aws_service` defaults to `execute-api` (API Gateway).
+  A request that cannot be signed is not sent. Signing needs botocore
+  (`pip install "boto3>=1.34,<2"` in a source install).
 - **When the server is down, memory falls back to keyword search**, and picks
   vectors up again once the server answers. The log warns once per outage.
 - **The width must match.** If the model returns vectors of another width,

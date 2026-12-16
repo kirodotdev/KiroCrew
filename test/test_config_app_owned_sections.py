@@ -433,7 +433,8 @@ class TestEveryAppOwnedKeyHasAReader:
         from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 
         (tmp_path / "config.json").write_text(json.dumps({"dev_fleet": {"repo_path": "/opt/kc"}}))
-        monkeypatch.setattr(L, "config_dir", lambda: tmp_path)
+        # The copy reads its config file under the data home its context names.
+        monkeypatch.setattr("kiro_crew.apps.builtins.dev_fleet._host.data_home", lambda: tmp_path)
         monkeypatch.delenv("KIROCREW_DEVFLEET_REPO", raising=False)
 
         assert repository_mod._configured_main_repo() == "/opt/kc"

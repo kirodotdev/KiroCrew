@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from kiro_crew.cli_setup import (
     _configured_port,
     _maybe_setup_custom_domain,
@@ -34,6 +36,38 @@ class TestCustomDomainUsesConfiguredPort:
         _maybe_setup_custom_domain()
         out = capsys.readouterr().out
         assert "4321" in out
+
+
+class TestLegacyHostsEntryHint:
+    def _setup_output(self, monkeypatch, capsys, hosts):
+        monkeypatch.setenv("KIROCREW_PORT", "4321")
+        monkeypatch.setattr("kiro_crew.cli_setup.Path", lambda *a, **kw: hosts)
+        _maybe_setup_custom_domain()
+        return capsys.readouterr().out
+
+    def test_hint_is_one_in_place_root_edit(self, monkeypatch, capsys, tmp_path):
+        hosts = tmp_path / "hosts"
+        hosts.write_text("127.0.0.1 localhost\n127.0.0.1 mesh.claw\n", encoding="utf-8")
+        out = self._setup_output(monkeypatch, capsys, hosts)
+        hint = out.split("Legacy mesh.claw entry found in /etc/hosts.\n", 1)[1]
+        assert hint.splitlines()[:2] == [
+            "  To remove it: sudo sed -i.bak '/mesh\\.claw/d' /etc/hosts",
+            "  (the original is kept as /etc/hosts.bak)",
+        ]
+        assert not any(fragment in hint for fragment in ("/tmp/", " > ", " mv "))
+
+    @pytest.mark.parametrize(
+        "hosts_text", ["127.0.0.1 localhost\n", None], ids=["no-entry", "unreadable"]
+    )
+    def test_no_hint_without_a_readable_legacy_entry(
+        self, monkeypatch, capsys, tmp_path, hosts_text
+    ):
+        hosts = tmp_path / "hosts"
+        if hosts_text is not None:
+            hosts.write_text(hosts_text, encoding="utf-8")
+        out = self._setup_output(monkeypatch, capsys, hosts)
+        assert "mesh.claw" not in out
+        assert "To remove it" not in out
 
 
 class TestDashboardUrlUsesConfiguredPort:

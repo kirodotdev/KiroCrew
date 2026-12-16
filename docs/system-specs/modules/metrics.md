@@ -895,7 +895,7 @@ not PATCH-writable; the config view masks it).
 | `kirocrew.crew.export.lag` | histogram (ms) | — | Same module, `on_fold_advanced`; one observation per delivery an `_EXPORTERS` row actually handled, so the session-scoped deliveries for other folds that reach the same callback are not timed. Self-timing, so "the export is not slow" is read rather than asserted. SDK default boundaries for now — this instrument is deliberately absent from `_HISTOGRAM_BUCKETS_MS` until a real install's deliveries are measured. |
 | `kirocrew.crew.session.tree.depth` | counter | `depth` (closed: `0`, `1`, `2`, `3+`) | Same module, from the crew log's `otel_session_tree` fold; one add per session this process can prove is new to it, bucketed by that session's BIRTH depth as `session/opened.depth` recorded it (`crew_log/otel_session_tree_fold.py::depth_observation` / `depth_bucket`). A counter per bucket label rather than a histogram, so the distribution survives backends that do not keep explicit histogram buckets. A session whose depth could not be established (the tree unseeded, the reading `incomplete`, a creator cited with no log, a cycle) carries no `depth` and is left OUT of the distribution rather than defaulted to 0, roots included, so it is never censored on one side only. |
 | `kirocrew.crew.session.tree.child` | counter | `parent_kind` (the creator session's `agent_kind`, same closed set as `kirocrew.crew.session.started`), `nth` (closed: `1`, `2`, `3`, `4-7`, `8+`) | Same module and fold; one add per child session a creator makes, read from the `session/spawned` entries on the creator's own log. `nth` is the child's ordinal among its creator's children (`otel_session_tree_fold.py::nth_bucket_counts`). Creators with at least `k` children = the sum of adds at `nth >= k`, so the width distribution is read without waiting for a creator to end. Same never-over-count rule: a creator not provably new to this process is baselined on first sight. |
-| `kirocrew.crew.session.tree.roots` | gauge | — | `crew_log/otel_session_tree_roots.py::register_session_tree_gauge`, registered from `provider.py` beside `register_inventory_gauges` / `register_process_gauges` and so collected on the reader's own thread. How many roots in the folded session tree have at least one child — the count of trees that actually branch, read by folding the in-memory tree once per collection (bounded by `TREE_UNIT_CAP`). A reading the tree cannot give yields a gap, never a `0`, on the same condition the depth counter withholds an add. |
+| `kirocrew.crew.session.tree.roots` | gauge | — | `crew_log/otel_session_tree_roots.py::register_session_tree_gauge`, registered from `provider.py` beside `register_inventory_gauges` / `register_process_gauges` and so collected on the reader's own thread. How many roots in the folded session tree have at least one child — the count of trees that actually branch, read by folding the in-memory tree once per collection (bounded by `TREE_UNIT_CAP`). A child counts while it holds a log of its own or a child with a log hangs under it: the node a creator's `session/spawned` places for a child with no log (its first turn not run yet, or its history deleted) does not count on its own, so a conductor drops out once no session the folded tree places under it still has a log. A reading the tree cannot give yields a gap, never a `0`, on the same condition the depth counter withholds an add. |
 | `kirocrew.process.threads.python` | gauge | — | `metrics/process_gauges.py::register_process_gauges`, callbacks run only at reader collection (no polling threads). `threading.active_count()`. |
 | `kirocrew.process.threads.os` | gauge | — | Same module; `platform_compat.process_thread_count(os.getpid())` — OS-level count that catches native pools (ggml, grpc) invisible to `threading`. Linux-only; None elsewhere (gap, not zero). |
 | `kirocrew.process.open_fds` | gauge | — | Same module; delegates to `platform_compat.count_open_fds` (shared with gatewayd's zombie-diagnostic `fd_count`): `/proc/self/fd` or `/dev/fd` entry count minus the enumeration fd; Windows reports the kernel handle count (platform-dependent semantics). |
@@ -1409,7 +1409,7 @@ Each row (`_build_token_record`) carries:
 | `transcript` | str | the key of the transcript the dashboard tab writes to (`slot_history_key(slot)`). A tab linked to another session (a task review, a workflow, a cron run) writes under a key its slot name cannot reach, and the row is the one record that outlives the tab, so this is how the Telemetry card finds a closed tab's transcript. Written by the dashboard's two write sites (the complete path and the abnormal-end seam); every other writer leaves the key off, and rows written before the field have none |
 | `harness` | str | the effective harness of the session the turn ran on, in the `kirocrew.harness` vocabulary (`metrics.harness.harness_of(model_source)`, the same value that labels the turn samples): `kiro`, `kas`, `codex`, …, or `claude_code` on the Claude Code seam. It is what tells a Codex turn from a kiro-cli one, since both record `provider: acp`; Session Activity counts sessions by it (`usage_store._SHARD_COUNTED_HARNESSES`). Written by every writer that passes `model_source`; a writer that passes none, an unresolved harness (`unknown`), and rows written before the field leave the key off |
 | `acp_session_id` | str | the ACP session the turn ran in (`crew_log.emit_state.session_id_of(model_source)`): one per conversation, where a cron job, a heartbeat or a channel thread reuses one `slot` for every run. Session Activity keys a row-counted session by it first (`usage_sessions._shard_sessions`). Written by every writer that passes `model_source`; a provider with no session yet, a writer that passes none, and rows written before the field leave the key off |
-| `tool_calls` | int | how many tool calls the turn ran (`usage.read_tool_calls(model_source)`: the length of the provider's per-turn `last_prompt_stats.tool_calls`). Session Activity adds it up per row-counted session, so a KAS session keeps its tool calls once the engine deletes its record. Written by every writer that passes `model_source`; a provider with no per-turn stats, a writer that passes none, and rows written before the field leave the key off |
+| `tool_calls` | int | how many tool calls the turn ran (`usage.read_tool_calls(model_source)`: the length of the provider's per-turn `last_prompt_stats.tool_calls`, which `AcpClient` fills and, on a shared runtime, `AcpSessionHandle`; the handle counts each call the session's own `tool_call` frames open once, so a frame repeating an id the turn counted, a native child's call, an ownerless fan-out copy and a sub-agent spawn the chat shows as the child's card add none). Session Activity adds it up per row-counted session, so a KAS session keeps its tool calls once the engine deletes its record. Written by every writer that passes `model_source`; a provider with no per-turn stats, a writer that passes none, and rows written before the field leave the key off |
 | `reasoning_effort` | str | the reasoning effort the turn's caller asked its session for, under the name the chat slot and the sub-agent run record keep it. A dashboard chat turn writes the level its allocation carried at admission (`turn_stats._turn_effort`), so a level picked while the reply streams, which the session takes at the next turn, is on the next turn's row; a sub-agent run writes its per-spawn level when it is one the gateway knows (`get_reasoning_effort_values`). It is what was asked: a level a model does not offer is not what ran, and a level that comes from configuration alone (a crew's own, the `agent.role_efforts` pin, a workspace default) is not on the row. Every other writer, a turn that named no level, and rows written before the field leave the key off. Read by `kirocrew usage --by effort` (`usage_series._row_from`), which groups a row by it only when it has a level's shape (`chat_persistence._SAFE_EFFORT_RE`); any other value is unattributed |
 
 The `surface` / `agent` / `context_used` / `context_window` / `context_sum` fields and
@@ -1675,7 +1675,11 @@ fail the read: `_parse_token_history` reads a token or `cost` field that is not 
 finite number (a null, a string, an int wider than a double) as 0;
 `cost_breakdown` counts a row with no credits as a turn that billed none and
 skips one whose `credits` is not a finite number, and `slot_spend` skips both,
-all through `usage_spend._finite_number`.
+all through `usage_spend._finite_number`. One row's bad name does not fail it
+either: `_parse_token_history` reads a `model` or `provider` that is not a string
+(a null, a number, a bool, a list, an object) as a missing one, so the row still
+counts in the totals and the daily rows, and only the groupings by that name
+leave it out.
 
 **Subagent turns are excluded from both readers.** `usage.is_session_slot(slot)`
 drops any row whose `telemetry_channel_of` is `subagent`, at the point the row is
@@ -1899,7 +1903,9 @@ ints are accepted directly because `math.isfinite` would overflow on an
 oversized int; a non-finite float is dropped).
 
 **Per-turn usage rows for one session.** `usage.slot_turn_usage(slot, days)` is
-the per-turn drill-down under `slot_spend`'s aggregate: one row per turn with
+the per-turn drill-down under `slot_spend`'s aggregate: one row per turn, oldest
+first by `ts` (whatever order the directory lists the daily shards in, and when a
+change of the host's time zone puts a later turn in an earlier day's shard), with
 `ts`, `model`, and the numeric fields named by `usage.TURN_USAGE_FIELDS`
 (tokens in/out, cache create/read, `credits`, `cost`, `duration_ms`, and the
 context meter pair), plus `delivered` when the row carries a boolean one (the
@@ -1961,10 +1967,18 @@ file's mtime and reread at most once a minute while the file keeps changing) and
 `prs`, and for the owner `merged`, `unchecked` and `per_merged`. `outcome_scan` on the cost
 block says how many rows were read; a window that delivered nothing returns the block
 unchanged. A row's command is the `command` argument in its `meta.input`, or its title when
-there is none, since a long title can arrive cut short. A commit counts when a shell tool
-row ran `git commit` and its `meta.output` holds git's `[branch sha]` summary line (the line
-after it gives the changed lines). A `git commit -q` prints no summary line, so a quiet
-commit is not counted: nothing else in the row says which commit, if any, that call made.
+there is none, since a long title can arrive cut short; a command that is only the shell
+line that ran a script (`<shell> -c|-lc <script>` for `sh`, `bash` or `zsh`, as codex
+records `/bin/zsh -lc '...'`) is read as that script when the script is quoted so that
+the shell passes it on as written (single quotes, or double quotes holding no `$`,
+backtick or backslash). A commit counts when a shell tool
+row ran `git commit` and its `meta.output` holds git's `[branch sha]` summary line (the
+statistics line under it gives the changed lines, read past any ` Author:` and ` Date:`
+lines and, when git guessed who commits, its ` Committer:` line and the advice under it,
+whose last line, `git commit --amend --reset-author`, is among the first 16 lines after
+` Committer:`, comes below a `git config --global` command and is followed by one blank
+line). A `git commit -q` prints no summary line, so a quiet commit is not counted: nothing
+else in the row says which commit, if any, that call made.
 An amend, a preview (`--dry-run` and the
 formats that imply it: `--short`, `--porcelain`, `--long`, `-z`/`--null`) or any other
 output does not count. Commands are read by the shared shell reader
@@ -2444,7 +2458,11 @@ taken once the item's `closed_at` is at or before the current round's `round_sta
 round's anchor links to the previous round's. `bind_turn` finds the anchor by reading
 the board header (the worker's through its binding) on a worker thread, so nothing is
 kept open and a restart re-derives the same ids; a turn a delivered run joins (a
-sub-agent completion) keeps that join. Anchors are written only by the ledger write
+sub-agent or workflow completion) keeps that join, and its spend goes to the round's
+or item's roll-up all the same, the one roll-up that sums it (a conductor turn that
+ends after its round advanced finds the round's roll-up closed, as any turn does).
+Anchors are written
+only by the ledger write
 that brings their key into being, so nothing is written twice: the board's first
 write, a goal write that changes the goal key or the round (it re-emits each item
 still open under the new round, and ends the old round `conductor_mode outcome advanced`), and
@@ -2573,16 +2591,25 @@ output, file paths, MCP server or tool names, exception messages, span events.
 Always on and independent of `telemetry.traces_enabled`. `watched` wraps the same
 two stream functions as `traced` and times the turn from Crew's side: start, first
 event, first model output (text, thought or tool call), the longest silence while
-no tool runs and no user ask is open, and the end. A normal turn writes nothing. A
+no tool runs and no user ask is open, and the end. A frame the shared runtime
+fanned out to every session on its process (`runtime_global`: the sub-agent
+roster, or an ownerless compaction, clear, agent-switch or steer echo) names no
+owner, so for every recipient, the session it came from included, it neither ends
+a silence nor counts as the turn's first event or in its event count. An MCP
+registration frame is read whatever that flag says, since it also marks a lone
+session's own sessionless frame. A normal turn writes nothing. A
 turn logs one WARNING line, `turn-anomaly <json>`, when its first
 output took over `FIRST_OUTPUT_SLOW_SECS` (30 s) or never came on a turn that ran
-that long, its longest model silence was over `MODEL_GAP_SLOW_SECS` (60 s), the
+that long, its first output came in time but its first visible output (a text chunk
+with more than whitespace, or a tool call; a thought does not count) took over that
+or never came on a turn that ran that long (`slow_first_visible`), its longest model silence was over `MODEL_GAP_SLOW_SECS` (60 s), the
 stream carried a `retry_wait` status, a model fallback or an MCP start failure, it
 stopped on `timeout`, `stale_recover` or an `error:` reason, or the stream raised.
 A watchdog completion carrying `stale_idle_secs` adds `stale_turn_end` to the
 reasons and records the idle duration, without changing its `end_turn` stop reason. A
 line holds the session key, backend, model, the reasons, the timings in seconds,
-event and tool-call counts, notice counts, the stop reason and the exception class
+event and tool-call counts (`first_output_s` counts a thought, `first_visible_s`
+does not), notice counts, the stop reason and the exception class
 name; never prompt text, tool data or an exception message. The line goes through
 the normal logger, so in the gateway it lands in `gateway.log` (`grep turn-anomaly`
 finds it), and that log's own rollover and owner-only mode bound and guard it; the

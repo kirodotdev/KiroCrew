@@ -308,13 +308,16 @@ def tool_input_screen(
     normalized: str,
     judged_title: str,
     _denied_regexes: list[str] | None,
+    waived: "frozenset[str]" = frozenset(),
 ) -> tuple[str, str, str, str] | None:
     """The title and tool-input tiers of a permission request: ``(kind, reason, matched, tier)``.
 
     The one screen :func:`_resolve_permission` runs on every chat turn's request,
     and :func:`kiro_crew.kas_workflows.policy.step_input_denial` runs on a workflow
     step's, so the two cannot drift. Blocking (regex and path resolution): call it
-    off the event loop. ``None`` when nothing refuses the call.
+    off the event loop. ``None`` when nothing refuses the call. *waived* are the
+    deny-rule keys a cron job's owner allowed for it, already filtered by
+    :func:`~kiro_crew.security.deny_waiver.waivable_keys`.
     """
     # Defense-in-depth: the title AND every string in event.tool_input go through
     # the same three predicates. The title usually carries the full path/command
@@ -549,6 +552,12 @@ def tool_input_screen(
             _other = set(command_shaped_strings(_rest, body_keys=frozenset()))
             _prose_strings = frozenset(body for body in _bodies if body not in _other)
 
+    # A remote workspace runs the command under its guest's ``sh``, whatever this
+    # gateway runs. Only ``build_permission_event`` tags a call as that guest's.
+    from kiro_crew.platform.guest_paths import guest_root
+
+    _posix_shell = guest_root(getattr(event, "raw_tool_params", None)) is not None
+
     def _scan_off_loop() -> tuple[str, str, str, str] | None:
         # One worker hop for the title and the whole tool_input loop. Both are
         # regex-heavy over agent-supplied text; on the event loop a ~9 KB shell
@@ -575,6 +584,8 @@ def tool_input_screen(
             bash_subject=(
                 _normalize_tool_name(judged_title) if judged_title != normalized else None
             ),
+            waived=waived,
+            posix_shell=_posix_shell,
         )
         if title_hit is not None:
             return (title_hit[0], title_hit[1], judged_title, "always_deny")
@@ -588,7 +599,7 @@ def tool_input_screen(
             operator_regexes = hooks.operator_denied_regexes()
             if operator_regexes:
                 shown_reason = is_denied_synthesized_target(
-                    normalized, operator_regexes, segments=True
+                    normalized, operator_regexes, segments=True, waived=waived
                 )
                 if shown_reason:
                     return ("regex", shown_reason, normalized, "always_deny")
@@ -632,6 +643,8 @@ def tool_input_screen(
                 _denied_regexes,
                 exempt_command=_path_tier_exempt(event),
                 prose=_prose_strings,
+                waived=waived,
+                posix_shell=_posix_shell,
             )
             if input_hit is not None:
                 if input_hit[0] == "oversize" and size_params is not None:
@@ -639,7 +652,7 @@ def tool_input_screen(
                 return (*input_hit, "always_deny_input")
         if _path_free_strings:
             fetch_hit = _first_tool_input_denial(
-                _path_free_strings, _denied_regexes, path_rule=False
+                _path_free_strings, _denied_regexes, path_rule=False, waived=waived
             )
             if fetch_hit is not None:
                 return (*fetch_hit, "always_deny_input")
@@ -694,13 +707,20 @@ async def _resolve_permission(
     agent: str = "",
     app: str = "",
     app_run: tuple[str, str] = ("", ""),
-    on_decision: Callable[[str, str, str], None] | None = None,
+    on_decision: Callable[[str, str, str, str], None] | None = None,
     spec_floor: Callable[[LLMEvent], Awaitable[tuple[str, bool] | None]] | None = None,
     also_agent: str = "",
     turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
     turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
+    deny_waivers: frozenset[str] = frozenset(),
 ) -> bool:
     """Resolve a tool permission request. Returns True if approved.
+
+    *deny_waivers*, when given, are deny-rule refusal keys the turn's owner allowed
+    (a cron job's allowed rules, ``dashboard.cron_deny_allow``). A sub-agent's
+    request gets none. Each request drops every key a governance pin or the
+    companion overlay holds, then hands the rest to every deny tier, the hook gate
+    and the transport floor, which audit each waiver used or refuse.
 
     *turn_floor*, when given, is asked first of all (after a reject-all policy): the
     turn's own limits on what it may call (an app's pooled task: its allowlist and
@@ -729,8 +749,9 @@ async def _resolve_permission(
     governance deny, says nothing about the job: under its own harness the hook
     refuses the call with no gate decision at all.
 
-    *on_decision*, when given, receives ``(outcome, mechanism, reason)`` for the
-    single decision this call makes — the same values that reach the SEL audit
+    *on_decision*, when given, receives ``(outcome, mechanism, reason, tier)`` for the
+    single decision this call makes (``tier`` is the hook gate tier that refused,
+    the row's ``rule_id``, or ``""``) — the same values that reach the SEL audit
     row (``reason`` is the row's ``error``: the refusal text naming the rule that
     matched, empty for an approval).
     ``mechanism`` is one of ``"always_deny"`` / ``"always_deny_input"`` (the
@@ -748,9 +769,22 @@ async def _resolve_permission(
     approver. Note that the same regex match can land under either label — what
     decides it is whether the rule survives without its pin.
     """
+    # Never a sub-agent's call: the owner allowed the rule for the job's own agent.
+    from kiro_crew.dashboard.deny_override import (
+        client_accepts_deny_waivers,
+        request_is_agents_own,
+        request_waivers,
+    )
     from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
     from kiro_crew.sel import sel
     from kiro_crew.wrapper_chain import effective_agent
+
+    _waived = (
+        await asyncio.to_thread(request_waivers, deny_waivers)
+        if deny_waivers and request_is_agents_own(event)
+        else frozenset()
+    )
+    _waiver_kwargs: dict[str, Any] = {"deny_waivers": _waived} if _waived else {}
 
     def _log(outcome: str, **extra):
         # Single funnel for every decision path, so the sink cannot miss one.
@@ -758,7 +792,10 @@ async def _resolve_permission(
             _meta = extra.get("metadata") or {}
             try:
                 on_decision(
-                    outcome, str(_meta.get("mechanism") or ""), str(extra.get("error") or "")
+                    outcome,
+                    str(_meta.get("mechanism") or ""),
+                    str(extra.get("error") or ""),
+                    str(_meta.get("rule_id") or ""),
                 )
             except Exception:
                 logger.debug("on_decision sink failed", exc_info=True)
@@ -847,6 +884,8 @@ async def _resolve_permission(
                 type(provider), "approval_withdrawable", False
             ):
                 guard["withdraw_if"] = lambda: turn_withdrawal() is not None
+            if _waived and client_accepts_deny_waivers(provider):
+                guard["deny_waivers"] = _waived
             try:
                 approval_sent = await provider.approve_tool(event.request_id, **guard)
                 if approval_sent is not False:
@@ -980,10 +1019,16 @@ async def _resolve_permission(
             # restores the runaway this gate exists to catch.
             logger.debug("deny provenance unresolved; reporting unconditional", exc_info=True)
             return unconditional
-        return unconditional if would_deny(probe, denied_regexes=_unpinned) else "policy_deny"
+        from kiro_crew.platform.guest_paths import guest_root
+
+        # Read the probe as the screen read it: a remote workspace's ``sh`` runs it.
+        posix_shell = guest_root(getattr(event, "raw_tool_params", None)) is not None
+        if would_deny(probe, denied_regexes=_unpinned, posix_shell=posix_shell):
+            return unconditional
+        return "policy_deny"
 
     _hit = await asyncio.to_thread(
-        tool_input_screen, event, hooks, normalized, judged_title, _denied_regexes
+        tool_input_screen, event, hooks, normalized, judged_title, _denied_regexes, _waived
     )
     if _hit is not None:
         _kind, _reason, _matched, _tier = _hit
@@ -1059,6 +1104,7 @@ async def _resolve_permission(
             agent=agent,
             app=app,
             security_only=False,
+            **_waiver_kwargs,
         )
         if reason is not None:
             # The permission floor's verdict is a host deny on the call itself
@@ -1121,6 +1167,7 @@ async def _resolve_permission(
             # The agent that serves the session, so a bound grant's launch is checked.
             served_agent=effective_agent(provider),
             **hook_gate_kwargs(event),
+            **_waiver_kwargs,
             # READ_ONLY asks for the classifier's verdict alone: the gate skips
             # its grant tiers (`auto_approve_tools`, app-own-server), which vouch
             # for the caller rather than for the call's effect, so a grant that
@@ -1143,6 +1190,7 @@ async def _resolve_permission(
                 app_run=app_run,
                 served_agent=effective_agent(provider),
                 **hook_gate_kwargs(event),
+                **_waiver_kwargs,
                 classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
             )
             if also_result.action == TOOL_DENY or tool_result.action == TOOL_AUTO_APPROVE:

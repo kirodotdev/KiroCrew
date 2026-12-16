@@ -123,6 +123,50 @@ test("an adopted row opens nothing on a fresh start", async () => {
   mod.shutdownCrewCompanion();
 });
 
+/** The probes the companion's own interval makes over *ticks* 5 s ticks (one row each). */
+async function probesOver(t, wiring, ticks) {
+  const before = wiring.rows.length;
+  for (let i = 0; i < ticks; i += 1) {
+    t.mock.timers.tick(5_000);
+    await settle();
+  }
+  return before - wiring.rows.length;
+}
+
+test("a settled stand-down probes less and less, and every tick while a shell window is focused", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let focused = false;
+  const wiring = { rows: Array.from({ length: 40 }, () => [ADOPTED]) };
+  const mod = loadCompanion(wiring);
+  mod.initCrewCompanion({
+    backendUrl: "http://127.0.0.1:5476",
+    fetchGatewayAuth: async () => ({ value: "tok" }),
+    glog: () => {},
+    userActive: () => focused,
+  });
+  t.after(() => mod.shutdownCrewCompanion());
+  await settle();
+  assert.equal(await probesOver(t, wiring, 12), 2, "a flat 5 s tick probes 12 times a minute");
+  assert.equal(await probesOver(t, wiring, 24), 2, "then once a minute");
+  focused = true;
+  assert.equal(await probesOver(t, wiring, 2), 2, "a focused window brings back every tick");
+});
+
+test("an update install that does not proceed brings back every tick", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const wiring = { rows: [[ADOPTED], [ADOPTED], [ADOPTED], [BUILTIN], [BUILTIN], [BUILTIN]] };
+  const mod = loadCompanion(wiring);
+  init(mod, []);
+  t.after(() => mod.shutdownCrewCompanion());
+  await settle();
+  assert.equal(await probesOver(t, wiring, 8), 2, "settled: ticks are left out");
+  mod.suspendCrewCompanion();
+  mod.resumeCrewCompanion();
+  await settle();
+  assert.equal(mod.__calls.open, 1, "the resume's own tick reopens the windows");
+  assert.equal(await probesOver(t, wiring, 2), 2, "and the next ticks are not left out");
+});
+
 test("a row without origin is the built-in's, as before", async () => {
   const mod = loadCompanion({ rows: [[{ name: "crew-companion", enabled: true }]] });
   init(mod, []);

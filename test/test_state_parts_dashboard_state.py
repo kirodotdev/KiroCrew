@@ -377,6 +377,18 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "dashboard_user_ws_count": ("function", False, False, "(self) -> 'int'"),
     "delete_cron_folder": ("function", False, False, "(self, folder_id: 'str') -> 'bool'"),
     "delete_notification": ("function", True, False, "(self, ts: 'str') -> 'bool'"),
+    "deliver_ws_host_owners": (
+        "function",
+        True,
+        False,
+        "(self, msg_type: 'str', data: 'WsPayload') -> 'int'",
+    ),
+    "deliver_ws_host_owners_bytes": (
+        "function",
+        True,
+        False,
+        "(self, payload: 'bytes') -> 'int'",
+    ),
     "deliver_ws_owners": (
         "function",
         True,
@@ -654,8 +666,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "'bool' = False, run_task_id: 'str' = '', task_index: 'int | None' = None, "
         "on_host_decision: 'Callable[[str], object] | None' = None, person_only: "
         "'bool' = False, aws_first_use: 'str' = '', soft_confirm: 'str' = '', "
-        "soft_confirm_why: 'str' = '', deny_override: 'dict[str, str] | None' = None) "
-        "-> 'bool'",
+        "soft_confirm_why: 'str' = '', deny_override: 'dict[str, str] | None' = None, "
+        "requester: 'str' = '') -> 'bool'",
     ),
     "request_question": (
         "function",

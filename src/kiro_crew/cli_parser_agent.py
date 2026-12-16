@@ -250,6 +250,7 @@ Examples:
         help='Only list jobs in this existing Schedule-page folder, by name or id; "-" '
         "or --folder= lists jobs in no folder.",
     )
+    cron_list.add_argument("--json", action="store_true", help="Machine-readable output")
     cron_add = cron_sub.add_parser(
         "add",
         help="Add a cron job",
@@ -1254,9 +1255,7 @@ def register_memory_parser(sub: _Commands) -> None:
         default=None,
         choices=[
             "lesson_tier_policy",
-            "fact_origin_gate",
             "pref_kind_routing",
-            "member_lesson_dedup",
             "dream",
             "inject_lessons_per_turn",
             "lesson_triggers",

@@ -319,16 +319,16 @@ class TestPinnedModelSharing:
     def test_a_pinned_run_shares_on_a_per_session_model_backend(self, backend, pin):
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions, backend)
-        with _pin_cfg_patch():
-            plan = self._manager(sessions)._sharing_plan(self._info(**pin))
+        with _pin_cfg_patch() as load:
+            plan = self._manager(sessions)._sharing_plan(self._info(**pin), cfg=load.return_value)
         assert plan.shared is True
         assert plan.eff_model == _PIN
 
     def test_a_role_model_shares_like_a_per_spawn_one(self):
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions)
-        with _pin_cfg_patch(role_model=_PIN):
-            plan = self._manager(sessions)._sharing_plan(self._info())
+        with _pin_cfg_patch(role_model=_PIN) as load:
+            plan = self._manager(sessions)._sharing_plan(self._info(), cfg=load.return_value)
         assert (plan.eff_model, plan.shared) == (_PIN, True)
 
     def test_a_backend_without_the_capability_takes_a_dedicated_process(self):
@@ -336,16 +336,22 @@ class TestPinnedModelSharing:
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions, takes_model_per_session=False)
         manager = self._manager(sessions)
-        with _pin_cfg_patch():
-            assert manager._sharing_plan(self._info(model=_PIN)).shared is False
+        with _pin_cfg_patch() as load:
+            cfg = load.return_value
+            assert manager._sharing_plan(self._info(model=_PIN), cfg=cfg).shared is False
             # The same run without its model would share, so the pin is the reason.
-            assert manager._sharing_plan(self._info()).shared is True
+            assert manager._sharing_plan(self._info(), cfg=cfg).shared is True
 
     def test_a_parent_that_cannot_answer_takes_a_dedicated_process(self):
         """A double with no capability record reads as every capability withheld."""
         sessions = _mock_sessions(sharing_eligible=True)
-        with _pin_cfg_patch():
-            assert self._manager(sessions)._sharing_plan(self._info(model=_PIN)).shared is False
+        with _pin_cfg_patch() as load:
+            assert (
+                self._manager(sessions)
+                ._sharing_plan(self._info(model=_PIN), cfg=load.return_value)
+                .shared
+                is False
+            )
 
     @pytest.mark.parametrize(
         "effort",
@@ -359,9 +365,9 @@ class TestPinnedModelSharing:
         """A level is applied when a process starts, never to a session that joins one."""
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions)
-        with _pin_cfg_patch(**effort.get("cfg", {})):
+        with _pin_cfg_patch(**effort.get("cfg", {})) as load:
             plan = self._manager(sessions)._sharing_plan(
-                self._info(model=_PIN, **effort.get("info", {}))
+                self._info(model=_PIN, **effort.get("info", {})), cfg=load.return_value
             )
         assert plan.shared is False
 
@@ -370,8 +376,10 @@ class TestPinnedModelSharing:
         where the same pin is applied by the same function."""
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions)
-        with _pin_cfg_patch():
-            plan = self._manager(sessions)._sharing_plan(self._info(model=_PIN, keep=True))
+        with _pin_cfg_patch() as load:
+            plan = self._manager(sessions)._sharing_plan(
+                self._info(model=_PIN, keep=True), cfg=load.return_value
+            )
         assert (plan.eff_model, plan.shared) == (_PIN, False)
 
     @pytest.mark.asyncio
@@ -731,6 +739,52 @@ class TestSessionSharingSpawn:
         await _wait_until_awaited(handle.destroy, "handle.destroy")
 
     @pytest.mark.asyncio
+    async def test_a_shared_shutdown_that_never_returns_still_frees_the_slot(self):
+        """The slot is released once the bounded shutdown wait runs out."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        manager = SubagentManager(
+            sessions=sessions,
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+        shutdown_started = asyncio.Event()
+        shutdown_cancelled = asyncio.Event()
+
+        async def _shutdown_that_never_returns(_provider):
+            shutdown_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                shutdown_cancelled.set()
+                raise
+
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.subagent._RESET_TIMEOUT", 0.2),
+            patch.object(AcpSessionProvider, "shutdown", _shutdown_that_never_returns),
+        ):
+            info = manager.spawn("test task", parent_session_key="dashboard:slot1")
+            await _wait_until_done(info)
+            await async_wait_until(
+                shutdown_started.is_set, describe=lambda: "the shared shutdown never started"
+            )
+            await async_wait_until(
+                lambda: manager._running_count == 0 and info.id not in manager._tasks,
+                describe=lambda: f"slot still held: running={manager._running_count}",
+            )
+            await async_wait_until(
+                shutdown_cancelled.is_set, describe=lambda: "the hung shutdown was not cancelled"
+            )
+
+        # Cancelling the teardown's shutdown spends no recovery budget.
+        assert not info._cancel_retry_used
+        # A completed run keeps its clean record; the unfinished close is logged.
+        assert info.outcome == "completed"
+        assert not info.error
+
+    @pytest.mark.asyncio
     async def test_legacy_path_when_sharing_off(self):
         """When session_sharing=False, legacy get_or_create path is used."""
         sessions = _mock_sessions(sharing_eligible=True)
@@ -918,6 +972,64 @@ class TestSessionSharingReaper:
         sessions.reset.assert_not_awaited()
         assert info._reap_started is True
         assert "reap1" not in manager._reaps_in_flight
+
+    @pytest.mark.asyncio
+    async def test_force_reap_finishes_when_the_shared_shutdown_never_returns(self):
+        """A hung shared shutdown is cut at the bound, and the reap finishes and frees the run."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        manager = SubagentManager(
+            sessions=sessions,
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+        shutdown_cancelled = asyncio.Event()
+
+        async def _shutdown_that_never_returns():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                shutdown_cancelled.set()
+                raise
+
+        mock_provider = MagicMock()
+        mock_provider.shutdown = _shutdown_that_never_returns
+        info = SubagentInfo(
+            id="reap-hung",
+            task="long task",
+            parent_session_key="dashboard:slot1",
+            _session_sharing=True,
+            _shared_provider=mock_provider,
+        )
+        run_task = MagicMock(done=MagicMock(return_value=False))
+        manager._agents["reap-hung"] = info
+        manager._tasks["reap-hung"] = run_task
+
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.subagent._RESET_TIMEOUT", 0.2),
+        ):
+            reap = asyncio.ensure_future(manager._force_reap("reap-hung", info, 1800.0))
+            try:
+                await async_wait_until(
+                    reap.done, describe=lambda: "the reap is still awaiting the shared shutdown"
+                )
+            finally:
+                reap.cancel()
+            reap.result()
+            await async_wait_until(
+                shutdown_cancelled.is_set, describe=lambda: "the hung shutdown was not cancelled"
+            )
+
+        # The run task is cancelled and its slot freed once the bound runs out.
+        run_task.cancel.assert_called_once()
+        assert "reap-hung" not in manager._tasks
+        assert "reap-hung" not in manager._reaps_in_flight
+        assert info.done is True
+        # No process of this run's is left and the runtime is the parent's, so the
+        # cut shutdown is not a kill failure that would hold the conversation.
+        assert not info._kill_unconfirmed
+        assert "kill failed" not in (info.error or "")
 
     @pytest.mark.asyncio
     async def test_force_reap_legacy_calls_reset(self):
@@ -1611,7 +1723,7 @@ class TestPlacementLogLine:
             agent="kirocrew",
             **info_kwargs,
         )
-        with _pin_cfg_patch():
-            plan = manager._sharing_plan(info)
+        with _pin_cfg_patch() as load:
+            plan = manager._sharing_plan(info, cfg=load.return_value)
 
         assert (plan.shared, plan.reason) == (not reason, reason)

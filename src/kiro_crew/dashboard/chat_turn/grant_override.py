@@ -70,9 +70,7 @@ async def _answer_override_by_grant(
         event.request_id, deny_waivers=_override_waivers(turn, offer)
     )
     if approval_sent is False:
-        _audit_approve_refused(
-            turn.client, sel, session_key=turn.session_key, agent=turn.slot.agent, event=event
-        )
+        _audit_approve_refused(turn, sel, event)
         return _Flow.CONTINUE
     _wt_note_approved(turn, event)
     # Written only once the transport took the approval: a call ran with a rule aside.

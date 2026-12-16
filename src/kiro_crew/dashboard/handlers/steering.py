@@ -1141,11 +1141,22 @@ def _apply_declaration(content: str, body: dict[str, Any]) -> str:
     except ValueError as exc:
         raise _DeclarationError(str(exc), "steering_field_unrepresentable") from exc
 
+    # The edit may change only the fields it names. Removing a key can hand the
+    # line kept below it to a block scalar above, which then reads it as content.
+    # Checked against the RESULT, like the pattern check below.
+    fields, _ = split_frontmatter(out, STEERING_LOADER)
+    before, _ = split_frontmatter(content, STEERING_LOADER)
+    unnamed = (before.keys() | fields.keys()) - updates.keys()
+    if any(before.get(k) != fields.get(k) for k in unnamed):
+        raise _DeclarationError(
+            "this edit would also change another front-matter field",
+            "steering_edit_changes_other_field",
+        )
+
     # A fileMatch document with no pattern can never match, so it would be
     # withheld forever with nothing to explain why. Checked against the RESULT,
     # so a request that only flips the mode passes when the document already
     # carries a pattern.
-    fields, _ = split_frontmatter(out, STEERING_LOADER)
     resolved = _INCLUSION_CANONICAL.get(fields.get("inclusion", "").strip().lower(), "")
     if resolved == "fileMatch" and not fields.get("fileMatchPattern", "").strip():
         raise _DeclarationError(

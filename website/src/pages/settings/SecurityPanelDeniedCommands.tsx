@@ -232,6 +232,9 @@ function CustomDenyRow({ rule, onToggle, onEdit, onDelete, menu, error, errorHan
           {/* The note is what the agent is shown when this rule fires, so surface it
               next to the pattern it explains rather than only in the edit dialog. */}
           {rule.note ? <p className="mt-0.5 text-[11px] text-muted whitespace-pre-wrap break-words">{rule.note}</p> : null}
+          {/* A consequence the owner must know before relying on the rule, so it
+              stays visible in the warn tone rather than muted or in a tip. */}
+          {rule.capped === true ? <p className="mt-0.5 text-[11px] text-warn">{i18nT('pages.settings.securityPanel.custom_rule_capped')}</p> : null}
         </div>
         <Toggle checked={rule.enabled} onChange={onToggle} label={rule.pattern} />
         <DropdownMenu>
@@ -658,8 +661,9 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
       </div>
       {/* What a live YOLO does to these rules, in the same danger color as the
         * YOLO mode text: a rule that offers an override card is allowed once with
-        * no card; floors, the credential and self-protection families,
-        * governance pins and sub-agent calls get no card. */}
+        * no card, sub-agent calls and background turns of the chat included;
+        * floors, the credential and self-protection families and governance
+        * pins get no card. */}
       <div className="text-[12px] text-danger mb-2 leading-relaxed" data-testid="denied-yolo-unlocked">
         {i18nT('pages.settings.securityPanel.yolo_skips_unlocked_deny_rules')}
       </div>

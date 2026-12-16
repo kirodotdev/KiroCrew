@@ -10,6 +10,7 @@ import { useExplorePreview } from '../../hooks/usePreviewFlag'
 import { useCloseAction } from '../../hooks/useCloseAction'
 import { useTrayIcon } from '../../hooks/useTrayIcon'
 import { useMinimizeToTray } from '../../hooks/useMinimizeToTray'
+import { usePetContentProtection } from '../../hooks/usePetContentProtection'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { STANDALONE_REOPEN_KEY, isStandaloneDisplay } from '../../lib/standaloneLastRoute'
 import { REVERSE_TRACKPAD_SWIPE_KEY, shellNaturalScrolling } from '../../lib/scrollTouch'
@@ -43,6 +44,10 @@ export function GeneralSettings() {
   } = useMinimizeToTray(trayIcon.show)
   // Offered only where a tray can bring the window back (never on macOS).
   const minimizeToTrayOffered = minimizeToTraySupported && minimizeToTray.offered
+  const {
+    petContentProtection, petContentProtectionSupported, petContentProtectionPending,
+    petContentProtectionFailed, setPetContentProtection,
+  } = usePetContentProtection()
   // "Show search in the top bar", on by default. useAppShell reads the same key
   // to draw the header, and usePersistedBool keeps the two readers in step.
   const [topbarSearch, setTopbarSearch] = usePersistedBool('mc-topbar-search', true)
@@ -214,8 +219,8 @@ export function GeneralSettings() {
         </SettingsCard>
       </SettingsSection>
       {/* Desktop app only: shown once the main process answers for the main
-          window's dashboard (useCloseAction, useTrayIcon, useMinimizeToTray),
-          local or remote gateway. */}
+          window's dashboard (useCloseAction, useTrayIcon, useMinimizeToTray,
+          usePetContentProtection), local or remote gateway. */}
       {closeActionSupported && (
         <SettingsSection title={i18nT('pages.settings.displayPanel.desktop_app')}>
           <SettingsCard>
@@ -281,6 +286,24 @@ export function GeneralSettings() {
             )}
             {/* No hand-off, for the same Import / Export file as the close row above. */}
             {minimizeToTrayFailed && (
+              <ErrorNotice
+                variant="inline"
+                message={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_save_failed')}
+              />
+            )}
+            {petContentProtectionSupported && (
+              <SettingsToggle
+                /* no-config-key: desktop app store, not config.json */
+                settingId="general.hide-pets-from-screen-capture"
+                label={i18nT('pages.settings.displayPanel.hide_pets_from_screen_capture')}
+                hint={i18nT('pages.settings.displayPanel.hide_pets_from_screen_capture_desc')}
+                checked={petContentProtection}
+                disabled={petContentProtectionPending}
+                onChange={setPetContentProtection}
+              />
+            )}
+            {/* No hand-off, for the same Import / Export file as the close row above. */}
+            {petContentProtectionFailed && (
               <ErrorNotice
                 variant="inline"
                 message={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_save_failed')}

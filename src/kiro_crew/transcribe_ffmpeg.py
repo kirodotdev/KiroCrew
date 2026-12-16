@@ -1072,6 +1072,18 @@ _DEMUXER_BY_SUFFIX = {
     ".mkv": "matroska,webm",
     ".aac": "aac",
     ".wma": "asf",
+    ".amr": "amr",
+    ".spx": "ogg",
+    ".wave": "wav",
+    ".3gp": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".3g2": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".m4b": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".mka": "matroska,webm",
+    ".weba": "matroska,webm",
+    ".aif": "aiff",
+    ".aiff": "aiff",
+    ".aifc": "aiff",
+    ".caf": "caf",
 }
 
 
@@ -1110,13 +1122,15 @@ def _input_suffix(audio_path: str) -> str | None:
 
 
 def _forced_demuxer_args(audio_path: str) -> tuple[str, ...]:
-    """``("-f", <demuxer>)`` for a recognized audio suffix, else ``()``.
+    """``("-f", <demuxer>)`` for a recognized audio suffix; OSError otherwise.
 
-    Every import-admissible suffix (``k.IMPORT_AUDIO_EXTENSIONS``) is covered,
-    so an attacker-influenced import input is ALWAYS decoded by the demuxer its
-    validated name promises — never by content sniffing. The empty fallback is
-    reachable only for the gateway's own internal temp files, whose names this
-    process chose itself.
+    Every input is decoded by the demuxer its suffix promises, never by content
+    sniffing. That covers every import-admissible suffix
+    (``k.IMPORT_AUDIO_EXTENSIONS``), every suffix a channel gives a voice note
+    FFmpeg can read, the common audio names of the containers the shipped decoder
+    reads, the suffixes the WAV and Apple native paths take, and the gateway's own
+    temp files. A suffix taken from a sender's file name can be anything, so an
+    unmapped one is refused rather than probed.
     """
     suffix = _input_suffix(audio_path)
     if suffix is None:
@@ -1138,7 +1152,7 @@ def _forced_demuxer_args(audio_path: str) -> tuple[str, ...]:
             # Refuse: a rename may only ever cause a loud refusal, never a
             # sniffed playlist.
             raise OSError(f"descriptor input {audio_path} resolved to unmapped suffix {suffix!r}")
-        return ()
+        raise OSError(f"no demuxer is pinned for {audio_path} (suffix {suffix!r})")
     return ("-f", demuxer)
 
 

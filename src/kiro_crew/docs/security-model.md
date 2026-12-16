@@ -73,18 +73,39 @@ read once when Kiro Crew starts, so a change takes effect at the next restart.
 A Bot's chat and its workers follow the Bot's own **Permissions** mode instead,
 and a Bot with none set opens in Trust, which approves every call.
 
+A mode, a Bot's **Permissions** included, decides only the calls that would ask.
+On the Kiro CLI and KAS, a tool the chat's agent pre-approves in its
+`allowedTools` runs without asking in Normal, Reads and Trust alike. The default
+agent, which dashboard chats and a Bot's own chat are built from, pre-approves,
+among others, Kiro Crew's own tools (`@kirocrew-core`: sending messages, the
+browser, memory, artifacts and the rest), `web_fetch`, `web_search`, the
+schedule tools that list, pause, resume and trigger a job or remove one or all
+of them, and the guide and Bot self-service tools; a Bot's own chat also
+pre-approves its work-ledger tools. The browser's `js`, `cdp`, `http_get` and
+`upload` steps still ask on their own card unless the chat trusts all tools or
+YOLO is on ([Browser control](browser-control.md#what-the-agent-can-do-to-a-page)),
+and a governance policy that covers a pre-approved tool takes its pre-approval
+away. To make Kiro Crew's own tools ask, name one of them in
+`hooks.confirm_tools` (for example `@kirocrew-core/send_message`). From the next
+restart every agent Kiro Crew builds, a Bot's own chat included, loses the whole
+`@kirocrew-core` pre-approval, and those tools reach the approval prompt like
+any other. That covers `@kirocrew-core` only: the schedule, guide and Bot tools
+need a pattern of their own.
+
 In interactive mode you can approve a call once, trust that exact command, trust
 a command pattern, trust read-only commands, or trust everything for the
 session. An MCP tool's card can also always allow that one tool: that grant is
 saved to your config, applies in every chat, and stays until you remove it in
 **Settings → Security**. A separate ad-hoc "auto-approve" (YOLO) escalation
 turns prompting off in every chat for the `agent.yolo_duration` window (6 hours
-by default, or until you stop Kiro Crew). In a dashboard chat you drive, YOLO
+by default, or until you stop Kiro Crew). The YOLO card in
+**Settings → Security** turns it on, and its Turn off ends it in every chat while
+each chat keeps its own Normal, Reads or Trust. In a dashboard chat you drive, YOLO
 also passes your unlocked deny rules (the denied-command rules that offer an
 override card, described below); the always-on floors, the credential and
 self-protection rules, and the rules a governance policy pins still refuse. A YOLO grant is kept across a restart, an
 update, a crash or a reboot, and so are a chat's trust-everything and
-trust-read-only modes; only a stop you choose (`kirocrew stop`, Quit in the
+trust-read-only modes; of the ways Kiro Crew exits, only a stop you choose (`kirocrew stop`, Quit in the
 desktop app, or Ctrl+C on a gateway in your terminal) ends them early. A
 declared auto-approve (`kirocrew gateway --approval yolo`,
 `agent.dangerously_skip_permissions`) is armed again at every start. Apart
@@ -114,7 +135,7 @@ and your own patterns.
 
 **You can waive most of these rules yourself, one call or one chat at a time.**
 When a denied-command rule refuses a shell command in a dashboard chat you are
-driving on the Kiro CLI, KAS or Claude harness, and `agent.deny_override` is on
+driving, and `agent.deny_override` is on
 (the default), the chat shows a card with **Allow once**, **Allow for this
 session** and **Deny**. An allow runs the gate again with only that one rule
 waived, so any other rule the command breaks still refuses it, and each waiver
@@ -139,7 +160,11 @@ ordinary calls but leaves these cards for you until you pick Trust again. A per-
 `mkfs`, `dd` onto a device, any push the protected-branch rules refuse, and a
 reverse shell. A live YOLO answers those too, the same way as every other rule
 with a card. A refusal that never offers a card stays refused under YOLO as well. A chat started by an app, a cron job or a messaging channel gets
-no card; neither does a chat on any other harness.
+no card, and neither does a call whose exact command text the harness does not
+hand to Kiro Crew. A cron run's refusal still tells you: you get a notice naming the job,
+the rule and the command, and for a rule with a card you can allow it for that
+job on the Schedule page
+([Cron jobs](cron-and-scheduling.md#a-denied-command-rule-refuses-a-run)).
 Neither grant answers the card, or the question below, on a turn that reads the
 end of a workflow run a messaging channel started, or one whose start was not
 recorded: there the card waits for your click.
@@ -412,11 +437,17 @@ that should drive the host-versus-container decision at the end.
   and re-sign it could cover its own tracks. Closing this means moving those
   in-sandbox log writers behind the gateway, not tightening a mask.
 
-- **Your shell startup files are not write-protected.** Credential directories
-  and Kiro Crew's own trust root are blocked, but ordinary files like `~/.bashrc`
-  or `~/.zshrc` are not — blocking the whole home directory would make the agent
-  useless for real work. A write there is a genuine persistence vector, held back
-  only by the approval gate and the destructive-command rules.
+- **Your shell startup files are writable at the default tier.** Credential
+  directories and Kiro Crew's own trust root are blocked. At `standard`, ordinary
+  files like `~/.bashrc` or `~/.zshrc` are not, because people ask an agent to add
+  a line to them. A write there is a genuine persistence vector, held back only by
+  the approval gate and the destructive-command rules. At `cc` and `strict`, the
+  shell start files and global git files that already exist are read-only (Linux
+  and macOS); a new one can still be created. On Linux, the folders whose files a
+  program outside the sandbox runs later (systemd user units, session-bus
+  services, autostart) are read-only at every tier. The one exception is a Linux
+  spawn that keeps the session services (the pod tools): it writes its own user
+  units, so none of the files or folders above are read-only for it.
 
 - **The command gate is not a shell parser.** It normalizes aggressively and
   closes the well-known evasions, but a payload assembled at runtime leaves
@@ -507,6 +538,17 @@ Putting the layers and their limits together:
   outbound data is a concern, put the agent behind a network namespace or host
   firewall, because Kiro Crew ships no egress boundary for shell or subprocess
   traffic.
+  On a Linux host other people log in to, browser auto-open puts the sign-in
+  link in process arguments they can read, and whoever reads it in its first
+  5 minutes can sign in with it. Turn auto-open off with
+  `dashboard.auto_open_browser=false` (`kirocrew gateway --no-open` holds only
+  for that gateway: a `kirocrew restart` that starts a new one drops it), set
+  `KIROCREW_NO_BROWSER=1` for `kirocrew cloud launch` and
+  `kirocrew cloud connect` (which also takes `--no-browser`), and sign in with
+  the link `kirocrew token` prints; or ask your administrator to mount `/proc`
+  with `hidepid=2`. A gateway that `kirocrew service install` set up already
+  starts with `--no-open`. The desktop app's sign-in screen still opens the
+  browser when the app window cannot sign in by itself.
   On a managed host, the governance ceiling is what makes these
   non-optional for the agent — see your administrator.
 

@@ -1165,6 +1165,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         caller_canonicalised,
     )
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
+    from kiro_crew import identity_stores  # noqa: F401
     from kiro_crew.agent_sdk import (  # noqa: F401
         host_auth,
         native_allow_stores,

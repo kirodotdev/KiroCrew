@@ -85,6 +85,7 @@ from kiro_crew.dashboard.handlers.terminal_shell import (
     _pty_child_env,
     _resolve_cwd,
     _resolve_shell,
+    _windows_shell_argv,
 )
 from kiro_crew.dashboard.handlers.terminal_transport import (
     _TAKEOVER_READY_TIMEOUT_S,
@@ -787,7 +788,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if not request.query.get("cwd") and not os.path.isdir(cwd):
                 cwd = os.path.expanduser("~")
             env = _pty_child_env({"KIROCREW_TERMINAL": "1"})
-            argv = [shell, "-NoLogo"] if "powershell" in shell.lower() else [shell]
+            argv = _windows_shell_argv(shell, cwd)
             if remote_argv is not None:
                 argv, cwd = remote_argv, os.path.expanduser("~")
                 env = _remote_pty_env({"KIROCREW_TERMINAL": "1"})
@@ -1619,6 +1620,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _enabled_cache,
         _policy_refuses_terminal,
         _read_terminal_config,
+    )
+    from kiro_crew.dashboard.handlers.terminal_shell import (  # noqa: F401
+        _CMD_UNC_NOTICE,
+        _is_unc,
     )
     from kiro_crew.dashboard.handlers.terminal_transport import (  # noqa: F401
         _CSI_QUERIES,
