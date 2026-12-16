@@ -88,9 +88,22 @@ def test_a_linked_leaf_under_git_home_is_refused_at_its_real_path(
     assert security.is_sensitive_path(str(store / "id_ed25519"))
 
 
-def test_a_git_home_that_stalls_keeps_every_other_path_decided(homes, monkeypatch) -> None:
-    """An unreachable Git home: its names stay refused and the profile still decides."""
+def test_a_git_home_that_stalls_refuses_rather_than_drop_a_linked_leaf(
+    homes, monkeypatch, tmp_path
+) -> None:
+    """A stalled Git home fails closed: its ``.ssh`` link's real target stays refused.
+
+    Lexical-only anchors would leave the key reachable at its canonical path, so the
+    gate refuses while Git's home cannot be resolved, as for every other home root.
+    The profile's own request never carries Git's home.
+    """
     profile, git_home = homes
+    store = tmp_path / "dotfiles-ssh"
+    store.mkdir()
+    (store / "id_ed25519").write_text("dummy", encoding="utf-8")
+    (git_home / ".ssh" / "id_ed25519").unlink()
+    (git_home / ".ssh").rmdir()
+    make_dir_link(git_home / ".ssh", store)
     monkeypatch.setenv("HOME", str(git_home))
     real = paths._realpaths_or_none
     asked: list[str] = []
@@ -103,10 +116,8 @@ def test_a_git_home_that_stalls_keeps_every_other_path_decided(homes, monkeypatc
         return real(batch)
 
     monkeypatch.setattr(paths, "_realpaths_or_none", stall_on_git_home)
+    assert security.is_sensitive_path(str(store / "id_ed25519"))
     assert security.is_sensitive_path(str(profile / ".netrc"))
-    assert not security.is_sensitive_path(str(profile / "notes.txt"))
-    assert security.is_sensitive_path(str(git_home / ".netrc"))
-    assert not security.is_sensitive_path(str(git_home / "notes.txt"))
     assert asked
 
 

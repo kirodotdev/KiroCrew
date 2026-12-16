@@ -1186,16 +1186,19 @@ def _resolved_root_key() -> _ResolvedRoots:
         )
     if roots.git_home:
         # Git's home may sit on a share the profile does not, so it is resolved in a
-        # call of its own, charged to its own prefix. A stall there keeps its lexical
-        # anchors, so the names under it stay refused and every other path decides.
-        try:
-            lexical = roots
-            anchored = _run_resolution_bounded(
-                roots.git_home[0], lambda _: _git_home_anchored(lexical)
+        # call of its own and a stall is charged to its own prefix. It still refuses,
+        # under the invariant above: lexical-only Git-home anchors would drop the
+        # canonical target of a linked leaf such as ``.ssh``.
+        git_home, lexical = roots.git_home[0], roots
+        anchored = _run_resolution_bounded(git_home, lambda _: _git_home_anchored(lexical))
+        if anchored is None:
+            raise PathResolutionStalled(
+                git_home,
+                _stall_prefix(git_home),
+                cause=StallCause.RESOLUTION_FAILED,
+                stage=StallStage.ROOTS,
             )
-        except PathResolutionStalled:
-            anchored = None
-        return anchored or roots
+        return anchored
     return roots
 
 
