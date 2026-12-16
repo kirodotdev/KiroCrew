@@ -372,7 +372,8 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             return False
         # The owner chose to start runs anyway (cron.wait_for_host_sign_in off):
         # a run that calls such a tool then fails at that call, as before the hold.
-        if not (live.snapshot() or self._cfg).cron.wait_for_host_sign_in:
+        cfg = live.snapshot() or getattr(self, "_cfg", None)
+        if cfg is not None and not cfg.cron.wait_for_host_sign_in:
             return False
         # Retained for the whole await, as at the fire-time gate: a wake deadline
         # that cancels it must not consume a one-shot that never dispatched. A
