@@ -21,6 +21,7 @@ import pytest
 
 from kiro_crew.mcp_gateway import http_front
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import async_wait_until
 
 _REQ = {"jsonrpc": "2.0", "id": "srv-1", "method": "elicitation/create", "params": {}}
 
@@ -32,11 +33,13 @@ def _note(i: int) -> dict[str, Any]:
 class _Daemon:
     """The daemon's side: answers the register handshake, then records what it reads."""
 
-    def __init__(self, ignore_eof: bool = False) -> None:
+    def __init__(self, ignore_eof: bool = False, gate: Any = None) -> None:
         self.forwarded: list[dict[str, Any]] = []
         self.torn_down = False
         self.writer: Any = None
         self.ignore_eof = ignore_eof
+        #: Held, serve stops reading after the handshake (a forward that is stuck).
+        self.gate: Any = gate
 
     async def serve(self, reader: asyncio.StreamReader, writer: Any, identity: Any) -> None:
         self.writer = writer
@@ -45,6 +48,8 @@ class _Daemon:
             writer.write(b'{"type":"registered"}\n')
             await reader.readuntil(b"\n")
             writer.write(b'{"type":"ready"}\n')
+            if self.gate is not None:
+                await self.gate.wait()
             while True:
                 try:
                     line = await reader.readuntil(b"\n")
@@ -221,3 +226,34 @@ async def test_a_per_chat_refusal_then_the_copys_close_reaches_serve(
     await _settled(virtual)
     assert _answers(daemon) == ["srv-1"]
     assert copy._owner_of == {}
+
+
+@pytest.mark.asyncio
+async def test_a_serve_that_stops_reading_stops_the_pump(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each queue-full refusal waits for room: the front's write buffer stays bounded."""
+    monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
+    gate = asyncio.Event()
+    daemon = _Daemon(gate=gate)
+    session = await _opened(daemon)
+    transport = session.writer.transport  # type: ignore[union-attr]
+    high = transport.get_write_buffer_limits()[1]
+    parked = asyncio.Event()
+    drain = session.writer.drain  # type: ignore[union-attr]
+
+    async def watched() -> None:
+        if transport.get_write_buffer_size() >= high:
+            parked.set()  # this drain waits until serve reads
+        await drain()
+
+    session.writer.drain = watched  # type: ignore[method-assign, union-attr]
+    # About 2 MB of refusals, far past the socket's and serve's buffers.
+    ids = [f"srv-{i}" for i in range(20_000)]
+    daemon.writer.write(b"".join(json.dumps(dict(_REQ, id=i)).encode() + b"\n" for i in ids))
+    daemon.writer.write_eof()
+    bound = 4 * high
+    await async_wait_until(lambda: parked.is_set() or transport.get_write_buffer_size() > bound)
+    assert transport.get_write_buffer_size() <= bound
+    gate.set()
+    await _settled(session)
+    answers = _answers(daemon)
+    assert len(answers) == len(set(answers)) and sorted(answers) == sorted(ids)

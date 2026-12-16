@@ -896,9 +896,13 @@ class _VirtualSession:
         Only :meth:`_pump` puts on the queue, so the room it freed stays free meanwhile.
         """
         refusal = self._refusal(evicted, "the client's event queue was full")
-        if refusal is not None and self.writer is not None:
+        writer = self.writer
+        if refusal is not None and writer is not None:
             # Written now, not behind the write lock: a close cancels the pump while it waits.
-            _write_line(self.writer, refusal)
+            _write_line(writer, refusal)
+            # Then wait for room, so a serve that stops reading stops the pump.
+            with contextlib.suppress(ConnectionError, OSError):
+                await writer.drain()
 
     def _refusal(self, frame: dict[str, Any], why: str) -> Optional[dict[str, Any]]:
         """The JSON-RPC error for a server request dropped unread, ``None`` for any other frame."""

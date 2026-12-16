@@ -32,6 +32,7 @@ class _Writer:
     def __init__(self, fail: bool = False) -> None:
         self.frames: list[dict[str, Any]] = []
         self.fail = fail
+        self.drains = 0
 
     def write(self, data: bytes) -> None:
         self.frames.append(json.loads(data))
@@ -39,7 +40,9 @@ class _Writer:
             raise ConnectionResetError("the daemon is gone")
 
     async def drain(self) -> None:
-        return None
+        self.drains += 1
+        if self.fail:
+            raise ConnectionResetError("the daemon is gone")
 
     def close(self) -> None:
         return None
@@ -100,6 +103,8 @@ async def test_front_a_failed_refusal_write_does_not_stop_the_pump() -> None:
     # Each of the three was tried as an eviction: the pump went on after each failure.
     why = [f["error"]["message"] for f in writer.frames]
     assert why == ["not delivered: the client's event queue was full"] * 3
+    # Each waited for room after its write, and the failed wait did not stop the pump.
+    assert writer.drains == 3
 
 
 class _RunningVirtual:
