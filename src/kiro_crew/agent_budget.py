@@ -1206,10 +1206,10 @@ class AgentBudget:
         return self.in_use + weight <= self._line(weight, limit)
 
     def _line(self, weight: float, limit: float) -> float:
-        """A claim heavier than a slot fits the lean line, floored at half *limit* and MIN_SLOTS."""
+        """A heavy claim fits the lean line, floored at half *limit*, MIN_SLOTS and its weight."""
         if weight <= 1.0 or not self._lean_priced:
             return limit
-        return min(limit, max(self._lean_limit, limit // 2, MIN_SLOTS))
+        return min(limit, max(self._lean_limit, limit // 2, MIN_SLOTS, weight))
 
     def _claim_again(self, key: str) -> bool:
         # Another claim on a held key: its slot keeps the weight it was granted.
