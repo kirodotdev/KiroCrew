@@ -62,6 +62,60 @@ def test_no_quote_or_comment_hides_a_lone_carriage_return_statement_end(
     assert _rule(is_denied(f'{lead}\r{_PRODUCT} {verb} #"')) == semicolon
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        f'git commit -m "docs: explain shutdown\rrun {_PRODUCT} stop before upgrading"',
+        f'gh pr create --title "fix: restart docs" --body "Steps:\r{_PRODUCT} restart\r'
+        f'then check {_PRODUCT} status"',
+        f'gh issue comment 52034 --body "repro on Windows:\recho hi\r{_PRODUCT} stop"',
+        f'git commit -m "subject\r\r\n{_PRODUCT} restart is no longer needed after upgrade"',
+        f'Select-String -Path logs\\{_PRODUCT}.log -Pattern "{_PRODUCT} stop\r{_PRODUCT} restart"',
+        f'git commit -m "docs: the floor refuses\rssh localhost {_PRODUCT} stop\rby design"',
+        f"git commit -m 'it''s fine:\r{_PRODUCT} stop'",
+        f'git commit -m "say ""hi""\r{_PRODUCT} stop and `"done`""',
+        f"git commit -m \u2018notes:\r{_PRODUCT} stop\u2019",
+        f'git commit -F - <# a note #> @"\r{_PRODUCT} stop\r"@',
+    ],
+    ids=[
+        "commit-message",
+        "pr-body",
+        "issue-comment",
+        "cr-cr-lf",
+        "select-string-pattern",
+        "commit-mentions-ssh",
+        "single-quote-doubled",
+        "double-quote-doubled-and-backtick",
+        "typographic-quotes",
+        "here-string",
+    ],
+)
+def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
+    monkeypatch: pytest.MonkeyPatch, cmd: str
+) -> None:
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert is_denied(cmd) is None, repr(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        f'echo "now $(echo hi\r{_PRODUCT} stop)"',
+        f'echo hi <# " #>\r{_PRODUCT} stop',
+        f"echo 'hi\r{_PRODUCT} stop",
+        f'echo @"\rx\r"@\r{_PRODUCT} stop',
+    ],
+    ids=["subexpression", "block-comment-quote", "unclosed-string", "after-here-string"],
+)
+def test_a_carriage_return_powershell_runs_past_is_a_statement_end_on_windows(
+    monkeypatch: pytest.MonkeyPatch, cmd: str
+) -> None:
+    # Code inside ``$( )`` runs, a quote in a comment opens nothing, and a string left
+    # open cuts at every lone carriage return.
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert _rule(is_denied(cmd)) == "self-protection-stop", repr(cmd)
+
+
 def test_a_crlf_pair_in_a_message_value_stays_allowed_on_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

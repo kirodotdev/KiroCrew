@@ -4893,12 +4893,17 @@ whole command, `is_denied` splits the command there
 statement, so `echo hi` + CR + the product's `stop`, `restart` or token mint gets
 the rule id the `;` spelling gets. The refusal is the floor's own, built and
 audited against the command as submitted; the floor is never waived, and no other
-tier reads the statements. The split ignores quotes and comments on purpose: PowerShell
-reads both its own way (a backslash is text, a backtick escapes, a `#` comment
-ends at the carriage return), so no quote reading can hide a statement
-(`echo hi\` + CR, `echo "a\"` + CR, `echo hi # "` + CR). A lone carriage return
-inside a quoted value is split too, which can only add a refusal. A CRLF pair
-splits nothing, and a call judged for a POSIX shell (`posix_shell`) or off Windows
+tier reads the statements. The split reads quoting as PowerShell does
+(`_statement_cuts`): single-quoted strings with a doubled quote inside, double-quoted
+ones with a doubled quote or a backtick escape inside and `$( )` code that runs,
+both kinds of here-string, and the typographic quotes PowerShell reads as quotes.
+A carriage return inside a string cuts nothing, so a commit message, `--body` or
+`-Pattern` value that holds one stays allowed. A backslash is text, so
+`echo "a\"` + CR and `echo hi\` + CR are cut. A quote in a `#` or `<# #>` comment
+opens nothing, a `#` is read as a comment wherever it stands in code, a carriage
+return inside a `<# #>` comment is cut, and a backtick does not hide one: each of
+those readings can only add a cut. A string left open cuts at every lone carriage
+return. A CRLF pair splits nothing, and a call judged for a POSIX shell (`posix_shell`) or off Windows
 is not split. Pinned by
 `test/test_denied_commands_security_lone_cr.py`
 ([#52034](https://github.com/kirodotdev/KiroCrew/issues/52034)).

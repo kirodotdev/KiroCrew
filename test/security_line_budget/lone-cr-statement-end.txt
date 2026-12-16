@@ -1,4 +1,6 @@
-+40
++129
 The Windows reading of a lone carriage return as a PowerShell statement end
-(#52034): a 32-line module holding the split and its reason, plus 8 lines in
-deny_gate.is_denied that run the self-protection floor on each statement.
+(#52034): a 121-line module holding a quoting-only PowerShell lexer (strings
+with doubling and backtick escapes, $( ) code, here-strings, comments) and the
+split, plus 8 lines in deny_gate.is_denied that run the self-protection floor
+on each statement.
