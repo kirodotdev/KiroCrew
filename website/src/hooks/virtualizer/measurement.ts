@@ -329,7 +329,7 @@ export interface RowMeasurement {
   /** The fire's own scrollTop write just moved every row up by `delta`:
    *  carry the record with it, without re-reading a frame that is still
    *  mid-delivery (see noteRowTops's doc). */
-  shiftRowTops: (delta: number) => void
+  shiftRowTops: (delta: number, missed?: number) => void
 }
 
 export function useRowMeasurement<T>(ctx: {
@@ -548,14 +548,15 @@ export function useRowMeasurement<T>(ctx: {
     }
     firedAnchorRef.current = null
   }, [elIndexRef, firedAnchorRef, lastHardInputAtRef, measurementIndex, streamingIndexRef, graceIndexRef])
-  const shiftRowTops = useCallback((delta: number) => {
+  const shiftRowTops = useCallback((delta: number, missed = 0) => {
     const tops = liveTopRef.current
     for (const [node, top] of tops) tops.set(node, top - delta)
     // The reader's row is the one the write was computed for, so its
-    // position after it is known exactly; the others are carried by the
-    // write alone and re-read at the scroll event it raises.
+    // position after it is known exactly (less what whole-pixel scrollTop
+    // rounded away); the others are carried by the write alone and re-read
+    // at the scroll event it raises.
     const fired = firedAnchorRef.current
-    if (fired && tops.has(fired.node)) tops.set(fired.node, fired.wantedTop)
+    if (fired && tops.has(fired.node)) tops.set(fired.node, fired.wantedTop + missed)
   }, [firedAnchorRef])
   /** Last observed scroller clientHeight, so a viewport resize has a direction. */
   const viewportHeightRef = useRef(0)

@@ -13265,6 +13265,8 @@
       "some_sessions_stayed_open": "Şunları kapatmayı yeniden deneyin: {{names}}.",
       "some_sessions_stayed_open_close_all": "Şunları kapatmayı yeniden deneyin: {{names}}.",
       "sort_active_then_date": "Önce devam edenler, sonra en yeniler",
+      "sort_unread_then_date": "Önce okunmamışlar, sonra en yeniler",
+      "held_until_next_chat": "Başka bir sohbet açana kadar burada kalır",
       "sort_and_filter_sessions": "Oturumları sırala ve filtrele",
       "sort_by": "Sıralama ölçütü",
       "sort_created_newest": "Oluşturulma (en yeni)",

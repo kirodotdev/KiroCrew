@@ -3356,6 +3356,10 @@ line per paragraph, heading and list item, and one per non-empty table cell, so 
 two formats read a document the same way. The preview redacts what it always did
 (the text whole; in blocks, each paragraph's joined runs and each other text), then
 puts a run's line breaks and tabs back in at the cuts it finds outside every masked span.
+At such cuts it also takes out a tracked move's old place (`w:moveFrom`), so a moved
+passage shows once, at its new place (`w:moveTo`); a paragraph, heading or list item
+read all in the old place is not shown, a mask that reaches into the old place keeps it,
+and a cut where neither character beside it is blank keeps it, its line breaks and tabs too.
 The text format then shows a line per part; the structured view draws paragraphs,
 headings and list items with collapsed white space, so a break there shows as a
 space, and a table cell keeps its lines. The text keeps its own whole-unit soft
