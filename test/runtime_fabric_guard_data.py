@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "a85b31e8927"
+MAIN_BASE = "3d0ffda1490"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -182,6 +182,9 @@ OFF_LOAD_ALLOWED: frozenset[str] = frozenset(
 #: switch read at its caller, which must then be on ``SWITCH_SEAMS``.
 SWITCH_PROXIES: dict[str, str] = {
     "_fabric_on": "kiro_crew.crew_log.session_tree_projection_seed",
+    # Returns kiro_crew.hooks_fabric on, None off: ``(gate := runtime_fabric_gate()) is
+    # not None`` folds to False (ruled 17:28 PST, gate_tiers' two seams).
+    "runtime_fabric_gate": "kiro_crew.edition_locks",
 }
 
 #: Functions whose returned value is the switch AND something (``and``/``or``/``not``/
@@ -865,6 +868,12 @@ G2_EXCEPTIONS: dict[tuple[str, str, str], str] = {
     ): "round 19 (main's 729399f51ee, #53794, made the record writer one loop): the "
     "import sits in write_loop, whose one caller is sweepers._backend_record_writer under "
     "`if runtime_fabric_on():`; off that writer runs main's loop and never calls it",
+    (
+        "kiro_crew.edition_locks",
+        "runtime_fabric_gate",
+        "kiro_crew.hooks_fabric",
+    ): "ruled 17:28 PST: the import sits under `if runtime_fabric_on():` in the switch's "
+    "own module, where the guard binds no imported switch name; off it returns None",
 }
 
 #: ``off-settings``: the one settings path the head serves off that main's registry at
