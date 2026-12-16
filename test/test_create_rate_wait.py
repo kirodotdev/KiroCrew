@@ -365,3 +365,26 @@ def test_two_creates_racing_on_one_item_exempt_one(tmp_path, monkeypatch):
 
     assert asyncio.run(run()) == [True, True]
     assert counted == [lead.key, lead.key, lead.key]
+
+
+def test_a_refused_create_of_another_item_leaves_this_items_exemption_used(tmp_path, monkeypatch):
+    """Item J's exemption went to a create that succeeded; item K's create, in the same
+    context, was refused before it spent the window and gives back only K's own, so a
+    further create of J is counted."""
+    counted = _counting_window(monkeypatch)
+    state = _make_state(tmp_path)
+    lead, item_j = _open_item(state, monkeypatch)
+    item_k = wl.apply_conductor_action(
+        session_ledger.ledger_key(lead.key),
+        "create",
+        title="k",
+        acceptance={"kind": "human_approval"},
+    )["item"].item_id
+
+    async def run() -> None:
+        await _create(state, lead, item_j, refused=False)
+        session_create_fabric.release_ledger_exempt(state, lead.key, item_k)
+        await _create(state, lead, item_j, refused=False)
+
+    asyncio.run(run())
+    assert counted == [lead.key]

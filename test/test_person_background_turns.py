@@ -381,3 +381,38 @@ async def test_a_person_background_turn_runs_at_the_background_role_s_effort(
     ) as client:
         assert client.handle is handle and handle.writes == writes
     destroy.assert_awaited_once()
+
+
+class _CancelledEffortHandle(_EffortHandle):
+    """A session whose effort write is cancelled, as a caller's timeout cuts it."""
+
+    async def set_config_option(self, config_id: str, value: str) -> None:
+        await super().set_config_option(config_id, value)
+        raise asyncio.CancelledError
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_effort_write_still_destroys_the_session(monkeypatch) -> None:
+    """The effort write runs inside the turn's ``try``: a cancel there is raised to the
+    caller after the session is destroyed, so its lease goes back."""
+    _turn_deps(monkeypatch, None, billed=False)
+    handle = _CancelledEffortHandle()
+    leases: list[str] = []
+    destroy = AsyncMock(side_effect=lambda: leases.append("given back"))
+    person = SimpleNamespace(handle=handle, runtime="runtime", destroy=destroy)
+    with pytest.raises(asyncio.CancelledError):
+        async with pbt.person_background_turn(
+            person,
+            _manager("low"),
+            task="consolidation",
+            agent=None,
+            crew_log_owner="owner",
+            crew_log_kind="memory_consolidation",
+            crew_log_session_key="dashboard:chat-1",
+            usage_key="usage-key",
+            record_crew_log=MagicMock(),
+        ):
+            raise AssertionError("the turn ran past a cancelled effort write")
+    assert handle.writes == [("effortLevel", "low")]
+    destroy.assert_awaited_once()
+    assert leases == ["given back"]
