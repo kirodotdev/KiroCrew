@@ -428,10 +428,32 @@ describe('McpTab needs_auth status', () => {
     expect(screen.getByRole('button', { name: 'Sign in again' })).toBeInTheDocument()
   })
 
-  it('keeps the chat guidance on a remote server the owner did not add from the dashboard', async () => {
-    // An agent, a session or a hand edit can put a remote entry in the config;
-    // only the owner's dashboard add records it, so the row offers no mint.
+  it('offers Sign in behind an owner confirmation on a remote server the owner did not add from the dashboard', async () => {
+    // A Power, a session or a hand edit can put a remote entry in the config;
+    // only an owner action records it, so Sign in first asks the owner to
+    // confirm the server at its url (McpRowSignIn.ownerConfirm.test.tsx).
+    mockApi.mcpServers.mockResolvedValue([userAdded({ authGrantPresent: false, ownerSignIn: false, ownerConfirmable: true })])
+    renderTab()
+
+    await waitFor(() => expect(screen.getByText('Sign-in required')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: /Sign in/ })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Go to chat/ })).not.toBeInTheDocument()
+  })
+
+  it('keeps the chat guidance on an unrecorded remote server the gateway could not record', async () => {
+    // A name the dashboard sign-in refuses, or a server the main spec does not start.
     mockApi.mcpServers.mockResolvedValue([userAdded({ authGrantPresent: false, ownerSignIn: false })])
+    renderTab()
+
+    await waitFor(() => expect(screen.getByText('Sign-in required')).toBeInTheDocument())
+    expect(screen.getByRole('link', { name: /Go to chat/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Sign in/ })).not.toBeInTheDocument()
+  })
+
+  it('keeps the chat guidance on an unrecorded remote server that sends headers of its own', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      userAdded({ authGrantPresent: false, ownerSignIn: false, ownerConfirmable: true, headers: { 'X-Team': 'a' } }),
+    ])
     renderTab()
 
     await waitFor(() => expect(screen.getByText('Sign-in required')).toBeInTheDocument())
