@@ -399,8 +399,8 @@ lesson from another lesson, so the move is one ask:
 3. Code checks each item: the lesson exists (code reads its text, source and stamp from the store,
    never from the agent); its text can be shown whole; it has no other person's stamp; the person
    resolves to one listed person; a role is `member`; a line passes the compare step and limits.
-4. Code draws one move card per person with the lesson's whole text (escaped, so a mention inside
-   pings nobody), where it came from ("saved in one of your chats", or "saved by the agent from a
+4. Code draws one move card per person with the lesson's whole text (in a plain section, so a mention inside
+   pings nobody), where it came from ("saved with the learn tool in a chat", or "saved by the agent from a
    chat, not typed by you"), what would be saved, and which lessons the press removes. Buttons:
    "Save and remove the lessons", "Save, keep the lessons", "Cancel".
 5. The tool's answer lists the cards made and the items skipped, with reasons. The agent says it.
@@ -610,7 +610,7 @@ equals the one built with both files deleted.
 | The press handler; lesson removal by the move | Slack presses only, behind the press gate; removal only from a move card's press |
 
 Known gap: with people on the list, a dashboard chat's tool list carries the tool's description
-(507 characters without the move's sentence), because main has no per-session tool filter. Its calls are refused there. §15
+(576 characters with the move's sentence, 507 without), because main has no per-session tool filter. Its calls are refused there. §15
 choice 1.
 
 Test shape A2, `test_a_turn_slack_did_not_open_cannot_ask_for_a_card`: with Ana and Sam on the

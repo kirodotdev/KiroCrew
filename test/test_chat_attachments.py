@@ -924,17 +924,18 @@ def test_a_posix_destination_is_returned_by_identity():
     ("written", "names"),
     [
         (r"\\?\C:\pics\shot.png", "C:/pics/shot.png"),
-        (r"\\?\UNC\nas\team\shot.png", "//nas/team/shot.png"),
+        (r"\\?\UNC\nas\team\shot.png", "//?/UNC/nas/team/shot.png"),
+        (r"\\nas\team\shot.png", "//nas/team/shot.png"),
         (r"C:\pics\shot.png", "C:/pics/shot.png"),
     ],
-    ids=["extended-drive", "extended-unc", "plain-drive"],
+    ids=["extended-drive", "extended-unc", "plain-unc", "plain-drive"],
 )
 def test_an_extended_length_path_reads_back_as_the_file_it_names(written, names, angle_wrapped):
     r"""The markdown reader gets a path naming the file, never ``\?\`` cut at ``?``.
 
     A data home spelled ``\\?\D:\crew`` keeps the prefix, so stored copies and
     screenshots carry it. The reader unescapes the prefix's leading ``\\``, so
-    the prefixed spelling cannot survive the parse in either form.
+    the backslash spelling of the prefix cannot survive the parse in either form.
     """
     encoded = _encode_destination(written, angle_wrapped=angle_wrapped)
     markup = f"<{encoded}>)" if angle_wrapped else f"{encoded})"
@@ -947,6 +948,39 @@ def test_a_directory_matches_its_extended_length_spelling():
     assert _same_dir(Path(r"\\?\D:\crew\sessions"), Path(r"D:\crew\sessions"))
     assert _same_dir(Path(r"\\?\UNC\nas\team"), Path(r"\\nas\team"))
     assert not _same_dir(Path(r"\\?\D:\crew\sessions"), Path(r"D:\crew\other"))
+
+
+@pytest.mark.parametrize(
+    "data_home",
+    [r"\\?\UNC\nas\team\crew", r"\\nas\team\crew"],
+    ids=["extended-share", "plain-share"],
+)
+def test_a_share_picture_path_passes_the_unc_gate_under_its_data_home(monkeypatch, data_home):
+    """The destination read back from the markup is admitted by the dashboard's UNC gate.
+
+    The gate compares text against the data home in the spelling it was given, so
+    a share picture must read back in a spelling that normalizes to that root.
+    """
+    import ntpath
+    import types
+
+    from kiro_crew import hooks
+
+    monkeypatch.setattr(hooks._config_paths, "peek_data_home", lambda: Path(data_home))
+    monkeypatch.setattr(
+        hooks,
+        "os",
+        types.SimpleNamespace(
+            name="nt",
+            sep="\\",
+            environ=os.environ,
+            path=types.SimpleNamespace(normcase=ntpath.normcase, normpath=ntpath.normpath),
+        ),
+    )
+    stored = data_home + r"\sessions\s1-attachments\shot.png"
+    encoded = _encode_destination(stored, angle_wrapped=False)
+
+    assert hooks.unc_probe_allowed(strip_url_syntax(md_destination(f"{encoded})")))
 
 
 @pytest.mark.skipif(os.name != "nt", reason="the extended-length prefix is a Windows spelling")

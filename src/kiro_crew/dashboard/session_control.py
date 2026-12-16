@@ -643,6 +643,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.validation import MAX_SESSION_STATUS_ROWS  # noqa: F401
     from kiro_crew.validation import MAX_SESSION_STATUS_TITLE_CHARS  # noqa: F401
     from kiro_crew.validation import MAX_SHORT_STRING  # noqa: F401
+    from kiro_crew.validation import MODEL_PICKER_HIDDEN_MODEL_ID_RE  # noqa: F401
     from kiro_crew.validation import SESSION_COLOR_CHOICES  # noqa: F401
     from kiro_crew.validation import SESSION_PALETTE_SIZE  # noqa: F401
     from kiro_crew.validation_parts.input_bounds import max_broadcast_targets  # noqa: F401
