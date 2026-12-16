@@ -8343,10 +8343,8 @@
     "workerGuidance": {
       "chip": "worker 指引 · {{n}}",
       "title": "worker 指引文件",
-      "intro_access": "文件只添加说明，无法给 worker 新的工具或访问权限。",
+      "intro_access": "文件只添加说明，不给工具或访问权限。",
       "load_failed": "无法加载指引文件。",
-      "no_files": "还没有指引文件。在 {{global}} 或工作区的 {{project}} 下添加一个。",
-      "layer_global": "全局",
       "ignored": "已忽略的设置：{{keys}}",
       "error_unreadable": "请确认文件存在、是真实文件而不是链接、小于 32 KB，并以 UTF-8 保存。",
       "error_no_name": "在文件的 front matter 中添加 `name:` 行，值为文件名（{{stem}}）。",
@@ -8370,8 +8368,10 @@
       "omitted": "还有 {{n}} 个文件没有列出。conductor 仍可按名称使用它们。",
       "how_picks": "conductor 每轮都会读下面的名称和说明。它为每个任务挑一个说明与工作相符的文件，都不相符时就不挑。",
       "board_label": "看板上每个任务都有标签，显示它用了哪个指引。",
-      "layer_workspace": "工作区",
-      "hides_global": "遮住了同名的全局文件。"
+      "hides_global": "遮住了同名的全局文件。",
+      "how_picks_toggle": "conductor 如何挑选",
+      "files_global_scope": "提供给每个 conductor 聊天。",
+      "files_project_scope": "提供给这个工作区里的 conductor 聊天。"
     },
     "uninstalledBuiltinSkillsList": {
       "title": "已删除的内置技能",

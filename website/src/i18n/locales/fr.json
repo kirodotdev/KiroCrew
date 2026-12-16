@@ -8665,10 +8665,8 @@
     "workerGuidance": {
       "chip": "Consignes de worker · {{n}}",
       "title": "Fichiers de consignes de worker",
-      "intro_access": "Les fichiers ajoutent seulement des notes ; ils ne peuvent pas donner à un worker de nouveaux outils ni de nouveaux accès.",
+      "intro_access": "Les fichiers ajoutent seulement des notes, jamais d'outils ni d'accès.",
       "load_failed": "Impossible de charger les fichiers de consignes.",
-      "no_files": "Aucun fichier de consignes pour l’instant. Ajoutes-en un dans {{global}} ou {{project}} de l’espace de travail.",
-      "layer_global": "global",
       "ignored": "Paramètres ignorés : {{keys}}",
       "error_unreadable": "Vérifie que le fichier existe, que c’est un vrai fichier et non un lien, qu’il fait moins de 32 Ko et qu’il est enregistré en UTF-8.",
       "error_no_name": "Ajoute dans le front matter du fichier une ligne `name` avec le nom du fichier ({{stem}}).",
@@ -8692,8 +8690,10 @@
       "omitted": "{{n}} autres fichiers ne sont pas listés. Le conductor peut quand même les utiliser par leur nom.",
       "how_picks": "À chaque tour, le conductor lit les noms et descriptions ci-dessous. Pour chaque tâche, il choisit le fichier dont la description correspond au travail, ou aucun si rien ne correspond.",
       "board_label": "Chaque tâche du tableau affiche une étiquette avec les consignes utilisées.",
-      "layer_workspace": "espace de travail",
-      "hides_global": "Masque le fichier global du même nom."
+      "hides_global": "Masque le fichier global du même nom.",
+      "how_picks_toggle": "Comment le conductor choisit",
+      "files_global_scope": "Proposé à chaque chat avec conductor.",
+      "files_project_scope": "Proposé aux chats avec conductor de ce workspace."
     },
     "uninstalledBuiltinSkillsList": {
       "title": "Compétences intégrées supprimées",
