@@ -6599,6 +6599,12 @@
       "title": "Bu işlem herkese açık bir web sitesi oluşturacak"
     },
     "publishHub": {
+      "unpublish": "Yayından kaldır",
+      "unpublishing": "Yayından kaldırılıyor…",
+      "unpublish_failed": "Yayından kaldırma başarısız",
+      "unpublish_confirm_title": "Bu yapıt yayından kaldırılsın mı?",
+      "unpublish_confirm_body": "“{{link}}” bağlantısı artık çalışmaz. Yapıtın kendisi korunur ve onu istediğiniz bir hedefe yeniden yayımlayabilirsiniz.",
+      "unpublish_confirm_body_no_link": "Bu işlem “{{provider}}” üzerinde yayımlanan kopyayı kaldırır. Yapıtın kendisi korunur ve onu istediğiniz bir hedefe yeniden yayımlayabilirsiniz.",
       "back": "Geri",
       "cancel": "İptal",
       "check_again": "Yeniden denetle",

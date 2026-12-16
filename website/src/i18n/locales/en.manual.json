@@ -2837,6 +2837,12 @@
       "title": "This will create a publicly accessible website"
     },
     "publishHub": {
+      "unpublish": "Unpublish",
+      "unpublishing": "Unpublishing…",
+      "unpublish_failed": "Unpublish failed",
+      "unpublish_confirm_title": "Unpublish this artifact?",
+      "unpublish_confirm_body": "The link “{{link}}” stops working. The artifact itself is kept, and you can publish it again to any destination.",
+      "unpublish_confirm_body_no_link": "This removes the copy published to “{{provider}}”. The artifact itself is kept, and you can publish it again to any destination.",
       "panel_load_failed": "The publish options couldn't load. Check the connection to the gateway, then try again.",
       "existing_link_check_failed": "Could not check for an existing public link",
       "existing_link_check_failed_hint": "If this artifact is already on the public web, publishing here may not update that page.",

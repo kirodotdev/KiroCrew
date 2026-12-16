@@ -983,6 +983,15 @@ reads it from where it lives:
   passes `safeHttpUrl`, not only when the artifact is a fork or the remote copy
   is ahead.
 
+When the artifact carries a `publication`, expired or not, `PublishHub` shows it
+above the destination list with an **Unpublish** button (#54400). The button asks
+first through `useConfirm`, and the question names the link that stops working, or
+the destination when the copy has expired. Confirming calls
+`DELETE /api/artifacts/{slug}/publish`; a refusal keeps the publication on screen
+with the reason, as the withdrawal rule below requires. This is also how a user
+moves an artifact to another destination, since a publish to a different provider
+is refused while the publication exists.
+
 The detail page does not call `/api/deploy/list`: that listing reads every
 registered profile's account, which is a cost paid when the Publish panel
 opens rather than on every detail view.

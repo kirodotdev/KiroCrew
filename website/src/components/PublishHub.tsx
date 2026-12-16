@@ -10,13 +10,14 @@
 import { useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { AlertCircle, AlertTriangle, Check, ExternalLink, Globe, Settings, Upload, X } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Check, CloudOff, ExternalLink, Globe, Settings, Upload, X } from 'lucide-react'
 import { api, type AppPublishProvider, type DeploySitesResponse } from '../api/client'
 import type { Site } from '../hooks/useDirectDeploy'
 import { Card, Btn, ContentSkeleton } from './ui'
 import PublicPublishAckModal from './PublicPublishAckModal'
 import ErrorDetails from './ErrorDetails'
 import ErrorNotice from './ErrorNotice'
+import { useConfirm } from './ConfirmDialog'
 import SimpleSelect from './SimpleSelect'
 import type { Artifact, PublishProviderDescriptor } from '../types'
 import { safeHttpUrl } from '../lib/safeUrl'
@@ -338,9 +339,46 @@ export function PublishHub({
       ? (errMessage(sitesQuery.error) || i18nT('components.errorBoundary.something_went_wrong'))
       : listingErrors.join('; ')
 
+  // Withdrawing the published copy (#54400). The route refuses a publish to another
+  // destination while a publication exists, so this is also the way to move an
+  // artifact. Hide only the withdrawn publication until the refetch lands, not
+  // another artifact or a later publication shown by this same mounted panel.
+  const { confirm, confirmDialog } = useConfirm()
+  const [unpublished, setUnpublished] = useState<{ slug: string; artifactId: string } | null>(null)
+  const [unpublishing, setUnpublishing] = useState(false)
+  const [unpublishError, setUnpublishError] = useState<{ slug: string; message: string } | null>(null)
+  const publication = unpublished?.slug === artifact.slug
+    && unpublished.artifactId === artifact.publication?.artifact_id ? null : artifact.publication
+  const publicationLabel = coreProviders.find(p => p.name === publication?.provider)?.display_name
+    || publication?.provider || ''
+  const publicationUrl = publication && !publication.expired ? safeHttpUrl(publication.view_url || '') : null
+  const requestUnpublish = async () => {
+    if (!publication || unpublishing) return
+    const ok = await confirm({
+      title: i18nT('components.publishHub.unpublish_confirm_title'),
+      body: publicationUrl
+        ? i18nT('components.publishHub.unpublish_confirm_body', { link: publicationUrl })
+        : i18nT('components.publishHub.unpublish_confirm_body_no_link', { provider: publicationLabel }),
+      confirmLabel: i18nT('components.publishHub.unpublish'),
+    })
+    if (!ok) return
+    setUnpublishing(true)
+    setUnpublishError(null)
+    try {
+      await api.unpublishArtifact(artifact.slug)
+      setUnpublished({ slug: artifact.slug, artifactId: publication.artifact_id })
+      void queryClient.invalidateQueries({ queryKey: ['artifact', artifact.slug] })
+      void queryClient.invalidateQueries({ queryKey: ['artifacts'] })
+    } catch (err: unknown) {
+      setUnpublishError({ slug: artifact.slug, message: errMessage(err) || i18nT('components.publishHub.unpublish_failed') })
+    } finally {
+      setUnpublishing(false)
+    }
+  }
+
   // An expired publication is published afresh, and only on its own destination
   // (the route refuses a switch), so the panel opens on that destination.
-  const expiredPublication = artifact.publication?.expired ? artifact.publication : null
+  const expiredPublication = publication?.expired ? publication : null
   const [selectedId, setSelectedId] = useState<string>(expiredPublication?.provider ?? '')
   const [preview, setPreview] = useState<Record<string, unknown> | null>(null)
   const [contentDigest, setContentDigest] = useState<string>('')
@@ -385,7 +423,7 @@ export function PublishHub({
   const selectedTtlHours = () => effectiveTtlHours(ttlHours, selected)
   const [visibilityChoice, setVisibilityChoice] = useState<PublishVisibility>('PUBLIC')
   // An expired publication counts as not yet published: it gets a first publish's choices.
-  const existingVisibility = artifact.publication && !expiredPublication ? (artifact.publication.visibility ?? 'PUBLIC') : null
+  const existingVisibility = publication && !expiredPublication ? (publication.visibility ?? 'PUBLIC') : null
   const alreadyPublished = existingVisibility != null
   const visibilityOptions = visibilityOptionsFor(selected, alreadyPublished)
   const selectedVisibility = effectiveVisibility(visibilityChoice, selected, existingVisibility)
@@ -483,7 +521,7 @@ export function PublishHub({
           artifact.slug,
           selected.id,
           selectedVisibility,
-          selectedVisibility === 'SHARED' ? (artifact.publication?.shared_with ?? []) : [],
+          selectedVisibility === 'SHARED' ? (publication?.shared_with ?? []) : [],
           selectedExpiry,
         )
         const outcome = readPublishOutcome(resp)
@@ -673,6 +711,26 @@ export function PublishHub({
                 </Btn>
               </div>
               <p className="text-[12px] text-muted">{i18nT('components.publishHub.update_reviewed_first')}</p>
+            </div>
+          )}
+          {/* The artifact's own publication, with the way to withdraw it. Shown for an
+              expired one too: its record still blocks a publish elsewhere. */}
+          {publication && (
+            <div data-testid="publish-hub-publication" className="px-3 py-2.5 rounded-md border border-border space-y-2">
+              <div className="flex items-center gap-2 text-sm font-medium text-text">
+                <Globe size={16} className="text-accent shrink-0" />
+                {i18nT('pages.artifactDetailPage.published_to_provider', { provider: publicationLabel })}
+              </div>
+              {publicationUrl && (
+                <div className="text-[12px] font-mono text-text break-all">{publicationUrl}</div>
+              )}
+              {/* No hand-off: navigating away could lose unsaved edits in the artifact editor buffer. */}
+              <ErrorNotice message={unpublishError?.slug === artifact.slug ? unpublishError.message : null} />
+              <Btn danger onClick={() => { void requestUnpublish() }} disabled={unpublishing}>
+                <CloudOff size={12} /> {unpublishing
+                  ? i18nT('components.publishHub.unpublishing')
+                  : i18nT('components.publishHub.unpublish')}
+              </Btn>
             </div>
           )}
           {unified.filter(p => !(liveSite && p.id === publicWebRow?.id)).map(p => {
@@ -980,6 +1038,7 @@ export function PublishHub({
           void confirmPublish(overrideScan).finally(() => setAck(null))
         }}
       />
+      {confirmDialog}
     </Card>
   )
 }

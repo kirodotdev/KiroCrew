@@ -5179,6 +5179,12 @@
       "title": "누구나 접근할 수 있는 웹사이트가 만들어집니다"
     },
     "publishHub": {
+      "unpublish": "게시 취소",
+      "unpublishing": "게시 취소 중…",
+      "unpublish_failed": "게시를 취소하지 못했습니다",
+      "unpublish_confirm_title": "이 아티팩트의 게시를 취소하시겠습니까?",
+      "unpublish_confirm_body": "더 이상 ‘{{link}}’ 링크로 접근할 수 없습니다. 아티팩트 자체는 유지되며, 원하는 대상에 다시 게시할 수 있습니다.",
+      "unpublish_confirm_body_no_link": "‘{{provider}}’에 게시된 사본을 삭제합니다. 아티팩트 자체는 유지되며, 원하는 대상에 다시 게시할 수 있습니다.",
       "panel_load_failed": "게시 옵션을 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
       "existing_link_check_failed": "기존 공개 링크를 확인할 수 없습니다",
       "existing_link_check_failed_hint": "이 아티팩트가 이미 공개 웹에 있다면 여기서 게시해도 그 페이지가 업데이트되지 않을 수 있습니다.",
