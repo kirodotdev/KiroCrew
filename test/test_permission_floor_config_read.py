@@ -22,6 +22,7 @@ import pytest
 
 from kiro_crew import permission_floor
 from kiro_crew.acp.types import AcpEvent
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import floor_hooks, loader, loosening_provenance, paths, resolution
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.validation import _CONFIG_CACHE
@@ -118,7 +119,7 @@ def _write(home: Path, doc: object, name: str = "config.json", *, in_place: bool
         return
     staged = home / f"{name}.tmp"
     staged.write_text(text, encoding="utf-8")
-    staged.replace(target)
+    replace_with_retry(staged, target)
 
 
 def _script_fingerprint(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:

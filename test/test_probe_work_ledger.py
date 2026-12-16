@@ -492,7 +492,7 @@ class TestRateFileParsedOncePerWrite:
         other.write_text(
             '{"%s": {"wakes": [1000.0], "seen": {"w": ["theirs"]}}}' % ITEM, encoding="utf-8"
         )
-        os.replace(other, path)
+        os.replace(other, path)  # rename-ok: stands in for another process writing the file
         assert lw.already_woke(CONDUCTOR, ITEM, "theirs", watcher="w")
         assert not lw.already_woke(CONDUCTOR, ITEM, "mine", watcher="w")
         assert lw.note_wake(CONDUCTOR, OTHER_ITEM, token="next", watcher="w", now=1001.0)

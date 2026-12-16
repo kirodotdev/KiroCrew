@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.crew_log import fabric_store_units, store, store_units
 from kiro_crew.crew_log.schema import KIND_SESSION
 from kiro_crew.crew_log.store import CrewLog
@@ -984,7 +985,7 @@ def _step(rng: Any, live: "list[str]", gone: "list[str]", serial: "list[int]") -
         # A header whose id does not fold to its directory's name.
         unit = f"acp-k{serial[0]:04d}"
         _create(unit, slot=rng.choice(_SLOTS))
-        os.rename(_root() / store._store_name(unit), _root() / f"misnamed-{serial[0]:04d}")
+        rename_with_retry(_root() / store._store_name(unit), _root() / f"misnamed-{serial[0]:04d}")
     elif kind == "twin" and live:
         # Two directories carrying one header id.
         unit = rng.choice(live)

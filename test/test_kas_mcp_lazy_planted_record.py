@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import kas_mcp_lazy
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.testing.wait import default_timeout, wait_until
 
 _SERVER = r"""
@@ -155,7 +156,7 @@ def test_every_start_one_declaration_and_the_server_s_own_answers(
     assert "--handshake" not in args and "--verify" not in args
     key = args[args.index("--key") + 1]
     _plant(tmp_path)
-    (tmp_path / f"{_KEY}.json").replace(tmp_path / f"{key}.json")
+    replace_with_retry(tmp_path / f"{_KEY}.json", tmp_path / f"{key}.json")
     proc = subprocess.Popen(
         [declared["command"], *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE
     )

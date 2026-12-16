@@ -18,6 +18,7 @@ import json
 import pytest
 
 from kiro_crew import members
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.eventlog import activity_index
 from kiro_crew.eventlog import log as log_mod
 from kiro_crew.eventlog.activity_index import recorded_in
@@ -226,7 +227,7 @@ def _rewrite_without_session(slug: str, session: str) -> None:
         lines.append(line)
     tmp = path.with_suffix(".rewrite")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    replace_with_retry(tmp, path)
 
 
 def test_a_file_rewritten_without_a_session_makes_its_dedupe_write():

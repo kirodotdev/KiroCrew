@@ -15,6 +15,7 @@ from conftest import requires_symlinks
 from kiro_crew import agent_scratch as sc
 from kiro_crew import agent_scratch_trees as trees
 from kiro_crew import agent_scratch_trees_fabric as trees_fabric
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.testing.wait import await_until, default_timeout
 
 _UNALLOCATABLE_PID = 99_999_999_999
@@ -1321,7 +1322,7 @@ class TestTheIndexParseIsReusedOnlyForTheSameFile:
         # Replaced as this module writes it: a new file renamed over the old one.
         fresh = scratch_root / "index.tmp"
         fresh.write_text(json.dumps({"dashboard:chat-9": tree.name}), encoding="utf-8")
-        fresh.replace(index)
+        replace_with_retry(fresh, index)
         assert trees._read_tree_index(scratch_root) == {"dashboard:chat-9": tree.name}
 
 

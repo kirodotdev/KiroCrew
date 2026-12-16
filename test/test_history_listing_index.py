@@ -27,6 +27,7 @@ from kiro_crew import (
     history_listing_index_fabric,
     history_listing_memo,
 )
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.dashboard.handlers import api_sessions
 from kiro_crew.dashboard.handlers.sessions_parts.history_reads import _is_user_listed_row
 from kiro_crew.history import ConversationLog
@@ -1291,7 +1292,7 @@ def test_random_add_drop_rename_rewrite_and_failed_reads_list_as_the_scan(
             if victim in locked:
                 locked.discard(victim)
                 locked.add(renamed)
-            os.rename(d / victim, d / renamed)
+            rename_with_retry(d / victim, d / renamed)
         elif op == "rewrite" and rng.choice(names) not in locked:
             target = rng.choice([n for n in names if n not in locked] or names)
             if target not in locked:

@@ -23,6 +23,7 @@ from kiro_crew.acp import (
 )
 from kiro_crew.acp.kas_agents_mcp_servers import _project_mcp_servers
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.integration_sections import (
     MANAGED_STUB_FOLLOWERS,
     MANAGED_STUB_LEADER,
@@ -1324,7 +1325,7 @@ def worker_spec(tmp_path, monkeypatch):
         # As Crew writes a spec: a new file swapped in with os.replace.
         staged = agents / ".kirocrew-worker.json.tmp"
         staged.write_text(json.dumps(spec), encoding="utf-8")
-        os.replace(staged, spec_file)
+        replace_with_retry(staged, spec_file)
 
     write(["slack", "jira"])
     record = {"value": _recorded(selection=(), granted=())}

@@ -14,6 +14,7 @@ import pytest
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent_discovery_parts import dir_revision
+from kiro_crew.atomic_write import replace_with_retry
 
 
 @pytest.fixture(autouse=True)
@@ -83,7 +84,7 @@ def test_a_replaced_inode_is_read_again(tmp_path):
     assert agent_mod._scanned_name(path) == ("a",)
     other = tmp_path / "b.tmp"
     other.write_text(json.dumps({"name": "b"}))
-    os.replace(other, path)
+    replace_with_retry(other, path)
     assert agent_mod._scanned_name(path) == ("b",)
 
 

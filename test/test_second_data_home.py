@@ -15,6 +15,7 @@ import pytest
 from agent_home_isolation_helpers import _durable_checkout
 
 from conftest import forget_env_at_teardown
+from kiro_crew.atomic_write import rename_with_retry
 
 #: The module seams the floor pins to a per-test agents dir; unset here so the
 #: agents folder is the one the environment resolves, as in a real install.
@@ -170,7 +171,7 @@ def test_a_symlinked_kiro_home_is_guarded_and_spelled_as_written(one_home, monke
     user, data_home = one_home
     monkeypatch.setenv("KIROCREW_HOME", str(data_home))
     real = tmp_path / "dotfiles-kiro"
-    (user / ".kiro").rename(real)
+    rename_with_retry(user / ".kiro", real)
     (user / ".kiro").symlink_to(real, target_is_directory=True)
     (real / "agents").mkdir()
     assert str(user / ".kiro" / "agents") in sandbox._resolved_kiro_agents_targets()
