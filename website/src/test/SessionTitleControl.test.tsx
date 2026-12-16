@@ -51,10 +51,10 @@ const REFUSED = (name: string) => `Couldn't rename the session to “${name}” 
 // keeps the visible title inside the name).
 const RENAME = `${TITLE} (rename session)`
 
-function makeStore(memoryMode?: string, connected = true) {
+function makeStore(memoryMode?: string, connected = true, firstSocketPending = false) {
   return createTestStore({
     dashboard: {
-      status: null, connected, slotsLoaded: true,
+      status: null, connected, firstSocketPending, slotsLoaded: true,
       slots: [
         { key: SLOT, title: TITLE, messages: 0, running: false, mode: '', ...(memoryMode ? { memory_mode: memoryMode } : {}) },
         { key: 'other', title: 'Other session', messages: 0, running: false, mode: '' },
@@ -65,8 +65,8 @@ function makeStore(memoryMode?: string, connected = true) {
   })
 }
 
-function renderControl(opts: { onError?: (m: string, t: string) => void; memoryMode?: string; compact?: boolean; connected?: boolean } = {}) {
-  const store = makeStore(opts.memoryMode, opts.connected ?? true)
+function renderControl(opts: { onError?: (m: string, t: string) => void; memoryMode?: string; compact?: boolean; connected?: boolean; firstSocketPending?: boolean } = {}) {
+  const store = makeStore(opts.memoryMode, opts.connected ?? true, opts.firstSocketPending)
   // Mirrors the real hosts: the title prop follows the store. `slot` is a
   // prop so a test can re-target the same instance like the main header does.
   // `compact` (the pane header's typography) is the default here; the main
@@ -963,6 +963,17 @@ describe('SessionTitleControl offline rename gate', () => {
     expect(screen.queryByDisplayValue(TITLE)).toBeNull()
     expect(screen.getByTestId('session-title-offline').textContent)
       .toContain('reconnect to rename sessions')
+    expect(api.renameSlot).not.toHaveBeenCalled()
+  })
+
+  it('while the first socket opens, keeps the name, refuses, and says what the top bar says (#53269)', () => {
+    renderControl({ connected: false, firstSocketPending: true })
+    const trigger = screen.getByRole('button', { name: RENAME })
+    expect(trigger.getAttribute('aria-disabled')).toBe('true')
+    expect(trigger.getAttribute('title')).toBe(i18nT('app.gateway_connecting'))
+    act(() => { fireEvent.click(screen.getByText(TITLE)) })
+    expect(screen.queryByDisplayValue(TITLE)).toBeNull()
+    expect(screen.getByTestId('session-title-offline').textContent).toBe(i18nT('app.gateway_connecting'))
     expect(api.renameSlot).not.toHaveBeenCalled()
   })
 

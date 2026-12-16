@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Check, Download, Loader2 } from 'lucide-react'
 import { api } from '../api/client'
-import { useConnected } from '../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { offlineProps } from '../utils/offline'
 import ErrorNotice, {
   ErrorNoticeMenuItem,
@@ -85,6 +85,7 @@ export default function ExportSessionItem(
   const notPersistent = memoryMode !== undefined && memoryMode !== 'persistent'
   // The gateway reads the transcript, so an offline click cannot produce a file.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
 
   const exportMutation = useMutation({
     mutationFn: () => api.exportSession(slotKey, format),
@@ -107,7 +108,7 @@ export default function ExportSessionItem(
     <>
       <Item
         offline={!connected}
-        {...(connected ? {} : offlineProps(false, i18nT('utils.offline.export_sessions'), format === 'md' ? i18nT('components.exportSessionItem.export_markdown') : i18nT('components.exportSessionItem.export_json')))}
+        {...(connected ? {} : offlineProps(false, i18nT('utils.offline.export_sessions'), format === 'md' ? i18nT('components.exportSessionItem.export_markdown') : i18nT('components.exportSessionItem.export_json'), connecting))}
         disabled={notPersistent || state.kind === 'exporting'}
         onSelect={connected && !notPersistent
           ? (event: Event) => {

@@ -541,27 +541,37 @@ class PerChatSession:
         if self.closed:
             return
         if self.events.full():
-            evicted = self.events.get_nowait()
-            if "method" in evicted and "id" in evicted:
-                # A server request this session's client never saw, so never answers.
-                task = asyncio.ensure_future(self._refuse_evicted(evicted))
-                self._refusals.add(task)
-                task.add_done_callback(self._refusals.discard)
+            self._refuse_dropped(self.events.get_nowait(), "the client's event queue was full")
         self.events.put_nowait(msg)
 
-    async def _refuse_evicted(self, evicted: dict[str, Any]) -> None:
-        """Answer a server request dropped from the full queue, as :meth:`PerChatCopy._refuse`.
+    def _refuse_dropped(self, dropped: dict[str, Any], why: str) -> None:
+        """Answer *dropped* when it is a server request, which this session's client never saw."""
+        if "method" not in dropped or "id" not in dropped:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # shortcut: no loop runs, so no copy can be written to from here.
+            return
+        task = loop.create_task(self._refuse_evicted(dropped, why))
+        self._refusals.add(task)
+        task.add_done_callback(self._refusals.discard)
+
+    def _refuse_queued(self) -> None:
+        """Answer each server request left queued on a closed session: no stream reads it."""
+        while not self.events.empty():
+            self._refuse_dropped(self.events.get_nowait(), "the MCP session closed")
+
+    async def _refuse_evicted(self, evicted: dict[str, Any], why: str) -> None:
+        """Answer a server request dropped unread, as :meth:`PerChatCopy._refuse`.
 
         Sent through :meth:`PerChatCopy.send_to_copy`, which also forgets the request's
         owner; a copy that is not running has no server left to answer.
         """
         logger.warning(
-            "http_per_chat: %r sent %r to a full queue; refused", self.server, evicted["method"]
+            "http_per_chat: %r sent %r; %s; refused", self.server, evicted["method"], why
         )
-        error = {
-            "code": _INTERNAL_ERROR,
-            "message": "not delivered: the client's event queue was full",
-        }
+        error = {"code": _INTERNAL_ERROR, "message": f"not delivered: {why}"}
         try:
             await self.copy.send_to_copy({"jsonrpc": "2.0", "id": evicted["id"], "error": error})
         except (ConnectionError, OSError):
@@ -630,6 +640,11 @@ class PerChatSession:
             return
         self.closed = True
         self.ended.set()
+        try:
+            # One loop turn later: a GET stream woken in the same tick takes its event first.
+            asyncio.get_running_loop().call_soon(self._refuse_queued)
+        except RuntimeError:
+            self._refuse_queued()
         self.copy.orphaned.update(self.outstanding)
         self.copy.sessions.pop(self.session_id, None)
         self._on_close(self.session_id)

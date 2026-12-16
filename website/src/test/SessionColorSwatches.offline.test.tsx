@@ -31,7 +31,8 @@ const SLOT = 'chat-color-1'
 
 function mount(connected: boolean) {
   const store = createTestStore()
-  if (connected) store.dispatch(sseConnected())
+  // Offline is an outage: the first socket has closed. The boot state reads as connecting.
+  store.dispatch(connected ? sseConnected() : sseDisconnected())
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   const utils = render(
     <QueryClientProvider client={qc}>

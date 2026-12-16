@@ -54,6 +54,13 @@ def unattended_mcp_wait(*, shared_runtime: bool) -> float:
         return SHARED_RUNTIME_MCP_WAIT_SECS
     return UNATTENDED_MCP_WAIT_SECS
 
+#: How long the turn that starts an app chat's session holds its first prompt for
+#: the app agent's MCP servers. The eager spawn skips an app-bound slot, so the
+#: process, its servers and the prompt all start in that turn, and an app's own
+#: server can take three seconds to connect on a cold start. A person is waiting
+#: for the answer, so the bound is shorter than an unattended run's.
+APP_CHAT_MCP_WAIT_SECS = 10.0
+
 
 def session_mcp_problems(provider: Any) -> str:
     """One line naming the MCP servers this session could not use, or ``""``.
@@ -289,12 +296,14 @@ def given_up_servers(provider: Any) -> tuple[str, ...]:
     return tuple(name for name in names if isinstance(name, str) and name)
 
 
-async def wait_for_declared_mcp(provider: Any, timeout: float, *, seen_by: Any = None) -> None:
-    """Hold an unattended run's first prompt until the spec's servers report.
+async def wait_for_declared_mcp(
+    provider: Any, timeout: float, *, seen_by: Any = None, run: str = "Unattended run"
+) -> None:
+    """Hold a run's first prompt until the spec's servers report.
 
     Best-effort and bounded by *timeout*: a provider without the capability, or
     one whose wait fails, lets the run go ahead, and :func:`declared_mcp_missing`
-    then says what it lacks.
+    then says what it lacks. *run* names the run in the warnings.
 
     *seen_by* is another live session on the same host that already started
     these servers (a sub-agent's parent). A server it has given up on
@@ -324,15 +333,16 @@ async def wait_for_declared_mcp(provider: Any, timeout: float, *, seen_by: Any =
     waited_for = [str(name) for name in missing if name not in skip]
     if unwaited:
         logger.warning(
-            "Unattended run not waiting for MCP server(s) a live session on this host gave up on: %s",
+            "%s not waiting for MCP server(s) a live session on this host gave up on: %s",
+            run,
             ", ".join(unwaited),
         )
     if waited_for:
         # The run prompts anyway; this line is when and how long it waited. A
         # server that failed or was dropped ends the wait early, so it is measured.
         logger.warning(
-            "Unattended run prompting after a %.1fs wait (bound %gs) without declared "
-            "MCP server(s): %s",
+            "%s prompting after a %.1fs wait (bound %gs) without declared MCP server(s): %s",
+            run,
             time.monotonic() - started,
             timeout,
             ", ".join(waited_for),

@@ -208,7 +208,9 @@ Four cases, and the difference between them is the whole answer:
   abstract, so a new backend cannot inherit silence.
 - **`pi` has no mirror, so its spec fields have no field-by-field ruling.**
   Its broker stubs reach the session, but the spec's own `mcpServers` and per-tool
-  deny set are not projected. `model` still reaches it through
+  deny set are not projected. Its card names `autoApprove`,
+  `permissions.defaultMode`, `availableModels` and `hooks` as not sent, since no
+  route carries them. `model` still reaches it through
   `session/set_config_option` (`agent_sdk/backends_models.py`,
   `ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION`), and `prompt` arrives as ordinary
   context text. `registry.py` records this as `broker-only`: `MIRRORS` contains
@@ -969,7 +971,8 @@ wait until that server has connected, and an addition that sets it is merged fir
 in `mcpServers`, so it starts in the engine's first connect batch. Where it is merged, ADD-only (a name the template already declares keeps its
 own entry, unless that entry declares only a restriction, `disabled` /
 `disabledTools`, which then narrows the approved entry), with its `@server` mount added to `tools` and nothing added to
-`allowedTools`:
+`allowedTools`; a managed server launches with its current invocation, not the stored one, which names an
+installed version's runtime (`with_managed_launch`):
 
 | Template | Merged by | Reaches |
 |---|---|---|
