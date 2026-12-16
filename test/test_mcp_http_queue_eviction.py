@@ -135,6 +135,7 @@ async def test_per_chat_an_evicted_server_request_is_answered_and_its_owner_forg
         session.push(_note(i))
     await asyncio.gather(*getattr(session, "_refusals", ()))
     assert _errors(virtual.sent) == ["srv-1"]
+    assert virtual.sent[0]["error"]["code"] == -32603
     assert copy._owner_of == {}
     assert session.events.qsize() == _CAP
 
@@ -196,3 +197,53 @@ async def test_front_close_answers_nothing_the_client_already_read() -> None:
     session.close()
     await asyncio.sleep(0)
     assert _errors(writer.frames) == ["srv-2"]
+
+
+@pytest.mark.asyncio
+async def test_per_chat_close_answers_each_queued_server_request_and_forgets_its_owner(
+    copy: http_per_chat.PerChatCopy,
+) -> None:
+    virtual = _RunningVirtual()
+    copy.virtual = virtual
+    session = http_per_chat.PerChatSession(copy, lambda sid: None)
+    read = dict(_ELICIT, id="read-1")
+    for frame in (read, _ELICIT):
+        copy._owner_of[json.dumps(frame["id"], sort_keys=True)] = session
+    for frame in (read, _ELICIT, _note(0), _REPLY):
+        session.push(frame)
+    session.events.get_nowait()  # the client read read-1 and answers it itself
+    session.close()
+    await asyncio.sleep(0)
+    await asyncio.gather(*session._refusals)
+    assert _errors(virtual.sent) == ["srv-1"]
+    assert virtual.sent[0]["error"]["code"] == -32603
+    assert json.dumps("srv-1") not in copy._owner_of
+    assert json.dumps("read-1") in copy._owner_of
+    assert session.events.empty()
+
+
+def test_per_chat_close_with_no_running_loop_raises_nothing(
+    copy: http_per_chat.PerChatCopy,
+) -> None:
+    copy.virtual = _RunningVirtual()
+    session = http_per_chat.PerChatSession(copy, lambda sid: None)
+    session.push(_ELICIT)
+    session.close()
+    assert session.closed and not session._refusals
+
+
+@pytest.mark.asyncio
+async def test_per_chat_a_request_queued_in_the_same_tick_as_the_close_is_delivered(
+    copy: http_per_chat.PerChatCopy,
+) -> None:
+    """As ``test_mcp_http_front_stop`` pins for the front: the woken stream takes it."""
+    virtual = _RunningVirtual()
+    copy.virtual = virtual
+    session = http_per_chat.PerChatSession(copy, lambda sid: None)
+    waiting = asyncio.ensure_future(session.events.get())
+    await asyncio.sleep(0)  # the stream now waits on the queue
+    session.push(_ELICIT)
+    session.close()
+    assert await waiting == _ELICIT
+    await asyncio.sleep(0)
+    assert not session._refusals and virtual.sent == []
