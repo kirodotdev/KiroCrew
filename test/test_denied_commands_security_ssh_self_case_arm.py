@@ -72,6 +72,31 @@ def _every_host_unclassified(request, _floor_monkeypatch):
         pytest.param('case "$t" in a | b) true ;; *) exit 0 ;; esac', id="spaced-alternation"),
         pytest.param('case "$t" in a) true ;; *) exit 0\nesac', id="last-arm-no-double-semi"),
         pytest.param("x=1; case x in *) exit 0 ;; esac", id="case-after-command"),
+        # A plain case after a double-quoted ``$( )``: bash matches its patterns, never runs them.
+        pytest.param(
+            'echo "$(date)"; case "$s" in *) break;; esac\necho 0', id="after-quoted-substitution"
+        ),
+        pytest.param(
+            'echo "$(date)"\ncase "$s" in *) break;; esac\necho localhost',
+            id="after-quoted-substitution-own-line",
+        ),
+        pytest.param(
+            'echo "$(date -u +%H:%M:%S) $s"; case "$s" in RUNNING*|QUEUED*) sleep 10;; *) break;; esac'
+            "\necho 00:00:00",
+            id="after-quoted-substitution-word-goes-on",
+        ),
+        # A here-document writes a polling script that the same command runs.
+        pytest.param(
+            "cat > ./poll.sh <<'EOF'\nfor i in 1 2 3; do\n  echo \"$(date -u +%H:%M:%S) $s\"\n"
+            '  case "$s" in RUNNING*|QUEUED*) sleep 10;; *) break;; esac\ndone\nEOF\n'
+            "bash ./poll.sh SUCCEEDED '2026-12-10 00:00:00'",
+            id="heredoc-poll-script",
+        ),
+        # A pattern read as a letter spells no host the command did not already have.
+        pytest.param(
+            'echo "$(date)"; case "$s" in a) ssh -l u;; 0?7f000001) break;; esac\necho 1',
+            id="pattern-letter-spells-no-host",
+        ),
     ],
 )
 def test_a_case_pattern_is_not_an_ssh_verb(text):
@@ -144,7 +169,42 @@ def test_a_case_pattern_is_not_an_ssh_verb(text):
         ),
         pytest.param('case x in "a)" ssh localhost ;; esac', id="quoted-pattern"),
         pytest.param("case x in *) /usr/bin/s?h localhost ;; esac", id="glob-verb-in-body"),
+        pytest.param(
+            'echo "$(date)"; case "$s" in *) ssh localhost;; esac\necho 0',
+            id="arm-body-after-quoted-substitution",
+        ),
+        pytest.param(
+            'echo "$(date)"; case "$s" in *) s?h localhost;; esac\necho 0',
+            id="glob-arm-body-after-quoted-substitution",
+        ),
+        pytest.param(
+            'echo "$(date)"; case "$s" in *) break;; esac\necho "$(true\nssh localhost)"',
+            id="later-substitution-after-quoted-substitution",
+        ),
     ],
 )
 def test_an_ssh_the_shell_runs_is_still_refused(text):
     assert _denied_by(text) == _RULE, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("echo \\; case x in\ns?h localhost) :;; esac", id="escaped-separator"),
+        pytest.param("#; case x in\n(s?h 0)\n# ;; esac", id="comment"),
+        pytest.param("x;#; case y in\n(s?h|z)\n;; esac", id="comment-after-separator"),
+        pytest.param("x&&#; case y in\n(s?h|z)\n;; esac", id="comment-after-and"),
+        pytest.param("echo do case x in\n(s?h -p 22 localhost id)\n;; esac", id="subshell-words"),
+        pytest.param("x=$(true; case x in a) true;; esac|/usr/bin/s?h) :;; esac", id="esac-pipe"),
+        pytest.param("cat <<'E?F)'\nx; case x in\nE?F)\n:;; esac\nE?F)", id="glob-in-heredoc-tag"),
+    ],
+)
+def test_no_pattern_glob_reads_as_a_letter_where_bash_may_not_read_a_case(text):
+    """The multi-line payload pass reads only a plain case's pattern globs as letters."""
+    assert _argv_floor._case_pattern_globs(text) == set(), text
+
+
+def test_a_plain_case_pattern_glob_reads_as_a_letter():
+    text = 'echo "$(date)"; case "$s" in RUNNING*|?) :;; *) break;; esac\necho 0'
+    expected = {text.index("RUNNING*") + 7, text.index("|?") + 1, text.index("*)")}
+    assert _argv_floor._case_pattern_globs(text) == expected
