@@ -215,6 +215,21 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Loopback or same-user socket plus X-Local-Secret (handlers/core.py); revokes one
     # link's credential family for `kirocrew logout --link`.
     ("POST", "/api/logout/link"): RouteAccess("auth.logout_link.revoke", UNSTABLE),
+    # The owner dashboard, or the slot's owner app through the slot-ownership checkpoint
+    # (handlers/background_tasks.py); the list writes nothing, cancel and move ask the
+    # chat's engine, and the output read is a redacted, rate-capped proxy.
+    ("GET", "/api/chat/slots/{slot}/background-tasks"): RouteAccess(
+        "chat.background_tasks.list", UNSTABLE
+    ),
+    ("POST", "/api/chat/slots/{slot}/background-tasks/move"): RouteAccess(
+        "chat.background_tasks.move", UNSTABLE
+    ),
+    ("POST", "/api/chat/slots/{slot}/background-tasks/{task_id}/cancel"): RouteAccess(
+        "chat.background_tasks.cancel", UNSTABLE
+    ),
+    ("GET", "/api/chat/slots/{slot}/background-tasks/{task_id}/output"): RouteAccess(
+        "chat.background_tasks.output", UNSTABLE
+    ),
     # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
     # caller gets 0.
     ("GET", "/api/chat/slots/{slot}/close-preview"): RouteAccess(

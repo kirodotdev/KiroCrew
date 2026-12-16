@@ -4915,6 +4915,38 @@ a direct `AcpClient` on a backend in `ACP_BACKENDS_AGENT_STARTED_TURNS`. A sessi
 no dashboard chat turn runs (the messaging driver's channel sessions, a cron job's
 own session, a sub-agent) leaves `on_agent_turn` unset, so its reader never starts.
 
+### KAS background jobs and the turn KAS starts (`AcpSessionHandle`)
+
+KAS is in `ACP_BACKENDS_AGENT_STARTED_TURNS` too, but its sessions read such a turn
+only while the `kas_background_jobs` Feature Preview is on. Design record:
+`docs/request-for-change/rfc-crew-background-jobs.md` (Revision 2).
+
+- **The setting.** Every KAS `initialize`, `session/new` and `session/load` states
+  `_meta.kiro.settings.universalBackgroundTool` on or off
+  (`acp/kas_background_jobs.jobs_settings`). It is on only for a person's own plain
+  dashboard chat (`is_plain_chat`) on an engine that lists `_kiro/job/cancel`,
+  `_kiro/job/output` and `_kiro/job/moveToBackground` (`engine_has_jobs`) and, on the
+  relay route, a kiro-cli at or past `KAS_JOBS_MIN_KIRO_CLI`.
+- **The queue.** Such a session gets a `KasJobsFrameQueue`
+  (`acp/session_handle_agent_turns.frame_queue_for`): the KAS `SessionFrameQueue`
+  that also tells its handle about each frame. Every other KAS session keeps a plain
+  `SessionFrameQueue`, so `watch_agent_turns` registers nothing there.
+- **Start and end.** Only KAS's own `session_info_update` `turn_start` with no
+  `userMessageTag`, queued while no turn reads, opens a turn
+  (`_opens_agent_turn`, `kas_background_jobs.starts_wake_turn`). The turn ends on
+  KAS's `turn_end` for this session (`_observed_turn_boundary` in
+  `session_handle_dispatch.py`), with its `stopReason`.
+- **Job frames.** The reader loop records `_kiro/job/update` and a
+  `tool_call_update` whose `_meta.kiro.job` names a job into the background-task
+  record (`kas_background_jobs.observe_frame`, `agent_sdk/background_tasks.py`)
+  before it queues the frame, for a `KasJobsFrameQueue` only. The frame still goes to
+  the queue; the pre-turn drain may then discard it, and the record does not depend
+  on it.
+- **Job calls.** `AcpSessionHandle.kas_job_call` sends one of the three job client
+  methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
+  so its answer resolves off the session queue and a poll during a turn takes none
+  of that turn's frames.
+
 ## Key APIs
 
 | Method | Purpose |

@@ -324,6 +324,23 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The installed app's record door: an app token reaches it only through its
     # ``permissions.api`` grant, and the handler admits nothing else.
     app.router.add_post("/api/member-records/{slug}", _deferred("agent_panel", "api_member_record"))
+    # A chat's background tasks (``handlers/background_tasks.py``): read at first request.
+    app.router.add_get(
+        "/api/chat/slots/{slot}/background-tasks",
+        _deferred("background_tasks", "api_background_tasks"),
+    )
+    app.router.add_post(
+        "/api/chat/slots/{slot}/background-tasks/move",
+        _deferred("background_tasks", "api_background_task_move"),
+    )
+    app.router.add_post(
+        "/api/chat/slots/{slot}/background-tasks/{task_id}/cancel",
+        _deferred("background_tasks", "api_background_task_cancel"),
+    )
+    app.router.add_get(
+        "/api/chat/slots/{slot}/background-tasks/{task_id}/output",
+        _deferred("background_tasks", "api_background_task_output"),
+    )
     # The crewmate's dynamic dashboard. Registered through the deferred binder for the
     # reason the panel's routes are: calling the module's own
     # `register_member_dashboard_routes` would import it at boot, which the boot-path

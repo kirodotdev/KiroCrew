@@ -1382,4 +1382,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Each string becomes one printable line and passes the credential and "
         "exfiltration-URL redactors before it is stored in the record.",
     ),
+    (
+        "A background job's output",
+        "dashboard/handlers/background_tasks.py",
+        "The lines a chat's background-job output route returns from Kiro Agent's "
+        "job output, on their way to the browser. They pass the host's credential "
+        "policy (`redact_via_context`) as one text, read with lines above the asked "
+        "window so a key is seen whole; a key the read cut is withheld, and a "
+        "redaction that fails shows nothing.",
+    ),
 )
