@@ -60,7 +60,7 @@ async def drop_failed_prompt(provider: Any, exc: BaseException, key: str) -> boo
     return False
 
 
-async def resend_events(driver: Any, gated: "dict[str, Any]", message: str) -> AsyncIterator[Any]:
+async def resend_events(driver: Any, message: str) -> AsyncIterator[Any]:
     """*driver*'s prompt events, a throttle or 5xx before output re-sent while due."""
     # Bound here, not at module scope, for the reason ``TurnDriver._drive`` gives: each
     # of these imports ``kiro_crew.acp``, which imports this package while it initialises.
@@ -68,6 +68,7 @@ async def resend_events(driver: Any, gated: "dict[str, Any]", message: str) -> A
     from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
 
     still_due: Callable[[], bool] = driver.still_due
+    gated = {} if driver.prompt_gate is None else {"prompt_gate": driver.prompt_gate}
     resends, opened, delay = 0, 0, 0.0
 
     def resend_gate() -> None:  # a re-send's prompt_gate: under the write lock, no await

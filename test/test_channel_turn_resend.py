@@ -132,6 +132,13 @@ def test_the_first_send_is_unchanged_and_only_the_resend_is_gated(waits) -> None
     assert kas.gates[0] == "absent" and callable(kas.gates[1])
 
 
+def test_the_first_send_carries_the_drivers_own_prompt_gate(waits) -> None:
+    gate = lambda: None  # noqa: E731
+    kas = _Kas([_throttle()])
+    _drive(kas, still_due=lambda: True, prompt_gate=gate)
+    assert kas.gates[0] is gate and kas.gates[1] is not gate and callable(kas.gates[1])
+
+
 def test_retries_end_at_the_budget_and_raise_the_last_error_unchanged(waits) -> None:
     errors = [_throttle() for _ in range(be.TRANSIENT_RETRIES + 1)]
     kas = _Kas(*[[e] for e in errors])

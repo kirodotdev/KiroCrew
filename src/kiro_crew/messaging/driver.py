@@ -1160,8 +1160,7 @@ class TurnDriver:
             stream = self.provider.stream(prompt, **gated)
             return stream if opened == 1 else drop_echo(stream)
 
-        events = resent(self, gated, message) or continue_timed_out_calls(open_prompt, message)
-        async for event in events:
+        async for event in resent(self, message) or continue_timed_out_calls(open_prompt, message):
             if self.event_tap is not None:
                 try:
                     self.event_tap(event)

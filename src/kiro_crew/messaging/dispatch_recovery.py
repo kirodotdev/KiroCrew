@@ -80,7 +80,7 @@ def turn_still_due(
     return due
 
 
-def resent(driver: Any, gated: dict[str, Any], message: str) -> Any:
+def resent(driver: Any, message: str) -> Any:
     """*driver*'s pre-output re-send (``driver_fabric.resend_events``) while the fabric is
     on and the driver opted in with ``still_due``; ``None`` off (loading nothing), so
     ``TurnDriver._drive`` iterates main's ``continue_timed_out_calls``."""
@@ -90,7 +90,7 @@ def resent(driver: Any, gated: dict[str, Any], message: str) -> Any:
         return None
     from kiro_crew.messaging.driver_fabric import resend_events
 
-    return resend_events(driver, gated, message)
+    return resend_events(driver, message)
 
 
 def conv_gen_at_claim(sessions: Any, session_key: str) -> int | None:
