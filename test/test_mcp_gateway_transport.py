@@ -74,8 +74,17 @@ def test_posix_address_is_the_socket_path(tmp_path: Path) -> None:
     assert transport.resolve_address(sock) == str(sock)
 
 
+_FIXED_SALT = "0123456789abcdef0123456789abcdef"
+
+
+def _fixed_salt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the salt read so a path-only property can be checked on made-up paths."""
+    monkeypatch.setattr(transport, "_read_pipe_salt", lambda _path: _FIXED_SALT)
+
+
 def test_windows_address_is_a_pipe_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    _fixed_salt(monkeypatch)
     addr = transport.resolve_address("/some/home/mcp-gateway/gateway.sock")
     assert addr.startswith(r"\\.\pipe\kirocrew-mcp-")
     # No path separators survive into the name: a pipe name is a flat namespace.
@@ -92,6 +101,7 @@ def test_windows_address_is_deterministic_and_path_scoped(
     machine-global pipe namespace.
     """
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    _fixed_salt(monkeypatch)
     a1 = transport.resolve_address("/home/alice/.kiro/crew/mcp-gateway/gateway.sock")
     a2 = transport.resolve_address("/home/alice/.kiro/crew/mcp-gateway/gateway.sock")
     b = transport.resolve_address("/home/bob/.kiro/crew/mcp-gateway/gateway.sock")
@@ -112,6 +122,7 @@ def test_windows_address_folds_case_and_separators(
 
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
     monkeypatch.setattr(transport.os.path, "normcase", ntpath.normcase)
+    _fixed_salt(monkeypatch)
 
     upper = transport.resolve_address(r"C:\Users\Foo\.kiro\crew\gateway.sock")
     lower = transport.resolve_address(r"c:\users\foo\.kiro\crew\gateway.sock")
@@ -123,13 +134,55 @@ def test_windows_address_folds_case_and_separators(
 
 
 @pytest.mark.skipif(not pc.IS_WINDOWS, reason="native path semantics")
-def test_windows_address_folds_case_natively() -> None:
+def test_windows_address_folds_case_natively(monkeypatch: pytest.MonkeyPatch) -> None:
     """The same property without substituting normcase -- on Windows the real
     ``os.path.normcase`` does the folding."""
+    _fixed_salt(monkeypatch)
     upper = transport.resolve_address(r"C:\Users\Foo\.kiro\crew\gateway.sock")
     lower = transport.resolve_address(r"c:\users\foo\.kiro\crew\gateway.sock")
     slashes = transport.resolve_address("C:/Users/Foo/.kiro/crew/gateway.sock")
     assert upper == lower == slashes
+
+
+def test_windows_pipe_name_needs_the_owner_only_salt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another account that knows the path (and the owner's SID) cannot derive the name.
+
+    The name hashes a random salt the daemon writes owner-only beside the socket,
+    so a fresh salt moves the name and nothing derived from the path alone
+    matches it.
+    """
+    import hashlib
+
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    sock = tmp_path / "gateway.sock"
+
+    transport.write_pipe_salt(sock)
+    salt_file = transport.pipe_salt_path_for(sock)
+    if not pc.IS_WINDOWS:
+        assert stat.S_IMODE(salt_file.stat().st_mode) == 0o600
+    first = transport.resolve_address(sock)
+    assert transport.resolve_address(sock) == first, "stub and daemon must agree"
+
+    path_only = hashlib.sha256(os.path.normcase(str(sock)).encode("utf-8")).hexdigest()
+    assert first != transport._PIPE_NAME_PREFIX + path_only[:32]
+
+    transport.write_pipe_salt(sock)
+    assert transport.resolve_address(sock) != first, "each bind draws a fresh salt"
+
+
+@pytest.mark.parametrize("content", [None, "", "not-hex-" * 4, "ABCDEF" * 6])
+def test_windows_missing_or_malformed_salt_means_no_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str | None
+) -> None:
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    sock = tmp_path / "gateway.sock"
+    if content is not None:
+        transport.pipe_salt_path_for(sock).write_text(content, encoding="ascii")
+    with pytest.raises(FileNotFoundError):
+        transport.resolve_address(sock)
+    assert transport.probe_live(sock) is False
 
 
 def test_lock_path_sits_beside_the_endpoint(tmp_path: Path) -> None:
@@ -890,6 +943,7 @@ def test_probe_live_treats_a_busy_pipe_as_alive(monkeypatch: pytest.MonkeyPatch)
     endpoint is dead and bind over a live one.
     """
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    _fixed_salt(monkeypatch)
 
     for winerror in (transport._ERROR_SEM_TIMEOUT, transport._ERROR_PIPE_BUSY):
 
@@ -908,6 +962,7 @@ def test_probe_live_reports_an_unknown_error_as_dead(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    _fixed_salt(monkeypatch)
 
     def _other(_address: str, _timeout: int) -> None:
         exc = OSError("nope")
@@ -1211,6 +1266,7 @@ def _install_fake_windows_connect(monkeypatch: pytest.MonkeyPatch) -> _FakeTrans
     loop = asyncio.get_running_loop()
     monkeypatch.setattr(loop, "create_pipe_connection", _fake_create_pipe_connection, raising=False)
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    _fixed_salt(monkeypatch)
     # The Windows-only import block binds these to None off Windows. Restore the
     # real ones -- asyncio.streams is cross-platform, and SetNamedPipeHandleState
     # is a genuine Win32 call that has to be neutralised here.

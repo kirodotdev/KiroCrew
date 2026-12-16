@@ -489,8 +489,10 @@ def check_server_is_self(transport_or_pipe: Any) -> PeerCredResult:
     The client-side counterpart of :func:`check_peer_is_self`, and Windows-only
     by necessity rather than by choice. On POSIX the endpoint lives in a 0700
     directory, so no other principal can create a socket at that path and the
-    question cannot arise. The Windows pipe namespace is machine-global and the
-    name is derived from a hash of a well-known path, so a local principal can
+    question cannot arise. The Windows pipe namespace is machine-global. The
+    name hashes an owner-only salt with the path (``transport.resolve_address``),
+    so another principal should not know it, but one that learns it (a custom
+    home others can read, a daemon of an older build on the path-only name) can
     pre-create ``\\\\.\\pipe\\kirocrew-mcp-<hash>`` before the daemon binds and
     receive whatever connects.
 

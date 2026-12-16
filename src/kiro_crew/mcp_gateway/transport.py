@@ -67,6 +67,7 @@ import ctypes
 import hashlib
 import logging
 import os
+import secrets
 import socket as _socket
 import stat
 import sys
@@ -76,6 +77,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, cast
 
 from kiro_crew import platform_compat
+from kiro_crew.atomic_write import atomic_write
 from kiro_crew.gateway_lock import _NO_DIRECTORY_LOCK_ERRNOS
 from kiro_crew.mcp_gateway import socketsec
 
@@ -138,14 +140,24 @@ _ERROR_PIPE_BUSY = 231  # noqa: N806 - Windows API constant
 # state of 0 means "byte read mode, blocking".
 _PIPE_READMODE_BYTE_AND_WAIT = 0
 
-#: Pipe names are machine-global, so the name has to be derived from something
-#: per-installation. The socket path already is: it sits under
-#: ``$KIROCREW_HOME``, which is per-user. Hashing it keeps the name short, legal
-#: (no path separators) and identical for any two processes handed the same
-#: ``--socket`` value, which is how the stub and gatewayd agree without sharing
-#: state. A collision across users still fails closed: the DACL admits only the
-#: creating user and ``FILE_FLAG_FIRST_PIPE_INSTANCE`` refuses a second server.
+#: Pipe names are machine-global, and every local account can create one, so a
+#: name another account can work out is a name it can take first: the daemon's
+#: ``FILE_FLAG_FIRST_PIPE_INSTANCE`` create then fails, and the owner's sessions
+#: fall back to per-session MCP servers. The socket path alone is guessable (the
+#: profile folder names are listable) and so is the owner's SID (any account can
+#: look one up by user name), so neither keeps another account off the name. The
+#: name is therefore a hash of the path AND a random salt the daemon writes,
+#: owner-only, beside the socket (:func:`pipe_salt_path_for`). Hashing keeps the
+#: name short and legal (no path separators); the stub and gatewayd agree by
+#: reading the same file. The DACL, first-instance flag and the client's
+#: ``socketsec.check_server_is_self`` remain the enforcement.
 _PIPE_NAME_PREFIX = r"\\.\pipe\kirocrew-mcp-"
+
+#: Suffix of the file beside the socket that holds the pipe-name salt.
+_PIPE_SALT_SUFFIX = ".pipe-salt"
+
+#: Length in hex characters of a well-formed salt (16 random bytes).
+_PIPE_SALT_HEX_LEN = 32
 
 _SINGLETON_LOCK_SUFFIX = ".lock"
 
@@ -212,12 +224,47 @@ def resolve_address(socket_path: str | os.PathLike[str]) -> str:
     path would bind and connect to different pipes and never meet. Separator
     folding is already done by ``Path`` (it renders ``/`` as ``\\`` on Windows);
     ``normcase`` additionally lowercases, and covers both in one step.
+
+    On Windows the digest also covers the salt in :func:`pipe_salt_path_for`
+    (see ``_PIPE_NAME_PREFIX``). With no well-formed salt there is no daemon of
+    this build to reach, so this raises ``FileNotFoundError``, the error
+    :func:`connect` already raises when nothing is listening.
     """
     if platform_compat.IS_WINDOWS:
+        salt = _read_pipe_salt(socket_path)
+        if salt is None:
+            raise FileNotFoundError(f"no MCP gateway pipe salt at {pipe_salt_path_for(socket_path)}")
         canonical = os.path.normcase(str(Path(socket_path)))
-        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(f"{salt}\0{canonical}".encode("utf-8")).hexdigest()
         return _PIPE_NAME_PREFIX + digest[:32]
     return str(socket_path)
+
+
+def pipe_salt_path_for(socket_path: str | os.PathLike[str]) -> Path:
+    """Path of the owner-only file holding the Windows pipe-name salt."""
+    p = Path(socket_path)
+    return p.parent / (p.name + _PIPE_SALT_SUFFIX)
+
+
+def _read_pipe_salt(socket_path: str | os.PathLike[str]) -> Optional[str]:
+    """The salt the daemon wrote for ``socket_path``, or ``None`` if absent or malformed."""
+    try:
+        salt = pipe_salt_path_for(socket_path).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if len(salt) != _PIPE_SALT_HEX_LEN or any(c not in "0123456789abcdef" for c in salt):
+        return None
+    return salt
+
+
+def write_pipe_salt(socket_path: str | os.PathLike[str]) -> None:
+    """Write a fresh owner-only salt, so this daemon binds a name no one else knows.
+
+    Called by :func:`serve` on Windows only, after the singleton lock is held,
+    so no second daemon writes it concurrently. A fresh salt per bind also
+    replaces a file someone else planted in a shared custom home.
+    """
+    atomic_write(pipe_salt_path_for(socket_path), secrets.token_hex(16), restrict_to_owner=True)
 
 
 def lock_path_for(socket_path: str | os.PathLike[str]) -> Path:
@@ -473,12 +520,14 @@ async def serve(
     ``client_connected_cb`` receives ``(reader, writer)`` per connection, the
     same contract ``asyncio.start_unix_server`` provides.
     """
-    address = resolve_address(socket_path)
     if not platform_compat.IS_WINDOWS:
         server = await asyncio.start_unix_server(
-            client_connected_cb, path=address, limit=limit
+            client_connected_cb, path=resolve_address(socket_path), limit=limit
         )
         return TransportServer(unix_server=server)
+
+    await asyncio.to_thread(write_pipe_salt, socket_path)
+    address = await asyncio.to_thread(resolve_address, socket_path)
 
     loop: Any = asyncio.get_running_loop()
     if not hasattr(loop, "start_serving_pipe"):
@@ -514,9 +563,11 @@ async def connect(
     ``FileNotFoundError`` when nothing is listening, ``ConnectionRefusedError``
     / ``OSError`` otherwise -- so callers keep their existing except clauses.
     """
-    address = resolve_address(socket_path)
     if not platform_compat.IS_WINDOWS:
+        address = resolve_address(socket_path)
         return await asyncio.open_unix_connection(path=address, limit=limit)
+    # The Windows name reads the salt file: off the loop, like every other file touch here.
+    address = await asyncio.to_thread(resolve_address, socket_path)
 
     loop: Any = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=limit, loop=loop)
@@ -712,7 +763,11 @@ def probe_live(socket_path: str | os.PathLike[str]) -> bool:
     instead is contract-faithful and covers ``EAGAIN``, ``EINTR`` and a real
     timeout alike, without taking a loaded daemon's socket away.
     """
-    address = resolve_address(socket_path)
+    try:
+        address = resolve_address(socket_path)
+    except FileNotFoundError:
+        # Windows with no salt: no daemon of this build has bound, so nothing is live.
+        return False
     if not platform_compat.IS_WINDOWS:
         s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
         try:
