@@ -978,6 +978,35 @@ class TestMidTurnSteer:
         assert len(seen) == calls
         assert turn.state._background_tasks == set()
 
+    @pytest.mark.parametrize("compact_command,calls", [(True, 0), (False, 1)])
+    def test_a_compact_command_turn_is_not_steered(self, monkeypatch, compact_command, calls):
+        """A person's /compact runs no prompt, so a steer would land in the next turn
+        as their message (with a Steered chip); that turn sends the block anyway."""
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.dashboard.chat_turn import session_events
+
+        seen: list[object] = []
+
+        async def _steer(turn):
+            seen.append(turn)
+            return True
+
+        monkeypatch.setattr(chat_runner, "_steer_pinned_memory", _steer)
+        turn = SimpleNamespace(
+            state=SimpleNamespace(_background_tasks=set()),
+            slot=SimpleNamespace(_compact_command_turn=compact_command),
+        )
+        event = SimpleNamespace(text="completed", synthesized=False)
+
+        async def _run():
+            scheduled = session_events._schedule_pinned_memory(turn, event)
+            for task in list(turn.state._background_tasks):
+                await asyncio.wait_for(task, timeout=30)
+            return scheduled
+
+        assert asyncio.run(_run()) is bool(calls)
+        assert len(seen) == calls
+
 
 class TestSteerOrigin:
     def test_the_acp_provider_forwards_the_origin(self):
