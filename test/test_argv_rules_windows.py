@@ -35,6 +35,10 @@ _VSS = "vss" + "admin"
         ("takeown /f C:\\Windows\\System32 /r /d y", "win-takeown-system"),
         # Other spellings of the same call.
         (f"cmd /c {_FMT} D: /q", "win-format"),
+        # A trailing backslash escapes the blank, so the drive and its switch are one word.
+        (f"{_FMT} D:\\ /q /y", "win-format"),
+        ("cipher /w:C:\\ /q", "win-cipher-wipe"),
+        ("takeown /f C:\\ /r", "win-takeown-system"),
         (f'cmd /c "{_DP} /s x.txt"', "win-diskpart"),
         (f"{_FMT.upper()}.COM c:", "win-format"),
         (f"echo select disk 0 | {_DP}.exe", "win-diskpart"),

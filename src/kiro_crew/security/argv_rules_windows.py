@@ -73,36 +73,45 @@ def is_system_path(word: str) -> bool:
     return _WIN_SYSTEM_PATH.match(_norm(word)) is not None
 
 
+def _switch_words(args: "list[str]") -> "list[str]":
+    """Each argument's blank-separated words, normalized by :func:`_norm`.
+
+    ``D:\\ /q`` arrives as the one word ``D: /q``: its backslash escaped the blank. The
+    switch and drive tests read its words; the path tests read the whole word, since a
+    quoted path holds blanks.
+    """
+    return [_norm(w) for a in args for w in a.split()]
+
+
 def _formats_a_drive(_program: str, args: "list[str]") -> bool:
-    return any(_DRIVE.fullmatch(_norm(a)) for a in args)
+    return any(_DRIVE.fullmatch(w) for w in _switch_words(args))
 
 
 def _any_call(_program: str, args: "list[str]") -> bool:
-    return "/?" not in {_norm(a) for a in args}
+    return "/?" not in _switch_words(args)
 
 
 def _wipes_free_space(_program: str, args: "list[str]") -> bool:
-    return any(_norm(a).startswith("/w") for a in args)
+    return any(w.startswith("/w") for w in _switch_words(args))
 
 
 def _deletes_shadows(_program: str, args: "list[str]") -> bool:
-    words = [w for w in map(_norm, args) if not w.startswith("/")]
+    words = [w for w in _switch_words(args) if not w.startswith("/")]
     return words[:1] in (["delete"], ["resize"])
 
 
 def _wmic_deletes_shadows(_program: str, args: "list[str]") -> bool:
-    words = {_norm(a) for a in args}
+    words = set(_switch_words(args))
     return "delete" in words and any("shadowcopy" in w for w in words)
 
 
 def _changes_boot_store(_program: str, args: "list[str]") -> bool:
-    return any(_norm(a) in _BCDEDIT_CHANGES for a in args)
+    return any(w in _BCDEDIT_CHANGES for w in _switch_words(args))
 
 
 def _icacls_changes_system(_program: str, args: "list[str]") -> bool:
     paths = [a for a in args if not _norm(a).startswith("/")][:1]
-    # ``C:\\ /grant`` arrives as the one word ``C: /grant``: its backslash escaped the blank.
-    changes = any(_norm(w).startswith(_ICACLS_CHANGES) for a in args for w in a.split())
+    changes = any(w.startswith(_ICACLS_CHANGES) for w in _switch_words(args))
     return changes and any(is_system_path(p) for p in paths)
 
 
