@@ -246,7 +246,7 @@ interface SessionRowProps {
 
 export const SessionRow = memo(function SessionRow({ view, actions }: SessionRowProps) {
   const {
-    slot: s, dividerNext, scope, navScope, holdContainer, crewWindowCovers, isOut, isPinned, isRunning,
+    slot: s, dividerNext, scope, navScope, holdContainer, crewWindowCovers, isOut, isPinned, isRunning, heldUnread,
     recent, subagentCount, subagentApprovalCount, digitBadge,
     isRenaming, renamingHere, renameValue, revealFlash, pinnedOrderIndex, drawnOrderIndex, pinnedReorderEnabled, rowAnimEnabled,
     rowMotionHeld, opensElsewhere, peerId, peerName,
@@ -1151,7 +1151,14 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       ? <span className="w-2 h-2 rounded-full shrink-0" style={{ background: 'var(--ok)' }}
         role="img" aria-label={i18nT('pages.chatSidebar.agent_finished_your_turn')}
         title={i18nT('pages.chatSidebar.agent_finished_your_turn')} />
-      : null
+      : !rowState && heldUnread && !isUnread && showUnreadDot !== false
+        // "Unread, then newest" holds a just-read row in the unread part: the
+        // same dot as a hollow ring, in the same slot, so nothing shifts, and a
+        // name that says why the row has not moved.
+        ? <span className="w-2 h-2 rounded-full shrink-0 border" style={{ borderColor: 'var(--ok)' }}
+          role="img" aria-label={i18nT('pages.chatSidebar.held_until_next_chat')}
+          title={i18nT('pages.chatSidebar.held_until_next_chat')} data-held-unread />
+        : null
     // The row's tail line when no state claims it: the last message, led by the
     // unread dot. A crew card shows it too until its workers summary has an answer.
     const lastMessageLine = (s.last_message || unreadDot) ? (
@@ -1168,7 +1175,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // labelled with the winning branch's sentence, stands in for an owed, blocked or unread state.
     const compactAttention = compactSessionCards ? compactAttentionMark({
       key: rowStateEntry?.key, label: rowStateTitle(rowStateEntry?.key), crewState: crew?.state, iconPx: ROW_ICON_PX, interruptedLabel, goalLoop: !!goalLoop,
-      goalLoopStalled, monitorBlocked: monitorStatus === 'blocked' || monitorStatus === 'budget_stopped', subtreeNeedsYou: (conductor?.aggregate?.needsYou ?? 0) > 0, unread: !!unreadDot,
+      goalLoopStalled, monitorBlocked: monitorStatus === 'blocked' || monitorStatus === 'budget_stopped', subtreeNeedsYou: (conductor?.aggregate?.needsYou ?? 0) > 0, unread: !!unreadDot && isUnread,
     }) : null
     // A collapsed conductor whose hidden sessions are still running shows the
     // live dot on a title-only card, standing in for the running chip the hidden

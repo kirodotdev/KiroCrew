@@ -552,6 +552,22 @@ describe('the lane order', () => {
     const n2 = buildSidebarRows({ ...newest, local: { ...newest.local, unread: new Set(['b']) } }, n1)
     expect(n2.laneOrder).toBe(n1.laneOrder)
   })
+
+  it('marks only a read row still held in the unread part, and only under "Unread, then newest"', () => {
+    const justRead = local('justRead', { last_turn_ts: iso(MINUTE) })
+    const stillUnread = local('stillUnread', { last_turn_ts: iso(DAY) })
+    const read = local('read', { last_turn_ts: iso(2 * DAY) })
+    const twin = peer('justRead', { last_turn_ts: iso(5 * MINUTE) })
+    const at = (over: InputOverrides) => {
+      const views = buildSidebarRows(inputs([justRead, stillUnread, read, twin], over)).views(scene())
+      return [justRead, stillUnread, read, twin].map(s => views.view(s, AT).heldUnread)
+    }
+    const local_ = { unread: new Set(['stillUnread']), unreadFirst: new Set(['justRead', 'stillUnread']) }
+    expect(at({ sortKey: 'unread-then-date', local: local_ })).toEqual([true, false, false, false])
+    // Once the hold lets go (unreadFirst is unread again) no row is marked.
+    expect(at({ sortKey: 'unread-then-date', local: { unread: local_.unread } })).toEqual([false, false, false, false])
+    expect(at({ sortKey: 'date-desc', local: local_ })).toEqual([false, false, false, false])
+  })
 })
 
 // ── lanes and folders ───────────────────────────────────────────────────────

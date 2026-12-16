@@ -324,11 +324,19 @@ describe('chat sidebar — flat view (explode chats out of folders)', () => {
       .map(el => el.getAttribute('data-slot-key') ?? `H:${el.textContent}`)
     expect(seq()).toEqual(['k-old', 'H:Today', 'k-today', 'H:Last 7 Days', 'k-older'])
     // Opening it marks it read: it stays where it is while it is the open chat.
+    expect(view.container.querySelector('[data-held-unread]')).toBeNull()
     view.reopen({ activeSlot: 'k-old', unread: [] })
     expect(seq()).toEqual(['k-old', 'H:Today', 'k-today', 'H:Last 7 Days', 'k-older'])
-    // Opening another chat lets it settle into its date place.
+    // The held row says why it has not moved: a hollow ring with a name, on that row only.
+    const held = () => Array.from(view.container.querySelectorAll('[data-held-unread]'))
+    expect(held()).toHaveLength(1)
+    expect(held()[0].closest('[data-slot-key]')?.getAttribute('data-slot-key')).toBe('k-old')
+    expect(held()[0].getAttribute('role')).toBe('img')
+    expect(held()[0].getAttribute('aria-label')).toBe('Stays here until you open another chat')
+    // Opening another chat lets it settle into its date place, and the ring goes.
     view.reopen({ activeSlot: 'k-today', unread: [] })
     expect(seq()).toEqual(['H:Today', 'k-today', 'H:Last 7 Days', 'k-old', 'k-older'])
+    expect(held()).toHaveLength(0)
     // A background chat turning unread moves up.
     view.reopen({ activeSlot: 'k-today', unread: ['k-older'] })
     expect(seq()).toEqual(['k-older', 'H:Today', 'k-today', 'H:Last 7 Days', 'k-old'])

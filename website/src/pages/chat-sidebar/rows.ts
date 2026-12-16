@@ -312,6 +312,9 @@ export interface SessionRowView {
   isPinned: boolean
   /** A peer row reports its own `running`; a local row the widened running set. */
   isRunning: boolean
+  /** "Unread, then newest" keeps this row in the unread part though it is read
+   *  (the open chat, or a list held still): the row shows a hollow ring. */
+  heldUnread: boolean
   recent: number | undefined
   subagentCount: number
   subagentApprovalCount: number
@@ -964,6 +967,18 @@ interface ViewModel {
   isRunning: (slot: Slot) => boolean
   searchRanks: ReadonlyMap<string, number> | null
   drawnIndex: ReadonlyMap<string, number>
+  /** Read rows "Unread, then newest" still draws in the unread part. */
+  heldUnread: ReadonlySet<string>
+}
+
+const NO_KEYS: ReadonlySet<string> = new Set()
+
+/** The read rows "Unread, then newest" still draws in the unread part: the held
+ *  open chat, or rows read while the list is held still. */
+function heldUnreadKeys(sortKey: SortKey, unreadFirst: ReadonlySet<string>, unread: ReadonlySet<string>): ReadonlySet<string> {
+  if (sortKey !== 'unread-then-date' || unreadFirst === unread) return NO_KEYS
+  const held = [...unreadFirst].filter(key => !unread.has(key))
+  return held.length ? new Set(held) : NO_KEYS
 }
 
 function makeViews(model: ViewModel): SidebarRows['views'] {
@@ -1095,7 +1110,7 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
     isRunning,
     isLifted,
     staleSplit: makeStaleSplit(listNarrowed, sortKey, clock),
-    views: makeViews({ pinned, pinnedRank, isRunning, searchRanks, drawnIndex }),
+    views: makeViews({ pinned, pinnedRank, isRunning, searchRanks, drawnIndex, heldUnread: heldUnreadKeys(sortKey, unreadFirst, unread) }),
   }
   memosOf.set(result, {
     folderOf: folderOfMemo, isPinned: isPinnedMemo, isRunning: isRunningMemo, isLifted: isLiftedMemo,
@@ -1136,6 +1151,7 @@ function rowView(slot: Slot, placement: RowPlacement, scene: RowScene, model: Vi
     isOut: local !== null && scene.local.poppedOut.has(local),
     isPinned: local !== null && model.pinned.has(local),
     isRunning: model.isRunning(slot),
+    heldUnread: local !== null && model.heldUnread.has(local),
     recent: local === null ? undefined : scene.local.recentRank.get(local),
     subagentCount: local === null ? 0 : (scene.local.subagentCounts[local] || 0),
     subagentApprovalCount: local === null ? 0 : (scene.local.subagentApprovalCounts[local] || 0),
@@ -1173,7 +1189,7 @@ const VIEW_FIELDS: Record<keyof SessionRowView, true> = {
   slot: true, identity: true, localKey: true, peerId: true, peerName: true, scope: true, navScope: true,
   holdContainer: true, dividerNext: true, rowAnimEnabled: true, rowMotionHeld: true, conductor: true,
   folderConductor: true, crew: true,
-  crewWindowCovers: true, isOut: true, isPinned: true, isRunning: true, recent: true,
+  crewWindowCovers: true, isOut: true, isPinned: true, isRunning: true, heldUnread: true, recent: true,
   subagentCount: true, subagentApprovalCount: true, digitBadge: true, isRenaming: true, renamingHere: true,
   renameValue: true, revealFlash: true, pinnedOrderIndex: true, drawnOrderIndex: true, pinnedReorderEnabled: true,
   opensElsewhere: true, shell: true,

@@ -11920,6 +11920,7 @@
       "sort_manual": "手動",
       "sort_active_then_date": "進行中を先頭、その後は新しい順",
       "sort_unread_then_date": "未読を先頭、その後は新しい順",
+      "held_until_next_chat": "別のチャットを開くまでここに表示されます",
       "folder_order": "フォルダーの順序",
       "folder_order_custom": "カスタム",
       "folder_order_name": "名前順",

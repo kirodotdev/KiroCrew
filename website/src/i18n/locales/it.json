@@ -12479,6 +12479,7 @@
       "sort_manual": "Manuale",
       "sort_active_then_date": "In corso prima, poi più recenti",
       "sort_unread_then_date": "Non lette prima, poi più recenti",
+      "held_until_next_chat": "Resta qui finché non apri un’altra chat",
       "folder_order": "Ordine delle cartelle",
       "folder_order_custom": "Personalizzato",
       "folder_order_name": "Per nome",
