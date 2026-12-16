@@ -42,6 +42,9 @@ _VSS = "vss" + "admin"
         (f'cmd /c "echo delete partition | {_DP}"', "win-diskpart"),
         (f"{_FMT.upper()}.COM c:", "win-format"),
         (f"(echo select disk 0 & echo clean all) | {_DP}.exe", "win-diskpart"),
+        # A help command does not cover the next command fed in.
+        (f'cmd /c "(echo select disk 1 & echo help & echo clean) | {_DP}"', "win-diskpart"),
+        (f'"help", "{_FMT} fs=ntfs quick" | {_DP}', "win-diskpart"),
         (f"ls && {_VSS} resize shadowstorage /for=C: /maxsize=1MB", "win-vssadmin-delete"),
         ("wmic shadowcopy where \"ID='x'\" delete", "win-wmic-shadowcopy-delete"),
         ("sudo icacls %SystemRoot%\\System32 /reset /T", "win-icacls-system"),

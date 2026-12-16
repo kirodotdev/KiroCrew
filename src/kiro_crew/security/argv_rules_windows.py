@@ -106,10 +106,13 @@ def diskpart_line_destroys(text: str) -> bool:
         stages = chain.split("|")
         for at, stage in enumerate(stages):
             if "diskpart" in _line_words(stage):
-                # Only what feeds diskpart's standard input, before it in the pipeline.
-                fed = _line_words(" ".join(stages[:at]))
-                if "help" not in fed and not _DISKPART_DESTRUCTIVE.isdisjoint(fed):
-                    return True
+                # Only what feeds diskpart's standard input, before it in the pipeline,
+                # one diskpart command at a time: ``echo help clean`` asks for help, while
+                # ``(echo help & echo clean)`` prints help and then runs ``clean``.
+                for fed_line in re.split(r"[&,\n]", " ".join(stages[:at])):
+                    fed = _line_words(fed_line)
+                    if "help" not in fed and not _DISKPART_DESTRUCTIVE.isdisjoint(fed):
+                        return True
     return False
 
 

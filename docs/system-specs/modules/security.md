@@ -6935,8 +6935,9 @@ name read without case or Windows suffix (`.exe`, `.cmd`, `.bat`, and `.com` for
 The Windows rows (`local-destructive-win-*`, their argv tests in
 `argv_rules_windows.py`) are the Windows tools with the effect of `mkfs`, `dd`
 and a system-folder `chmod`: `format` on a drive letter, a `diskpart` whose piped-in text names `clean`, `format`,
-`delete` or `convert` and not `help` (`echo clean | diskpart`; only the pipeline stages
-before `diskpart` count, and a `/s` script file is not opened, so `diskpart /s wipe.txt`
+`delete` or `convert` in a fed command that is not a `help` command (`echo clean |
+diskpart`; only the pipeline stages before `diskpart` count, each `&`- or `,`-separated
+command on its own, and a `/s` script file is not opened, so `diskpart /s wipe.txt`
 and `echo list disk | diskpart` run), any `Clear-Disk` or
 `Format-Volume` call except `/?` or `-?`, `cipher /w`, `vssadmin delete`/`resize`,
 `wmic shadowcopy … delete`, a `bcdedit` switch that changes the boot store (`/enum`
