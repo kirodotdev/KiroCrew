@@ -201,12 +201,8 @@ def _writes(gateway: Gateway, _chat_id: str) -> None:
     assert gateway.owner_call("POST", PUBLIC_LIST, {}).status in (200, 201)
 
 
-def _items(gateway: Gateway, chat_id: str) -> None:
-    assert gateway.owner_call("GET", f"{PUBLIC_LIST}/{chat_id}/items").status == 200
-
-
 #: What the dashboard reads that the Crew API does not serve, with the reason. Strict
-#: xfail. The ids are final-A's D1, D4 and D5.
+#: xfail. The ids are final-A's D1 and D4.
 KNOWN_DIFFERENCES: dict[str, tuple[str, Callable[[Gateway, str], None]]] = {
     "D1 live state stays on /api/ws": (
         "No Public live read for dashboard chats exists; a conversation stream takes a "
@@ -217,10 +213,6 @@ KNOWN_DIFFERENCES: dict[str, tuple[str, Callable[[Gateway, str], None]]] = {
         "The chat list is a read; creating, sending and changing a chat stay on "
         "/api/chat/slots/*.",
         _writes,
-    ),
-    "D5 the content page renders from /api/* only": (
-        "No Crew API route serves a dashboard chat's messages yet.",
-        _items,
     ),
 }
 
