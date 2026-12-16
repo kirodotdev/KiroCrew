@@ -12533,6 +12533,8 @@
       "sort_name_desc": "Z → A",
       "sort_manual": "Manual",
       "sort_active_then_date": "En ejecución primero, luego más recientes",
+      "sort_unread_then_date": "Sin leer primero, luego más recientes",
+      "held_until_next_chat": "Se queda aquí hasta que abras otro chat",
       "folder_order": "Orden de carpetas",
       "folder_order_custom": "Personalizado",
       "folder_order_name": "Por nombre",

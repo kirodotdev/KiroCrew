@@ -7092,6 +7092,8 @@
       "sort_name_desc": "Z → A",
       "sort_manual": "Manual",
       "sort_active_then_date": "In progress, then newest",
+      "sort_unread_then_date": "Unread, then newest",
+      "held_until_next_chat": "Stays here until you open another chat",
       "folder_order": "Folder order",
       "folder_order_custom": "Custom",
       "folder_order_name": "By name",

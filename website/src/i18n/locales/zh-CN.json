@@ -11967,6 +11967,8 @@
       "sort_name_desc": "Z → A",
       "sort_manual": "手动",
       "sort_active_then_date": "运行中优先，其余最新",
+      "sort_unread_then_date": "未读优先，其余最新",
+      "held_until_next_chat": "在你打开其他聊天前保持在此",
       "folder_order": "文件夹顺序",
       "folder_order_custom": "自定义",
       "folder_order_name": "按名称",

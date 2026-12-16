@@ -12250,6 +12250,8 @@
       "sort_name_desc": "Z → A",
       "sort_manual": "Manuell",
       "sort_active_then_date": "Laufende zuerst, dann neueste",
+      "sort_unread_then_date": "Ungelesene zuerst, dann neueste",
+      "held_until_next_chat": "Bleibt hier, bis du einen anderen Chat öffnest",
       "folder_order": "Ordnerreihenfolge",
       "folder_order_custom": "Eigene",
       "folder_order_name": "Nach Name",
