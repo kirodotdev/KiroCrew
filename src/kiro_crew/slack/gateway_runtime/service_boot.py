@@ -287,7 +287,13 @@ async def _init_services(self: GatewayOrchestrator) -> None:
         from kiro_crew.slack.relay_inbound import install_relay_route
 
         install_relay_route(self)
-    self.slack = RealSlackClient(self._bot_token) if self._slack_enabled else None
+    from kiro_crew.slack.web_api import system_proxy_off_loop as _slack_system_proxy
+
+    self.slack = (
+        RealSlackClient(self._bot_token, proxy=await _slack_system_proxy())
+        if self._slack_enabled
+        else None
+    )
     # Slack agent sessions (status, title, native Stop): the driver is attached
     # at boot and reads slack.agent_sessions (and the install's capability) live.
     from kiro_crew.slack.agent_sessions.status import configure as _configure_agent_sessions

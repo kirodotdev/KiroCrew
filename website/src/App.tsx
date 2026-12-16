@@ -110,6 +110,7 @@ import { RailHeaderGlyph } from './shell/nav/railChrome'
 import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
 import { guideTarget } from './uiLocations/targetRegistry'
 import { useAppShell } from './shell/appShell'
+import { DESKTOP_AGENT_PANEL_PATH } from './lib/framedWindow'
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
 import { RelayReconnectingView } from './shell/RelayReconnectingView'
@@ -138,6 +139,7 @@ const LibraryPage = lazy(() => import('./pages/apps/LibraryPage'))
 // A file popout window's frame: it holds the side panel's file tab body, which
 // the dashboard's first load does not draw.
 const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
+const DesktopAgentPage = lazyPage(() => import('./pages/desktop-agent/DesktopAgentPage'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'))
@@ -552,6 +554,7 @@ export default function App() {
         <Route path="/popout/terminal" element={<ErrorBoundary><TerminalPopoutFrame /></ErrorBoundary>} />
         <Route path="/popout/file" element={<ErrorBoundary><FilePopoutFrame /></ErrorBoundary>} />
         <Route path={CREW_POPOUT_ROUTE} element={<ErrorBoundary><CrewPopoutFrame /></ErrorBoundary>} />
+        <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentPage /></ErrorBoundary>} />
         {/* Belt-and-braces: any stray in-window navigation re-pins to the
             frame this window loaded as (isPopout is sticky, so the dashboard
             branch is unreachable — without this the wildcard would bounce a

@@ -191,6 +191,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         #  - downloaded runtimes.
         ("POST", "/api/kas-bundle/install"),
         ("POST", "/api/browser/install"),
+        ("POST", "/api/strands-python-env/install"),
         ("POST", "/api/feishu/sdk/install"),
         # Reads that return stored script-hook commands, or a cron job's script
         # body, as stored: no credential scan runs on them.

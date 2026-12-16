@@ -37,6 +37,8 @@ from redaction_structured_cases import github_classic
 from kiro_crew.dashboard.handlers import api_file_office_preview
 from kiro_crew.dashboard.handlers import files as files_mod
 from kiro_crew.dashboard.handlers.files import _MAX_UPLOAD_BYTES, _OFFICE_PREVIEW_CAP
+from kiro_crew.messaging.attachments import _clean_text
+from kiro_crew.testing.synthetic_credentials import synth
 
 #: A synthetic GitHub classic token (40 chars, valid checksum) the plan redacts.
 _SECRET = github_classic(seed=7)
@@ -834,9 +836,9 @@ async def test_blocks_reads_through_the_prefix_fd(tmp_path, mock_sel):
     seen: list[object] = []
     real = files_mod.extract_blocks
 
-    def spy(path, filename="", fileobj=None):
+    def spy(path, filename="", fileobj=None, **kwargs):
         seen.append(fileobj)
-        return real(path, filename=filename, fileobj=fileobj)
+        return real(path, filename=filename, fileobj=fileobj, **kwargs)
 
     with (
         patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)),
@@ -874,3 +876,184 @@ def test_the_block_character_budget_equals_the_text_preview_cap():
     from kiro_crew import doc_blocks
 
     assert doc_blocks.MAX_CHARS == _OFFICE_PREVIEW_CAP
+
+
+# ── .docx layout: line breaks and tabs, put in after redaction ──
+# Every reader gets and redacts the glued text ("Acme Ltd12 Harbour RoadLeeds"); the
+# preview puts the breaks it carries back in after redacting, never inside a mask.
+
+_HALF = len(_SECRET) // 2
+_LITERAL = synth(14, seed=21)  # masked only beside its label
+_REV = 'w:id="1" w:author="Dana" w:date="2026-12-01T10:00:00Z"'
+
+
+def _p(*runs: str) -> str:
+    return f"<w:p>{''.join(runs)}</w:p>"
+
+
+def _r(*texts: str) -> str:
+    """One run; an item starting with ``<`` is markup, any other a ``w:t``."""
+    return "<w:r>" + "".join(t if t[0] == "<" else f"<w:t>{t}</w:t>" for t in texts) + "</w:r>"
+
+
+#: An address in one paragraph, and a contents line whose tab stop is not text.
+_ADDRESS = _p(
+    _r("Acme Ltd"), _r("<w:br/>"), _r("12 Harbour Road", "<w:br/>", "Leeds LS1 4AB")
+) + _p(
+    '<w:pPr><w:tabs><w:tab w:val="right" w:pos="9350"/></w:tabs></w:pPr>',
+    _r("Introduction", "<w:tab/>", "3"),
+)
+
+
+async def _shown(tmp_path, body: str, fmt: str = "text") -> str:
+    """The preview of a .docx of *body*; ``blocks`` as one line per paragraph, item and cell."""
+    f = tmp_path / "laid.docx"
+    write_docx(str(f), body)
+    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get(
+                "/api/file-office-preview", params={"path": str(f), "format": fmt}
+            )
+            payload = await resp.json()
+    if fmt == "text":
+        return payload["text"]
+    lines = []
+    for b in payload["blocks"]:
+        runs = ["".join(r["text"] for r in b["runs"])] if "runs" in b else [b.get("text", "")]
+        lines += runs + b.get("items", []) + [c for row in b.get("rows", []) for c in row if c]
+    return "\n".join(line for line in lines if line)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt", ["text", "blocks"])
+async def test_docx_line_breaks_and_tabs_keep_words_apart(tmp_path, mock_sel, fmt):
+    shown = await _shown(tmp_path, _ADDRESS, fmt)
+    assert shown == "Acme Ltd\n12 Harbour Road\nLeeds LS1 4AB\nIntroduction\t3"
+
+
+_CELL = "<w:tbl><w:tr><w:tc>{}</w:tc><w:tc>" + _p(_r("B")) + "</w:tc></w:tr></w:tbl>"
+_ALT = (
+    '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+    '<mc:Choice Requires="w14">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>'
+)
+_ITEM = '<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>{}</w:p>'
+_HEADING = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>{}</w:p>'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt", ["text", "blocks"])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (_p(_r("A", "<w:cr/>", "B")), "A\nB"),
+        (_p(_r("A", "<w:br/>"), _r("B")), "A\nB"),  # a break at a run's edge
+        (_p(_r('<w:br w:type="page"/>', "Chapter 2", "<w:br/>", "<w:tab/>")), "Chapter 2"),
+        (_p(_r("A", "<w:tab/>", "<w:br/>", "<w:tab/>", "B")), "A\nB"),  # one per gap
+        (_p(f"<w:ins {_REV}>{_r('A', '<w:br/>', 'B')}</w:ins>"), "A\nB"),
+        (_p(_r("A"), f"<w:del {_REV}>{_r('<w:br/>')}</w:del>", _r("B")), "AB"),
+        ("<w:p/>" + _p(_r("<w:br/>")) + _p(_r("X")), "X"),  # empty paragraphs stay out
+        (_p(f"<w:hyperlink>{_r('Intro')}</w:hyperlink>", _r("<w:tab/>", "3")), "Intro\t3"),
+        (_p(_r("A", _ALT.format("<w:tab/>", "<w:br/>"), "B")), "A\tB"),  # the Choice only
+        (_CELL.format(_p(_r("Line1", "<w:br/>", "Line2"))), "Line1\nLine2\nB"),
+        (_ITEM.format(_r("Item", "<w:br/>", "two")), "Item\ntwo"),
+        (_HEADING.format(_r("Part", "<w:br/>", "One")), "Part\nOne"),
+    ],
+)
+async def test_docx_nearby_inputs_preview_as_word_shows_them(
+    tmp_path, mock_sel, fmt, body, expected
+):
+    assert await _shown(tmp_path, body, fmt) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt", ["text", "blocks"])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        # A token a break or a tab cuts is masked whole, as the glued text always was.
+        (_p(_r(f"Token: {_SECRET[:_HALF]}", "<w:br/>", _SECRET[_HALF:])), f"Token: {_SECRET}"),
+        (_p(_r(f"Token: {_SECRET[:_HALF]}", "<w:tab/>", _SECRET[_HALF:])), f"Token: {_SECRET}"),
+        (_p(_r("Password:", "<w:br/>", _LITERAL)), f"Password:{_LITERAL}"),
+        # Separators beside a mask stay.
+        (_p(_r("Key:", "<w:br/>", _SECRET, "<w:tab/>", "(old)")), f"Key:\n{_SECRET}\t(old)"),
+    ],
+)
+async def test_docx_masks_stay_whole_and_the_layout_goes_around_them(
+    tmp_path, mock_sel, fmt, body, expected
+):
+    shown = await _shown(tmp_path, body, fmt)
+    assert _SECRET[:_HALF] not in shown and _SECRET[_HALF:] not in shown and _LITERAL not in shown
+    assert shown == files_mod.redact(expected)
+
+
+def _separators_put_in(shown: str, glued: str) -> bool:
+    """Whether *shown* is *glued* with nothing but line breaks and tabs put in."""
+    i = 0
+    for c in shown:
+        if i < len(glued) and c == glued[i]:
+            i += 1
+        elif c not in "\n\t":
+            return False
+    return i == len(glued)
+
+
+@pytest.mark.asyncio
+async def test_docx_layout_changes_no_character_but_newlines_and_tabs(tmp_path, mock_sel):
+    """Against the glued text's redaction, the preview only puts separators in."""
+    body = (
+        _ADDRESS
+        + _p(_r(f"Key: {_SECRET[:_HALF]}", "<w:br/>", _SECRET[_HALF:]))
+        + _p(_r("Old:", "<w:tab/>", github_classic(seed=12), "<w:br/>", "x"))
+    )
+    shown = await _shown(tmp_path, body)
+    glued = files_mod.redact(files_mod.extract_text(str(tmp_path / "laid.docx")))
+    assert shown != glued and _separators_put_in(shown, glued)
+
+
+def test_docx_layout_redacts_a_few_times_the_text_however_breaks_cut_it(tmp_path):
+    """Tokens cut so each is found only at the last try, one a paragraph, cost about 3
+    redactions of the text, and of the blocks' text, which share one budget."""
+    words = " plain words that stay as they are "
+    tokens = [github_classic(seed=seed) for seed in range(200)]
+    cut = [_p(_r(words), *[_r("<w:tab/>", p) for p in [*t[:32], t[32:], words]]) for t in tokens]
+    write_docx(str(tmp_path / "cut.docx"), "".join(cut))
+    raw = files_mod.extract_text(str(tmp_path / "cut.docx"), layout=True)
+    blocks, _ = files_mod.extract_blocks(str(tmp_path / "cut.docx"), layout=True)
+    shown = files_mod.redact(raw)
+    with patch.object(files_mod, "redact", wraps=files_mod.redact) as redacted:
+        laid = files_mod._lay_out(raw, shown)
+        text_calls = len(redacted.call_args_list)
+        files_mod._redact_blocks(blocks)
+    cost = [len(c.args[0]) + 64 for c in redacted.call_args_list]
+    assert shown != raw and _separators_put_in(laid, shown)
+    assert sum(cost[:text_calls]) <= 3 * len(raw) + 320
+    assert sum(cost[text_calls:]) <= 4 * sum(len(p) + 64 for p in raw.split("\n")) + 256
+
+
+@pytest.mark.asyncio
+async def test_docx_every_reader_masks_a_token_a_break_or_tab_splits(tmp_path, mock_sel):
+    """The chat attachment and file search keep the glued text and their own redaction."""
+    body = _p(_r(f"Token: {_SECRET[:_HALF]}", "<w:br/>", _SECRET[_HALF:])) + _p(
+        _r(f"Key: {_SECRET[:_HALF]}", "<w:tab/>", _SECRET[_HALF:])
+    )
+    readers = [await _shown(tmp_path, body), await _shown(tmp_path, body, "blocks")]
+    path = str(tmp_path / "laid.docx")
+    raw = files_mod.extract_text(path)
+    assert raw == f"Token: {_SECRET}\nKey: {_SECRET}"
+    readers.append(_clean_text(raw, 100_000)[0])
+    readers += [
+        files_mod._grep_hit(path, n, line, query="Key")["preview"]
+        for n, line in enumerate(raw.split("\n"))
+    ]
+    for shown in readers:
+        assert _SECRET[:_HALF] not in shown and _SECRET[_HALF:] not in shown, shown
+
+
+def test_docx_readers_that_do_not_ask_for_the_layout_get_the_glued_text(tmp_path):
+    write_docx(str(tmp_path / "glued.docx"), _ADDRESS)
+    text = files_mod.extract_text(str(tmp_path / "glued.docx"))
+    blocks, _ = files_mod.extract_blocks(str(tmp_path / "glued.docx"))
+    lines = ["Acme Ltd12 Harbour RoadLeeds LS1 4AB", "Introduction3"]
+    assert type(text) is str and text == "\n".join(lines)
+    assert ["".join(r["text"] for r in b["runs"]) for b in blocks] == lines
+    assert {type(r["text"]) for b in blocks for r in b["runs"]} == {str}

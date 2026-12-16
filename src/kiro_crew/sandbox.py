@@ -69,6 +69,7 @@ from kiro_crew import (  # noqa: F401
     sandbox_mount_sweep,
     sandbox_plan,
     sandbox_seatbelt,
+    supervised_tree,
 )
 from kiro_crew.apps import agent_readonly_dirs, credential_masks  # noqa: F401
 from kiro_crew.atomic_write import fsync_dir, refuse_linked_parent  # noqa: F401
@@ -253,6 +254,7 @@ _NOT_EXPORTED = frozenset(
         "sandbox_mount_sweep",
         "sandbox_plan",
         "sandbox_seatbelt",
+        "supervised_tree",
     }
 )
 __all__ = sorted(
@@ -550,6 +552,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         RLIMIT_PROFILE_TOOL,
         RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
         RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
+        _fail_as_a_removed_interpreter,
         _fork_free_spawn_plan,
         _is_transient_interpreter_enoent,
         _needs_path_search,

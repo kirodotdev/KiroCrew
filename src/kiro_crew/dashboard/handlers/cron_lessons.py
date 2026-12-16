@@ -76,6 +76,7 @@ from ._shared import (
     _get_memory,
     _is_restricted_session,
     _redact_memory_field,
+    closed_dashboard_session_blocks_reads,
     guard_owner_surface_routes,
     read_bounded_json,
     require_owner_for_dashboard_caller,
@@ -1553,7 +1554,9 @@ async def api_lessons(request: web.Request) -> web.Response:
     # Block lesson reads only for temporary sessions (blocks_reads=True).
     # Incognito sessions can read lessons (memory context is already injected).
     # The empty page is marked so a reader can tell "withheld" from "none saved".
-    if _blocks_reads_session(state, request):
+    if _blocks_reads_session(state, request) or await closed_dashboard_session_blocks_reads(
+        state, request
+    ):
         sk = request.headers.get("X-Session-Key", "")
         _sel().log_api_access(
             caller=sk,

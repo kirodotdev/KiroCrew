@@ -423,6 +423,12 @@ def secret_cases() -> list[tuple[str, str, str, list[str]]]:
             ["aws.secret_access_key.label"],
         ),
         (
+            "aws.label.html_cell",
+            f"<td>SecretAccessKey: {secret}</td>",
+            f"<td>SecretAccessKey: {T}</td>",
+            ["aws.secret_access_key.label"],
+        ),
+        (
             "aws.session.json",
             f'{{"SessionToken": "{sess}"}}',
             f'{{"SessionToken": "{T}"}}',
@@ -469,6 +475,12 @@ def secret_cases() -> list[tuple[str, str, str, list[str]]]:
             f"+  aws_secret_access_key: {secret}\n",
             f"+  aws_secret_access_key: {T}\n",
             ["aws.secret_access_key.label"],
+        ),
+        (
+            "aws.session.html_cell",
+            f"<td>SessionToken: {sess}</td>",
+            f"<td>SessionToken: {T}</td>",
+            ["aws.session_token.label"],
         ),
         (
             "aws.session.diff_plus",
@@ -616,6 +628,10 @@ def benign_cases() -> list[tuple[str, str]]:
         ("aws.secret_no_key_id", f"value {secret} here"),
         ("aws.secret_far", f"{key_id}" + " pad" * 100 + f" {secret}"),
         ("aws.example_key", "AKIAIOSFODNN7EXAMPLE wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+        (
+            "aws.label.html_cell_example",
+            "<td>aws_secret_access_" "key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY</td>",
+        ),
         ("aws.label.prose", "rotate the SecretAccessKey before Friday"),
         ("aws.label.prose_colon", "SecretAccessKey: see the docs"),
         ("aws.label.short", "aws_secret_access_key=abc"),

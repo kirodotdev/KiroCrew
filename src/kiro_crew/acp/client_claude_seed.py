@@ -8,9 +8,9 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_inline_settings``, ``_claude_local_settings_excluded``,
-``_claude_rules_past_budget``, ``_claude_settings_authored``, ``_claude_settings_claim_unrevoked``,
-``_claude_settings_dir_identity``, ``_claude_settings_shared``, ``_claude_settings_written``,
-``_claude_tools_withheld_reason``, ``_permission_surface_share_validated``,
+``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``, ``_claude_settings_authored``,
+``_claude_settings_claim_unrevoked``, ``_claude_settings_dir_identity``, ``_claude_settings_shared``,
+``_claude_settings_written``, ``_claude_tools_withheld_reason``, ``_permission_surface_share_validated``,
 ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_claude_write_asks``,
@@ -423,6 +423,17 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     # Every seed also makes Claude's own scheduler tools ask, after the toolsSettings
     # rules so those keep their order.
     ask_rules.extend(rule for rule in _CLAUDE_SCHEDULER_ASK_RULES if rule not in ask_rules)
+    # And Claude's own sub-agent tool while the spawn policy would refuse it: it asks
+    # nothing by itself, so without this the gate's spawn check never sees it.
+    from kiro_crew.acp.claude_spawn_asks import claude_spawn_ask_rules
+
+    ask_rules.extend(
+        rule
+        for rule in claude_spawn_ask_rules(
+            getattr(self, "_session_key", "") or "", self._agent or "", with_profile=False
+        )
+        if rule not in ask_rules
+    )
     # Then the shell, file-write and web-fetch asks, so an allow rule or a mode in the
     # user's or the project's Claude settings cannot run those calls past Crew's gate.
     if _claude_carries_gate_asks(self):
@@ -564,7 +575,8 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
        one bare rule per Claude Code built-in the spec's ``excludedTools``
        names (``@builtin/Workflow``). ``permissions.ask`` carries
        :data:`_CLAUDE_SCHEDULER_ASK_RULES`, so Claude Code's own cron and
-       wake-up calls reach the host as ``session/request_permission``, and the
+       wake-up calls reach the host as ``session/request_permission``, its
+       sub-agent tool while the policy would refuse it (``claude_spawn_asks``), and the
        credential-path and write-protected asks, so a file-tool call on a
        credential path, or a file edit of a write-protected row, does too.
     3. The resolved ``model`` once the backend has actually advertised a list,
@@ -630,6 +642,7 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     local_settings = self._claude_local_settings_path()
     # Re-decided on every run; only the foreign-file branch below sets it.
     self._claude_local_settings_excluded = False
+    self._claude_project_tier_by_hold = False
     self._claude_inline_settings = None
     self.claude_mode_pinned_notice = ""
     self._claude_tools_withheld_reason = None

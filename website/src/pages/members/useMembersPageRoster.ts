@@ -215,7 +215,10 @@ export function useMembersPageRosterSignals({ rosterRead, rosterView, slotKeyOf 
     queryFn: () => api.autonudgeList(),
     refetchOnReconnect: true,
   })
-  const patrol = useMemo(() => ({ failed: patrolQuery.isError }), [patrolQuery.isError])
+  // queryReadFailed for the same reason as the roster's: a re-read with nothing
+  // cached clears `error`, and the notice would blink out above the DM.
+  const patrolFailed = queryReadFailed(patrolQuery)
+  const patrol = useMemo(() => ({ failed: patrolFailed }), [patrolFailed])
   // Only the records of the roster's own slots: a frame about any other
   // session's loop or monitor leaves this selection, and the page, as it was.
   // Keyed by `slotKeyOf`, so a thread slot confirmed later under a new key

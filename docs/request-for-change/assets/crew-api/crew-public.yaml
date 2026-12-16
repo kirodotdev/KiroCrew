@@ -3575,8 +3575,8 @@ paths:
       description: 'Installed Apps amendment. Accepted by a maintainer on 2026-12-10, as recorded in #50485,
         is this sentence only: POST /v1/crew/github/commands/{command_id} runs one command from the gateway''s
         fixed catalog that the grant holds, with the scope github:run, issued only to a grant of kind installed.
-        The answer carries the exit code and the redacted output, never a token. Proposed, 2026-12-12: what
-        follows. (1) Only the credential of a grant of kind
+        The answer carries the exit code and the redacted output, never a token. Amendments, 2026-12-12, accepted
+        by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111: what follows. (1) Only the credential of a grant of kind
         installed may call it: the scope github:run and the entitlement github.run are held only by such a grant,
         and only while the App''s manifest lists github:run in permissions.crewApi and the owner approved it.
         A credential of another kind is 403 entitlement_required, and a first-party session, which has no App,
@@ -4800,8 +4800,7 @@ x-crew-scopes:
   knowledge:read: Knowledge base search (unchecked by default, and shown prominently on the consent page)
   github:run: 'Have the gateway run one command from its fixed gh catalog that the owner approved for this
     App, with the person''s gh login; the App gets the exit code and the redacted output, never the token. Only
-    a grant of kind installed holds it, with the entitlement github.run (proposed amendment, 2026-12-12; it rests
-    on the sentence a maintainer accepted on 2026-12-10, as recorded in #50485)'
+    a grant of kind installed holds it, with the entitlement github.run (amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111; it rests on the sentence a maintainer accepted on 2026-12-10, as recorded in #50485)'
 x-crew-owner-only-scopes:
 - approvals:answer
 - grants:manage
@@ -4824,8 +4823,8 @@ x-crew-entitlements:
   bots.create: The bundle may have kind bot and create a Bot with private memory in the user's crew; also gates
     the scope bots:create (creating helper Bots at run time)
   github.run: Holds the scope github:run; issued only to a grant of kind installed, while it holds that scope
-    (proposed amendment, 2026-12-12; it rests on the sentence a maintainer accepted on 2026-12-10, as recorded
-    in #50485)
+    (amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111; it rests on the sentence a maintainer accepted
+    on 2026-12-10, as recorded in #50485)
 x-crew-entitlement-for-scope:
   memory:read: memory.read
   knowledge:read: knowledge.read

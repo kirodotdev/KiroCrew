@@ -62,6 +62,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
+from kiro_crew.hooks import approver_present
 from kiro_crew.messaging import session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
@@ -1394,9 +1395,11 @@ class TurnDriver:
                     # ``mc-toolgate`` pool. Same verdict, and the gate's
                     # ``last_deny_reason`` is read only after it returns. A call
                     # no gate worker ran answers ``_GATE_UNJUDGED``: refused.
-                    _gate = await run_in_tool_gate_pool(
-                        self.tool_gate, event, on_queue_timeout=_gate_unjudged
-                    )
+                    _asks = self.approval_mode == APPROVAL_INTERACTIVE and self.decider is not None
+                    with approver_present(_asks):  # only the buttons below can answer
+                        _gate = await run_in_tool_gate_pool(
+                            self.tool_gate, event, on_queue_timeout=_gate_unjudged
+                        )
                     if _gate in ("deny", _GATE_UNJUDGED):
                         _audit_reason = (
                             "reason=gate_unjudged"

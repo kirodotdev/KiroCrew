@@ -756,7 +756,7 @@ async def test_gateway_dispatch_runs_on_the_computer_use_pool(
 
 
 class _InvokeRequest(dict):
-    """The minimum ``api_computer_use_invoke`` touches: ``.json()``, path, mapping.
+    """The minimum ``api_computer_use_invoke`` touches: ``.json()``, path, headers, mapping.
 
     Pre-authorized: the secret check runs against the real middleware in
     ``test_computer_use_api.py``.
@@ -767,6 +767,7 @@ class _InvokeRequest(dict):
     def __init__(self, body: dict) -> None:
         super().__init__(internal_auth=True)
         self._body = body
+        self.headers = {"X-Session-Key": body.get("session_key", "")}
 
     async def json(self) -> dict:
         return self._body

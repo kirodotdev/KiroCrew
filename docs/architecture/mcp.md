@@ -4758,8 +4758,8 @@ of its responsibility:
 
 ### An app's tools follow the app's enablement
 
-Every first-party app's agent tools (Design Tweak's, Issue Radar's and Ops Mission
-Control's, whose pin rows froze them when their wheel copies were deleted, and Dev Fleet's) are
+Every first-party app's agent tools (Design Tweak's, Issue Radar's, Ops Mission
+Control's and Dev Fleet's, whose pin rows froze them when their wheel copies were deleted) are
 declared in its manifest and listed by the `app_tools` domain;
 the `apps` domain that once held the hand-written ones is gone. `POST
 /api/app-tools/call` refuses a disabled app's call with `app_not_enabled`, on
@@ -5335,7 +5335,9 @@ are resolved whole and in dependency order, whatever order the descriptors are
 declared in: a child picks the parent placement on its surface whose viewport
 does not conflict with its own, inherits that placement's chain, route and
 requirements, and must name `parentPlacement` when two compatible parent
-placements differ. The committed file does not carry its own `input_digest`
+placements differ. A page's on/off switch (`page_switched_on`, `page_turned_on`)
+is the one requirement a child does not inherit, in this index or the auto tier: it
+decides only the rail row and the Search Everywhere result, and the route opens either way. The committed file does not carry its own `input_digest`
 or per-kind counts: both changed on almost every UI edit, so two PRs on
 different pages conflicted on the same lines. The reader computes the digest
 as sha256 of the file's text (`parse_index_text` in `ui_index_load.py`), the

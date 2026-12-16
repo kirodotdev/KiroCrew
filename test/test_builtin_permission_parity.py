@@ -17,14 +17,13 @@ import copy
 
 import pytest
 import test_aws_control_permission_parity as aws_control
-import test_dev_fleet_permission_parity as dev_fleet
 
 from kiro_crew.apps import builtin_adoption_checks as checks
 from kiro_crew.apps import manager, update_consent
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.dashboard import token_auth_app_scope as scope
 
-APPS = [aws_control, dev_fleet]
+APPS = [aws_control]
 
 
 @pytest.fixture(params=APPS, ids=lambda app: app.NAME)

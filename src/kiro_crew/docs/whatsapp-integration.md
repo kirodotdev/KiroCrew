@@ -325,9 +325,9 @@ and exact, so `/stop the presses` reaches the agent as a sentence.
 - **Not sure whether the channel can run at all** - run `kirocrew doctor`. Its
   **WhatsApp Integration** section reports whether the `whatsapp` extra is
   installed (a missing extra is a hard failure) and whether the linked-device
-  session store exists at `~/.kiro/crew/whatsapp/session.db`. An unpaired store is
-  a warning, not a failure: you pair from the dashboard with the gateway running,
-  so a channel you just enabled is expected to report it.
+  session store at `~/.kiro/crew/whatsapp/session.db` holds a paired device. An
+  unpaired store is a warning, not a failure: you pair from the dashboard with the
+  gateway running, so a channel you just enabled is expected to report it.
 - **A configured group is ignored** - check the gateway log at startup for a line
   naming configured groups that are not groups this account is in. A JID copied by
   hand is the usual cause; the group picker writes the exact form the gate matches.

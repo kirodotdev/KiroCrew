@@ -126,6 +126,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
     )
     from kiro_crew.pod.runtime_lifecycle import (  # noqa: F401
         DRAIN_TIMEOUT_SECS,
+        HOME_IN_USE_MARKER,
         RECLAIMED_MARKER,
         cgroup_procs_file,
         drain_cgroup,
@@ -290,7 +291,7 @@ def read_env_file(cfg: PodConfig, name: str) -> dict[str, str]:
     unreadable pods dir and a comments-only file all yield the same empty
     mapping, so a caller that must tell "absent" from "exists but cannot be
     positively read" MUST NOT read the pin through here -- see
-    ``dev_fleet._read_pin_strict``, which propagates the failure instead.
+    Dev Fleet's ``_read_pin_strict``, which propagates the failure instead.
 
     Takes the pod NAME, so the path read is one an operator named. A caller that
     instead reads whatever files happen to be in the pods directory is choosing its
@@ -1814,6 +1815,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
     ),
     "kiro_crew.pod.runtime_lifecycle": (
         "DRAIN_TIMEOUT_SECS",
+        "HOME_IN_USE_MARKER",
         "RECLAIMED_MARKER",
         "_CGROUP_ROOT",
         "_install_pod_dropin",

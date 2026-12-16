@@ -429,11 +429,11 @@ export default function ErrorNotice({
   // subscription the notice would keep the previous language's text.
   useLanguageGeneration()
   const outage = useSyncExternalStore(subscribeTransportOutage, getTransportOutage)
-  const announced = useSyncExternalStore(subscribeTransportOutage, getAnnouncedOutage)
+  const waits = useWaitsForCrew(message)
   if (!message) return null
   // The gateway cannot be reached and this notice is that failure: the banner
   // (ConnectionBanner) says it once for every panel, so this one only waits.
-  if (isOutageMessage(announced, message)) {
+  if (waits) {
     const Wait = variant === 'inline' ? 'span' : 'div'
     return (
       <Wait id={id} data-testid="transport-wait" className={`text-[12px] text-muted ${className}`}>
@@ -559,4 +559,18 @@ export default function ErrorNotice({
       </div>
     </div>
   )
+}
+
+/** True while a ConnectionBanner says the gateway cannot be reached and `message` is that failure. */
+function useWaitsForCrew(message: string | null | undefined): boolean {
+  return isOutageMessage(useSyncExternalStore(subscribeTransportOutage, getAnnouncedOutage), message)
+}
+
+/**
+ * A control a page draws beside its notice, outside it (a Retry): hidden while
+ * that notice shows only the wait line, so the banner's Retry is the one on
+ * screen. Pass the notice's own `message`.
+ */
+export function HiddenWhileWaiting({ message, children }: { message: string | null | undefined; children: ReactNode }) {
+  return useWaitsForCrew(message) ? null : <>{children}</>
 }
