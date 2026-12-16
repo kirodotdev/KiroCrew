@@ -28,6 +28,7 @@ from kiro_crew.agent_sdk.tool_search import (
     kas_never_defer_ids,
     spec_grants_tool_search,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
 from kiro_crew.mcp_discovery_managed import _MANAGED_SERVER_TOOL_MODULES
 
@@ -54,14 +55,7 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # the build exits (5,002 -> 5,063, the row's exact size); then +80 for
     # ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]`` key
     # that overrides it (5,063 -> 5,143, the row's exact size).
-    # Then +153 for the runtime fabric line's ``mcp_servers`` on spawn_run and
-    # spawn_sub_agents and its default and bound (5,002 off, 5,155 with the fabric on,
-    # both measured): 5,002 + 153, the row's exact size; then +61 for main's
-    # ``until_pid`` on ``wait`` (5,216 measured on the merged tree, the row's exact size);
-    # then main's ``task_kind``: on this host the merged tree measures 5,137 off (main's
-    # tip measures the same here; main pins 5,143 from its own host) and 5,290 truly on,
-    # so the row is main's 5,143 + 153.
-    "kirocrew": 5_296,
+    "kirocrew": 5_143,
     "kirocrew-worker": 1_200,
     "kirocrew-mate-worker": 1_200,
     # 7,653 with ``mcp_server_wait`` (63 tokens, on every row): the next 50 up; then
@@ -79,25 +73,42 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # +800 for ``resource_status`` and ``session_status`` (815 measured: 8,219 ->
     # 9,034, the next 50 up): the host check before every dispatch wave and the
     # read after a dispatch each cost a model step of about 3 seconds for the load.
-    # The runtime fabric line's ``mcp_servers``, ``items`` batch and ``settle`` fields
-    # are served only with the fabric on (``fabric_fields.narrowed``): this row
-    # measures 9,034 off (main's) and 9,159 on, on the merged tree; the budget covers
-    # the on size, the next 50 up.
-    "kirocrew-pipeline-conductor": 9_200,
-    "kirocrew-security-conductor": 9_200,
+    "kirocrew-pipeline-conductor": 9_050,
+    "kirocrew-security-conductor": 9_050,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
     # (8,138 -> 8,211, the next 50 up); then +100 for ``include_lessons`` and
     # ``include_memory`` (8,211 -> 8,306, the next 50 up); then +50 for ``until_pid``
     # on ``wait`` (8,318 -> 8,379, the next 50 up); then +800 for ``resource_status``
-    # and ``session_status`` (8,379 -> 9,194, the next 50 up). The runtime fabric
-    # line's same fields are served only with the fabric on: 9,194 off and 9,319 on,
-    # on the merged tree; the budget covers the on size, the next 50 up.
-    "kirocrew-conductor": 9_350,
-    "kirocrew-ledger-conductor": 9_350,
-    "kirocrew-team-lead": 9_350,
+    # and ``session_status`` (8,379 -> 9,194, the next 50 up).
+    "kirocrew-conductor": 9_200,
+    "kirocrew-ledger-conductor": 9_200,
+    "kirocrew-team-lead": 9_200,
 }
+
+#: What the runtime fabric line adds to a row with its switch on, in the same count:
+#: ``mcp_servers`` on spawn_run and spawn_sub_agents with its default and bound, and on
+#: the conductor rows the ``items`` batch and ``settle`` fields
+#: (``fabric_fields.narrowed``). Measured truly on, on the merged tree: ``kirocrew``
+#: 5,290, the pipeline and security conductors 9,177, the three goal-conductor rows
+#: 9,337, a custom agent 3,522; each extra covers that on size above main's budget.
+#: The custom agent's bound is keyed ``""``. Off every extra is 0, so off each row is
+#: main's budget exactly.
+_FABRIC_ON_EXTRA: dict[str, int] = {
+    "kirocrew": 153,
+    "kirocrew-pipeline-conductor": 150,
+    "kirocrew-security-conductor": 150,
+    "kirocrew-conductor": 150,
+    "kirocrew-ledger-conductor": 150,
+    "kirocrew-team-lead": 150,
+    "": 120,
+}
+
+
+def _fabric_on_extra(row: str) -> int:
+    """The tokens the fabric adds to *row* with the switch on; 0 off."""
+    return _FABRIC_ON_EXTRA.get(row, 0) if runtime_fabric_on() else 0
 
 
 def _served_tools(server: str) -> dict[str, dict[str, Any]]:
@@ -157,9 +168,11 @@ def test_each_row_fits_its_budget(agent_name):
     """A row's tools ride in every request of that agent, so a tool may join one
     (or a description may grow) only while the row still fits its budget."""
     cost = sum(_engine_tokens(tool_id) for tool_id in JOB_TOOLS[agent_name])
-    assert cost <= JOB_TOOL_BUDGETS[agent_name], (
+    extra = _fabric_on_extra(agent_name)
+    assert cost <= JOB_TOOL_BUDGETS[agent_name] + extra, (
         f"{agent_name}: its job tools cost {cost} schema tokens per request, "
         f"over its budget of {JOB_TOOL_BUDGETS[agent_name]}"
+        f" (+{extra} with the runtime fabric on)"
     )
 
 
@@ -170,11 +183,7 @@ def test_each_row_fits_its_budget(agent_name):
 #: the installed agent roster, so it moves a little per host); plus 5%, the next 50 up;
 #: then +80 for ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]``
 #: key that overrides it (the same 80 tokens the ``kirocrew`` row grew by).
-#: ``mcp_servers`` on both spawn tools brings it to 3,345; then +50 so that field says
-#: its default and its bound (26 measured: 3,345 -> 3,371, the next 50 up); then 3,422
-#: measured, the next 50 up; then main's ``task_kind``: on this host the merged tree
-#: measures 3,369 off (main's tip the same) and 3,522 truly on, the next 50 up.
-CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_550
+CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_430
 
 
 def test_the_custom_agent_row_fits_its_budget():
@@ -182,9 +191,11 @@ def test_the_custom_agent_row_fits_its_budget():
         server, _, name = tool_id.partition("::")
         assert name in _served_tools(server), f"{tool_id} is not a tool {server} serves"
     cost = sum(_engine_tokens(tool_id) for tool_id in CUSTOM_AGENT_JOB_TOOLS)
-    assert cost <= CUSTOM_AGENT_JOB_TOOL_BUDGET, (
+    extra = _fabric_on_extra("")
+    assert cost <= CUSTOM_AGENT_JOB_TOOL_BUDGET + extra, (
         f"a custom agent's job tools cost {cost} schema tokens per request, "
         f"over its budget of {CUSTOM_AGENT_JOB_TOOL_BUDGET}"
+        f" (+{extra} with the runtime fabric on)"
     )
 
 
