@@ -10093,7 +10093,10 @@ The dashboard's structured skill editor owns five frontmatter fields (`name`,
 `description`, `always`, `triggers`, `tags`) and must leave every other byte of the
 block alone. It does that by parsing the block with a real YAML parser (the `yaml`
 package, `parseDocument`), replacing the **source range** of each field it owns, and
-copying every other byte through unchanged.
+copying every other byte through unchanged. The block is parsed with the line break
+before the closing fence, as the skill loader reads it: under keep chomping (`|+`) that
+break is part of the last value, so without it a keep-chomped last description read one
+break short of the loader and the reader rule below sent the skill to the raw editor.
 
 Two properties of that design are load-bearing:
 
@@ -10148,12 +10151,20 @@ A block is also refused when **clearing managed fields would change a field the 
 did not clear**. Clearing a field removes its line and copies the bytes around it, so
 the lines below it now follow the field above. Under keep chomping (`|+`) a block
 scalar's trailing blank lines are content, so a blank line below a removed
-`always: true` would join the description above it. The rule does not list such
+`tags: [a]` would join the description above it. The rule does not list such
 layouts: it runs the splice with every clearable field cleared except one, in turn,
 reads each result back with the newline that ends the block's last line (it sits before
 the closing fence, and under `|+` it is content too), and compares the parsed value of
 every top-level field it did not clear. Clearing more lines only brings more of them up
 against a value, so those passes cover every combination a user can clear.
+
+Turning Always off does not hit that rule. When removing `always: true` would change
+another field's value, the splice writes `always: false` in its place, which keeps every
+author byte, and every reader of the flag takes only `true` as on. It decides on the
+finished splice, after a value written `|+` has dropped the blank lines below it, so
+where that already makes the removal safe the line still goes. `triggers` and `tags`
+have no empty spelling both readers take as absent, so a `|+` value directly above one
+of them with a blank line below it still opens in the raw editor.
 
 One more refusal comes from the FORM's own representation rather than from YAML:
 `triggers` and `tags` are a single-line input holding a comma-separated list, and YAML
@@ -10241,7 +10252,9 @@ findings rather than foresight:
   dropping one deletes the following line. Appending a field likewise inserts
   before any trailing whitespace, so a blank line before the closing fence
   survives. Dropping the block's last field takes the line break before it, since
-  none follows it, so the closing fence gains no blank line either.
+  none follows it, so the closing fence gains no blank line either. A block value
+  that ends the block reports an end one past it, because the block is parsed with
+  the line break before the fence, so the end is clamped to the block first.
 
 The invariant to preserve when touching this code: editing a modelled field leaves
 every unmodelled field byte-identical.
