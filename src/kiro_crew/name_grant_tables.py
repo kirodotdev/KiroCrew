@@ -148,10 +148,33 @@ _WINDOWS_DISPATCHERS = frozenset(
         "msiexec",
         "schtasks",
         "wsl",
+        # `wslg -d <distro> <program>` runs the named program in the distribution,
+        # the same job as `wsl`.
+        "wslg",
         "runas",
         "explorer",
         "conhost",
         "powershell_ise",
+    }
+)
+
+
+#: The Store launchers of the common WSL distributions. `<distro>.exe run <line>`
+#: and `<distro>.exe -c <line>` pass the rest of the line to the distribution's
+#: shell, so each is a dispatcher like `wsl`. A launcher has no fixed name, so
+#: these are only the names known ahead of time; a launcher of any other
+#: registered distribution is found from its package instead
+#: (``name_grant._wsl_launcher_keys``). Windows only, like the table above.
+_WSL_DISTRIBUTION_LAUNCHERS = frozenset(
+    {
+        "ubuntu",
+        "ubuntu1604",
+        "ubuntu1804",
+        "ubuntu2004",
+        "ubuntu2204",
+        "ubuntu2404",
+        "debian",
+        "kali",
     }
 )
 
