@@ -314,8 +314,9 @@ def self_served_command(backend: str, binary: str) -> list[str]:
             continue
         if Path(target).suffix.lower() == ".exe":
             return [target]
-        # Read through the client at call time, as ``_resolve_self_served_bin`` does.
-        from kiro_crew.acp.client import augmented_path
+        # Function-local: this module binds no ``augmented_path`` of its own, so the
+        # ladders' reads of the client's one stay the only ones.
+        from kiro_crew.env import augmented_path
 
         beside = shim.parent / "node.exe"
         node = (
