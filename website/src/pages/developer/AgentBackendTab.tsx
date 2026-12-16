@@ -26,6 +26,7 @@ import { OrchestratorMemoryDeepLink, OrchestratorMemoryToggle } from './Orchestr
 import { StrandsSetupCard, StrandsSetupDeepLink } from './StrandsSetupCard'
 import { DeepSeekKeyCard } from './DeepSeekKeyCard'
 import { MCP_SERVERS_HREF } from '../connections/connectionsLinks'
+import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
 import { HarnessLogo } from '../../components/HarnessLogo'
 import { harnessList, stable } from '../../components/agentHarness/harnessList'
@@ -1019,7 +1020,20 @@ export function AgentBackendTab() {
         </p>
       )
     if (row?.sandbox_refusal)
-      return <p className="text-[13px] leading-relaxed text-text">{sandboxRefusalLine(value)}</p>
+      return (
+        <p className="text-[13px] leading-relaxed text-text">
+          {sandboxRefusalLine(value)}
+          {/* A setting is the cause, so the sentence links to its control. */}
+          {inRouter && row.sandbox_refusal === 'setting' && (
+            <>
+              {' '}
+              <Link to={AGENT_SANDBOX_PATH} className="text-accent hover:underline">
+                {i18nT('pages.settings.securityPanel.ssh_agent_sandbox_link')}
+              </Link>
+            </>
+          )}
+        </p>
+      )
     if (row?.installed === 'missing')
       return (
         <>
