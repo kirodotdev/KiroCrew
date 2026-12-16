@@ -1,9 +1,9 @@
-"""The spawn approval prompt says when the task it shows is cut (#52297).
+"""The spawn approval prompt says when the task it shows is cut.
 
-The gate showed ``spawn_run(<first 80 characters>)``: the closing ``)`` made a
-cut task look whole, and a bidi override in those characters reached every
-channel as is. Approve starts the sub-agent with the whole task, so the
-approver must be able to tell whether they saw all of it.
+A bare ``spawn_run(<first 80 characters>)`` makes a cut task look whole, and a
+bidi override in those characters reaches every channel as is. Approve starts
+the sub-agent with the whole task, so the approver must be able to tell
+whether they saw all of it.
 
 Not covered: the channels' own whitespace collapse and redaction, which this
 change leaves as they are.
