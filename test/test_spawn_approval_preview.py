@@ -16,8 +16,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from test_discord_spawn_approval_delivery import _clean_seam  # noqa: F401
-from test_discord_spawn_approval_delivery import _dispatcher as _discord_dispatcher
 from test_discord_spawn_approval_delivery import _governance_permits  # noqa: F401
+from test_discord_spawn_approval_delivery import _dispatcher as _discord_dispatcher
 
 from kiro_crew.subagent import SubagentManager
 from kiro_crew.subagent_manager.admission.spawn_preview import (
@@ -116,7 +116,9 @@ async def test_the_gate_hands_the_marked_reason_to_the_approval_callback():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("task", [LONG_TASK, "Summarise README.md \u202e MARKER"])
+@pytest.mark.parametrize(
+    "task", [LONG_TASK, "Summarise README.md \u202e MARKER"], ids=["cut", "hidden"]
+)
 async def test_discord_posts_the_mark_and_never_the_override(task: str) -> None:
     """The channel posts what the gate built: the cut mark, and no U+202E."""
     d, cli, _ = _discord_dispatcher({"u1"})
