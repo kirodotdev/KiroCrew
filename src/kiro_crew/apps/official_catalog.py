@@ -794,12 +794,14 @@ def newer_adoption_pin(name: str, source: Any, version: str) -> AdoptionPin | No
     builds anything. A row with no readable ``version`` never takes the pin
     (``_version_newer`` answers False), which keeps the catalog's commit.
 
-    shortcut: the row keeps the catalog's disclosed permissions, which describe the
-    older version; held grants still stay held (``card_consent`` only narrows).
-    Upgrade when the pin table carries its own disclosure.
+    Only a pin that carries its ``disclosure`` is taken. The row's trust card then
+    shows that disclosure (:func:`pinned_manifest`) instead of the catalog's, which
+    describes the older version, so the card lists what the install approves.
     """
     pinned = adoption_pin(name)
-    if pinned is None or not isinstance(source, dict) or source.get("subdir"):
+    if pinned is None or not pinned.disclosure:
+        return None
+    if not isinstance(source, dict) or source.get("subdir"):
         return None
     if source.get("url") != pinned.repository:
         return None
@@ -809,6 +811,31 @@ def newer_adoption_pin(name: str, source: Any, version: str) -> AdoptionPin | No
     if pinned.min_app_sdk_level > APP_SDK_LEVEL or not _version_newer(pinned.version, version):
         return None
     return pinned
+
+
+def pin_disclosure(app_json: dict[str, Any]) -> dict[str, Any]:
+    """What a pin row's ``disclosure`` holds for the pinned *app_json*.
+
+    The catalog's own projection (:func:`_disclosed_permissions_manifest`), so the card
+    reads a pinned row exactly as it reads a catalog row; ``{}`` when it discloses
+    nothing. ``scripts/adoption_pin.py`` writes and verifies it from the pinned tree.
+    """
+    return _disclosed_permissions_manifest(app_json) or {}
+
+
+def pinned_manifest(pinned: AdoptionPin) -> dict[str, Any] | None:
+    """The row ``manifest`` for a store row that took *pinned*, or None when it discloses nothing."""
+    disclosure = json.loads(pinned.disclosure)
+    return disclosure or None
+
+
+def _take_pin(row: dict[str, Any], pinned: AdoptionPin) -> None:
+    """Point *row* at *pinned*'s version and disclosure, in place."""
+    row["version"] = pinned.version
+    if manifest := pinned_manifest(pinned):
+        row["manifest"] = manifest
+    else:
+        row.pop("manifest", None)
 
 
 def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -885,9 +912,7 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["subdirectory"] = coords["subdirectory"]
         if version := _curated_str(entry.get("version")):
             row["version"] = version
-        if pinned := newer_adoption_pin(name, entry.get("source"), row.get("version", "")):
-            row["commit"] = pinned.commit
-            row["version"] = pinned.version
+        pinned = newer_adoption_pin(name, entry.get("source"), row.get("version", ""))
         if display := _curated_str(entry.get("displayName")):
             row["displayName"] = display
         if summary := _curated_str(entry.get("summary")):
@@ -896,6 +921,9 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["tags"] = tags
         if manifest := _disclosed_permissions_manifest(entry):
             row["manifest"] = manifest
+        if pinned:
+            row["commit"] = pinned.commit
+            _take_pin(row, pinned)
         # `author` is deliberately NOT set here even though the catalog states one.
         # `list_registry` snapshots `_index_author = entry["author"]`
         # unconditionally, and `_apply_trust_fields` derives the first-party
@@ -1222,15 +1250,15 @@ def list_catalog_rows() -> list[dict[str, Any]]:
         # tell an update this Kiro Crew is too old to install.
         if min_version := _curated_str(entry.get("minKiroCrewVersion")):
             row["minKiroCrewVersion"] = min_version
-        if pinned := newer_adoption_pin(name, entry.get("source"), row.get("version", "")):
-            # The catalog's floor is the older version's. The install reads the
-            # pinned commit's own floor before it builds anything.
-            row["version"] = pinned.version
-            row.pop("minKiroCrewVersion", None)
         if tags := _curated_tags(entry.get("tags")):
             row["tags"] = tags
         if manifest := _disclosed_permissions_manifest(entry):
             row["manifest"] = manifest
+        if pinned := newer_adoption_pin(name, entry.get("source"), row.get("version", "")):
+            # The catalog's floor is the older version's. The install reads the
+            # pinned commit's own floor before it builds anything.
+            row.pop("minKiroCrewVersion", None)
+            _take_pin(row, pinned)
         author = entry.get("author")
         if isinstance(author, dict) and (author_name := _curated_str(author.get("name"))):
             row["author"] = author_name

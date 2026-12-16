@@ -10,6 +10,7 @@ from the store put 1.0.1 back while the pod tools need 1.1.0.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -20,6 +21,16 @@ from kiro_crew.apps.builtin_adoption_pins import AdoptionPin
 URL = "https://github.com/KiroCrewCaptain/kirocrew-app-demo"
 CATALOG_SHA = "a" * 40
 PIN_SHA = "b" * 40
+#: The catalog row's disclosure describes 1.0.1; the pinned 1.1.5 adds an api entry.
+CATALOG_PERMISSIONS = {"api": ["/api/apps/demo-app"]}
+PINNED_APP_JSON: dict[str, Any] = {
+    "name": "demo-app",
+    "version": "1.1.5",
+    "permissions": {
+        "api": ["/api/apps/demo-app", "/api/apps/demo-app/pod-up"],
+        "events": ["chat_chunk"],
+    },
+}
 
 
 def entry(**over: Any) -> dict[str, Any]:
@@ -28,6 +39,7 @@ def entry(**over: Any) -> dict[str, Any]:
         "source": {"type": "git", "url": URL, "ref": CATALOG_SHA},
         "version": "1.0.1",
         "minKiroCrewVersion": "0.12.0",
+        "permissions": CATALOG_PERMISSIONS,
     }
     row.update(over)
     return row
@@ -44,6 +56,7 @@ def pin(**over: Any) -> AdoptionPin:
         "min_app_sdk_level": 1,
         "legacy_route": "/demo-app",
         "legacy_icon": "Box",
+        "disclosure": json.dumps(oc.pin_disclosure(PINNED_APP_JSON), sort_keys=True),
     }
     fields.update(over)
     return AdoptionPin(**fields)
@@ -117,6 +130,68 @@ class TestTheInstallRowTakesANewerPin:
         assert row is not None
         assert row["commit"] == PIN_SHA
         assert row["version"] == "1.1.5"
+
+    def test_a_fresh_install_card_discloses_every_api_entry_the_install_approves(
+        self, pins, monkeypatch
+    ):
+        """The trust card reads the row's `manifest`; `install_app` approves the cloned
+        (pinned) manifest's api entries. Both must be the same set, the entry the pinned
+        version adds included."""
+        from kiro_crew.apps.manager_records import _consented_grant_entries
+
+        pins["demo-app"] = pin()
+        granted = _consented_grant_entries(PINNED_APP_JSON["permissions"])["api"]
+        assert "/api/apps/demo-app/pod-up" in granted
+        (install_row,) = oc.inventory([entry()])
+        assert install_row["manifest"]["permissions"]["api"] == granted
+        monkeypatch.setattr(oc, "load_official_catalog", lambda: [entry()])
+        (display_row,) = oc.list_catalog_rows()
+        assert display_row["manifest"]["permissions"]["api"] == granted
+
+    def test_a_pin_without_a_disclosure_is_not_taken(self, pins, monkeypatch):
+        pins["demo-app"] = pin(disclosure="")
+        (row,) = oc.inventory([entry()])
+        assert row["commit"] == CATALOG_SHA
+        assert row["version"] == "1.0.1"
+        assert row["manifest"] == {"permissions": CATALOG_PERMISSIONS}
+        monkeypatch.setattr(oc, "load_official_catalog", lambda: [entry()])
+        (display_row,) = oc.list_catalog_rows()
+        assert display_row["version"] == "1.0.1"
+
+    def test_a_pin_that_discloses_nothing_drops_the_catalogs_disclosure(self, pins):
+        pins["demo-app"] = pin(disclosure="{}")
+        (row,) = oc.inventory([entry()])
+        assert row["commit"] == PIN_SHA
+        assert "manifest" not in row
+
+    @pytest.mark.parametrize(
+        ("value", "kept"),
+        [
+            ({"permissions": {"api": ["/api/x"]}}, True),
+            ({}, True),
+            ([], False),
+            ({"permissions": ["/api/x"]}, False),
+            ({"grants": {}}, False),
+        ],
+    )
+    def test_the_pin_table_reads_a_disclosure_only_of_the_known_shape(self, value, kept):
+        from kiro_crew.apps.builtin_adoption_pins import parse_adoption_pins
+
+        row = {
+            "name": "demo-app",
+            "repository": URL,
+            "commit": PIN_SHA,
+            "version": "1.1.5",
+            "treeSha256": "c" * 64,
+            "archiveSha256": "d" * 64,
+            "minAppSdkLevel": 1,
+            "legacyNav": {"route": "/demo-app", "icon": "Box"},
+            "disclosure": value,
+        }
+        table = parse_adoption_pins({"schemaVersion": 1, "pins": [row]})
+        assert ("demo-app" in table) is kept
+        if kept:
+            assert json.loads(table["demo-app"].disclosure) == value
 
     def test_an_app_with_no_pin_keeps_the_catalog_row(self, pins):
         (row,) = oc.inventory([entry()])
