@@ -3430,7 +3430,8 @@ sweeps of their leftover temps; `sandbox_workspace` the voice-runtime paths, dec
 temp paths and the bound agent workspace; `sandbox_argv` gathering the host
 (`_live_plan_host`), writing the launcher program and the Seatbelt profile
 (`_build_launcher_script` / `_build_seatbelt_profile`), building the argv
-(`namespace_argv`, `sandbox_exec_argv`) and sweeping the run directory;
+(`namespace_argv`, `sandbox_exec_argv`); `sandbox_artifact_sweep` sweeping the run
+directory (`cleanup_stale_sandbox_profiles`);
 `sandbox_delegation` handing a `kiro-cli` spawn to its internal sandbox;
 `sandbox_probe` the user-namespace and Seatbelt probes, their remedies and the WSL and
 container detection; `sandbox_unavailable` the consent, guidance and refusal when no
