@@ -439,7 +439,7 @@ def _audit(request: web.Request, slot: "_ChatSlot | None", refusal: web.Response
         logger.debug("card send audit failed", exc_info=True)
 
 
-def _caller_refusal(request: web.Request) -> web.Response | None:
+def caller_refusal(request: web.Request) -> web.Response | None:
     """The 403 for a caller that is not the owner's own dashboard, or ``None``."""
     from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 
@@ -458,7 +458,7 @@ def card_caller_refusal(request: web.Request) -> web.Response | None:
     that thread is in. A refusal is written to the SEL; a pass is not, because
     :func:`card_send_refusal` still decides, and records, the whole send.
     """
-    refusal = _caller_refusal(request)
+    refusal = caller_refusal(request)
     if refusal is not None:
         _audit(request, None, refusal)
     return refusal
@@ -484,7 +484,7 @@ async def _decide(
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.members import DM_SLOT_KEY_PREFIX, DM_SLOT_MODE, read_dm_binding_for_slot
 
-    if (refusal := _caller_refusal(request)) is not None:
+    if (refusal := caller_refusal(request)) is not None:
         return refusal
     if slot is None or slot.mode != DM_SLOT_MODE or not slot.key.startswith(DM_SLOT_KEY_PREFIX):
         return _refuse(
