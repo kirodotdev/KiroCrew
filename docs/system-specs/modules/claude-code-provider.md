@@ -304,7 +304,11 @@ sensitive-path checks. Crew's approval mode answers it as on Kiro: a card in Nor
 in Trust or YOLO, the floors applied in every mode. `dontAsk` turns an ask into a
 refusal, so `_pin_claude_starting_mode` moves a session that carries these rules and
 starts or resumes in `dontAsk` to `default` before its first prompt, whether or not
-`KIROCREW_CC_PIN_INHERITED_MODE` is on; a zero-tool or Side Chat session is not moved. A
+`KIROCREW_CC_PIN_INHERITED_MODE` is on; a zero-tool or Side Chat session is not moved.
+On an adapter below the `settingSources` floor (0.84.0), where the pin is not verified,
+such a session is stopped before its first prompt with the tested release's install
+command instead (`_claude_dont_ask_below_floor_refusal`), since it would refuse every call
+with no card; one that starts in an asking mode runs as before. A
 requested-`auto` session carries none of its own, so its classifier decides as before;
 pinned by `test/test_claude_gate_ask_rules.py`. `Read`, `Glob`, `Grep` and an MCP tool an
 allow rule names still run unasked, as described below.

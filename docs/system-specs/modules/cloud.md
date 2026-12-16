@@ -1941,7 +1941,14 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   public access.
 - **Port-forward safety.** `connect()` and `login`'s callback refuse if the local
   port is already occupied (`port_is_free`), so a dashboard token / OAuth code can
-  never be routed to a foreign local listener. Both capture the forward's stdout
+  never be routed to a foreign local listener. `login`'s callback URL says
+  `localhost`, which a client may send to `[::1]` first while the tunnel binds
+  `127.0.0.1`, so it also refuses a port held on `[::1]`
+  (`port_is_free(port, host="::1")`) and then binds `[::1]:<port>` without
+  listening (`hold_loopback_port`) until `LoginPrompt.close()`: no stranger can
+  bind there, and a client trying `[::1]` is refused and falls back to IPv4. A
+  host with no IPv6 loopback skips the hold. `connect()` checks IPv4 only,
+  because its URL is pinned to `127.0.0.1`. Both capture the forward's stdout
   and count it as ready only once its own session-manager-plugin printed
   `Port <local port> opened for sessionId <id>.` (an exact port match, recorded
   for good by the stdout drain, see `ssm_forward_stdout.py`) **and** the port

@@ -64,6 +64,47 @@ class TestConfigDir:
 
         assert seen == [0o777 if sys.platform == "win32" else 0o700]
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes; Windows uses ACLs")
+    def test_a_missing_dot_kiro_is_born_owner_only_under_a_group_umask(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # Under umask 002 a leaf-only mode would leave ``~/.kiro`` 0775, open to
+        # the group for the agents, settings and steering folders made in it.
+        monkeypatch.delenv("KIROCREW_HOME", raising=False)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        old = os.umask(0o002)
+        try:
+            paths.ensure_data_home()
+        finally:
+            os.umask(old)
+        assert (tmp_path / ".kiro").stat().st_mode & 0o777 == 0o700
+        assert (tmp_path / ".kiro" / "crew").stat().st_mode & 0o777 == 0o700
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes; Windows uses ACLs")
+    def test_an_existing_dot_kiro_keeps_its_mode(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        kiro = tmp_path / ".kiro"
+        kiro.mkdir()
+        kiro.chmod(0o755)
+        monkeypatch.delenv("KIROCREW_HOME", raising=False)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        paths.ensure_data_home()
+        assert kiro.stat().st_mode & 0o777 == 0o755
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes; Windows uses ACLs")
+    def test_override_home_parents_keep_the_umask_default(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        home = tmp_path / "ops" / "crew-home"
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        old = os.umask(0o022)
+        try:
+            paths.config_dir()
+        finally:
+            os.umask(old)
+        assert (tmp_path / "ops").stat().st_mode & 0o777 == 0o755
+
     def test_kirocrew_home_system_dir_is_ignored(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

@@ -3200,6 +3200,79 @@ export type ListChatItemsResponses = {
 
 export type ListChatItemsResponse = ListChatItemsResponses[keyof ListChatItemsResponses];
 
+export type GetChatStreamData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id from GET /v1/crew/chats.
+         */
+        chat_id: string;
+    };
+    query?: {
+        /**
+         * The id of the Response in this stream's response.created. With starting_after, resumes that run of the turn. An id that is not the chat's running turn is 410 response_ended.
+         */
+        response_id?: string;
+        /**
+         * Leave out the events up to this sequence_number. Needs response_id.
+         */
+        starting_after?: number;
+    };
+    url: '/v1/crew/chats/{chat_id}/stream';
+};
+
+export type GetChatStreamErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * not_found: no chat the list shows the caller has this id, the same answer for an unknown id and one the list leaves out. turn_not_running: no turn runs in the chat now; its items hold the reply.
+     */
+    404: Error;
+    /**
+     * response_ended: response_id is not the chat's running turn. It ended, or a regenerate reran the turn under a new id. Open the stream without response_id, or read the chat's items.
+     */
+    410: Error;
+    /**
+     * concurrency_limit with limit: chat_streams and Retry-After: 1: the machine owner already holds 64 open chat streams. Not counted among the event streams.
+     */
+    429: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetChatStreamError = GetChatStreamErrors[keyof GetChatStreamErrors];
+
+export type GetChatStreamResponses = {
+    /**
+     * SSE. Each data: line is one ResponseStreamEvent JSON object.
+     */
+    200: string;
+};
+
+export type GetChatStreamResponse = GetChatStreamResponses[keyof GetChatStreamResponses];
+
 export type ListEventsData = {
     body?: never;
     headers?: {
