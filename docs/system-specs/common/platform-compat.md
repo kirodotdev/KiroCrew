@@ -1115,7 +1115,10 @@ script an agent runs keeps the agent's own lookup by design, except the
 security-conductor `check_fix_contract.py`, whose working folder can be the fix
 worktree it checks: its `main()` sets the variable in its own `os.environ` (a value
 already there is kept) before it starts git (pinned by
-`test/test_security_conductor_fix_contract.py`). The rest is pinned by
+`test/test_security_conductor_fix_contract.py`). A script hook's environment is an
+allowlist over `os.environ` (`_HOOK_BASE_ENV_KEYS`), which names the variable, so a
+value the user set reaches the hook and Kiro Crew's marker does not (pinned by
+`test/test_script_hooks.py`). The rest is pinned by
 `test/test_windows_program_lookup.py`; the floor fixture in `conftest.py` also
 `os.unsetenv`s the variable after a test when it was absent before, because a
 `putenv` is invisible to `os.environ`.

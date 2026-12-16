@@ -1309,6 +1309,10 @@ _HOOK_BASE_ENV_KEYS: frozenset[str] = frozenset(
         "PATHEXT",
         "COMSPEC",
         "SYSTEMROOT",
+        # The user's own NoDefaultCurrentDirectoryInExePath, which stops cmd.exe
+        # running a same-named file from the hook's working folder in place of a
+        # bare program name. Upper case: on Windows ``os.environ`` names are.
+        "NODEFAULTCURRENTDIRECTORYINEXEPATH",
         # Home / user profile — a hook command that reads or writes under ``~``.
         "HOME",
         "HOMEDRIVE",
