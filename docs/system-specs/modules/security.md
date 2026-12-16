@@ -1188,7 +1188,8 @@ pending` (the same writer and signature check; refused inside a Kiro Crew sandbo
 tool): `POST /api/security/config-pending/{leaf}/apply` endorses the
 on-disk version and `.../discard` restores the endorsed copy, each through the leaf's own
 endorsing writer, each behind `require_owner_dashboard_request` and the dashboard CSRF
-barrier, and each naming the reviewed version's signature (409 when the file changed since).
+barrier, and each naming the reviewed version's signature in a JSON body (`read_bounded_json`:
+415 when the body does not declare JSON; 409 when the file changed since).
 Apply first runs the validation that leaf's normal save runs, on what the edit changes
 against the version in force: the config publish floor inside `update_config_locked`
 (whose "already on disk" exemption reads the endorsed copy, so a value only the pending file
