@@ -135,6 +135,12 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # starts pass them in --settings; kept for the client's life
         # (client_claude_mode_seams._start_again_with_settings_in_flag).
         self._claude_settings_in_flag = False
+        # Whether the last envelope's inline settings, with Crew's own seed carried for
+        # a held repository-root file, were past the budget and would fit with Crew's
+        # own file asks in their short form, and whether those asks alone kept them
+        # past it even so (_claude_session_meta).
+        self._claude_held_settings_past_budget = False
+        self._claude_own_asks_past_budget = False
         # Whether the last session envelope sent left the project tier in, so
         # Claude Code loads the project's own memory files (_claude_session_meta).
         self._claude_project_memory_loaded = False

@@ -348,8 +348,10 @@ def startup_failure_hint(client: object, error: BaseException, *, scheduled: boo
     """What a person reads first when *client*'s session could not start, else ``""``.
 
     A claude that refused the adapter's settings beside its own ``--settings`` is named
-    as that, whatever the adapter's release: the release is not what failed it.
-    Otherwise :func:`untested_startup_hint`.
+    as that, whatever the adapter's release: the release is not what failed it. When
+    Crew's own file asks are what kept the settings too long
+    (``_claude_own_asks_past_budget``), the message says so instead of pointing at the
+    folder's rules. Otherwise :func:`untested_startup_hint`.
     """
     release = _client_harness_release(client)
     if (
@@ -357,6 +359,17 @@ def startup_failure_hint(client: object, error: BaseException, *, scheduled: boo
         and release[0] == ACP_BACKEND_CLAUDE
         and _CLAUDE_SETTINGS_FLAG_CONFLICT in str(error)
     ):
+        if getattr(client, "_claude_own_asks_past_budget", False):
+            # Crew's own credential and write-protected ask rules are what is too long,
+            # and they are not dropped to fit, so no folder edit helps.
+            return (
+                f"This {'job' if scheduled else 'chat'} couldn't start. The claude "
+                "program Crew runs adds a --settings of its own, so Claude Code refused "
+                f"the settings the Claude adapter {release[1]} sent it at startup, which "
+                "are too long for the command line because they carry Crew's ask rules "
+                "for this computer's credential files. Run a claude that adds no "
+                f"--settings, then {'run the job again' if scheduled else 'start a new chat'}."
+            )
         return (
             f"This {'job' if scheduled else 'chat'} couldn't start. The claude program "
             "Crew runs adds a --settings of its own, so Claude Code refused the "
