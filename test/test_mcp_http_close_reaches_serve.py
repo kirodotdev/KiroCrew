@@ -234,8 +234,14 @@ async def test_a_per_chat_refusal_then_the_copys_close_reaches_serve(
 
 
 @pytest.mark.asyncio
-async def test_a_serve_that_stops_reading_stops_the_pump(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each queue-full refusal waits for room: the front's write buffer stays bounded."""
+@pytest.mark.parametrize("end", ["serve reads", "close while parked"])
+async def test_a_serve_that_stops_reading_stops_the_pump(
+    monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    """Each queue-full refusal waits for room: the front's write buffer stays bounded.
+
+    A close while the pump waits loses nothing: the refusal was written before the wait.
+    """
     monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
     gate = asyncio.Event()
     daemon = _Daemon(gate=gate)
@@ -258,7 +264,15 @@ async def test_a_serve_that_stops_reading_stops_the_pump(monkeypatch: pytest.Mon
     bound = 4 * high
     await async_wait_until(lambda: parked.is_set() or transport.get_write_buffer_size() > bound)
     assert transport.get_write_buffer_size() <= bound
+    if end == "close while parked":
+        session.close()
     gate.set()
     await _settled(session)
     answers = _answers(daemon)
-    assert len(answers) == len(set(answers)) and sorted(answers) == sorted(ids)
+    assert len(answers) == len(set(answers))
+    if end == "close while parked":
+        # Every request that reached the queue is answered; the rest were never read.
+        assert sorted(answers) == sorted(session.events.ids)  # type: ignore[attr-defined]
+        assert len(answers) < len(ids)
+    else:
+        assert sorted(answers) == sorted(ids)
