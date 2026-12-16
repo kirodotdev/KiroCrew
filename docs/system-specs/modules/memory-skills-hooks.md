@@ -669,8 +669,9 @@ from its verdict. Every condition must pass:
    meanwhile, or a chain member of another store or workspace, shows no turns;
 5. no row of the recorded span (the rows the 20-turn cut leaves out included) and
    no shown context row has a recorded sender who is a person other
-   than the owner. These rows are the ones `get_chat_session` reads: recall
-   roles, never a warm task brief (`warm_task_brief_contract.is_warm_task_brief_message`);
+   than the owner. These rows are the ones `get_chat_session` reads:
+   `REPLAY_ROLES`, never a steered wake or a warm task brief
+   (`warm_task_brief_contract.is_warm_task_brief_message`);
 6. the span's first and last rows are still in the transcript.
 
 `decide` tests them in the order 1, 2, 3, 4, 6, 5 (5 reads the rows 6 finds). A failed 3, 4 or
