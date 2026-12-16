@@ -21,6 +21,7 @@ a store dump never reveals a live capability.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import secrets
@@ -262,12 +263,12 @@ async def api_instances_pane_relay(request: web.Request) -> web.Response:
     lifetime to the owner's browser only; the capability is never logged.
     """
     instance_id = request.match_info.get("id", "")
-    denied = _guard(request, "pane_relay_mint")
+    denied = await _guard(request, "pane_relay_mint")
     if denied is not None:
         # _guard audits its own owner/enabled denials; nothing more to add here.
         return denied
 
-    cfg = KiroCrewConfig.load()
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if not cfg.instances.pane_relay:
         # Default-off: while the relay is off nothing is minted. A dedicated code
         # so the dashboard can word it without parsing prose, like the
@@ -381,11 +382,11 @@ async def api_instances_pane_relay_renew(request: web.Request) -> web.Response:
     lapsed or past its hard deadline is refused 404 (the same answer the relay
     gives an invalid capability), so this is no oracle either."""
     instance_id = request.match_info.get("id", "")
-    denied = _guard(request, "pane_relay_mint")
+    denied = await _guard(request, "pane_relay_mint")
     if denied is not None:
         return denied
 
-    cfg = KiroCrewConfig.load()
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if not cfg.instances.pane_relay:
         _audit("pane_relay_renew", "denied", request_id=instance_id, error="pane_relay disabled")
         return web.json_response(

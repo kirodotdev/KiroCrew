@@ -511,14 +511,14 @@ async def test_the_instances_guard_refuses_a_non_owner_and_admits_the_owner(
         classmethod(lambda _cls: SimpleNamespace(instances=SimpleNamespace(enabled=True))),
     )
 
-    denied = handlers_instances._guard(_req(_NON_OWNER), "proxy")
+    denied = await handlers_instances._guard(_req(_NON_OWNER), "proxy")
     assert denied is not None, "_guard admitted an authenticated non-owner"
     assert denied.status == 403
     assert json.loads(denied.body) == _REFUSAL
 
-    assert handlers_instances._guard(_req(_OWNER), "proxy") is None
-    assert handlers_instances._guard(_req(_LOCAL_SUBJECT, owner_id=""), "proxy") is None
-    assert handlers_instances._guard(_req(_OWNER, app_token="some-app"), "proxy") is not None
+    assert await handlers_instances._guard(_req(_OWNER), "proxy") is None
+    assert await handlers_instances._guard(_req(_LOCAL_SUBJECT, owner_id=""), "proxy") is None
+    assert await handlers_instances._guard(_req(_OWNER, app_token="some-app"), "proxy") is not None
 
 
 async def test_the_instances_guard_still_refuses_an_unauthenticated_caller(
@@ -536,7 +536,7 @@ async def test_the_instances_guard_still_refuses_an_unauthenticated_caller(
         classmethod(lambda _cls: SimpleNamespace(instances=SimpleNamespace(enabled=True))),
     )
 
-    denied = handlers_instances._guard(_req(None), "list")
+    denied = await handlers_instances._guard(_req(None), "list")
     assert denied is not None
     assert denied.status == 401
 
@@ -567,9 +567,9 @@ async def test_every_instances_route_runs_the_guard() -> None:
     assert len(routes) >= 14, f"the instances walk found only {len(routes)} routes"
 
     source = inspect.getsource(handlers_instances) + inspect.getsource(handlers_instances_peer)
-    assert source.count("= _guard(request,") == len(routes), (
+    assert source.count("= await _guard(request,") == len(routes), (
         f"{len(routes)} instances routes but "
-        f"{source.count('= _guard(request,')} _guard call sites"
+        f"{source.count('= await _guard(request,')} _guard call sites"
     )
 
 
