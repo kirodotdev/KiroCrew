@@ -96,7 +96,10 @@ prompt as plain text in a scrollable block, so you review what you confirm. **Cl
 text in the box and sends nothing. The dialog appears for as long as the box holds
 text from the link, including after you edit it, and ends once you submit or
 empty the box. Text that reaches the box another way (a session link, an app,
-the command bar) sends on the first press as before. A bookmark, a browser
+the command bar) sends on the first press as before. Two fallbacks carry it
+through such a link instead and ask too: a pop-out that finds no main window
+opens a new chat in a new tab, and an error hand-off that cannot reach its
+queue opens a new chat in the same window. A bookmark, a browser
 userscript or an issue page can build these links.
 
 The LTS edition does not offer conductor mode:
