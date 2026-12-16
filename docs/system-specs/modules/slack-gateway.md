@@ -722,7 +722,11 @@ task, so the check, a staging build and the restart never overlap:
   no policy provider, no `KIROCREW_CDN_BASE` override, `unattended_apply_allowed()`,
   and `desktop_installer_update.local_checks`, the refusals `prepare` makes before
   it reads the feed, so an all-users install under an account that is not an
-  administrator is never restarted for an update it cannot install)
+  administrator is never restarted for an update it cannot install; and the
+  Windows PowerShell the next start's signature check runs (`_powershell`) found
+  and in FullLanguage (`powershell_language_mode.full_language`, one probe per
+  process, shared with voice resolution), so a host without it or in Constrained
+  Language Mode, where that check refuses, is not either)
   takes the same arm and one restart for the version the check offers, unless the
   desktop app runs from the install then (`desktop_app_running`): its next start
   hands the signed installer to the silent helper (the boot hand-off below), which
