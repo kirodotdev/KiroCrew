@@ -868,6 +868,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/spawn/{agent_id}/retry"),
         ("POST", "/api/ssh-agent/consent"),
         ("POST", "/api/steering"),
+        ("POST", "/api/strands-providers/models"),
         ("POST", "/api/strands-providers/test"),
         ("POST", "/api/strands-python-env/install"),
         ("POST", "/api/stt/ffmpeg/download"),
