@@ -1970,11 +1970,15 @@ this snapshot.
   offers **I quit it — Retry** / **Cancel** for up to three rounds, then cancels
   the launch. It refuses up front when the incumbent's PIDs cannot be captured,
   so a respawn cannot race `gateway.lock`.
-- After the gateway answers, `upgrade-cache.js` (`clearCacheOnUpgrade`) clears
-  the renderer's HTTP cache, service workers and cache storage once per
-  app+gateway version pair (store key `lastCacheVersion`), then connects the
-  window again. A failed clear leaves the pair unrecorded, so the next launch
-  retries.
+- After the gateway answers and before the dashboard first loads,
+  `upgrade-cache.js` (`clearCacheOnUpgrade`) clears the renderer's HTTP cache,
+  service workers and cache storage once per app+gateway version pair (store key
+  `lastCacheVersion`). The launch's connect runs it as its `beforeNavigate` hook,
+  so the dashboard loads once. A failed clear leaves the pair unrecorded, so the
+  next launch retries. A clear marks a first or upgraded launch, and `/api/live`
+  answers before a new gateway can serve the dashboard. So after a clear, the
+  hook also waits while `/api/ready` reports the gateway is still starting, for
+  up to 15 seconds (`waitWhileGatewayStarts` in `gateway-wait.js`).
 - A renderer-recovery reload
   ([`renderer-recovery.js`](../../website/electron/renderer-recovery.js)) adds
   `?safe=1` to the dashboard URL, and the token retry keeps it. The SPA strips it
