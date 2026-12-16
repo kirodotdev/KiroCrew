@@ -6409,7 +6409,28 @@ wrote files into stays, and its registration keeps git's own `initializing`
 lock (a killed add never clears it), so `ensure` refuses a registered folder
 locked with exactly that reason as an add that did not finish rather than
 handing the worker a partial tree; a lock with any other reason is used as it
-is. A stale registration, whether
+is. The same state follows a SIGKILL of the gateway's process group, or a host
+crash, during any add. Once git's `locked` file for that tree is older than any
+add runs (`handlers/worktree._GIT_TIMEOUT`, 120 s; `ensure` holds that path's
+lock, so only a git that outlived its gateway could still be adding there), the
+lookup removes the tree by descriptor along its own path, so a link on that path
+removes nothing, has git drop the registration with its lock, and makes the
+worktree again on the branch it was registered on, whatever
+`agent.member_branch_prefix` now says
+(`crewmate_worktree_disposable.remove_dead_add`). It removes it
+only while every file and link in it is one of HEAD's with HEAD's blob and mode,
+or for a file the start of that blob (git makes a file, then writes it, so the
+add's death can cut one short), read from the open file, offline; once git has
+written the tree's index, which it does only after its checkout, every one of
+HEAD's files must be there whole; and while its
+own git folder holds nothing else the removal would lose, as any Bot worktree
+removal asks (on a branch, an index staging nothing beyond HEAD, no commit only
+that folder reaches), its `index.lock` an empty file (git writes the index into
+it only after the checkout, so one with content is a write it did not finish).
+A build before the refusal handed such a tree to the Bot's worker, and what
+that worker wrote, changed, staged or committed there keeps the tree. A younger
+lock keeps the refusal, and so does that tree where a tree walk cannot be pinned
+(Windows); the refusal names why. A stale registration, whether
 a Bot worktree's or a run worktree's folder deleted by hand or a half-made
 add's, is dropped by path (`handlers/worktree._deregister_missing`:
 `git worktree remove <path>`, only once the folder is gone), never by

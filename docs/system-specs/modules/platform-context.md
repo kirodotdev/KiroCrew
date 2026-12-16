@@ -1130,7 +1130,16 @@ Wired sites:
   `slack/gateway_runtime/heartbeat_turns.py` (`"heartbeat"`),
   `slack/gateway_runtime/runtime_charge.py` (`"subagent_report"`, the parent turn
   that reads a sub-agent's report), `telegram/dispatch/turn_engine.py`
-  (`"telegram"`) and `messaging/dispatch.py` (the channel name).
+  (`"telegram"`) and `messaging/dispatch.py` (the channel name). The two background
+  channels in `llm_helpers_parts/background_turns.py` report `"background"`, so an
+  edition provider counts the unattended calls the model backend also serves:
+  `run_bg_oneliner` once its drive returned an answer, under `sel_session_key`
+  (default `_bg`), and `background_turn` once the caller's block exited without
+  raising and the turn billed (a block that sent nothing reports nothing), under
+  the turn's session key. A call refused while host memory is critical, refused by
+  the background spec check, cut by a timeout or failed emits nothing; neither
+  channel calls the other, so a call is counted once. The Default provider's
+  `record_event` is the only core consumer, so core itself counts nothing twice.
   `test/test_interaction_telemetry_surfaces.py` pins the list and fails on a new
   module that books a landed turn without reporting or a recorded reason.
   **The interaction payload is strictly metadata — `session_key`, `surface`, and
@@ -2140,7 +2149,9 @@ representative rather than exhaustive.
   enum = `PROCESS | REDIRECTED | DROPPED`):
   - `SlackEnterpriseGate.intercept_message(orch, *, channel, sender_id,
     clean_text, thread_ts, msg_ts) -> InterceptDecision` — wired in
-    `slack/events.py::_route_message`. Default `PROCESS` (inline, OSS-identical).
+    `slack/events.py::_route_message`, and through
+    `slack/message_gate.py::turn_admitted` at five other entry points that start a
+    turn (see "Other entry points" below). Default `PROCESS` (inline, OSS-identical).
     **Ordering is security-critical:** the call site is placed after the
     user-allowlist check and the two activation drops that record nothing
     (`activation=off` without a `!channel` command; an unmentioned message in a
@@ -2188,6 +2199,26 @@ representative rather than exhaustive.
   `sel().log_api_access(operation="slack.message.intercept")` audit event — the
   interceptor is a permission decision distinct from the allowlist check, so its
   verdict reaches the SEL trail.
+
+  Other entry points (`slack/message_gate.py::turn_admitted`): five other paths that
+  hand new text to an agent turn ask the same seam, synchronously, through
+  `safe_context_call(..., fallback=DROPPED)`, and start the turn only on `PROCESS`:
+  `/kirocrew conductor <goal>` (after `conductor_thread.refusal`, before the
+  `Conductor: <goal>` parent post), an `action::` button on a card or the Home tab
+  (`_route_action_to_session`, the Home tab judged on the DM it posts into; before
+  the card edit and the label post), an OPTIONS answer, one click or "Choose
+  several..." (`_answer_options`, before the claim and the card edit, so a refused
+  card stays answerable), a review-mode revision (before the draft pop, so the draft
+  is kept) and the Forward to Agent shortcut (judged on the DM, before the thread
+  post). Each asks after its own sender and channel checks and before its first side
+  effect, so a refused action leaves nothing behind and can be repeated once the
+  edition's step is done. It passes `clean_text=""` and `msg_ts=""` (a gate must not
+  replay a button answer or a slash command as a chat prompt) and the thread the turn
+  runs in, `None` for a new thread, and keeps no dedup key, so a repeated delivery
+  asks again. A non-`PROCESS` answer writes
+  the same `slack.message.intercept` denied row, its `error` naming the entry point.
+  Control actions never ask: Stop, approve/deny of a pending tool call, resume, and
+  the other slash subcommands.
 - `apps/routes_art.py` — `_fetch_git_blob`'s per-URL clone-sandbox-mode decision
   routes through `_context_clone_sandbox_mode` (same as the registry's clone
   sites in `apps/registry_pipeline/`), so a companion's extended trusted-host set

@@ -4,17 +4,16 @@ Shared by the loader and the dashboard write gate so they cannot drift:
 Coder, Sprites and boxd profiles, never credentials (a
 Sprites profile names the vault secret holding its token, never the token).
 ``validate_*`` raises naming the field; ``load_*`` twins drop only the invalid
-parts. No config-package imports.
+parts, and warn about each once per disk read of the config files (the loader runs
+them on every ``load()``). No config-package imports at module scope: the warn-once
+helper is imported where it is used, so the loader and the write gate share a leaf.
 """
 
 from __future__ import annotations
 
-import logging
 import re
 from typing import Any, Callable
 from urllib.parse import urlsplit
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 #: Most profiles one config may hold.
 MAX_PROFILES = 20
@@ -180,7 +179,9 @@ def load_stop_on_shutdown(raw: object) -> bool:
     try:
         return validate_stop_on_shutdown(raw["stop_on_shutdown"])
     except SessionEnvironmentsError as exc:
-        logger.warning("session_environments: %s; stopping them on shutdown", exc)
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+        _warn_agent_field_once("session_environments: %s; stopping them on shutdown", exc)
         return True
 
 
@@ -231,7 +232,9 @@ def load_default_profile(raw: object) -> str:
     try:
         return validate_default_profile(raw["default_profile"])
     except SessionEnvironmentsError as exc:
-        logger.warning("session_environments: %s; new sessions run on this machine", exc)
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+        _warn_agent_field_once("session_environments: %s; new sessions run on this machine", exc)
         return ""
 
 
@@ -325,9 +328,11 @@ def validate_session_environments(value: object) -> dict[str, Any]:
 
 def load_session_environments(raw: object) -> tuple[str, list[dict[str, Any]]]:
     """Lenient ``(coder_url, profiles)``; each invalid part falls back with a warning."""
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not isinstance(raw, dict):
         if raw is not None:
-            logger.warning("session_environments must be an object; using defaults")
+            _warn_agent_field_once("session_environments must be an object; using defaults")
         return "", []
 
     coder_url = ""
@@ -335,7 +340,7 @@ def load_session_environments(raw: object) -> tuple[str, list[dict[str, Any]]]:
         try:
             coder_url = validate_coder_url(raw["coder_url"])
         except SessionEnvironmentsError as exc:
-            logger.warning("session_environments: %s; ignoring it", exc)
+            _warn_agent_field_once("session_environments: %s; ignoring it", exc)
 
     return coder_url, _load_list(raw, "profiles", validate_profile)
 
@@ -453,15 +458,17 @@ def _load_list(
     """Lenient twin of :func:`_validate_list`: keep each valid entry, drop the rest."""
     if not isinstance(raw, dict):
         return []
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     items = raw.get(key, [])
     if not isinstance(items, list):
-        logger.warning("session_environments: %s must be a list; ignoring it", key)
+        _warn_agent_field_once("session_environments: %s must be a list; ignoring it", key)
         return []
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, item in enumerate(items):
         if len(out) >= MAX_PROFILES:
-            logger.warning(
+            _warn_agent_field_once(
                 "session_environments: more than %d %s; ignoring the rest", MAX_PROFILES, key
             )
             break
@@ -469,10 +476,10 @@ def _load_list(
             profile = validate(item, index)
         except SessionEnvironmentsError as exc:
             # The message names the field, never its value.
-            logger.warning("session_environments: %s; dropping that profile", exc)
+            _warn_agent_field_once("session_environments: %s; dropping that profile", exc)
             continue
         if profile["id"] in seen:
-            logger.warning(
+            _warn_agent_field_once(
                 "session_environments: %s[%d].id %r is a duplicate; dropping it",
                 key,
                 index,
