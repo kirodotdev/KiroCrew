@@ -187,3 +187,36 @@ async def test_a_failed_record_raises_nothing(monkeypatch) -> None:
     destroy.assert_awaited_once()
     record.assert_called_once()
     persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("billed", "fails", "events"),
+    [(True, False, 1), (False, False, 0), (True, True, 0)],
+    ids=["billed", "unbilled", "failed"],
+)
+async def test_a_completed_billed_turn_reports_one_interaction_event(
+    monkeypatch, billed, fails, events
+) -> None:
+    _turn_deps(monkeypatch, {"credits": 1} if billed else None, billed=billed)
+    seen: list[tuple[Any, str, str]] = []
+    monkeypatch.setattr(pbt, "record_interaction_event", lambda *a: seen.append(a))
+    person = _person(AsyncMock())
+    if fails:
+        with pytest.raises(RuntimeError):
+            async with pbt.person_background_turn(
+                person,
+                "sessions",
+                task="consolidation",
+                agent=None,
+                crew_log_owner="owner",
+                crew_log_kind="memory_consolidation",
+                crew_log_session_key="dashboard:chat-1",
+                usage_key="usage-key",
+                record_crew_log=MagicMock(),
+            ):
+                raise RuntimeError("the turn failed")
+    else:
+        client = await _run_turn(person, MagicMock())
+        assert seen == [(client, "usage-key", "background")] * events
+    assert len(seen) == events

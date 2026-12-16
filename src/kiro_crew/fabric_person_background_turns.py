@@ -22,6 +22,7 @@ from kiro_crew.llm_helpers import (
     _billing_stats,
     _provider_label,
     provider_last_turn_usage,
+    record_interaction_event,
     usage_has_billing,
 )
 from kiro_crew.metrics.usage_attrs import TRIGGER_SYSTEM
@@ -86,12 +87,16 @@ async def person_background_turn(
     client = AcpSessionProvider(person.handle, person.runtime, agent=BACKGROUND_AGENT)
     stats_before = _billing_stats(client)
     turn_started = time.monotonic()
+    block_completed = False  # as main's background_turn: a failed or cut block reports no event
     try:
         with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
             yield client
+        block_completed = True
     finally:
         turn_elapsed_ms = int((time.monotonic() - turn_started) * 1000)
         usage = provider_last_turn_usage(client, since=stats_before)
+        if block_completed and usage_has_billing(usage):
+            record_interaction_event(client, usage_key, "background")
         try:
             await person.destroy()
         except Exception:
