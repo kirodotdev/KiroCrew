@@ -18083,6 +18083,8 @@
         "minimize_to_tray": "Riduci a icona nell'area di notifica",
         "minimize_to_tray_desc": "Quando riduci a icona la finestra, viene nascosta nell'area di notifica invece che nella barra delle applicazioni. Fai clic sull'icona per riaprirla.",
         "minimize_to_tray_locked": "Attiva prima «Mostra l'icona nell'area di notifica», perché è l'icona a riaprire la finestra.",
+        "hide_pets_from_screen_capture": "Nascondi gli animali dalle catture dello schermo",
+        "hide_pets_from_screen_capture_desc": "Tiene Crew Companion e Mochi fuori da screenshot, registrazioni e condivisione dello schermo. Disattivalo se un animale non compare sul tuo schermo.",
         "choose_zip_file": "Scegli un file .zip",
         "theme_experience": "Esperienza",
         "theme_experience_sounds": "Suoni",

@@ -17191,6 +17191,8 @@
         "minimize_to_tray": "트레이로 최소화",
         "minimize_to_tray_desc": "창을 최소화하면 작업 표시줄 대신 시스템 트레이에 숨겨집니다. 트레이 아이콘을 클릭하면 다시 열립니다.",
         "minimize_to_tray_locked": "먼저 '트레이 아이콘 표시'를 켜세요. 트레이 아이콘으로 창을 다시 열기 때문입니다.",
+        "hide_pets_from_screen_capture": "화면 캡처에서 펫 숨기기",
+        "hide_pets_from_screen_capture_desc": "Crew Companion과 Mochi가 스크린샷, 녹화, 화면 공유에 나타나지 않게 합니다. 디스플레이에 펫이 보이지 않으면 이 설정을 끄세요.",
         "choose_zip_file": ".zip 파일 선택",
         "theme_experience": "체험",
         "theme_experience_sounds": "사운드",

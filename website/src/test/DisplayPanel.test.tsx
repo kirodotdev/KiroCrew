@@ -738,6 +738,57 @@ describe('GeneralSettings – desktop app minimize to tray row', () => {
   })
 })
 
+// Settings > General > Desktop app > Hide pets from screen capture. On by
+// default, and offered only where the desktop app can refuse screen capture.
+describe('GeneralSettings – desktop app pet screen-capture row', () => {
+  const CLOSE_LABEL = 'Keep running in the background after closing the window'
+  const LABEL = 'Hide pets from screen capture'
+  const BRIDGES = ['kirocrew', 'closeActionAPI', 'petContentProtectionAPI'] as const
+
+  // A stand-in for the main process on `platform`.
+  function fakeMain(platform: string) {
+    let on = true
+    const petContentProtectionAPI = {
+      get: vi.fn(async () => on),
+      set: vi.fn(async (next: boolean) => { on = next; return on }),
+    }
+    const w = window as unknown as Record<(typeof BRIDGES)[number], unknown>
+    w.kirocrew = { platform }
+    w.closeActionAPI = { get: vi.fn(async () => 'background'), set: vi.fn(async (value: string) => value) }
+    w.petContentProtectionAPI = petContentProtectionAPI
+    return petContentProtectionAPI
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+  afterEach(() => {
+    const w = window as unknown as Record<string, unknown>
+    for (const bridge of BRIDGES) delete w[bridge]
+  })
+
+  it('is on by default on macOS, and turns off', async () => {
+    const petContentProtectionAPI = fakeMain('darwin')
+    renderGeneral()
+
+    const toggle = await screen.findByRole('switch', { name: LABEL })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(toggle)
+    expect(petContentProtectionAPI.set).toHaveBeenCalledWith(false)
+    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'false'))
+  })
+
+  it('is not offered on Linux, where the desktop app cannot refuse screen capture', async () => {
+    const petContentProtectionAPI = fakeMain('linux')
+    renderGeneral()
+
+    await screen.findByRole('switch', { name: CLOSE_LABEL })
+    expect(petContentProtectionAPI.get).not.toHaveBeenCalled()
+    expect(screen.queryByRole('switch', { name: LABEL })).toBeNull()
+  })
+})
+
 describe('DisplayPanel – zoom setting', () => {
   beforeEach(() => {
     displaySub = 'zoom'
