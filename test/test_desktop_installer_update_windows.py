@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.platform import desktop_installer_update as desktop
 from kiro_crew.testing.wait import default_timeout, wait_until
 
@@ -121,7 +122,7 @@ def test_the_successor_gets_the_gateways_own_module_path(ps7_module_path, monkey
         encoding="utf-8",
         errors="replace",
         timeout=default_timeout(),
-        env=desktop._powershell_env(env),
+        env=platform_compat.windows_powershell_env(env),
         stdin=subprocess.DEVNULL,
     )
     assert proc.returncode == 0, proc.stderr

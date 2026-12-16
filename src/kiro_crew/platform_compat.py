@@ -881,6 +881,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         trusted_system_bin_quiet,
         trusted_system_path,
         windows_documents_dir,
+        windows_powershell_env,
         windows_powershell_profile_paths,
     )
     from kiro_crew.platform_compat_winproc import (  # noqa: F401
