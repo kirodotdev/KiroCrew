@@ -685,6 +685,21 @@ describe('Wrapped', () => {
     expect(await screen.findByTestId('wrapped-share-menu', {}, EXPORT_CHAIN)).toBeInTheDocument()
   })
 
+  it('a site post on all 5 cards saves the same zip as Save all 5, never the row image', async () => {
+    const tab = fakeTab()
+    vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+    await openAllCards()
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(screen.getByTestId('wrapped-share'))
+    const site = await screen.findByRole('menuitem', { name: 'X' })
+    await waitFor(() => expect(site).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(site)
+
+    expect(await screen.findByRole('status', {}, EXPORT_CHAIN)).toHaveTextContent('add the images to your post')
+    expect(downloads().names).toEqual(['kiro-crew-wrapped-2026.zip'])
+    expect(tab.location.href).toMatch(/^https:\/\/x\.com\/intent\/post\?text=/)
+  })
+
   it('saves all five cards side by side as one image', async () => {
     await openAllCards()
     const save = screen.getByTestId('wrapped-save-row')

@@ -346,8 +346,8 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
     })
   }
   // A web page cannot attach an image to another site's post box, so the image
-  // goes onto the clipboard (one image) or to disk (the row of all 5 cards, or
-  // Instagram) first.
+  // goes onto the clipboard (one image) or to disk (all 5 cards the way "Save
+  // all 5" saves them, or Instagram) first.
   // The tab is reserved inside the tap, since a later window.open is blocked.
   const toSite = ({ id: site, name }: (typeof SITES)[number]) => {
     setMenu(false)
@@ -364,7 +364,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
           const blob = await oneBlob()
           copied = site !== 'instagram' && await copyImageWithText(blob, shareText)
           if (!copied) await saveBlob(blob, oneName)
-        } else await saveRow()
+        } else await saveAll()
         // Every site, Instagram included, needs its own id in a fresh read.
         const allowed = await currentPolicy()
         if (!allowed.includes(site)) throw new Error(i18nT('components.approvalModePicker.mode_disabled_by_policy'))
@@ -376,7 +376,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
       tab.location.href = site === 'instagram' ? 'https://www.instagram.com/' : buildIntentUrl(site, shareText)
       return copied
         ? i18nT('pages.wrapped.toast_site_paste', { site: name })
-        : i18nT('pages.wrapped.toast_site_saved', { site: name, count: 1 })
+        : i18nT('pages.wrapped.toast_site_saved', { site: name, count: mode === 'one' ? 1 : CARD_COUNT })
     })
   }
 
