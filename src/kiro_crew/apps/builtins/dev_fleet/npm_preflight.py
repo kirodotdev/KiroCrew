@@ -727,13 +727,24 @@ def _frontend_tree_complete(npm: str, repo: str) -> bool:
         tree = json.loads(proc.stdout)
     except ValueError:
         return False
-    return tree.get("error", {}).get("code") == "ELSPROBLEMS" and _only_optional_invalid(tree)
+    if not isinstance(tree, dict):
+        return False
+    error = tree.get("error")
+    if not isinstance(error, dict) or error.get("code") != "ELSPROBLEMS":
+        return False
+    return _only_optional_invalid(tree)
 
 
 def _only_optional_invalid(node: dict) -> bool:
     """True when nothing under ``node`` is missing or invalid on a required edge."""
-    optional = node.get("optionalDependencies") or {}
-    for name, child in (node.get("dependencies") or {}).items():
+    optional = node.get("optionalDependencies")
+    optional = optional if isinstance(optional, dict) else {}
+    children = node.get("dependencies")
+    if "dependencies" in node and not isinstance(children, dict):
+        return False
+    for name, child in (children or {}).items():
+        if not isinstance(child, dict):
+            return False
         if child.get("missing") or ("invalid" in child and name not in optional):
             return False
         if not _only_optional_invalid(child):
