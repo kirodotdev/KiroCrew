@@ -644,17 +644,22 @@ it before session subdirectories are derived; `workspace_root(create=False)`
 resolves it without creating it (the doctor's census uses that).
 
 On Windows, a root outside the user profile is locked owner-only on every
-creating resolve, new or existing (`config/workspace_root_lock.py`). It takes the
-relocated scratch root's three steps: `scratch_root_owner_refusal`, then
+creating resolve, new or existing (`config/workspace_root_lock.py`). A drive root
+or a Windows system folder (`paths._is_unsafe_home`) is refused first, since locking
+it would rewrite the whole drive's or the OS's access list. Otherwise it takes the
+relocated scratch root's first two steps: `scratch_root_owner_refusal`, then
 `restrict_dir_to_owner` (an inheritable owner-only DACL, so the session folders and
-`outbox` created under it carry no foreign grant), then `scratch_root_writer_refusal`
-over the root and its ancestors. A refusal raises `PermissionError` naming the root:
-a saved root then falls back to the default as above (a refused root the check
-just created exists, so the boot does not wait for it), and a `KIROCREW_WORKSPACE`
-root stops the gateway. A folder deliberately shared with another account is
-therefore refused. The default under the profile and every POSIX root are left as
-they are. A session folder that already carries an explicit foreign grant keeps it;
-the lock rewrites only inherited entries.
+`outbox` created under it carry no foreign grant). The scratch root's ancestor writer
+check is not run: a workspace holds persistent work, and that check refuses every
+root nested under a user-made folder on a secondary drive. A refusal raises
+`PermissionError` naming the root: a saved root then falls back to the default as
+above (a refused root the check just created exists, so the boot does not wait for
+it), and a `KIROCREW_WORKSPACE` root stops the gateway. The first lock of a populated
+root propagates over every file under it, so the gateway boot runs its first resolve
+in a worker thread (`workspace_boot_wait.resolve_workspace_root_off_loop`, awaited at
+the end of `wait_for_saved_workspace`). The default under the profile and every POSIX
+root are left as they are. A session folder that already carries an explicit foreign
+grant keeps it; the lock rewrites only inherited entries.
 
 ## Project Directory Resolution
 

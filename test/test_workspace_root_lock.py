@@ -1,11 +1,14 @@
 """A Windows workspace root outside the profile is locked owner-only, or refused.
 
 The Windows calls are stubbed so the order and the refusals are checked on any
-host: owner check, then the inheritable owner-only lock, then the writer check.
+host: owner check, then the inheritable owner-only lock. The scratch root's
+ancestor writer check is never run for a workspace.
 """
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from pathlib import Path
 
 import pytest
@@ -31,7 +34,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[str, Pa
 
     def writer(root: Path) -> str | None:
         seen.append(("writer", root))
-        return None
+        return "a foreign writer can replace it"
 
     monkeypatch.setattr(paths, "scratch_root_owner_refusal", owner)
     monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", lock)
@@ -39,12 +42,12 @@ def calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[str, Pa
     return seen
 
 
-def test_a_new_relocated_root_is_locked_then_writer_checked(calls, tmp_path: Path) -> None:
+def test_a_new_relocated_root_is_owner_checked_then_locked(calls, tmp_path: Path) -> None:
     root = tmp_path / "D" / "kirocrew-workspace"
 
     loader._resolve_workspace_root(root)
 
-    assert [step for step, _ in calls] == ["owner", "lock", "writer"]
+    assert [step for step, _ in calls] == ["owner", "lock"]
     assert all(p == root for _, p in calls)
 
 
@@ -54,7 +57,7 @@ def test_an_existing_relocated_root_is_locked_too(calls, tmp_path: Path) -> None
 
     loader._resolve_workspace_root(root)
 
-    assert [step for step, _ in calls] == ["owner", "lock", "writer"]
+    assert [step for step, _ in calls] == ["owner", "lock"]
 
 
 def test_a_foreign_owner_is_refused_before_any_lock(
@@ -71,20 +74,26 @@ def test_a_foreign_owner_is_refused_before_any_lock(
     assert calls == []
 
 
-def test_a_writer_left_after_the_lock_is_refused(
-    calls, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_a_root_under_a_foreign_writable_parent_is_locked_not_refused(
+    calls, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(
-        paths, "scratch_root_writer_refusal", lambda r: "a foreign writer can replace it"
-    )
-    root = tmp_path / "shared" / "ws"
+    # The stubbed writer check would refuse; a workspace never runs it.
+    root = tmp_path / "work" / "kirocrew-workspace"
+
+    loader._resolve_workspace_root(root)
+
+    assert [step for step, _ in calls] == ["owner", "lock"]
+
+
+def test_a_drive_root_is_refused_before_any_lock(calls) -> None:
+    root = Path(Path.cwd().anchor)
 
     with pytest.raises(PermissionError) as caught:
-        loader._resolve_workspace_root(root)
+        workspace_root_lock.lock_relocated_workspace_root(root)
 
-    assert str(root) in str(caught.value)
-    assert "a foreign writer can replace it" in str(caught.value)
-    assert [step for step, _ in calls] == ["owner", "lock"]
+    assert caught.value.filename == str(root)
+    assert "drive root" in str(caught.value)
+    assert calls == []
 
 
 def test_a_root_under_the_profile_is_left_alone(calls, tmp_path: Path) -> None:
@@ -131,3 +140,22 @@ def test_a_refused_new_saved_root_is_not_waited_for(
     monkeypatch.setattr(loader_locations, "_read_saved_workspace_dir", lambda f: str(saved))
 
     assert loader_locations.pending_saved_workspace_root() is None
+
+
+@pytest.mark.asyncio
+async def test_the_boot_runs_the_first_resolve_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import workspace_boot_wait
+
+    loop_thread = threading.get_ident()
+    resolved_on: list[int] = []
+    monkeypatch.setattr(loader_locations, "pending_saved_workspace_root", lambda: None)
+    monkeypatch.setattr(
+        loader_locations, "workspace_root", lambda: resolved_on.append(threading.get_ident())
+    )
+
+    await asyncio.wait_for(workspace_boot_wait.wait_for_saved_workspace(), timeout=30)
+
+    assert len(resolved_on) == 1
+    assert resolved_on[0] != loop_thread

@@ -31,7 +31,30 @@ _RECHECK_SECS = 1.0
 
 
 async def wait_for_saved_workspace() -> None:
-    """Return once the saved workspace root is there, or is not worth waiting for."""
+    """Return once the saved workspace root is there, or is not worth waiting for.
+
+    Then resolve it once off the event loop, so the task runner's resolve after
+    this finds the Windows owner-only lock already applied.
+    """
+    await _wait_for_pending_root()
+    await resolve_workspace_root_off_loop()
+
+
+async def resolve_workspace_root_off_loop() -> None:
+    """Run one creating ``workspace_root()`` in a worker thread.
+
+    The first owner-only lock of a populated Windows root outside the profile
+    (:mod:`kiro_crew.config.workspace_root_lock`) propagates over every file
+    under it; on the loop that would stall the boot for as long. A failure is
+    left to the synchronous resolve after this, which reports it.
+    """
+    try:
+        await asyncio.to_thread(loader_locations.workspace_root)
+    except (OSError, RuntimeError):
+        logger.debug("off-loop workspace resolve failed", exc_info=True)
+
+
+async def _wait_for_pending_root() -> None:
     try:
         pending = await asyncio.to_thread(loader_locations.pending_saved_workspace_root)
         if pending is None:
