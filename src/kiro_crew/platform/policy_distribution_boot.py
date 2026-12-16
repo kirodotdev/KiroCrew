@@ -190,6 +190,7 @@ def load_distributed_policy(
         return None
 
     cached = read_cache()
+    fetch_first = _lts_boot_fetches_first()
     # A cache recorded against a DIFFERENT source is not this source's
     # last-known-good. Serving it would let a retired endpoint keep governing a
     # host that has been repointed — including a redirect made specifically to
@@ -217,7 +218,7 @@ def load_distributed_policy(
     boot_only = dist.effective_refresh_interval() == 0 and central_ceiling_installed()
     fresh_enough = (
         cached is not None
-        and not _lts_boot_fetches_first()
+        and not fetch_first
         and (boot_only or cached.age_secs() < window)
         # Both declarations, tightest-wins: a bound set only in the published document
         # would otherwise be dropped at every restart, which is the case it exists for.
@@ -265,7 +266,7 @@ def load_distributed_policy(
         _unavailable(dist, reason)
         return None
 
-    outcome = _load_by_fetch(dist, cached)
+    outcome = _load_by_fetch(dist, cached, unconditional=fetch_first)
     if outcome.ceiling is not None:
         return outcome.ceiling
     _unavailable(dist, outcome.reason)  # raises under the fail-closed default
@@ -475,8 +476,18 @@ def _fetch_window(dist: PolicyDistribution) -> int:
     return dist.effective_refresh_interval() or MIN_REFRESH_INTERVAL_SECS
 
 
-def _load_by_fetch(dist: PolicyDistribution, cached: Optional[CachedPolicy]) -> _LoadOutcome:
-    """Fetch, and on failure fall back to whatever the cache can still offer."""
+def _load_by_fetch(
+    dist: PolicyDistribution, cached: Optional[CachedPolicy], *, unconditional: bool = False
+) -> _LoadOutcome:
+    """Fetch, and on failure fall back to whatever the cache can still offer.
+
+    *unconditional* is the LTS boot fetch (:func:`_lts_boot_fetches_first`): the cache is
+    not trusted until the control plane confirms it, so its validators are not sent (an
+    "unchanged" answer would install the cached bytes) and a copy another process wrote
+    during the fetch is not adopted in place of what the control plane sent. *cached* is
+    still the outage fallback.
+    """
+    validators = None if unconditional else cached
     # Observed BEFORE the fetch, for the same reason and with the same ordering the live
     # refresh uses: the concurrent publish this guards against lands DURING the fetch, so a
     # snapshot taken afterwards already includes it. Boot is not exempt — a slow fetch of v2
@@ -485,7 +496,7 @@ def _load_by_fetch(dist: PolicyDistribution, cached: Optional[CachedPolicy]) -> 
     # the one code path where nothing is running yet to notice.
     expect_pair = _cache_pair(read_cache_meta())
     try:
-        fetched = fetch_once(dist, cached)
+        fetched = fetch_once(dist, validators)
     except PlatformCompositionError as exc:
         # A configuration error (unknown scheme, refused transport, an empty
         # document) is not transient. It must not be papered over by a cache,
@@ -510,7 +521,7 @@ def _load_by_fetch(dist: PolicyDistribution, cached: Optional[CachedPolicy]) -> 
         return _LoadOutcome(ceiling=_from_cache_on_outage(dist, cached, reason), reason=reason)
 
     if fetched.not_modified:
-        if cached is None:
+        if validators is None or cached is None:
             # A fetcher answered "unchanged" against validators we never sent.
             # Treating that as success would adopt nothing at all.
             return _LoadOutcome(
@@ -603,7 +614,10 @@ def _load_by_fetch(dist: PolicyDistribution, cached: Optional[CachedPolicy]) -> 
             last_modified=fetched.last_modified,
             expect_pair=expect_pair,
         )
-        if not published and _cache_pair(read_cache_meta()) != expect_pair:
+        # Not on the LTS boot fetch: there the winner is unauthenticated bytes on disk and
+        # the fetched body is what the control plane sent, so the winner is discarded below
+        # as a disagreeing cache and the refresher catches up with any newer publish.
+        if not published and not unconditional and _cache_pair(read_cache_meta()) != expect_pair:
             # The swap lost: another writer published while this fetch was in flight, and
             # what is on disk now may be NEWER than what we hold. Boot must install
             # something, and the right something is the winner — so adopt the cache rather

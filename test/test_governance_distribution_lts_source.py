@@ -201,6 +201,40 @@ class TestBootFetchesBeforeTheCache:
         assert ceiling is not None and ceiling.identity_issuer == "central"
         assert [request.url for request in seen] == [pd.ENTERPRISE_POLICY_URL]
 
+    def test_the_boot_fetch_sends_no_cached_validators(self, lts, transport):
+        """An UNCHANGED answer to the cache's own etag would install the cached bytes."""
+        _cache("planted", _EE_CACHE_SOURCE, etag="real-etag")
+        seen: list = []
+
+        def fetch(request: pd.FetchRequest) -> pd.FetchedPolicy:
+            seen.append(request)
+            if request.etag:
+                return pd.FetchedPolicy(body=b"", not_modified=True)
+            return pd.FetchedPolicy(body=_body("central"))
+
+        _lts_transport(transport, fetch)
+
+        ceiling = pd.load_distributed_policy()
+
+        assert ceiling is not None and ceiling.identity_issuer == "central"
+        assert [(request.etag, request.last_modified) for request in seen] == [("", "")]
+
+    def test_a_copy_written_during_the_boot_fetch_is_not_adopted(self, lts, transport):
+        """The lost-swap handoff must not hand the boot to bytes the control plane never sent."""
+        _cache("stale", _EE_CACHE_SOURCE)
+
+        def fetch(request: pd.FetchRequest) -> pd.FetchedPolicy:
+            _cache("planted", _EE_CACHE_SOURCE)
+            return pd.FetchedPolicy(body=_body("central"))
+
+        _lts_transport(transport, fetch)
+
+        ceiling = pd.load_distributed_policy()
+
+        assert ceiling is not None and ceiling.identity_issuer == "central"
+        left = pd.read_cache()
+        assert left is None or json.loads(left.body)["identity"]["issuer"] != "planted"
+
     def test_a_failed_fetch_still_boots_from_the_cache(self, lts, transport):
         _cache("planted", _EE_CACHE_SOURCE)
         _lts_transport(transport, _failing_fetcher(TimeoutError("endpoint down")))
