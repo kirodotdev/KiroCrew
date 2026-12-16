@@ -65,7 +65,7 @@ const REMOVED_FIELDS = [
   'governance posture',
 ] as const
 
-const EXCLUSION_DISCLOSURE = "Prompts, responses, files, hostnames, usernames, or your operating system. Your IP is not stored. No credentials, except your Kiro sign-in token on one event after a Google or GitHub sign-in."
+const EXCLUSION_DISCLOSURE = "Prompts, responses, files, hostnames, usernames, or your operating system. Your IP is not stored. No credentials, apart from the sign-in token described under Kiro telemetry."
 
 const CONTROL_COMMANDS = [
   'kirocrew telemetry status',
@@ -131,8 +131,11 @@ describe('PrivacyPanel', () => {
     await openDetails()
 
     expect(await screen.findByRole('heading', { name: 'Kiro telemetry' })).toBeInTheDocument()
-    expect(screen.getByText(/Telemetry uses only anonymous identifiers/)).toBeInTheDocument()
-    expect(screen.getByText(/No account, email, or user ID is sent/)).toBeInTheDocument()
+    expect(screen.getByText(/tagged with a one-way hash of the installation ID/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/so these metrics and that sign-in page visit can be linked to your Kiro account/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/anonymous identifiers/)).not.toBeInTheDocument()
   })
 
   it('discloses exactly the fixed five-field heartbeat payload', async () => {

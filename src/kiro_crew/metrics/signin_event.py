@@ -57,10 +57,11 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: The sign-in page link. Amplitude shows it as "Kirocrew Auth Signed In".
+#: The sign-in page link. Amplitude lists it under the event type its forwarder
+#: derives from this name (dots and underscores become spaces, each word capitalized).
 SIGNED_IN = "kirocrew.auth.signed_in"
 
-#: The install link. Amplitude shows it as "Kirocrew Auth Identified".
+#: The install link, listed in Amplitude the same way.
 IDENTIFIED = "kirocrew.auth.identified"
 
 #: The reviewed names this module sends, and the only ones.

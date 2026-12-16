@@ -190,11 +190,14 @@ function DisclosureRow({
   icon,
   title,
   body,
+  more,
   fields,
 }: {
   icon: React.ReactNode
   title: string
   body: string
+  /** A second sentence with the same weight as `body`: data that leaves the machine stays unmuted. */
+  more?: string
   fields?: string
 }) {
   return (
@@ -204,6 +207,7 @@ function DisclosureRow({
         {title}
       </h3>
       <p className="text-[13px] text-muted leading-relaxed">{body}</p>
+      {more && <p className="text-[13px] text-muted leading-relaxed mt-1">{more}</p>}
       {fields && <p className="text-[12px] text-muted leading-relaxed mt-1">{fields}</p>}
     </div>
   )
@@ -244,6 +248,7 @@ export function PrivacyDisclosureSections({ shared = false, kiroTelemetry = fals
           icon={<Activity className="lucide-inline" aria-hidden="true" />}
           title={i18nT('privacyDisclosure.kiroTelemetryTitle')}
           body={i18nT('privacyDisclosure.kiroTelemetryBody')}
+          more={i18nT('privacyDisclosure.kiroTelemetrySignInBody')}
         />
       )}
       <DisclosureRow

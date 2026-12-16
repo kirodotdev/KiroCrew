@@ -59,6 +59,13 @@ def _bind_ephemeral() -> tuple[socket.socket, int]:
     return sock, sock.getsockname()[1]
 
 
+@pytest.fixture(autouse=True)
+def _own_in_flight(monkeypatch):
+    """Each test gets its own ``_IN_FLIGHT``, so a task another test left behind
+    cannot change the count this one asserts."""
+    monkeypatch.setattr(signin_event, "_IN_FLIGHT", set())
+
+
 @pytest.fixture
 def loopback(monkeypatch, tmp_path):
     monkeypatch.setenv("KIRO_AUTH_TRANSPORT", Transport.LOOPBACK.value)
