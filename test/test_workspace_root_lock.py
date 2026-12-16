@@ -39,6 +39,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[str, Pa
     monkeypatch.setattr(paths, "scratch_root_owner_refusal", owner)
     monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", lock)
     monkeypatch.setattr(paths, "scratch_root_writer_refusal", writer)
+    monkeypatch.setattr(platform_compat, "dir_is_owner_only", lambda root: False)
     return seen
 
 
@@ -161,18 +162,23 @@ async def test_the_boot_runs_the_first_resolve_off_the_event_loop(
     assert resolved_on[0] != loop_thread
 
 
-def test_a_root_with_no_access_list_is_left_alone(
+def test_a_root_with_no_readable_access_list_is_refused(
     calls, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(paths, "scratch_root_owner_refusal", lambda r: paths.NO_ACL_REFUSAL)
+    # FAT/exFAT, or an NTFS descriptor this account cannot read: fail-closed.
+    no_acl = "volume has no access control (FAT/exFAT)"
+    monkeypatch.setattr(paths, "scratch_root_owner_refusal", lambda r: no_acl)
+    root = tmp_path / "exfat" / "ws"
 
-    loader._resolve_workspace_root(tmp_path / "exfat" / "ws")
+    with pytest.raises(PermissionError) as caught:
+        loader._resolve_workspace_root(root)
 
+    assert no_acl in str(caught.value)
     assert calls == []
 
 
 @pytest.mark.asyncio
-async def test_a_resolve_on_the_event_loop_locks_in_a_worker_thread(
+async def test_on_the_event_loop_an_unlocked_root_is_refused_and_locked_in_a_thread(
     calls, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     release = threading.Event()
@@ -189,10 +195,24 @@ async def test_a_resolve_on_the_event_loop_locks_in_a_worker_thread(
     monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", slow_lock)
     root = tmp_path / "populated"
 
-    # Returns while the lock is still held open by ``release``.
-    loader._resolve_workspace_root(root)
+    # Refused while the lock is still held open by ``release``.
+    with pytest.raises(PermissionError) as caught:
+        loader._resolve_workspace_root(root)
     release.set()
 
+    assert "not owner-only yet" in str(caught.value)
     assert done.wait(timeout=30)
     assert locked_on and locked_on[0] != threading.get_ident()
+    assert [step for step, _ in calls] == ["owner"]
+
+
+@pytest.mark.asyncio
+async def test_on_the_event_loop_a_locked_root_is_used_without_a_write(
+    calls, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(platform_compat, "dir_is_owner_only", lambda root: True)
+    root = tmp_path / "locked"
+
+    assert loader._resolve_workspace_root(root) == root.resolve()
+
     assert [step for step, _ in calls] == ["owner"]

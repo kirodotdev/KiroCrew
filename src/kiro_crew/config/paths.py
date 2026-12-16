@@ -477,10 +477,6 @@ def _resolve_scratch_root_override() -> Path | None:
     return resolved
 
 
-#: :func:`scratch_root_owner_refusal`'s answer for a volume with no access control.
-NO_ACL_REFUSAL = "volume has no access control (FAT/exFAT)"
-
-
 def scratch_root_owner_refusal(root: Path) -> str | None:
     """Return a refusal reason if *root*'s OWNER is not safe to adopt, else ``None``.
 
@@ -521,7 +517,7 @@ def scratch_root_owner_refusal(root: Path) -> str | None:
     try:
         security = windows_acl.describe(root)
     except windows_acl.AclUnavailable:
-        return NO_ACL_REFUSAL
+        return "volume has no access control (FAT/exFAT)"
     except Exception:
         return "not owned by current user"
     owner_sid = security.owner_sid

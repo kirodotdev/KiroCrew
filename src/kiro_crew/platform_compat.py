@@ -187,6 +187,7 @@ _FORWARDS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "path_writable_by_current_user",
         "restrict_to_owner",
         "restrict_dir_to_owner",
+        "dir_is_owner_only",
         "_apply_owner_only_dacl",
     ),
 }
@@ -975,6 +976,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _process_token_sid,
         _process_token_sid_unguarded,
         current_user_sid,
+        dir_is_owner_only,
         local_user_id,
         make_owner_only_dir,
         path_writable_by_current_user,
