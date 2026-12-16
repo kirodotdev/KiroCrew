@@ -12564,6 +12564,7 @@
       "run_in_terminal_shell_alive_error": "Komut yeni terminale gönderilmedi, ancak terminalin kabuğu çalışıyor — komutu orada çalıştırabilmeniz için sekme açık bırakıldı.",
       "screenshot_failed_reason": "Ekran görüntüsü alınamadı: {{reason}}",
       "scroll_to_bottom": "En alta kaydır",
+      "next_prompt": "Sonraki istem",
       "send_failed": "Gönderilemedi",
       "send_failed_connection": "Gönderilemedi — bağlantınızı kontrol edip yeniden deneyin.",
       "send_failed_with_error": "Gönderilemedi: {{error}}",
