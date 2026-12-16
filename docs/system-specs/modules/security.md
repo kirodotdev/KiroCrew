@@ -7094,7 +7094,46 @@ own, while `of=/dev/null`, `of=disk.img`, a search for that text and a commit me
 quoting it are not refused. The two AWS print rows (`credential-exfil-aws-configure-export-credentials`,
 `credential-exfil-aws-configure-get-secret`) and the pin-only
 `credential-exfil-ada-credentials-print` row are matched here too, with the program
-name read without case or Windows suffix.
+name read without case or Windows suffix (`.exe`, `.cmd`, `.bat`, and `.com` for these rows).
+
+The Windows rows (`local-destructive-win-*`, their argv tests in
+`argv_rules_windows.py`) are the Windows tools with the effect of `mkfs`, `dd`
+and a system-folder `chmod`: `format` on a drive letter, a `diskpart` whose piped-in text names `clean`, `format`,
+`delete` or `convert` as the verb (first word) of a fed command (`echo clean |
+diskpart`; `select vdisk file=clean.vhdx` and `help clean` are not; only the pipeline stages before `diskpart` count, each `&`- or `,`-separated
+command on its own and read only from what `echo` or a quoted string writes, so
+`type <file> | diskpart` is not read, and a `/s` script file is not opened, so `diskpart /s wipe.txt`
+and `echo list disk | diskpart` run), any `Clear-Disk` or
+`Format-Volume` call except a help or `-WhatIf` call, `cipher /w`, `vssadmin delete`
+(`resize` is not refused: the size alone cannot tell a shrink from a grow),
+`wmic shadowcopy … delete`, `bcdedit /delete`, `/import`, `/set recoveryenabled no`, a
+`/set bootstatuspolicy ignore…` or a `/set` of `device`, `osdevice`, `path` or
+`systemroot` (`/deletevalue`, turning recovery back on, `hypervisorlaunchtype`,
+`testsigning` and `/enum` run), and `icacls` (a change switch) or `takeown /f` on `C:\`, a
+Program Files folder itself, or the Windows folder and what is under it other than
+`Windows\Temp`, by drive letter or `%SystemRoot%`-style variable, with `.` and `..` resolved below the
+drive first. An app's own folder
+under Program Files and another drive's root are not system folders here, and a call
+asking for help (`/?`, `-?`) is never refused by these rows, and neither is a `-WhatIf`
+dry run of `Clear-Disk` or `Format-Volume`; the native tools ignore `-WhatIf`, so it
+exempts nothing there. Such
+a word counts as the switch only as a whole argument after a word that takes no value
+(a non-option word, a `-Name:value` word or a known switch, PowerShell's `-Verbose`,
+`-Debug` and `-Confirm` included), so a label `"-WhatIf"` is the label. A `bcdedit /set` reads only its setting name and value, so a description
+that says "device" is data. A switch written with `-` (`bcdedit -set`) is the same switch, and a folder
+name must end at a separator, so `C:\WindowsTools` is not the Windows folder. These rows
+are matched on a reading of the command where a backslash before a path-name character
+is a `/` (`argv_rules_windows.with_path_backslashes_as_slashes`), since the POSIX reader
+would drop it. They hold on every platform, since the text check does not know which
+shell runs the line. The line after `cmd /c` or `/k` is read as a command for every row
+here; its words are re-quoted, so a quoted path or quoted text stays one argument, and
+because re-quoting can lengthen the line these lines are bounded by nesting depth
+(`_CMD_NESTING_LIMIT`), not by length. The `&` of a redirection (`2>&1`) does not
+separate diskpart's fed commands.
+Not read: a PowerShell `-Command` body (#42583) and a program path written with
+unquoted backslashes. An override card names the disk, format, wipe and shadow-copy rows
+`wipe`, the `icacls` and `takeown` rows `permissions`, and the `bcdedit` row with the
+generic line. Pinned by `test/test_argv_rules_windows.py`.
 
 `is_denied` strips these patterns from the regex tier (capture-then-strip, as for the
 git-publish rows, so a disabled row stays disabled) and asks `argv_rule_hit` instead.

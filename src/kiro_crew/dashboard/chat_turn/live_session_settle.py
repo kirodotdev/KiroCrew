@@ -140,10 +140,10 @@ async def _settle_live_session(
     # once too, as one with a recorded start model does. An engine fallback
     # moves the live session without moving its stamp, so it triggers nothing
     # here: the session stays on the engine's model until its next fresh start.
-    # A slot created on a harness whose live session runs another one takes the
-    # same reset, and the claim after this starts it on its pick. So does a slot
-    # whose live session runs another agent than the turn resolved, so the chat
-    # runs on the agent it is set to.
+    # A slot created on a harness, or a Bot's own chat, whose live session runs
+    # another harness takes the same reset, and the claim after this starts it on
+    # the chat's own. So does a slot whose live session runs another agent than
+    # the turn resolved, so the chat runs on the agent it is set to.
     if _live_session_off_chat(
         state, slot, default_model=default_model, agent_model=agent_model, kiro_agent=kiro_agent
     ):

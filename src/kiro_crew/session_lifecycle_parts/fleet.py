@@ -100,6 +100,7 @@ async def refresh_defaults(self: SessionLifecycleService, cfg: Any = None) -> No
         async with owner._lock:
             owner._cfg = cfg
             owner._provider_factory = provider_factory
+            owner._factory_cfg = cfg
             # The warm pool's shape is config too: size, agent, cwd and TTL
             # are captured into WarmPoolState at construction, so a refresh
             # that rebuilt the factory but left them alone kept spawning the
@@ -189,6 +190,7 @@ async def reload_provider_factory(
         async with owner._lock:
             owner._cfg = cfg
             owner._provider_factory = self._deps.build_provider_factory(cfg)
+            owner._factory_cfg = cfg
             # The same four pool fields refresh_defaults adopts: a reset
             # handler that loads a disk-edited pool_ttl_secs must not evict
             # the warm pool at the stale TTL until the watcher's next cycle.

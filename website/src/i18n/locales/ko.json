@@ -8137,6 +8137,8 @@
       "search_older": "이전 메시지 더 검색",
       "preview_label": "메시지 미리 보기",
       "back": "결과로 돌아가기",
+      "show_in_chat": "채팅에 표시",
+      "show_in_chat_hint": "채팅에 표시 ({{shortcut}})",
       "preview_day": "{{date}} 전후",
       "show_earlier": "이전 메시지 보기",
       "show_later": "이후 메시지 보기",

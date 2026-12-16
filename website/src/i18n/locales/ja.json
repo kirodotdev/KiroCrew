@@ -8137,6 +8137,8 @@
       "search_older": "さらに古いメッセージを検索",
       "preview_label": "メッセージのプレビュー",
       "back": "結果に戻る",
+      "show_in_chat": "チャットに表示",
+      "show_in_chat_hint": "チャットに表示 ({{shortcut}})",
       "preview_day": "{{date}} 前後",
       "show_earlier": "前のメッセージを表示",
       "show_later": "後のメッセージを表示",

@@ -367,7 +367,7 @@ def drop_privileges(launch):
             "so this spawn is refused. To run anyway WITHOUT OS-level "
             "isolation, set agent.sandbox='off' or "
             "agent.sandbox_allow_unsandboxed_exec=true in "
-            "~/.kiro/crew/config.json."
+            "%s." % launch.config_file_display
         )
     # CAP_LAST_CAP is 40 on 6.x kernels; 0..63 covers what may come -- dropping a cap that
     # does not exist just returns -1.
@@ -544,7 +544,7 @@ def install_seccomp(launch):
             "aarch64. To run anyway WITHOUT OS-level isolation, set "
             "agent.sandbox='off' or "
             "agent.sandbox_allow_unsandboxed_exec=true in "
-            "~/.kiro/crew/config.json." % _machine
+            "%s." % (_machine, launch.config_file_display)
         )
     _insns = seccomp_program(_machine)
     _prog_bytes = b"".join(_insns)

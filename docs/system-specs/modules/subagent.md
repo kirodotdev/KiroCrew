@@ -2532,6 +2532,19 @@ that answers:
    raises `SpawnApprovalUnreachable`, and `subagent_manager/admission/pump.py`
    turns it into an immediate refusal audited with `reason="no_approval_surface"`.
 
+**The prompt's task text.** Every surface above, and the crew log's
+`approval/requested` reason, gets one string built by
+`subagent_manager/admission/spawn_preview.spawn_approval_reason`: the task is
+redacted (exfiltration URLs, then credentials), screened, then clipped. A task
+holding a control or format character anywhere (`_has_hidden_chars`, the same
+screen tool approvals use) shows `spawn_run(task hidden: it holds characters that
+change how it reads)` instead of its text. A task longer than 80 characters is cut
+with `clip_preview` and names what is left out, inside the parentheses so the
+dashboard's `spawnApprovalText.ts` parser still finds the task:
+`spawn_run(<preview> … [+N characters not shown])`.
+The sub-agent itself always gets the whole `info.task`. Pinned by
+`test_spawn_approval_preview.py`.
+
 The backstop keeps two audiences apart on purpose.
 The **operator** WARNING log names every auto-approve rung that would have let the
 spawn through (`approval_mode="auto"`, parent-session **Trust**,
@@ -4019,6 +4032,8 @@ On timeout (inner or outer):
 `_inject_with_retry()` in `slack/gateway_runtime/runtime_charge.py` makes up to 3 attempts (1 initial + 2 retries) of `stream_and_collect` on AcpError. Between retries: cancels orphaned prompt, exponential backoff. On `PromptBusyExhaustedError` or `AcpProcessDied`: resets the parent session only when `runtime_death.caused_by_this_session(client)` says the death was the parent's own runtime; on a shared runtime the parent is left to re-acquire on its next turn, so co-tenant sessions survive a death they did not cause. Either way the failure event is queued (`notify_injection_failed`). A backend that lost the parent's session is answered once by a reset and a fresh claim inside the same attempt. That claim is rebuilt from the ended session's `allocation_identity`, as the reset successor and the compaction restart are, so a thread on its own agent keeps that agent and the model it selects. The claim does not pass the approval policy, so the reloaded session's sub-agents start on the default policy; when the reset itself starts a successor for queued follow-ups, that successor's policy is kept whichever of the two registers first (`test_the_reload_rebuilds_the_parent_as_the_agent_and_model_the_reset_ended`). `SessionManager.reset()` re-raises a cancellation its end record absorbed at the metrics crumb hand-off (`record_session_ended`) once its cleanup has run, so a deadline that fires inside the reload still ends the attempt as a timeout and the reloaded prompt never runs without a deadline (`test_a_deadline_that_lands_inside_the_reload_still_ends_the_attempt`). Note: the 1200s outer cap (`_ON_DONE_TIMEOUT`) bounds total wall-clock time, so not all retries may fire if earlier attempts consume the budget.
 
 **Person-only directives are refused out loud.** A completion's turn is not a person's, and no session applier reads its stream, so `_inject_with_retry` streams with `person_only_directive_refuser` (`dashboard/session_directive_apply.py`, the observer the cron turn and workflow steps use) on the parent's key: each completed `set_project`, `reset_conversation`, `chat_tag` or `suggest_followup` call is refused with `refuse_user_origin_directive` (its wording, and a SEL `denied` row), and the refusals of every attempt lead the reply the channel or cron route delivers. Nothing is applied. The reply itself loses each line that only quotes a directive marker (`session_directive.strip_quoted_markers`), which the model read in a tool result.
+
+**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key and no agent name, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
 
 **Reconnect recovery**: `subscribe_subagents` in `ws.py` restores both managed and native subagent cards. Managed subagents are authoritative in `SubagentManager` while the gateway that ran them is alive: running records replay as `subagent_snapshot`, and recently completed records replay as `subagent_done`, including terminal `elapsed` and cumulative `credits`. Managed results remain disk-backed and are not copied into inline Redux card payloads. The `agent` on those frames, on the live `subagent_done`, and in the crew log's `subagent/spawned` entry a restarted gateway folds the panel from (`admission/gate_reporting.py`) is `SubagentInfo.run_agent`: the spawn's own `agent`, else the execution record's `template_id`, the same name the `subagent_spawn` frame and the run's `state.json` carry, so a `crew=` or inherited spawn keeps its agent chip instead of the client's `kirocrew` default.
 
@@ -6422,7 +6437,13 @@ Decision + lifecycle:
   `_get_parent_runtime()` (falling back to `SessionManager.get_subagent_runtime()`
   — a companion runtime), calls `runtime.create_session()`, and wraps the handle
   in `AcpSessionProvider`. `SubagentInfo._session_sharing` / `_shared_provider`
-  record the shared path.
+  record the shared path. That provider is outside the session registry, and
+  the run's turn goes on after its parent's has ended, so when no registered
+  turn is in flight the prevent-sleep poll's turn signal
+  (`SessionManager.any_active_turn`) reads the running shared runs' providers
+  (`running_shared_providers`), up to the first with a turn in flight: with
+  `dashboard.prevent_sleep` on, it keeps the host awake as a dedicated run's
+  turn does. Pinned by `test_prevent_sleep_shared_subagent_turn.py`.
 - `runtime.create_session()` runs under the ACP `SessionStartGate`
   (`agent.session_start_concurrency`, see acp-client.md). `_create_shared_session`
   passes `on_gate_acquired` = `_gate_exit_reset(info)`, which at gate EXIT adds

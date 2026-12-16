@@ -8455,6 +8455,8 @@
       "search_older": "Buscar mensajes más antiguos",
       "preview_label": "Vista previa del mensaje",
       "back": "Volver a los resultados",
+      "show_in_chat": "Mostrar en el chat",
+      "show_in_chat_hint": "Mostrar en el chat ({{shortcut}})",
       "preview_day": "En torno al {{date}}",
       "show_earlier": "Mostrar mensajes anteriores",
       "show_later": "Mostrar mensajes posteriores",

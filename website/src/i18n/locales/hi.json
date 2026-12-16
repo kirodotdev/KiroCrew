@@ -8296,6 +8296,8 @@
       "search_older": "और पुराने संदेश खोजो",
       "preview_label": "संदेश का पूर्वावलोकन",
       "back": "परिणामों पर वापस जाओ",
+      "show_in_chat": "चैट में दिखाओ",
+      "show_in_chat_hint": "चैट में दिखाओ ({{shortcut}})",
       "preview_day": "{{date}} के आसपास",
       "show_earlier": "पहले के संदेश दिखाओ",
       "show_later": "बाद के संदेश दिखाओ",
