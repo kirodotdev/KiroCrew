@@ -29,7 +29,11 @@ from collections.abc import Callable
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import rm_floor as _rm
 from . import shell_normalizer as _shell
-from .argv_rules_windows import WINDOWS_PREDICATES, with_path_backslashes_as_slashes
+from .argv_rules_windows import (
+    WINDOWS_LINE_TESTS,
+    WINDOWS_PREDICATES,
+    with_path_backslashes_as_slashes,
+)
 from .denied_rules import _SHELL_TITLE_PREFIX, BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 from .shell_normalizer import _strip_win_program_suffix
 
@@ -916,6 +920,9 @@ def argv_rule_hit(command: str, enabled_patterns: "set[str] | frozenset[str]") -
             continue
         program, test = _PREDICATES[rule_id]
         pool = win_commands if rule_id in WINDOWS_PREDICATES else commands
-        if any(p == program and test(p, args) for p, args in pool):
+        line_test = WINDOWS_LINE_TESTS.get(rule_id)
+        if any(p == program and test(p, args) for p, args in pool) and (
+            line_test is None or line_test(command)
+        ):
             return rule_id
     return None

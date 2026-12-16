@@ -6934,12 +6934,15 @@ name read without case or Windows suffix (`.exe`, `.cmd`, `.bat`, and `.com` for
 
 The Windows rows (`local-destructive-win-*`, their argv tests in
 `argv_rules_windows.py`) are the Windows tools with the effect of `mkfs`, `dd`
-and a system-folder `chmod`: `format` on a drive letter, any `diskpart`, `Clear-Disk` or
+and a system-folder `chmod`: `format` on a drive letter, a `diskpart` whose pipeline names `clean`, `format`,
+`delete` or `convert` (`echo clean | diskpart`; a `/s` script file is not opened, so
+`diskpart /s wipe.txt` and `echo list disk | diskpart` run), any `Clear-Disk` or
 `Format-Volume` call except `/?` or `-?`, `cipher /w`, `vssadmin delete`/`resize`,
 `wmic shadowcopy … delete`, a `bcdedit` switch that changes the boot store (`/enum`
-and `/export` still run), and `icacls` (a change switch) or `takeown /f` on a drive root,
-the Windows folder or a Program Files folder, by drive letter or `%SystemRoot%`-style
-variable. A switch written with `-` (`bcdedit -set`) is the same switch, and a folder
+and `/export` still run), and `icacls` (a change switch) or `takeown /f` on `C:\`, a
+Program Files folder itself, or the Windows folder and what is under it other than
+`Windows\Temp`, by drive letter or `%SystemRoot%`-style variable. An app's own folder
+under Program Files and another drive's root are not system folders here. A switch written with `-` (`bcdedit -set`) is the same switch, and a folder
 name must end at a separator, so `C:\WindowsTools` is not the Windows folder. These rows
 are matched on a reading of the command where a backslash before a path-name character
 is a `/` (`argv_rules_windows.with_path_backslashes_as_slashes`), since the POSIX reader

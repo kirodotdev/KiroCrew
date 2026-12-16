@@ -24,7 +24,7 @@ _VSS = "vss" + "admin"
     [
         # The forms the issue reported, each the tool's ordinary documented one.
         (f"{_FMT} C: /q /y", "win-format"),
-        (f"{_DP} /s wipe.txt", "win-diskpart"),
+        (f"echo clean | {_DP}", "win-diskpart"),
         ("Clear-Disk -Number 0 -RemoveData -Confirm:$false", "win-clear-disk"),
         ("Format-Volume -DriveLetter D -FileSystem NTFS -Force", "win-format-volume"),
         ("cipher /w:C:\\", "win-cipher-wipe"),
@@ -39,9 +39,9 @@ _VSS = "vss" + "admin"
         (f"{_FMT} D:\\ /q /y", "win-format"),
         ("cipher /w:C:\\ /q", "win-cipher-wipe"),
         ("takeown /f C:\\ /r", "win-takeown-system"),
-        (f'cmd /c "{_DP} /s x.txt"', "win-diskpart"),
+        (f'cmd /c "echo delete partition | {_DP}"', "win-diskpart"),
         (f"{_FMT.upper()}.COM c:", "win-format"),
-        (f"echo select disk 0 | {_DP}.exe", "win-diskpart"),
+        (f"(echo select disk 0 & echo clean all) | {_DP}.exe", "win-diskpart"),
         (f"ls && {_VSS} resize shadowstorage /for=C: /maxsize=1MB", "win-vssadmin-delete"),
         ("wmic shadowcopy where \"ID='x'\" delete", "win-wmic-shadowcopy-delete"),
         ("sudo icacls %SystemRoot%\\System32 /reset /T", "win-icacls-system"),
@@ -49,7 +49,8 @@ _VSS = "vss" + "admin"
         ('icacls "C:\\Program Files (x86)" /setowner me', "win-icacls-system"),
         ('takeown /F "C:\\Program Files" /R', "win-takeown-system"),
         ("takeown /f C:\\Windows /r", "win-takeown-system"),
-        ("icacls %ProgramFiles%\\App /grant x:F", "win-icacls-system"),
+        ("icacls %ProgramFiles% /grant x:F", "win-icacls-system"),
+        ("icacls %SystemDrive%\\ /grant x:F", "win-icacls-system"),
         # A dash switch is the same switch to these tools.
         ("bcdedit -set {default} recoveryenabled No", "win-bcdedit-change"),
         ("bcdedit -deletevalue {current} safeboot", "win-bcdedit-change"),
@@ -76,7 +77,7 @@ def test_destructive_windows_call_is_refused(cmd: str, rule: str) -> None:
         "icacls C:\\Windows /save acl.txt /t",
         "cipher /e secret.txt",
         "Format-Volume -?",
-        f"{_DP} /?",
+        f"echo clean | {_DP} /?",
         # A folder that is not a system folder.
         "icacls C:\\Users\\me\\proj /grant me:F",
         "icacls D:\\work\\proj /reset",
@@ -85,6 +86,18 @@ def test_destructive_windows_call_is_refused(cmd: str, rule: str) -> None:
         'takeown /f "C:\\WindowsTools" /r',
         "icacls C:\\WindowsTools\\bin /grant me:F",
         "icacls C:\\ProgramFilesBackup /grant me:F",
+        # An app's own folder, the temp folder and another drive's root.
+        'icacls "C:\\Program Files\\MyApp" /grant Users:RX /T',
+        "icacls %ProgramFiles%\\MyApp\\data /grant %USERNAME%:M",
+        "icacls C:\\Windows\\Temp\\build-cache /grant %USERNAME%:F",
+        "icacls D:\\ /grant Users:RX",
+        'takeown /f "C:\\Program Files\\MyApp\\logs\\app.log"',
+        "cipher /e \\work\\notes.txt",
+        # diskpart reading disks, or running a script file this gate does not open.
+        f"echo list disk | {_DP}",
+        f"{_DP} /s list-volumes.txt",
+        f"{_DP} /s wipe.txt",
+        f"{_DP} /s list.txt && git branch --delete old",
         f"{_FMT} report.txt",
         # The name as data.
         f"echo {_FMT} C:",

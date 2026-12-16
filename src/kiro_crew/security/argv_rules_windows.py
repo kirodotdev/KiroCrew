@@ -21,18 +21,27 @@ from .shell_normalizer_windows_paths import _PATH_SEPARATOR_BACKSLASH_RE
 #: A drive letter alone (``D:``, ``d:\\``), the target ``format`` takes.
 _DRIVE = re.compile(r"[a-z]:/?")
 
-#: A drive root, or a path at or under the Windows folder or a Program Files folder,
-#: written from a drive letter or through the variable that names it. Each folder
-#: name ends at a ``/`` or the end of the word, so ``C:\\WindowsTools`` is not one.
-#: A drive root may end in a blank: ``C:\\ /grant`` is one word, its backslash
-#: having escaped the blank.
-_WIN_SYSTEM_PATH = re.compile(
-    r"(?:(?:[a-z]:|%systemdrive%|\$env:systemdrive)/?(?:\s|$)"
-    r"|(?:[a-z]:|%systemdrive%|\$env:systemdrive)/(?:windows|program files(?: \(x86\))?)"
-    r"(?:/|$)"
-    r"|(?:%(?:systemroot|windir|programfiles(?:\(x86\))?)%"
-    r"|\$env:(?:systemroot|windir|programfiles))(?:/|$))"
+#: Variables that name a system folder, longest first, and the folder each names.
+_SYSTEM_VARIABLES = (
+    ("%programfiles(x86)%", "c:/program files (x86)"),
+    ("%programfiles%", "c:/program files"),
+    ("$env:programfiles", "c:/program files"),
+    ("%systemroot%", "c:/windows"),
+    ("$env:systemroot", "c:/windows"),
+    ("%windir%", "c:/windows"),
+    ("$env:windir", "c:/windows"),
+    ("%systemdrive%", "c:"),
+    ("$env:systemdrive", "c:"),
 )
+
+#: The system folders themselves. Only the Windows folder covers what is under it.
+_SYSTEM_FOLDERS = frozenset({"c:", "c:/windows", "c:/program files", "c:/program files (x86)"})
+
+#: A switch glued after the path by an escaped blank (``C:\\ /grant`` is one word).
+_GLUED_SWITCH = re.compile(r"\s+/\S.*$")
+
+#: The words in a diskpart line that erase or rewrite a disk, partition or volume.
+_DISKPART_DESTRUCTIVE = frozenset({"clean", "format", "delete", "convert"})
 
 #: ``icacls`` switches that change an ACL; the others only read or save one.
 _ICACLS_CHANGES = (
@@ -69,8 +78,36 @@ def _norm(word: str) -> str:
 
 
 def is_system_path(word: str) -> bool:
-    """True when *word* names a drive root, the Windows folder or Program Files."""
-    return _WIN_SYSTEM_PATH.match(_norm(word)) is not None
+    """True when *word* is the system drive's root, a Program Files folder itself, or
+    the Windows folder or a path under it other than ``Windows\\Temp``.
+
+    An app's own folder under Program Files, the temp folder and another drive's root
+    are ordinary places to fix permissions, so they are not system paths here.
+    """
+    path = _GLUED_SWITCH.sub("", _norm(word)).rstrip("/")
+    for variable, folder in _SYSTEM_VARIABLES:
+        if path.startswith(variable):
+            path = folder + path[len(variable) :]
+            break
+    if path in _SYSTEM_FOLDERS:
+        return True
+    return path.startswith("c:/windows/") and not (path + "/").startswith("c:/windows/temp/")
+
+
+def diskpart_line_destroys(text: str) -> bool:
+    """True when *text*, the whole command, names a diskpart verb that erases a disk.
+
+    diskpart reads its commands from standard input or a ``/s`` script, never from its
+    own arguments, so the verb is read off the line (``echo clean | diskpart``).
+    shortcut: a ``/s`` script's file is not read, so ``diskpart /s wipe.txt`` is not
+    refused; reading the file would need the gate to open files the agent names.
+    """
+    # Only the pipeline diskpart is in: ``(echo a & echo clean) | diskpart`` keeps its ``&``.
+    for pipeline in re.split(r"&&|\|\||;|\n", text.lower()):
+        words = set(re.findall(r"[a-z]+", pipeline))
+        if "diskpart" in words and not _DISKPART_DESTRUCTIVE.isdisjoint(words):
+            return True
+    return False
 
 
 def _switch_words(args: "list[str]") -> "list[str]":
@@ -92,7 +129,7 @@ def _any_call(_program: str, args: "list[str]") -> bool:
 
 
 def _wipes_free_space(_program: str, args: "list[str]") -> bool:
-    return any(w.startswith("/w") for w in _switch_words(args))
+    return any(w == "/w" or w.startswith("/w:") for w in _switch_words(args))
 
 
 def _deletes_shadows(_program: str, args: "list[str]") -> bool:
@@ -118,6 +155,11 @@ def _icacls_changes_system(_program: str, args: "list[str]") -> bool:
 def _takeown_takes_system(_program: str, args: "list[str]") -> bool:
     return any(_norm(flag) == "/f" and is_system_path(path) for flag, path in zip(args, args[1:]))
 
+
+#: rule id -> a test on the whole command, which must also hold for the row to refuse.
+WINDOWS_LINE_TESTS: dict[str, Callable[[str], bool]] = {
+    "local-destructive-win-diskpart": diskpart_line_destroys,
+}
 
 #: rule id -> (the program it is about, the test on that program's arguments).
 WINDOWS_PREDICATES: dict[str, tuple[str, Callable[[str, list[str]], bool]]] = {

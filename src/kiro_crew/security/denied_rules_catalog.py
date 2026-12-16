@@ -1370,9 +1370,12 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
     ),
     DeniedCommandRule(
         id="local-destructive-win-diskpart",
-        pattern="diskpart <any arguments>",
+        pattern="diskpart <fed clean, format, delete or convert>",
         category="local-destructive",
-        description="Blocks diskpart, which can clean, delete or format disks and partitions.",
+        description=(
+            "Blocks diskpart when its command line names clean, format, delete or convert, "
+            "which erase disks and partitions. A /s script file is not read."
+        ),
     ),
     DeniedCommandRule(
         id="local-destructive-win-clear-disk",
@@ -1421,15 +1424,18 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         pattern="icacls <Windows system folder> /grant",
         category="local-destructive",
         description=(
-            "Blocks icacls permission changes on a drive root, the Windows folder or "
-            "Program Files. Reading them with icacls <folder> still runs."
+            "Blocks icacls permission changes on C:\\, a Program Files folder itself, or the "
+            "Windows folder and what is under it except Windows\\Temp. Reading them still runs."
         ),
     ),
     DeniedCommandRule(
         id="local-destructive-win-takeown-system",
         pattern="takeown /f <Windows system folder>",
         category="local-destructive",
-        description="Blocks takeown on a drive root, the Windows folder or Program Files.",
+        description=(
+            "Blocks takeown on C:\\, a Program Files folder itself, or the Windows folder "
+            "and what is under it except Windows\\Temp."
+        ),
     ),
     DeniedCommandRule(
         id="reverse-shell-nc",
