@@ -41,36 +41,36 @@ from kiro_crew import (
 #: at that first parent instead (``_mains_rendering_shas``).
 HASHES = {
     "conductor_spec": (
-        "c7a3cb205ba28e4fdbd9bf8d0bb1153f62b157b0365b6eb25a799b844e294b38",
-        "bfc13df953db6b84bf96a3baed22e417b7ab93aff942e23c6a62fe931d4ab07a",
+        "0ebf3bab2396dccd999822c058e375497616d438a39d1c34986f631174314422",
+        "1ae3bdd12a6bceb64bdd1127892218fa039d92de75116a893dbab5001dfdd5da",
     ),
     "team_lead_spec": (
-        "b6a3515489102c76608f4112fb3c985c3ab09537a007b6058811de531cbe3542",
-        "ff2f2572e770cb3cbd1d8dd3e5753721d46ab897b35b8ab934efb0d4b0e36cf6",
+        "b92eb4defbe03ab6ac97f47382722eefee172812c42cb13928cff6161a20f411",
+        "acbe36732bef145e8cf8961e0626607b94b3c810361d90f15c2066662da535e5",
     ),
     "worker_spec": (
         "d53c60c74d5bb6c92460b82abd044e36c1c8089de54c97b5863566887b001269",
         "ea6576c2e0ba29f4c8bae06112790c1cc867c5bbf65b5c4f4563bed6bc3707af",
     ),
     "member:conductor.patrol": (
-        "2e2bdb4ecfa2cc5cfd7b5ce9378ca51533c7a99ca4c0e70374e26f74e773af3c",
-        "a46da74e52bf030eb387df285c1520f74e85e7beea6ad81cbee2a9ffe3874f80",
+        "0f8fdbd2f4b2a95a54427a7789f42652e1de97eef59953268e157cc7aad2394a",
+        "218eabe4bac1bac9aa72a67c0342663a45b8053cadf596b671ea1cae30bb807d",
     ),
     "patrol_message": (
-        "bcd1933abe1c684ad4d46451ea29b001fdfb2ed5ffdf788913f9c774a8096d3c",
-        "3b4c890273571fab4cefbdd87083d354b9864a71b285a017f79dd3d1c9bbfa8f",
+        "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
+        "dde2bee0f8ff45e844322652177a1397b9e8cdecf786f3671958a65ba03b4d61",
     ),
     "wake_line": (
         "16f030f2ae542a12de0dd53ec7bb66847807ec8e8fa90b7defa80e7c76acfb88",
         "ff53f87722fd9a8f0424b9ed27b129d16a3348e5c9c38fce502104a4b12e2831",
     ),
     "crewmate:conductor.patrol": (
-        "08e2dbe9dd50736fcc6768896fdda24a8f9da65503b0bfc3a3b8a0c1b53a1a2d",
-        "b5789b50ce58f493b8576ca90acce9d60e5481a8793706d8dbefde09596da733",
+        "851f0a2ebce43a89bb371580642dc9e7378fbe488f206ce700c76b47783e3675",
+        "7216592d8e6ab4c425ce21003f89603055a53cf9273537dbb3c22a26fe79baa0",
     ),
     "crewmate:worker.conducts": (
-        "a951ae512063b4505490d83959d115b7abe739eae68d0ac2c7ac80380136c63f",
-        "a3e9a9cd92aab85695134a7b56436d0b251df8976a6431538474bb94bcdcf966",
+        "16e25956d70e180fe78280232181b6744b3ea50df62e8543ab469c43e4121c7f",
+        "494f4a9ca7adb51cb9d1f98c9f5fe77af14ba22a9c241719ef32f09aaed34a59",
     ),
     "crewmate:worker.principles": (
         "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
@@ -105,19 +105,19 @@ RECORDED = {
 #: Main's own text of each wrapped name, by sha256, as read when its fabric text was
 #: last brought up to date (``test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against``).
 MAINS_TEXT_SHAS = {
-    "crewmate:conductor.patrol": "08e2dbe9dd50736fcc6768896fdda24a8f9da65503b0bfc3a3b8a0c1b53a1a2d",
-    "crewmate:worker.conducts": "a951ae512063b4505490d83959d115b7abe739eae68d0ac2c7ac80380136c63f",
+    "crewmate:conductor.patrol": "851f0a2ebce43a89bb371580642dc9e7378fbe488f206ce700c76b47783e3675",
+    "crewmate:worker.conducts": "16e25956d70e180fe78280232181b6744b3ea50df62e8543ab469c43e4121c7f",
     "crewmate:worker.principles": "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
     "desc:accept_eval": "3c38025179bfe30893705770309575cbee4ae64f3b764bd18e3e5025cc5231ba",
     "desc:accept_eval.items": "2257dd13ccc70a6bf23b1a8a5270dde6e252377d5229ee9f516d5e5e52b3ebf3",
     "desc:work_dispatch": "762803ac730f1f90cd6f76e6aea51e9418b0e567467a621eb66f67a5741da6d5",
     "desc:work_ledger_read": "06633c2c09c6f4e3c22860d04b65c950afb455cc8bedf01fdada3f42cfd7d738",
     "desc:work_ledger_read.compact": "46083d15808fc81b02c46841250b50224d84b4bf4bccc871da2f513cfc5a78f3",
-    "patrol_message": "bcd1933abe1c684ad4d46451ea29b001fdfb2ed5ffdf788913f9c774a8096d3c",
-    "rule:act_by_status": "53867dcdb7fd3deea3aa8549e7e0f6a30b0312f2d2d8ffe7994beb6d11914622",
+    "patrol_message": "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
+    "rule:act_by_status": "20f744daba4fce4067eb5051937230fd650e9f37062c21b28e9df6a9df9da33e",
     "rule:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
     "rule:wake_check": "4ac36c3b6fcb1e3c6fcfa8d704f723d94cd08fcb488d0b1572402e46757065ed",
-    "section:conductor:act_by_status": "53867dcdb7fd3deea3aa8549e7e0f6a30b0312f2d2d8ffe7994beb6d11914622",
+    "section:conductor:act_by_status": "20f744daba4fce4067eb5051937230fd650e9f37062c21b28e9df6a9df9da33e",
     "section:conductor:dispatch_in_one_call": "55de5d60863bcbf9d58bb9ea084a4ca60a3cc880eb9cdf3b42ac952c56bf0079",
     "section:conductor:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
     "section:conductor:steer": "6d295e2039795ed34331f698c8ebfc1cfd8271711b552e253765587f4fa0fb92",
@@ -347,8 +347,8 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "2bd45f40d0ebe6cebc822705bb1e3f421e2ba97ea2160fec30b62ab251846cd5",
-    "builtin_skills/goal-conductor/SKILL.md": "79b4b248311ab61cca862fb333761a9a233f61e46ed0e2de6fa8df1d939b7f48",
-    "builtin_skills/goal-conductor/references/dispatch.md": "1caa4945b1bf196509e567198f2073824c3d829a299ddb91a9dd3d8e62ee368a",
+    "builtin_skills/goal-conductor/SKILL.md": "bf9426e722865372c016424a64c33f579fe8db471f94966e1318a5aa48b40264",
+    "builtin_skills/goal-conductor/references/dispatch.md": "31eb1701c9cddb7317f30340110e0ec8de96c267a0bd0185f9f433427c97ec57",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "f8c13a5b3bec12e8b665ba6136311eabb34f79533d0d43eee0e896dd83d9947c",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",

@@ -4,7 +4,7 @@ A stored patrol keeps the text it was armed with, and a gateway restart can flip
 switch under it. Switch on, a loop that is still the fixed default patrol
 (``conductor_patrol.is_fixed_patrol_payload``) is sent the on text. Switch off, every
 loop fires its stored text, as main does, and a text only an on run arms is not the
-fixed patrol (main's fire-time set holds main's eleven texts). A message the conductor
+fixed patrol (main's fire-time set holds main's twelve texts). A message the conductor
 wrote is sent as it is.
 """
 
@@ -67,9 +67,9 @@ MAIN_TEXTS = sorted(conductor_patrol.SHIPPED_PATROL_MESSAGES)
 ON_RUN_TEXTS = sorted(_EARLIER_ON_RUN_MESSAGES | {ON_TEXT})
 
 
-def test_the_shipped_texts_are_mains_eleven_and_three_only_an_on_run_arms(runtime_fabric_on):
-    assert len(MAIN_TEXTS) == 11 and OFF_TEXT in MAIN_TEXTS
-    assert len(ON_RUN_TEXTS) == 3 and not set(ON_RUN_TEXTS) & set(MAIN_TEXTS)
+def test_the_shipped_texts_are_mains_twelve_and_four_only_an_on_run_arms(runtime_fabric_on):
+    assert len(MAIN_TEXTS) == 12 and OFF_TEXT in MAIN_TEXTS
+    assert len(ON_RUN_TEXTS) == 4 and not set(ON_RUN_TEXTS) & set(MAIN_TEXTS)
     from kiro_crew.conductor_patrol_fabric import on_run_messages
 
     assert on_run_messages() == set(ON_RUN_TEXTS)
