@@ -147,6 +147,48 @@ def test_the_command_is_quoted_on_posix_and_handed_to_cmd_quoted_on_windows(
     assert share not in probed
 
 
+def _windows_runs(command: str) -> list[tuple[str, str | list[str], bool]]:
+    """How each Windows hook shell runs a spec's *command*: kiro-cli v3 through
+    ``cmd.exe /d /s /c``, kiro-cli v2 through PowerShell ``-Command`` (``pwsh`` too
+    when the host has it), and Kiro Crew through ``%ComSpec% /c``."""
+    runs: list[tuple[str, str | list[str], bool]] = [
+        ("kiro-cli v3", f'cmd.exe /d /s /c "{command}"', False),
+        (
+            "kiro-cli v2",
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+            False,
+        ),
+        ("Kiro Crew", command, True),
+    ]
+    if shutil.which("pwsh"):
+        runs.append(("pwsh", ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command], False))
+    return runs
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd and PowerShell")
+@pytest.mark.parametrize("folder", ["plain", "a b"])
+@pytest.mark.parametrize("code", [0, 2])
+def test_a_hook_returns_its_exit_code_in_each_windows_hook_shell(
+    folder: str, code: int, tmp_path: Path
+) -> None:
+    """A deny hook's exit 2 reaches every Windows hook shell as 2: PowerShell
+    ``-Command`` alone reports 1 for it, which kiro-cli v2 reads as a warning."""
+    hook = tmp_path.resolve() / folder / "hook.cmd"
+    hook.parent.mkdir()
+    hook.write_text(f"@echo hook ran 1>&2\r\n@exit /b {code}\r\n", newline="")
+    for name, args, shell in _windows_runs(_written(hook)):
+        done = subprocess.run(
+            args,
+            shell=shell,
+            cwd=tmp_path,
+            capture_output=True,
+            timeout=default_timeout(),
+            stdin=subprocess.DEVNULL,
+        )
+        assert done.returncode == code, (name, done)
+        assert b"hook ran" in done.stderr, (name, done)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd and PowerShell")
 def test_a_hook_in_a_folder_with_a_space_runs_alone_in_each_windows_hook_shell(
     tmp_path: Path,
