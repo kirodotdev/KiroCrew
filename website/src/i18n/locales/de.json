@@ -8293,6 +8293,8 @@
       "search_older": "Ältere Nachrichten suchen",
       "preview_label": "Nachrichtenvorschau",
       "back": "Zurück zu den Ergebnissen",
+      "show_in_chat": "Im Chat anzeigen",
+      "show_in_chat_hint": "Im Chat anzeigen ({{shortcut}})",
       "preview_day": "Um den {{date}}",
       "show_earlier": "Frühere Nachrichten zeigen",
       "show_later": "Spätere Nachrichten zeigen",

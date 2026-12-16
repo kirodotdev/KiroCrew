@@ -8134,6 +8134,8 @@
       "search_older": "搜索更早的消息",
       "preview_label": "消息预览",
       "back": "返回结果",
+      "show_in_chat": "在聊天中显示",
+      "show_in_chat_hint": "在聊天中显示 ({{shortcut}})",
       "preview_day": "{{date}} 前后",
       "show_earlier": "显示更早的消息",
       "show_later": "显示更晚的消息",
