@@ -79,6 +79,7 @@ from kiro_crew.config.sections import (
     SESSION_SORT_MODES,
     SHARED_CREW_BOUNDS,
     STRANDS_PROVIDER_CHOICES,
+    TASK_KINDS,
     TITLE_INSTRUCTIONS_MAX_CHARS,
     TITLE_REFRESH_EVERY_TURNS_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
@@ -236,6 +237,17 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
+    # The task-kind roles (spawn_run task_kind), one ``subagent_<kind>`` row per kind
+    # in ``TASK_KINDS``, with the same grammar and validation as the rows above.
+    **{
+        f"agent.role_models.subagent_{_kind}": {
+            "type": "str",
+            "max_len": _MODEL_PIN_MAX_LEN,
+            "pattern": _MODEL_PIN_PATTERN,
+            "validate_fn": _validate_role_model,
+        }
+        for _kind in TASK_KINDS
+    },
     # Throttle-exhaustion fallback model. Single value: "auto" (default) defers
     # to the backend's availability-aware routing; a concrete id is tried first
     # with "auto" as the final fallthrough; "" disables the feature. Same
@@ -265,6 +277,11 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # The task-kind roles' efforts, paired with their model rows.
+    **{
+        f"agent.role_efforts.subagent_{_kind}": {"type": "enum", "values": ["", *EFFORT_LEVELS]}
+        for _kind in TASK_KINDS
+    },
     # Optimize prompt's rewrite instructions, free text; "" = the built-in ones.
     "agent.optimizer_instructions": {"type": "str", "max_len": OPTIMIZER_INSTRUCTIONS_MAX_CHARS},
     "agent.approval_mode": {"type": "enum", "values": ["auto", "interactive"]},

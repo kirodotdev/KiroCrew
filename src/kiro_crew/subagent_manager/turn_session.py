@@ -319,13 +319,33 @@ async def start_kwargs(
     # (``decisions.model_route_derive``, off by default). Decided before the
     # sharing plan, which reads the routed model as a pin.
     await _facade()._route_unpinned_start(info, kind, self._manager._sessions)
+    from kiro_crew.config import load_memo
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = await asyncio.to_thread(
+        load_memo.memoized, "context.config", KiroCrewConfig.load, lambda c: c
+    )
+    # A crewmate worker can start on a different backend from the gateway even
+    # when the call named none. Resolve the admitted execution's backend off the
+    # loop before a kind model is scoped or allowed to displace a role pin.
+    from kiro_crew.mate_worker import subagent_start_backend
+
+    try:
+        start_backend = await asyncio.to_thread(
+            subagent_start_backend, cfg, info.execution_context, info.backend
+        )
+    except Exception:
+        start_backend = None
     plan = self._manager._sharing_plan(
-        info, child_aws_profile=await self._resolve_child_aws_profile(info)
+        info,
+        cfg=cfg,
+        child_aws_profile=await self._resolve_child_aws_profile(info),
+        start_backend=start_backend,
     )
     eff_model = plan.eff_model
-    # Record the EFFECTIVE pin (per-spawn OR the role_models['subagent']
-    # config pin, via ``_subagent_default_model()``) as the requested side of
-    # the downgrade comparison — keying off the bare per-spawn ``model`` would
+    # Record the EFFECTIVE pin (per-spawn, else the role pin for the kind of work
+    # the spawn names, else the role_models['subagent'] pin) as the requested side
+    # of the downgrade comparison — keying off the bare per-spawn ``model`` would
     # miss a config-pinned run served a different model.
     # For completely unpinned spawns (no per-spawn pin, no role pin) ``eff_model``
     # is ``""``; fall back to the literal ``"auto"`` sentinel so the frontend
@@ -333,9 +353,9 @@ async def start_kwargs(
     info.requested_model = eff_model or "auto"
     if eff_model:
         extra_kwargs["model"] = eff_model
-    # Sub-agent reasoning effort (per-call override -> role_efforts['subagent']
-    # -> chat default). Passed as an override so it wins over the factory's
-    # agent-derived default; "" leaves it to that default.
+    # Sub-agent reasoning effort (per-call override -> the kind's role effort ->
+    # role_efforts['subagent'] -> chat default). Passed as an override so it wins
+    # over the factory's agent-derived default; "" leaves it to that default.
     eff_effort = plan.eff_effort
     if eff_effort:
         extra_kwargs["reasoning_effort_override"] = eff_effort
@@ -872,10 +892,11 @@ async def persist_spawn_records(
                 requested_model=info.requested_model,
                 resolved_model=info.resolved_model,
                 # What a continuation after a restart keeps: the caller's own
-                # pin, not ``requested_model`` (which also holds a role pin or
-                # a routed tier), and the effort.
+                # pin, not ``requested_model`` (which also holds a kind pin,
+                # role pin or routed tier), and the effort.
                 pinned_model=info.model,
                 reasoning_effort=info.reasoning_effort,
+                **({"task_kind": info.task_kind} if info.task_kind else {}),
             )
             if _wrote:
                 break
