@@ -479,3 +479,25 @@ async def test_on_a_held_focus_permit_is_released_at_the_class_it_was_taken_at(m
     assert sem._held == {FG: 0, BG: 1}
     sem.release(BG)
     _assert_every_permit_back(sem)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("priority", "focus_resume"), [(BG, True), (BG, False), (FG, False)], ids=["focus", "bg", "fg"]
+)
+async def test_on_a_place_keeps_the_starts_own_class_for_what_reads_it(
+    monkeypatch, priority, focus_resume
+):
+    """A focus waits at FOREGROUND in the place queue, but the start's own class (what
+    its claim sets, and what the prediction and the turn admission read) stays its
+    priority, with the person's placement beside it."""
+    from kiro_crew import cpu_lane
+
+    monkeypatch.setattr(fab, "table", lambda: MagicMock(join_place_free=lambda: True))
+
+    async def inside() -> tuple:
+        async with fab.start_place(priority, focus_resume) as joins_shared:
+            return joins_shared, cpu_lane.PRIORITY.get(), cpu_lane.PERSON_PLACEMENT.get()
+
+    # A task of its own, so the context it sets ends with it.
+    assert await asyncio.create_task(inside()) == (True, priority, focus_resume)
