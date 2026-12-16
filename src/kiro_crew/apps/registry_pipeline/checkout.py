@@ -796,8 +796,8 @@ async def _git_fetch_ref(
     while git reports progress (:func:`_communicate_while_progressing`) instead of
     stopping it ``_CLONE_TIMEOUT`` after it started. It also keeps the fetched pack,
     as a clone does: git unpacks a pack of under 100 objects instead, and reports
-    nothing until a whole object is in. :func:`_git_clone_or_pull`, which fills an
-    app's checkout, sets it; every other caller keeps the fixed wait.
+    nothing until a whole object is in. :func:`_git_clone_or_pull` and an install's
+    :func:`_fetch_app_manifest` set it; every other caller keeps the fixed wait.
     """
     transport_target = credential_target or git_url
     if _git_target_is_unsupported(transport_target):
