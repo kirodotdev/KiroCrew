@@ -1314,6 +1314,7 @@ def _cron_preview(args: argparse.Namespace) -> None:
     from kiro_crew.cron_script import (
         Done,
         KeptMcpServers,
+        McpToolError,
         Report,
         Skip,
         _keep_returned,
@@ -1408,8 +1409,10 @@ def _cron_preview(args: argparse.Namespace) -> None:
                 safe_args = _scanned_tool_args(server, tool, args, self._returned.get(server, ""))
                 result = self._kept_servers.call_tool(server, tool, safe_args)
                 _keep_returned(self._returned, server, result)
-            except Exception:
+            except Exception as exc:
                 outcome = "error"
+                if isinstance(exc, McpToolError) and exc.returned:
+                    _keep_returned(self._returned, server, exc.returned)
                 raise
             finally:
                 sel().log_tool_invocation(
