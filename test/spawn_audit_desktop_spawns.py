@@ -192,11 +192,5 @@ BENIGN_DESKTOP_SPAWNS: frozenset[str] = frozenset(
         # Fixed argv + trusted-directory binary + read-only output ⇒ benign, not
         # routed.
         "voice_reply.py::list_system_voices",
-        # Asking the same Windows PowerShell for its language mode before the
-        # engine is reported: the binary is the ``trusted_system_bin`` one above,
-        # every argument is a module constant, nothing is written to stdin, and
-        # the one output line is compared, never run. Fixed argv + read-only
-        # output => benign, not routed.
-        "voice_reply.py::_powershell_full_language",
     }
 )
