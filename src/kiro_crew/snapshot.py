@@ -1083,7 +1083,7 @@ def _hold_back_executables(
     Uses the dashboard import's own helpers, so both ways in apply one rule: a
     command or script cron is restored paused (a command failing the ``cron_add``
     vet is dropped), and a script hook is restored disabled. Message-only crons and
-    skill-only hooks run nothing and are left as they are. Returns the names, for
+    skill-only hooks run nothing and stay on. Returns the names, for
     :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
     ``hooks``, plus ``kept_crons``: the names a merge's destination already has.
     """
@@ -1102,7 +1102,7 @@ def _hold_back_executables(
     }
     if _want(components, "crons"):
         # The restore judges the store's shape itself (merge skips an unusable one,
-        # replace validates it), so only the vet and the pause are applied here.
+        # replace validates it), so only the per-job rules apply here, not the shape drops.
         held["dropped"], held["paused"], held["unrunnable"] = _sanitize_imported_crons(
             snap / CRONS_HOME_FILE, drop_malformed=False
         )

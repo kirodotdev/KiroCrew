@@ -666,8 +666,8 @@ running commands on the next gateway start: a `command` or `script` cron is rest
 paused (`user_paused`, `enabled` false) and a `command` failing `_vet_shell_command` is
 dropped, through `_sanitize_imported_crons(..., drop_malformed=False)` — the restore
 keeps its own shape handling (merge skips an unusable store, replace validates it), so
-only the vet and the pause are applied. A hook in the staged `hooks.json` that has a
-`command` is restored with `enabled` false by
+only the per-job rules apply: the vet, the pause, and the grant and creator rules below.
+A hook in the staged `hooks.json` that has a `command` is restored with `enabled` false by
 `portability_vetting._disable_imported_script_hooks`, which parses the file's bytes the
 way the hook store does, keeps every other top-level key (webhook resume contexts) and
 leaves skill-only hooks alone; the dashboard import
@@ -682,7 +682,12 @@ into a home that already has a `hooks.json` keeps that file, so no bundle hook i
 Message-only crons are restored enabled, but never with a carried approval: the import drops
 each job's `owner_approval_mode`, `person_owner_key` and `approval_mode`, and keeps
 `owner_member_id`. A same-install `kirocrew restore` drops them too, so a Bot's job asks
-again after a restore. `mcp.json`, the MCP Servers page's store in the `config` component,
+again after a restore. A `created_by` that is a Slack user id (it has no `:`) is replaced
+with `import:settings`, so a channel-less job sends its result and failure alerts to this
+install's owner (`delivery._cron_dm_user`), not to the user the archive names. That holds
+for every such id, a teammate's included: their restored channel-less jobs report to the
+owner. A tagged creator (`app:<name>`, `import:<source>`) is kept, so an app's schedules
+restore whole. `mcp.json`, the MCP Servers page's store in the `config` component,
 is restored as it is, like the other settings documents: its servers start
 with the next agent session, as they did on the machine that made the bundle. The
 launch approvals that let a stubbed server run outside the session sandbox
