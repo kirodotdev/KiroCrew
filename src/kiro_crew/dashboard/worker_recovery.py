@@ -49,6 +49,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from kiro_crew import session_ledger, work_ledger
+from kiro_crew.dashboard.chat_utils_injected_rows import SESSION_START_FAILED_KIND
 from kiro_crew.remote_dispatch_mailbox import bound_mailbox, is_mailbox
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,8 @@ RECOVERY_GAVE_UP_PREFIX = "Automatic resume gave up after"
 RECOVERY_STOPPED_PREFIX = "Automatic resume is off: Resume the chat, or send the step again."
 #: The report on a turn a person's Stop ended, filed with reason ``needs_human``.
 RECOVERY_PERSON_STOPPED = "A person stopped this worker on purpose. It waits for them to decide."
+#: The report on a turn whose error a re-send is refused again on (``REFUSED``).
+RECOVERY_REFUSED_PREFIX = "Not sent again: it would be refused again."
 
 
 def is_recovery_trace(summary: object) -> bool:
@@ -128,6 +131,9 @@ WHY: dict[str, str] = {
     "signed_out": "the Kiro sign-in expired",
     "stopped": "a Stop ended the turn",
 }
+
+#: A reason prefix: the turn's error card names a kind a re-send is refused again on.
+REFUSED = "refused:"
 
 #: The dead-turn notes that are worth a resume, and the reason each maps to. A
 #: content-filter refusal is not here: the same prompt is refused again.
@@ -796,7 +802,9 @@ class _Recovery:
         item's off report (``_opened_since``), so two restarts over one death file one."""
         from kiro_crew.dashboard.chat_runner import _ring_turn_died
 
-        if reason == "stopped" and (rows := _dead_rows(turn.slot)):  # on disk before the tell
+        if (reason == "stopped" or reason.startswith(REFUSED)) and (
+            rows := _dead_rows(turn.slot)
+        ):  # saved before the tell
             rows[0]["meta"]["recovery_stop_told"] = True  # the row ``_resume`` reads
             turn.slot._dirty = True  # an edited loaded row: a clean restored slot's save skips
             # The Stop answers here, once the save returned, before the bell and report.
@@ -817,9 +825,13 @@ class _Recovery:
         from kiro_crew.work_ledger import MAX_SUMMARY_CHARS
 
         cause, last = WHY.get(why[0], WHY["error"]), f" Last error: {why[1]}" if why[1] else ""
+        if refused := why[0].startswith(REFUSED):  # a re-send is refused again: not on, not off
+            cause = f"the turn ended on this error: {why[0][len(REFUSED):].replace('_', ' ')}"
         again = f"{GAVE_UP_PREFIX} {spent} tries; sending the step again resumes it."
         summary = f"Cause: {cause}. {again}{last}"  # the cause first, the provider's words last
         summary = summary if spent else f"{STOPPED_PREFIX} Cause: {cause}.{last}"  # 0: off
+        if refused:
+            summary = f"{RECOVERY_REFUSED_PREFIX} Cause: {cause}.{last}"
         # A person's Stop: theirs to decide, so no re-send, no resume, no switch.
         person = why[0] == "stopped"
         summary = f"{RECOVERY_PERSON_STOPPED} Cause: {cause}." if person else summary
@@ -867,7 +879,8 @@ class _Recovery:
 
                 _ring_turn_died(turn, note)  # type: ignore[arg-type]
             return
-        if not auto_resume_on() or reason == "stopped":  # the bell rings, and the item is told
+        if not auto_resume_on() or reason == "stopped" or reason.startswith(REFUSED):
+            # the bell rings, and the item is told
             if reason == "stopped":
                 self._left_sign_in_wait(slot.key)
             return await self._stopped(turn, note or "chat_stopped_error", found, reason, detail)
@@ -933,6 +946,18 @@ def _last_error_text(slot: Any) -> str:
     return ""
 
 
+def _kinded_card(slot: Any) -> str:
+    """The kind a turn's last error card names when a re-send repeats it (a usage limit,
+    ...), else "". A start that failed on a live client is retried as before."""
+    for row in reversed(getattr(slot, "messages", None) or []):
+        if row.get("role") == "error":
+            kind = (row.get("meta") or {}).get("kind")
+            return "" if kind == SESSION_START_FAILED_KIND or not kind else str(kind)
+        if row.get("role") in ("user", "assistant"):
+            break
+    return ""
+
+
 def takes_dead_turn(turn: Any, note: str) -> bool:
     """Whether a bound worker's dead turn is this module's to carry on (no bell).
 
@@ -961,6 +986,8 @@ def takes_dead_turn(turn: Any, note: str) -> bool:
             return False
         rec.starts_taken.discard(name)
         return True
+    if reason == "error" and (kind := _kinded_card(turn.slot)):
+        reason = REFUSED + kind  # the recovery rings the bell once and blocks the item
     try:
         task = asyncio.get_running_loop().create_task(
             recovery(turn.state).on_dead_turn(turn, reason, _last_error_text(turn.slot), note)
