@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 
-from kiro_crew.control_chars import _strip_controls
+from kiro_crew.control_chars import _strip_controls, _strip_keeping_new_emoji
 from kiro_crew.external_text import external_text_requires_redaction
 from kiro_crew.members_parts.member_space import (
     MemberNameError,
@@ -73,17 +73,22 @@ SelfRenameError = SelfUpdateError
 
 
 def clean_display_name(raw: object) -> str:
-    """*raw* with control and format characters removed and spaces collapsed.
+    """*raw* with control and format characters removed and spaces collapsed, keeping an
+    emoji newer than this Python's Unicode table, as a conversation starter does.
 
-    Raises :class:`SelfUpdateError` when nothing usable is left or the result
-    is not a valid member display name (:func:`validate_member_name`, whose
-    length cap is :data:`MEMBER_NAME_MAX_CHARS`).
+    Raises :class:`SelfUpdateError` when nothing usable is left, when the name is
+    credential-shaped once that emoji is taken out too, or when the result is not a
+    valid member display name (:func:`validate_member_name`, whose length cap is
+    :data:`MEMBER_NAME_MAX_CHARS`).
     """
     if not isinstance(raw, str):
         raise SelfUpdateError("invalid_name", "name must be a string")
-    name = " ".join(_strip_controls(raw, keep_newlines=False).split())
+    name = " ".join(_strip_keeping_new_emoji(raw, keep_newlines=False).split())
     if not name:
         raise SelfUpdateError("empty_name", "name is empty")
+    stripped = " ".join(_strip_controls(raw, keep_newlines=False).split())
+    if stripped != name and external_text_requires_redaction(stripped):
+        raise SelfUpdateError("invalid_name", "name must not be credential-shaped text")
     try:
         return validate_member_name(name)
     except MemberNameError as exc:
@@ -91,27 +96,35 @@ def clean_display_name(raw: object) -> str:
 
 
 def clean_description(raw: object) -> str:
-    """*raw* as a crewmate description: controls dropped, blank runs collapsed.
+    """*raw* as a crewmate description: controls dropped, blank runs collapsed, an emoji
+    newer than this Python's Unicode table kept, as a conversation starter keeps it.
 
     ``""`` is a real value (no description). Raises :class:`SelfUpdateError`
-    for a non-string, a text over :data:`MEMBER_DESCRIPTION_MAX_CHARS`, or a
-    credential-shaped text: the description is rendered on every roster surface
-    and in the crewmate's own prompt.
+    for a non-string, a text over :data:`MEMBER_DESCRIPTION_MAX_CHARS`, or a text
+    credential-shaped with or without that emoji: the description is rendered on
+    every roster surface and in the crewmate's own prompt.
     """
     if not isinstance(raw, str):
         raise SelfUpdateError("invalid_description", "description must be a string")
-    lines = [
-        " ".join(line.split()) for line in _strip_controls(raw, keep_newlines=True).split("\n")
-    ]
-    text = "\n".join(lines).strip()
-    while "\n\n\n" in text:
-        text = text.replace("\n\n\n", "\n\n")
+
+    def collapsed(cleaned: str) -> str:
+        lines = [" ".join(line.split()) for line in cleaned.split("\n")]
+        text = "\n".join(lines).strip()
+        while "\n\n\n" in text:
+            text = text.replace("\n\n\n", "\n\n")
+        return text
+
+    text = collapsed(_strip_keeping_new_emoji(raw, keep_newlines=True))
+    stripped = collapsed(_strip_controls(raw, keep_newlines=True))
     if len(text) > MEMBER_DESCRIPTION_MAX_CHARS:
         raise SelfUpdateError(
             "invalid_description",
             f"description must be at most {MEMBER_DESCRIPTION_MAX_CHARS} characters",
         )
-    if text and external_text_requires_redaction(text):
+    if text and (
+        external_text_requires_redaction(text)
+        or (stripped != text and external_text_requires_redaction(stripped))
+    ):
         raise SelfUpdateError("invalid_description", "description must not be credential-shaped")
     return text
 
