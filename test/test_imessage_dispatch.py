@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from types import SimpleNamespace
 from typing import Any
 
@@ -487,20 +488,26 @@ class TestBusyHandling:
         assert "`" not in client.sent[0]
 
 
+def _notice(dispatcher: IMessageDispatcher, provider: Any) -> Awaitable[None]:
+    """The end-of-turn notice for a turn on the handle's current conversation."""
+    gen = dispatcher._conv.current_gen(HANDLE)
+    return dispatcher._maybe_notice(_inbound("x"), "k", provider, gen=gen)
+
+
 class TestThresholdNotices:
     @pytest.mark.asyncio
     async def test_below_the_soft_threshold_says_nothing(self) -> None:
         dispatcher, client, sessions = _dispatcher()
         sessions.usage_pct = 10.0
-        await dispatcher._maybe_notice(_inbound("x"), "k", FakeProvider())
+        await _notice(dispatcher, FakeProvider())
         assert client.sent == []
 
     @pytest.mark.asyncio
     async def test_the_soft_threshold_nudges_once(self) -> None:
         dispatcher, client, sessions = _dispatcher()
         sessions.usage_pct = 85.0
-        await dispatcher._maybe_notice(_inbound("x"), "k", FakeProvider())
-        await dispatcher._maybe_notice(_inbound("x"), "k", FakeProvider())
+        await _notice(dispatcher, FakeProvider())
+        await _notice(dispatcher, FakeProvider())
         assert len(client.sent) == 1
         assert "/compact" in client.sent[0]
 
@@ -508,7 +515,7 @@ class TestThresholdNotices:
     async def test_the_nudge_carries_no_markdown(self) -> None:
         dispatcher, client, sessions = _dispatcher()
         sessions.usage_pct = 85.0
-        await dispatcher._maybe_notice(_inbound("x"), "k", FakeProvider())
+        await _notice(dispatcher, FakeProvider())
         assert "`" not in client.sent[0]
 
     @pytest.mark.asyncio
@@ -516,7 +523,7 @@ class TestThresholdNotices:
         dispatcher, client, sessions = _dispatcher()
         sessions.usage_pct = 99.0
         provider = FakeProvider()
-        await dispatcher._maybe_notice(_inbound("x"), "k", provider)
+        await _notice(dispatcher, provider)
         assert provider.compacted == 1
         assert "compacted automatically" in client.sent[0]
 
@@ -528,10 +535,10 @@ class TestThresholdNotices:
         provider = FakeProvider()
         provider.manual_compact_unsupported_backend = "kas"
         sessions.usage_pct = 99.0
-        await dispatcher._maybe_notice(_inbound("x"), "k", provider)
+        await _notice(dispatcher, provider)
         assert provider.compacted == 0
         sessions.usage_pct = 85.0
-        await dispatcher._maybe_notice(_inbound("x"), "k", provider)
+        await _notice(dispatcher, provider)
         assert client.sent == []
 
     @pytest.mark.asyncio
@@ -543,7 +550,7 @@ class TestThresholdNotices:
             async def compact(self) -> None:
                 raise RuntimeError("nope")
 
-        await dispatcher._maybe_notice(_inbound("x"), "k", Boom())
+        await _notice(dispatcher, Boom())
         assert client.sent == []
 
     @pytest.mark.asyncio
@@ -553,7 +560,7 @@ class TestThresholdNotices:
         sessions.usage_pct = 99.0
         provider = FakeProvider()
         provider.compact_result = {"type": kind, "summary": ""}
-        await dispatcher._maybe_notice(_inbound("x"), "k", provider)
+        await _notice(dispatcher, provider)
         assert provider.compacted == 1
         assert client.sent == []
 

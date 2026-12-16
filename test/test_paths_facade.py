@@ -1,11 +1,11 @@
 """The path floor facade keeps the patch seams the one module had.
 
 ``kiro_crew.security.paths`` is a mirror facade (:mod:`kiro_crew._facade_mirror`) over the
-owners ``paths_lists``, ``paths_resolver`` and ``paths_targets``; the public path gates,
-their matchers and the command-line orchestrator stay in the facade itself. The moved code
-reads its names as plain module globals, so a patch reaches it only because the mirror
-writes the patch into every module holding the name. Two spellings reach the facade: a
-write on ``kiro_crew.security.paths`` itself, and a write on the package
+owners ``paths_lists``, ``paths_resolver``, ``paths_wsl_profiles`` and ``paths_targets``;
+the public path gates, their matchers and the command-line orchestrator stay in the facade
+itself. The moved code reads its names as plain module globals, so a patch reaches it only
+because the mirror writes the patch into every module holding the name. Two spellings reach
+the facade: a write on ``kiro_crew.security.paths`` itself, and a write on the package
 ``kiro_crew.security`` of a path floor name its ``_EXPORTS`` table lists (each row naming
 ``paths``), which the package forwards here. Every other owner-defined name is reached
 through ``kiro_crew.security.paths`` only.

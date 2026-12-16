@@ -255,6 +255,7 @@ async def _run_turn(
     reply_thread: int | None,
     interpret_commands: bool,
     drain: bool,
+    gen: int,
     agent: str | None = None,
     bot: bool | None = None,
     quick_prompts: bool = True,
@@ -278,7 +279,8 @@ async def _run_turn(
     ``/bots`` picked, read with it for the same reason: a pick made while the
     message waits must not turn it into the other kind on its frozen key.
     ``None`` reads it here. *quick_prompts* off sends a leading
-    quick-prompt token as written: an option press passes it.
+    quick-prompt token as written: an option press passes it. *gen* is the
+    route's generation, read with *session_key*.
     """
     from kiro_crew.telegram import transport_dispatch as facade
 
@@ -997,7 +999,7 @@ async def _run_turn(
                     exc_info=True,
                 )
         try:
-            await self._maybe_notice(chat_id, route, session_key, provider)
+            await self._maybe_notice(chat_id, route, session_key, provider, gen=gen)
         except Exception:
             logger.warning("Telegram: maybe_notice failed session=%s", session_key, exc_info=True)
         try:
@@ -1293,7 +1295,13 @@ def _persist_turn(
 
 
 async def _maybe_notice(
-    self: TelegramDispatcher, chat_id: int, route: tuple[str, str], session_key: str, provider: Any
+    self: TelegramDispatcher,
+    chat_id: int,
+    route: tuple[str, str],
+    session_key: str,
+    provider: Any,
+    *,
+    gen: int,
 ) -> None:
     """Soft-threshold context warning as a SEPARATE message (not persisted).
 
@@ -1301,13 +1309,20 @@ async def _maybe_notice(
     assistant turn and replayed next turn as though the assistant said it.
     The hard-compaction backstop is the backend autocompactor
     (``session.autocompact_pct``).
+
+    *gen* is the route's generation when the turn began. Once ``/new`` has moved
+    it on, the warning and its once-per-conversation flag belong to the fresh
+    conversation, so the old turn neither sends one nor touches it.
     """
+    current = self._conv.current_gen(route) == gen
     pct = self.sessions.check_context_usage(session_key, provider)
     soft_pct = self._soft_threshold()
     if recycle_backend(provider):
         # Crew restarts this backend's session at the threshold; warn once
         # before it, offering a fresh start instead of a compaction.
-        if recycle_warning_should_send(self.sessions, self._conv, route, session_key, pct):
+        if current and recycle_warning_should_send(
+            self.sessions, self._conv, route, session_key, pct
+        ):
             assert self.client is not None
             await self._reply(chat_id, context_recycle_warning(), thread=self._route_thread(route))
         return
@@ -1316,7 +1331,7 @@ async def _maybe_notice(
         # backend refuses — it compacts on its own as context fills, so
         # there is nothing for the user to act on.
         return
-    if pct >= soft_pct and not self._conv.is_awaiting(route):
+    if pct >= soft_pct and current and not self._conv.is_awaiting(route):
         self._conv.set_awaiting(route)
         assert self.client is not None
         await self._reply(
