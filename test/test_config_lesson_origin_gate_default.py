@@ -1,7 +1,8 @@
 """An upgraded install that stores ``memory.lesson_origin_gate: "off"`` is told so.
 
 Builds before 0.16 wrote every default into ``config.json``, so an install that
-upgrades past #48470 keeps the old ``off`` with bytes nobody chose. ``off`` is also
+upgrades to a build where the default is ``enforce`` keeps the old ``off`` with
+bytes nobody chose. ``off`` is also
 the gate's documented rollback, so the registry row only reports it: the startup
 notice, ``kirocrew config defaults`` and ``doctor`` name it, and nothing rewrites it.
 """
