@@ -127,9 +127,21 @@ async def open_person_background(
     if not principal or principal == owner_session_key:
         # Not one known person: shared for nobody, so this is not a person's task.
         return None
-    if background_backend != ACP_BACKEND_KAS:
-        return None  # main's ``_bg`` path runs it where the background backend says
+    if background_backend == ACP_BACKEND_KAS:
+        return await _open_on_owner_process(
+            owner_session_key, principal, agent=agent, config=config, start_priority=start_priority
+        )
+    return None  # main's ``_bg`` path runs it where the background backend says
 
+
+async def _open_on_owner_process(
+    owner_session_key: str,
+    principal: str,
+    *,
+    agent: str,
+    config: Any,
+    start_priority: StartPriority,
+) -> PersonBackgroundSession | None:
     def accept(key: Hashable, runtime: Any) -> bool:
         scope = getattr(key, "trust_scope", None)
         return (
