@@ -103,6 +103,8 @@ RECOVERY_GAVE_UP_PREFIX = "Automatic resume gave up after"
 RECOVERY_STOPPED_PREFIX = "Automatic resume is off: Resume the chat, or send the step again."
 #: The report on a turn a person's Stop ended, filed with reason ``needs_human``.
 RECOVERY_PERSON_STOPPED = "A person stopped this worker on purpose. It waits for them to decide."
+#: The report on a turn whose error a re-send is refused again on (``REFUSED``).
+RECOVERY_REFUSED_PREFIX = "Not sent again: it would be refused again."
 
 
 def is_recovery_trace(summary: object) -> bool:
@@ -800,7 +802,9 @@ class _Recovery:
         item's off report (``_opened_since``), so two restarts over one death file one."""
         from kiro_crew.dashboard.chat_runner import _ring_turn_died
 
-        if reason == "stopped" and (rows := _dead_rows(turn.slot)):  # on disk before the tell
+        if (reason == "stopped" or reason.startswith(REFUSED)) and (
+            rows := _dead_rows(turn.slot)
+        ):  # saved before the tell
             rows[0]["meta"]["recovery_stop_told"] = True  # the row ``_resume`` reads
             turn.slot._dirty = True  # an edited loaded row: a clean restored slot's save skips
             # The Stop answers here, once the save returned, before the bell and report.
@@ -827,7 +831,7 @@ class _Recovery:
         summary = f"Cause: {cause}. {again}{last}"  # the cause first, the provider's words last
         summary = summary if spent else f"{STOPPED_PREFIX} Cause: {cause}.{last}"  # 0: off
         if refused:
-            summary = f"Not sent again: it would be refused again. Cause: {cause}.{last}"
+            summary = f"{RECOVERY_REFUSED_PREFIX} Cause: {cause}.{last}"
         # A person's Stop: theirs to decide, so no re-send, no resume, no switch.
         person = why[0] == "stopped"
         summary = f"{RECOVERY_PERSON_STOPPED} Cause: {cause}." if person else summary

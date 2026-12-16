@@ -215,3 +215,170 @@ def test_off_every_card_keeps_the_bell_and_files_nothing(monkeypatch, kind) -> N
     death = _Death(monkeypatch, {"kind": kind} if kind else None, "chat_stopped_error", True)
     assert death.rung == ["chat_stopped_error"] and death.tracked == []
     assert death.filed == [] and death.item.status != "blocked"
+
+
+# ── a gateway start after the death: never re-sent, never told again ──────────────
+
+
+def _replay_world(monkeypatch: Any):
+    """A bound open item (its status follows the report text), the bells, the reports."""
+    from datetime import datetime, timezone
+
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard import memory_guard_report as mgr
+    from kiro_crew.dashboard.chat_turn import turn_reply_seams as seams
+
+    item = SimpleNamespace(status="progress", summary="x", last_report_at="")
+    monkeypatch.setattr(wr, "is_bound", lambda _k: True)
+    monkeypatch.setattr(wr, "open_item", lambda *_a, **_k: ("conductor-key", "it_x", item))
+    monkeypatch.setattr(wr, "_conductor_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    bells: list[str] = []
+    reports: list[str] = []
+    for mod in (chat_runner, seams):
+        monkeypatch.setattr(mod, "_ring_turn_died", lambda _t, n: bells.append(n))
+
+    async def _report(_s, _w, _c, _i, summary, **_kw):
+        reports.append(summary)
+        item.summary = summary
+        told = (wr.STOPPED_PREFIX, wr.RECOVERY_PERSON_STOPPED, wr.RECOVERY_REFUSED_PREFIX)
+        item.status = "blocked" if summary.startswith(told) else "progress"
+        item.last_report_at = datetime.now(timezone.utc).isoformat()
+        return True
+
+    monkeypatch.setattr(mgr, "record_gateway_report", _report)
+    return bells, reports
+
+
+_USER_RATE = {
+    "code": -32603,
+    "message": "You're sending requests faster than your rate limit allows.",
+    "data": {
+        "errorType": "ClientThrottleError",
+        "throttleReason": "USER_REQUEST_RATE_EXCEEDED",
+        "retryErrorType": "THROTTLING",
+    },
+}
+
+
+async def _replay_chat(tmp_path: Any, monkeypatch: Any):
+    """A real chat whose model call always fails: with the per-user throttle (``mode["kind"]``
+    None: the plain throttle card), or a terminal error whose card carries that kind."""
+    from test_dashboard_chat import TestRunChatTransientRetry as suite
+
+    from kiro_crew.acp.client import AcpError, _raise_acp_error
+    from kiro_crew.dashboard import chat_runner as turn_failures
+    from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+
+    state = suite._make_state(tmp_path, monkeypatch)
+    calls: list[int] = []
+    mode: dict[str, Any] = {"kind": None}
+    monkeypatch.setattr(
+        turn_failures,
+        "_terminal_error_meta",
+        lambda _e: {"kind": mode["kind"]} if mode["kind"] else None,
+    )
+
+    async def _stream(_msg):
+        calls.append(1)
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=f"work {len(calls)}")
+        if mode["kind"]:  # a terminal error the card tags with that kind
+            raise AcpError("refused", transient=False)
+        try:
+            _raise_acp_error(_USER_RATE)
+        except AcpError as exc:
+            raise exc from None
+
+    suite._wire_sessions(state, suite._client(_stream))
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    return suite, state, slot, calls, mode
+
+
+async def _start(suite: Any, state: Any, monkeypatch: Any, restart: bool = True) -> None:
+    """What fires (the death's own entries); with *restart*, a gateway start first (each
+    transcript read back from disk)."""
+    from test_worker_recovery_stop_once import _fire, _restart
+
+    if restart:
+        await _restart(suite, state, monkeypatch)
+    await _fire(suite, state)
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restarts", [1, 2])
+@_AUTO
+@pytest.mark.parametrize("kind", _KINDED)
+async def test_a_told_turn_is_not_sent_or_told_again_at_a_start(
+    tmp_path, monkeypatch, kind, auto_resume, restarts
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from kiro_crew.dashboard.chat import _run_chat
+
+    monkeypatch.setattr(wr, "auto_resume_on", lambda: auto_resume)
+    bells, reports = _replay_world(monkeypatch)
+    suite, state, slot, calls, mode = await _replay_chat(tmp_path, monkeypatch)
+    mode["kind"] = kind
+    with patch("kiro_crew.dashboard.chat_runner._recovery_delay", AsyncMock(return_value=None)):
+        await _run_chat(state, slot, "hello")
+        await suite._drain_bg(state)
+        await _start(suite, state, monkeypatch, restart=False)
+        told = (len(calls), list(bells), list(reports))
+        assert told[1] == ["chat_stopped_error"] and len(told[2]) == 1
+        for _ in range(restarts):
+            await _start(suite, state, monkeypatch)
+    assert (len(calls), bells, reports) == told
+    assert reports[0].startswith(wr.RECOVERY_REFUSED_PREFIX)  # the item still says so
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+@_AUTO
+@pytest.mark.parametrize("next_kind", [None, "usage_limit"], ids=["throttle", "kinded"])
+async def test_a_new_turn_after_a_told_one_is_a_new_turn(
+    tmp_path, monkeypatch, auto_resume, next_kind
+) -> None:
+    """The step sent again after the told death: a throttle resumes (auto on) or gets the
+    off report (auto off); a kinded card is told once, as a new death."""
+    from unittest.mock import AsyncMock, patch
+
+    from kiro_crew.dashboard.chat import _run_chat
+
+    monkeypatch.setattr(wr, "auto_resume_on", lambda: auto_resume)
+    bells, reports = _replay_world(monkeypatch)
+    suite, state, slot, calls, mode = await _replay_chat(tmp_path, monkeypatch)
+    with patch("kiro_crew.dashboard.chat_runner._recovery_delay", AsyncMock(return_value=None)):
+        mode["kind"] = "usage_limit"
+        await _run_chat(state, slot, "hello")
+        await suite._drain_bg(state)
+        await _start(suite, state, monkeypatch)
+        before = (len(calls), len(bells), len(reports))
+        mode["kind"] = next_kind
+        await _run_chat(state, slot, "the step again")
+        await suite._drain_bg(state)
+        await _start(suite, state, monkeypatch, restart=False)
+        died = (len(calls), len(bells), len(reports))
+        await _start(suite, state, monkeypatch)
+    after = (len(calls), len(bells), len(reports))
+    if next_kind:  # a kinded card is a new death: told once at its death, not again at the start
+        assert (died[1] - before[1], died[2] - before[2]) == (1, 1) and after == died
+    elif auto_resume:  # a throttle with auto-resume on: the death resumes, as for any turn
+        assert died[0] - before[0] > 1
+    else:  # off: the off report once, nothing sent again at the start
+        assert died[2] - before[2] == 1 and after[::2] == died[::2]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_refused_report_is_a_death_report_and_breaks_a_repeat() -> None:
+    """A kinded report after an earlier report is news, not a repeat of the wait before."""
+    from kiro_crew import ledger_wake_fabric as fabric
+
+    refused = f"{wr.RECOVERY_REFUSED_PREFIX} Cause: the turn ended on this error: usage limit."
+    assert fabric.is_death_report(refused)
+    assert fabric.breaks_repeat(refused, "Waiting for the provider.")
+    assert fabric.breaks_repeat("Still working.", refused)
+    assert not fabric.breaks_repeat("Still working.", "Waiting for the provider.")
+    same = fabric.repeats_status("report", "blocked", "blocked", "a plain report")
+    assert same is True and fabric.repeats_status("report", "blocked", "blocked", refused) is False
