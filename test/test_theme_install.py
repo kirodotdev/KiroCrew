@@ -1100,6 +1100,18 @@ class TestValidateThemeDirL1:
         descriptor = _theme_asset_descriptor(d, manifest, 1)
         assert descriptor["branding"] == {"splash": "branding/splash.svg"}
 
+    def test_unknown_splash_fit_is_reported_with_the_walks_other_problems(
+        self, tmp_path: Path
+    ) -> None:
+        # One install error names every problem, so the author fixes the pack in one pass.
+        d = _make_tiered(tmp_path, level=1, extra={"branding/splash.svg": _SVG, "stray.bin": b"x"})
+        self._with_branding(d, {"splashFit": "fill"})
+        summary, err = _validate_theme_dir(d, installing=True)
+        assert summary is None
+        assert err is not None
+        assert "branding.splashFit" in err
+        assert "unexpected" in err and "stray.bin" in err
+
     def test_splash_fit_without_splash_art_is_not_described(self, tmp_path: Path) -> None:
         d = _make_tiered(tmp_path, level=1, extra={"branding/logo.svg": _SVG})
         manifest = self._with_branding(d, {"splashFit": "cover"})

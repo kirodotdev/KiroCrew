@@ -1473,7 +1473,7 @@ def _check_theme_dir(
         if isinstance(branding_manifest, dict) and "splashFit" in branding_manifest:
             fit = branding_manifest["splashFit"]
             if not isinstance(fit, str) or fit not in _THEME_SPLASH_FITS:
-                return None, (
+                problems.append(
                     f"theme.json 'branding.splashFit' is {fit!r}; "
                     "valid values are 'contain' and 'cover'"
                 )
