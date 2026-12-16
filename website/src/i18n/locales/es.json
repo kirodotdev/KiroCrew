@@ -11216,6 +11216,9 @@
         "events_count_many": "{{n}} eventos",
         "events_count_other": "{{n}} eventos"
       },
+      "unreadMark": {
+        "unread": "Sin leer"
+      },
       "pins": {
         "pinned_messages": "Mensajes fijados",
         "loading": "Cargando…",

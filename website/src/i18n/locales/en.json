@@ -4954,6 +4954,9 @@
         "events_count_one": "{{n}} event",
         "events_count_other": "{{n}} events"
       },
+      "unreadMark": {
+        "unread": "Unread"
+      },
       "pins": {
         "pinned_messages": "Pinned messages",
         "loading": "Loading pins…",
