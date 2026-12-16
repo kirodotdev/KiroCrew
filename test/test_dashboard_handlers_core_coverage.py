@@ -1367,7 +1367,9 @@ class TestCustomModelPairIsMaskedOnTheGeneralConfigRead:
         )
 
     @pytest.mark.asyncio
-    async def test_a_non_owner_general_read_masks_both_fields(self, seeded_config) -> None:
+    async def test_the_general_read_masks_both_fields_for_the_owner_too(
+        self, seeded_config
+    ) -> None:
         _seed_stt(
             seeded_config,
             model=stt_models.CUSTOM_MODEL,
@@ -1376,7 +1378,7 @@ class TestCustomModelPairIsMaskedOnTheGeneralConfigRead:
         )
         req = _req(
             app={"state": SimpleNamespace(owner_id="owner-1")},
-            user="messaging-user",
+            user="owner-1",
             app_token="",
         )
         req.method = "GET"

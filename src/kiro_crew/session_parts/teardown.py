@@ -12,7 +12,7 @@ Instance fields read: none.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.session_lifecycle import SessionLifecycleService
@@ -391,3 +391,8 @@ async def _eager_respawn(self: SessionManager, key: str) -> None:
 async def drain_all_providers(self: SessionManager, *, keep_busy: bool = False) -> list:
     """Pop registered sessions and return their providers (``keep_busy`` skips a held one)."""
     return await self._lifecycle_boundary().drain_all_providers(keep_busy=keep_busy)
+
+
+async def reset_after_turns(self: SessionManager, keys: Collection[str]) -> int:
+    """Reset the sessions under *keys*, a busy one when its turn ends; how many were reset."""
+    return await self._lifecycle_boundary().reset_after_turns(keys)

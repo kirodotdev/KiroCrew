@@ -232,6 +232,9 @@ function CustomDenyRow({ rule, onToggle, onEdit, onDelete, menu, error, errorHan
           {/* The note is what the agent is shown when this rule fires, so surface it
               next to the pattern it explains rather than only in the edit dialog. */}
           {rule.note ? <p className="mt-0.5 text-[11px] text-muted whitespace-pre-wrap break-words">{rule.note}</p> : null}
+          {/* A consequence the owner must know before relying on the rule, so it
+              stays visible in the warn tone rather than muted or in a tip. */}
+          {rule.capped === true ? <p className="mt-0.5 text-[11px] text-warn">{i18nT('pages.settings.securityPanel.custom_rule_capped')}</p> : null}
         </div>
         <Toggle checked={rule.enabled} onChange={onToggle} label={rule.pattern} />
         <DropdownMenu>

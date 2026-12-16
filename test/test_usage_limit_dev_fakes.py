@@ -139,6 +139,17 @@ class TestInstallUsageFake:
             assert result.usage is not None
             assert {k: result.usage[k] for k in expected} == expected
 
+    def test_an_arnless_read_names_the_fake_account_and_its_user_id(
+        self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        body = fakes.usage_today()
+        monkeypatch.setenv(dev.ENV_FAKE_USAGE_FILE, str(_write(tmp_path, "u.json", body)))
+        assert dev.install_usage_fake() is True
+        usage = api.fetch_usage_limits(expected_arn=None).usage
+        assert usage is not None
+        assert usage["email"] == fakes.FAKE_WHOAMI["email"]
+        assert usage["user_id"] == fakes.FAKE_USER_ID
+
     def test_a_percent_only_body_reads_as_a_plan_without_limit(
         self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

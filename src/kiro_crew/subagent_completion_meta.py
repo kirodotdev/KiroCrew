@@ -100,9 +100,10 @@ def single_completion_meta(
     can fold it into the payload without re-reading the header line. Empty on the
     ordinary completion path, where the status word is redundant with the chip.
 
-    ``requested_model`` is the model the spawn PINNED (``"auto"`` ⇒ unpinned,
-    deferring to the provider default; ``""`` means not yet populated by legacy
-    callers); ``resolved_model`` is the model the session
+    ``requested_model`` is the model the spawn PINNED, including an applicable
+    owner-set task-kind or role pin (``"auto"`` means unpinned, deferring to the
+    provider default; ``""`` means not yet populated by legacy callers);
+    ``resolved_model`` is the model the session
     ACTUALLY served (``""`` ⇒ unknown/inconclusive, never a wildcard). The card
     shows the resolved model and flags a mismatch when both are known and differ
     — making a model-pinned review's real model auditable. Both

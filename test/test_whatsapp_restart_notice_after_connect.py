@@ -72,6 +72,7 @@ class _StubClient:
 
     def __init__(self, db_path: str) -> None:
         self.state = "connecting"
+        self.connect_failed = False
         self.on_state_change: Any = None
         self.me = _Me()
         self.sent: list[tuple[str, str]] = []

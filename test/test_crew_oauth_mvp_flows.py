@@ -429,6 +429,30 @@ async def test_a_busy_callback_port_fails_the_row(monkeypatch, github_on_port_ze
 
 
 @pytest.mark.asyncio
+async def test_a_busy_callback_port_names_its_port_to_the_card(monkeypatch, github_on_port_zero):
+    from kiro_crew.connections import registry
+    from kiro_crew.dashboard.handlers import connections
+
+    mint = github_on_port_zero
+    registry.get_provider("github")["auth"]["redirect_port"] = 49680
+
+    async def _held(self):
+        raise OSError(10048, "address in use")
+
+    monkeypatch.setattr(web.TCPSite, "start", _held)
+    await crew_oauth.start_mint_row("github")
+    assert mint._mints["github"].get("port") == 49680
+
+    app = web.Application()
+    app.router.add_get("/api/connections/mint", connections.api_connections_mint_state)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/api/connections/mint", params={"slug": "github"})
+        body = await resp.json()
+    assert body["reason"] == "crew_oauth_callback_port_busy"
+    assert body.get("port") == 49680
+
+
+@pytest.mark.asyncio
 async def test_a_superseding_connect_waits_for_the_first_listener(monkeypatch, github_on_port_zero):
     from kiro_crew import security
 

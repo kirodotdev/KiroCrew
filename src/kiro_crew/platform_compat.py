@@ -316,6 +316,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     )
     from kiro_crew.platform_compat_identity import (  # noqa: F401
         _ANCESTRY_MAX_DEPTH,
+        _ERROR_INSUFFICIENT_BUFFER,
         _EVERY_UID,
         _NS_GET_PARENT,
         _OWN_START_TIME,
@@ -327,6 +328,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _UID_MAP_READ_LIMIT,
         _WINDOWS_EXIT_FILETIME_POLL_SECS,
         _WINDOWS_EXIT_FILETIME_TIMEOUT_SECS,
+        _WINDOWS_IMAGE_PATH_CHARS,
         USER_NAMESPACE_WALK_LIMIT,
         ProcessIdentitySource,
         UserNamespaceRelation,
@@ -378,6 +380,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         unix_socket_peer_pidfd,
         unix_socket_peer_uid,
         user_namespace_relation,
+        windows_process_image_path,
     )
     from kiro_crew.platform_compat_kill import (  # noqa: F401
         _POST_KILL_DRAIN_SECS,
@@ -485,6 +488,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         supervision_shape_failure,
     )
     from kiro_crew.platform_compat_metrics import (  # noqa: F401
+        _CF_NUMBER_SINT64,
+        _CORE_FOUNDATION_PATH,
         _EXTERNAL_PAGE_COUNT_ELEMENTS,
         _FD_DIRS,
         _HOST_VM_INFO64,
@@ -557,6 +562,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         linux_memory_psi_full_avg10,
         log_malloc_arena_cap,
         macos_vm_statistics,
+        macos_volume_available_bytes,
         memory_pressure_level,
         memory_pressure_name,
         power_source,
@@ -689,6 +695,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _DARWIN_VNODE_INFO_PATH_SIZE,
         _DARWIN_VNODE_INFO_SIZE,
         _LINUX_EXITED_STATES,
+        _PROC_READ_CHUNK,
         _STAT_TOKEN_MAX_DIGITS,
         DarwinKinfoProc,
         DarwinProcessFacts,
@@ -731,6 +738,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _proc_children,
         _proc_cpu_jiffies,
         _proc_status_rss_kb,
+        _read_proc_file,
         _stat_token_int,
         _stat_tokens,
         darwin_child_pids,
@@ -749,6 +757,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         flock_owner_pid,
         linux_pgroup_members,
         linux_session_members,
+        linux_session_snapshot,
         parent_pid,
         pids_holding_file,
         proc_child_map,
@@ -877,6 +886,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         trusted_system_bin_quiet,
         trusted_system_path,
         windows_documents_dir,
+        windows_powershell_env,
         windows_powershell_profile_paths,
     )
     from kiro_crew.platform_compat_winproc import (  # noqa: F401

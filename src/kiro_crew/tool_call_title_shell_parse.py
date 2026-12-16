@@ -298,6 +298,39 @@ def _split_value_bundles(args: list[str], flags_with_vals: Collection[str]) -> l
     return out
 
 
+def _drop_number_values(
+    args: list[str], number_flags: Collection[str], value_flags: Collection[str]
+) -> list[str]:
+    """*args* without each number that follows one of *number_flags*.
+
+    Such an option takes the next word as its value only when that word is a
+    number: ``-C 3 TODO`` shows three lines of context and ``-C TODO`` searches
+    ``TODO``. The option counts alone and as the last letter of a bundle
+    (``-iC 3``). *value_flags* are the options that always take the next word:
+    that word is their value and passes through whole, even when it reads like
+    one of *number_flags* (``-G -C 3`` filters file names by ``-C`` and searches
+    ``3``). The words after ``--`` pass through whole.
+    """
+    every = (*value_flags, *number_flags)
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            out.extend(args[i:])
+            break
+        out.append(a)
+        option = a if a in every else _bundle_value_flag(a, every)
+        if option in number_flags:
+            if i + 1 < len(args) and is_digits(args[i + 1]):
+                i += 1
+        elif option is not None and i + 1 < len(args):
+            out.append(args[i + 1])
+            i += 1
+        i += 1
+    return out
+
+
 def _split_at_double_dash(
     args: list[str], flags_with_vals: Collection[str]
 ) -> tuple[list[str], list[str]]:

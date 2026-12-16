@@ -82,6 +82,7 @@ from kiro_crew.dashboard.handlers.terminal_session import (
 )
 from kiro_crew.dashboard.handlers.terminal_shell import (
     _is_bash_shell,
+    _is_windows_powershell,
     _pty_child_env,
     _resolve_cwd,
     _resolve_shell,
@@ -788,6 +789,8 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if not request.query.get("cwd") and not os.path.isdir(cwd):
                 cwd = os.path.expanduser("~")
             env = _pty_child_env({"KIROCREW_TERMINAL": "1"})
+            if _is_windows_powershell(shell):
+                env = platform_compat.windows_powershell_env(env)
             argv = _windows_shell_argv(shell, cwd)
             if remote_argv is not None:
                 argv, cwd = remote_argv, os.path.expanduser("~")

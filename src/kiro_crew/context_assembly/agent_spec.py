@@ -106,8 +106,9 @@ _PROJECT_DEFAULT_RESOURCES = ("file://.kiro/steering/**/*.md", "file://AGENTS.md
 
 #: The project's own Claude Code memory files. Claude Code loads them only with the
 #: ``project`` setting source, so a Claude session that leaves that source out (its
-#: folder's settings files are held, or excluded) gets them from this load instead.
-#: shortcut: their ``@`` imports are not expanded; expand them if a held repo needs it.
+#: folder's settings files are held, or excluded) gets them from this load instead,
+#: with the markdown files their ``@`` imports bring from inside the project
+#: (:func:`_claude_memory_imports`).
 _CLAUDE_MEMORY_NAMES = ("CLAUDE.md", ".claude/CLAUDE.md")
 _CLAUDE_MEMORY_RESOURCES = tuple(f"file://{name}" for name in _CLAUDE_MEMORY_NAMES)
 #: The owner's own ``CLAUDE.local.md``, which Claude Code loads with the ``local``
@@ -195,6 +196,42 @@ def _parent_claude_memory(project_root: Path | None) -> list[str]:
         anchor = glob.escape(folder.as_posix())
         entries += [f"file://{anchor}/{name}" for name in _CLAUDE_MEMORY_NAMES]
     return entries
+
+
+def _claude_memory_imports(memory: list[str], project_root: Path | None) -> list[str]:
+    """``file://`` entries for the markdown files the ``@`` imports of *memory* bring.
+
+    *memory* are the carried memory entries; only the files the admission gate admits
+    for them are read. An import is followed as Claude Code follows it
+    (:func:`kiro_crew.steering_plan.claude_imports_inside`), but only inside
+    *project_root*, and each entry names its file by its absolute path, glob-escaped,
+    so the gate re-checks that file when the load reads it. A file the load already
+    reads (the project's ``AGENTS.md`` among its defaults) is read once.
+    shortcut: an import that leaves the project, such as a repository root
+    ``CLAUDE.md``'s for a sub-folder chat, is not carried, and a member whose
+    snapshot holds ``AGENTS.md`` gets a second copy when ``CLAUDE.md`` imports it.
+    """
+    if project_root is None or not memory:
+        return []
+    import glob
+
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
+    from kiro_crew.steering_plan import claude_imports_inside
+
+    holders = [
+        path
+        for path, _resolved, _body in _admitted_documents(
+            memory, project_root, set(), linked_anywhere=frozenset(memory)
+        )
+    ]
+    try:
+        targets = claude_imports_inside(
+            holders, strip_extended_length_prefix(project_root.resolve())
+        )
+    except Exception as exc:  # noqa: BLE001 - a steering read must never fail a turn
+        logger.debug("claude memory imports skipped: %s", type(exc).__name__)
+        return []
+    return [f"file://{glob.escape(t.as_posix())}" for t in targets if t.suffix == ".md"]
 
 
 def crew_loads_claude_memory(
@@ -338,7 +375,10 @@ def steering_resource_documents(
                 *local_memory,
             ]
             return _admitted_documents(
-                resources, project_root, set(), linked_anywhere=frozenset(resources)
+                [*resources, *_claude_memory_imports(resources, project_root)],
+                project_root,
+                set(),
+                linked_anywhere=frozenset(resources),
             )
         cfg_path = ctx.kiro_agents_dir() / "kirocrew.json"
         if not cfg_path.exists():
@@ -372,6 +412,7 @@ def steering_resource_documents(
             _GLOBAL_DEFAULT_RESOURCE,
             *(_PROJECT_DEFAULT_RESOURCES if project_root is not None else ()),
             *memory,
+            *_claude_memory_imports(memory, project_root),
         ]
         # Matched by resolved path, as the de-duplication below is: an entry
         # that reaches the same file another way is the same file. Folded like

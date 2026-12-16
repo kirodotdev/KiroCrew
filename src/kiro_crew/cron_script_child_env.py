@@ -38,7 +38,9 @@ logger = logging.getLogger("kiro_crew.cron_script")
 # macOS >= 26, see sandbox._probe_sandbox_exec), so env scrubbing is the only
 # guaranteed control on those hosts. _AGENT_DENIED_ENV_KEYS = Slack tokens +
 # KIROCREW_OWNER_ID; KIROCREW_INTERNAL_SECRET is handed to scripts via a 0600
-# temp file instead of the env (defense-in-depth item 4).
+# temp file instead of the env (defense-in-depth item 4). These are exact names;
+# _clean_cron_env also drops every name that starts with a trailing-underscore
+# entry of _AGENT_DENIED_ENV_KEYS (JIRA_TOKEN_, the per-host JIRA_TOKEN_<HEX>).
 _CRON_ENV_DENY: frozenset[str] = frozenset({"KIROCREW_INTERNAL_SECRET", *_AGENT_DENIED_ENV_KEYS})
 
 
@@ -54,6 +56,11 @@ _GRANTED_ENV_KEYS: set[str] = set()
 def _clean_cron_env() -> dict[str, str]:
     """Return os.environ minus the cron env-deny set (secrets never inherited).
 
+    A trailing-underscore entry of ``_AGENT_DENIED_ENV_KEYS`` names a family
+    (``JIRA_TOKEN_`` covers every per-host ``JIRA_TOKEN_<HEX>``), so a name that
+    starts with one is dropped too. Windows names are case-insensitive, so there
+    the upper-cased name is judged, as ``sandbox_spawn.scrub_env`` judges it.
+
     The temp triple (``TMPDIR``/``TMP``/``TEMP``) is not copied verbatim: every
     key of it that is present is re-pointed at :func:`_default_temp_dir`, so a
     child never inherits a temp directory that has vanished under this
@@ -64,10 +71,14 @@ def _clean_cron_env() -> dict[str, str]:
     expanded through a directory-service lookup, so call it off the event loop
     (every caller runs on the cron worker thread or in the script child).
     """
+    prefixes = tuple(k for k in _AGENT_DENIED_ENV_KEYS if k.endswith("_"))
+    fold = os.name == "nt"
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in _CRON_ENV_DENY and k not in _GRANTED_ENV_KEYS
+        if k not in _CRON_ENV_DENY
+        and k not in _GRANTED_ENV_KEYS
+        and not (k.upper() if fold else k).startswith(prefixes)
     }
     if "PATH" in env:
         # The PATH an agent session child gets (``acp.launch``): the well-known
@@ -255,6 +266,38 @@ def _child_internal_secret(
         if live:
             return live
     return _resolve_internal_secret(port)
+
+
+def _secret_file_dir() -> str | None:
+    """The folder a script run's secret file is created in; ``None`` (the temp dir) off Windows.
+
+    On Windows the owner-only access list does not stop a Low-integrity process of the
+    same account, such as a masked harness, which keeps the user's SID. So the file goes
+    in a private temp folder carrying the harness mask's hide label, which the file
+    inherits as it is created: a handle opened before a label is written keeps its
+    access. Script crons run at Medium or above and read it as before. A folder that
+    cannot be labelled is used unlabelled, as the file was before, with a warning.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return None
+    # Here, not at the top: the cron_script facade serves this module's globals as its own.
+    from kiro_crew import sandbox_windows_launcher as launcher
+
+    folder = tempfile.mkdtemp(prefix="kirocrew_secret_")
+    try:
+        advapi32, kernel32 = launcher._win()
+        handle, is_dir = launcher.open_entry(kernel32, folder)
+        try:
+            launcher.write_label(advapi32, handle, launcher.HIDE, is_dir)
+        finally:
+            launcher.close_entry(kernel32, handle)
+    except Exception:  # noqa: BLE001 -- an unlabelled folder keeps the run going
+        logger.warning(
+            "could not label the script cron's secret folder; the secret file is "
+            "readable below Medium integrity for this run",
+            exc_info=True,
+        )
+    return folder
 
 
 def _resolve_dial_port() -> int:

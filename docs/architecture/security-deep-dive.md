@@ -306,6 +306,17 @@ write them could set `disable_all: true` and neuter the deny gate after a
 restart. Every legitimate reader and writer opens these paths directly rather
 than through the shared gate, so real functionality is unaffected.
 
+That block is the file-tool path, and at the OS layer the SEL HMAC key
+(`trust/sel_hmac.key`) and the event log it signs are `VISIBLE`, not hidden:
+in-sandbox code reads the key to verify signed session mappings and the
+in-sandbox MCP servers append to the log, so a sandboxed shell reaches both
+through an `open()` the tool gate never sees. The key has no OS fence
+(`AGENTS.md` carries this residual); only an enforced harness's credential
+mask withholds it from that harness's child. Closing it means moving the
+in-sandbox readers behind the gateway so the leaf can become `HIDDEN`
+([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)), never another
+command matcher.
+
 **On Windows, an unconfined harness meets this block at the tool gate alone.**
 Windows has no Kiro Crew OS sandbox, and a shell command is not path-matched
 (Layer 2), so the shell of a harness that runs unconfined there (KAS, the
@@ -777,7 +788,13 @@ non-credential data to an arbitrary host. Redaction blunts the credential case
 and the `network.egress` governance scope can bound hosts where a policy is
 configured, but there is no default-on egress boundary. A network namespace
 (Linux) or host firewall rules with a trusted-destination allowlist would close
-it.
+it. On Windows, opening a network share (`\\host\share`) signs in to that host,
+so a read of a share outside the usual places (the session's project folder, the
+home folder, a mapped drive's share, a WSL distro, the gateway's own folders)
+asks first rather than running as a read. Redaction does not cover the sign-in
+Windows sends, an approved read still opens the share, and a share named through
+a variable is not followed; the OS controls (blocking outbound TCP 445, restricting
+outgoing NTLM to a list of servers) are what cover every program.
 
 **Regex and tokenizer command matching is not a shell parser.** The command gate
 normalizes aggressively (quoting, empty-string concatenation, `$HOME`/tilde,
@@ -797,6 +814,20 @@ chat reaches the computer's shared folder through the same approval gate. The
 obvious fix, refusing every turn whose initiator is not the owner, needs the
 initiator on every turn path, which unattributed single-user turns do not carry
 yet; it is an open decision, not an oversight.
+
+**A sandboxed shell can name another local session of the same operator.** The
+key that signs session mappings, `sel_hmac.key`, is `VISIBLE` inside the sandbox
+(see the keystone above), and an internal call over loopback TCP whose
+`X-Session-Key` no transport attests is logged, not refused, by default
+(`dashboard.unattested_session_keys` is `log`; `enforce` is the opt-in that
+refuses it). So, where a session identity is the only check, a same-uid shell
+in one session's sandbox can name another of the operator's local sessions. The
+default stays `log` until the would-refuse log shows which callers `enforce`
+would break. The closure is structural: move the in-sandbox readers of
+`sel_hmac.key` behind the gateway
+([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)), make the leaf
+`HIDDEN`, then have the MCP gateway daemon's peer walk use the signed mapping
+read instead of the bare one.
 
 **Session-bus masks hold the endpoints present at start (Linux).** Sandboxed
 commands cannot reach the user service manager or the session and accessibility
@@ -844,6 +875,58 @@ judged by its entropy, so an unlabelled secret in a format the table does not
 know reaches the output; see
 [the redaction tier decision](../decisions/2026-10-20-redaction-classifies-by-what-a-value-can-do.md).
 
+**An installed app's code is not sealed from a sandboxed shell.** Under
+`apps/<name>/` the OS sandbox seals only the app's `app.json` and the
+directories its manifest declares in `agentReadOnlyDirs`, and hides the files
+it declares in `credentialMasks` and the few app data paths Kiro Crew's own
+tables hide; the agent's file-edit tools refuse those and a few more app data
+files the core tables list (with the app's record while it holds such a fence). The registry checkouts
+under `app-sources/` are sealed whole, but the gateway starts an app's backend
+and loads its hooks and seams from the copy installs and updates make under
+`apps/<name>/`, not from its checkout, and the rest of that tree (the backend,
+`ui/`, `dist/`, skills and agents) is writable from a sandboxed shell. The
+gateway runs code from it later. In-process hooks and
+route handlers run inside the gateway with its privileges, and the hook
+reconciler reloads them when their files change on disk, with no restart. A
+file backend runs the changed code on its next start, under the `standard`
+sandbox where a sandbox backend applies and unconfined where none does
+(Windows, or a host whose operator turned isolation off). A former built-in's
+seams load from the tree once per gateway process. This part applies to a
+default install: an adopted former built-in runs from `apps/<name>/`, and 17 of
+the 20 apps pinned in `src/kiro_crew/apps/adoption-pins.json` no longer ship a
+copy in the package, so once adopted that tree is their only code. What holds
+it today is the tool approval prompt, which a new dashboard chat shows by
+default (`dashboard.default_approval_mode` `normal`) and an auto-approving mode
+does not; the built-in denied-command rules ship off, and none of them covers a
+write into this tree. An operator can make the tree read-only to a
+sandboxed shell with `agent.sandbox_readonly_paths` set to `~/.kiro/crew/apps`
+and one `agent.sandbox_readonly_exceptions` entry per app's
+`~/.kiro/crew/apps/<name>/data`
+([Read-only paths](../../src/kiro_crew/docs/configuration.md#read-only-paths)).
+The layer binds every sandboxed spawn the gateway makes for an app as well, so
+it does not suit every app:
+
+- An app's backend can then write only in its `data/`. A Node backend whose
+  packages are not installed yet, as after every install or update, cannot
+  install them into its own folder and starts without them.
+- An app installed after the layer is set has no writable `data/`, for its
+  backend either, until its entry is added, and nothing logs that.
+- An exception that would re-open a path Kiro Crew seals or hides is skipped
+  with a `SECURITY: ignoring agent.sandbox_readonly_exceptions` line, so an app
+  whose manifest declares `agentReadOnlyDirs` or `credentialMasks` cannot have
+  one. Its `data/` then stays read-only to the agent's shell and to the install
+  of its Python requirements, so its backend starts without them; the backend
+  of an app that declares `credentialMasks` cannot write its `data/` either.
+- The layer is not enforced on Windows, with `agent.sandbox` `off`, or for a
+  macOS spawn delegated to kiro-cli's own sandbox.
+
+Sealing `apps/` in the sandbox is not in place because each app's
+`data/` must stay writable, a seal on single files can be renamed around so
+`apps/` would have to be sealed whole, an app installed during a session would
+get no writable `data/` until the next spawn, a third-party backend may write
+in its own tree, and running apps from a gateway-owned copy instead needs a
+design. **Status: open, tracked in #51361; not sealed today.**
+
 **Write protection covers Kiro Crew's own trust root, not the user's shell
 startup files.** The agent's file tools refuse both reads and writes of the
 credential directories and the keystone. For a command the agent spawns, the OS
@@ -863,7 +946,10 @@ outside the sandbox runs later (user units, session-bus services, autostart, use
 tmpfiles rules) and the existing files their links reach are read-only at every tier, and existing shell start files and global git files are
 read-only at `cc` and `strict`. A start file that does not exist yet can still be
 created there, and at `standard` they stay writable
-(`docs/system-specs/modules/security.md`, `sandbox_run_later`).
+(`docs/system-specs/modules/security.md`, `sandbox_run_later`). The one
+exception is a spawn that keeps the session services (`keep_session_services`,
+the pod tools): it writes its own user units, so none of these files or folders
+are read-only for it (`sandbox_argv._live_plan_host`).
 
 **Resource ceilings depend on the platform.** Linux uses cgroup v2 for
 subtree process and memory ceilings when delegation is available. Windows ACP
@@ -976,16 +1062,30 @@ with systemd, the agent-scope reaper keeps an intentional detached server left
 after its agent runtime exits
 ([session.md § Reaping abandoned agent scopes](../system-specs/modules/session.md#reaping-abandoned-agent-scopes)).
 A later build that connects to it, or a window or command that a later `tmux`
-or `screen` call opens in it, runs under that confinement, not its own.
+or `screen` call opens in it, runs under that confinement, not its own. A
+tmux server started in the sandbox keeps its socket in
+`/tmp/kirocrew-<uid>/tmux-<uid>/` (`/private/tmp/...` on macOS), so the
+user's own `tmux` and `tmux -L <socket-name>` do not reach it; only a call
+that names its socket path does
+([security.md](../system-specs/modules/security.md), "Sandboxed commands get a
+tmux socket directory of their own"). A sandboxed command that names the
+user's socket path itself (`tmux -S`) still reaches the user's server, by
+design: hiding the user's socket directory would stop agents from working in the
+user's own tmux pane.
 Only Gradle has a guard, on Linux: the launcher adds
 `-Dorg.gradle.daemon=false` to `GRADLE_OPTS`. No other tool has one and the
 macOS path has none, because each guard covers one tool and the class is
 open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
-`mvnd --stop`, `bazel shutdown`, `tmux -L <socket-name> kill-server`,
+`mvnd --stop`, `bazel shutdown`,
+`tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> kill-server`,
 `screen -S <session> -X quit`) ends it, with no reboot. To find a multiplexer
-server, `tmux -L <socket-name> display -p '#{pid}'` prints a tmux server's pid
-(the socket names are the files in tmux's socket directory, `/tmp/tmux-<uid>/`
-by default) and `screen -ls` lists screen's sessions. On Linux with systemd,
+server,
+`tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> display -p '#{pid}'`
+prints a tmux server's pid (the socket names are the files in that directory;
+where the gateway could not make the directory, it is tmux's own choice,
+`$TMUX_TMPDIR/tmux-<uid>/` when the command was handed one and
+`/tmp/tmux-<uid>/` otherwise, and `-L <socket-name>` reaches it) and
+`screen -ls` lists screen's sessions. On Linux with systemd,
 the `kept scopes:` row of `kirocrew doctor` names each runtime scope the reaper
 keeps, with the `systemctl --user stop <unit>` command that ends everything
 left in it ([cli.md](../system-specs/modules/cli.md) doctor item 24).

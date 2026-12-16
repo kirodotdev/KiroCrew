@@ -272,6 +272,14 @@ internal-secret transport (the agent `artifact_*` tools, the CLI and app
 drivers) and app tokens within their manifest grant are not dashboard subjects
 and keep their own rules. Pinned by `test/test_artifacts_owner_gate.py`.
 
+These artifact reads are owner-only for dashboard callers in the same way:
+the library list, the session documents, and an artifact's detail, asset,
+named assets, comments, Word export, events, upstream status, versions and
+app preview. A Shared Crew teammate passes as
+it does on the other owner routes. The share panel's provider list names no
+artifact and stays open. Pinned by
+`test/test_owner_or_teammate_route_gates.py`.
+
 ### Downloading a Bot's Dashboard
 
 The Bot's live Dashboard tab carries a **Download as HTML** button
@@ -2478,10 +2486,17 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   take the whole page down with it) and a sandboxed `srcdoc` frame blank-renders
   on WebKit, so a plain document URL is the only form that loads everywhere. The
   authed `POST /api/sandbox-doc` stashes the html the caller already holds and
-  returns the URL. The stash holds at most 8 MiB (`_MAX_BYTES`) across the
-  documents in flight, which is room for a dashboard page at its frame cap and a
-  4 MiB data island; a composed document over it is refused with a 413, and a data
-  island has no bound of its own. The path credential is client-bound with a
+  returns the URL. One document may be at most `_MAX_BYTES`, the artifact
+  content cap (`ARTIFACT_MAX_CONTENT_BYTES`, 25 MiB) plus 2 MiB for what the host
+  wraps around it, so every artifact the store accepted opens. The stash holds at
+  most `_MAX_TOTAL_BYTES` across the documents in flight: an in-flight budget of
+  four large dashboard documents (32 MiB) plus one maximum-size document. A
+  composed document over `_MAX_BYTES` is refused with a 413 `too_large`, as is a
+  request from a relayed pane (`X-Kirocrew-Pane-Relay`) for a document over the
+  hub doc relay's `SCAN_MAX_BYTES` (8 MiB), which the relay could only answer with
+  a bare 502 in the frame. A data island has no bound of its own. The viewer shows
+  a 413 `too_large` as a too-large notice with a Download button, never Retry,
+  because a retry sends the same document. The path credential is client-bound with a
   short TTL, and the
   response pins `Content-Security-Policy: sandbox` so the document keeps an
   opaque origin even when opened top-level. The sandbox flags match what the
@@ -2502,7 +2517,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   panel's `openFile(path)`, the same viewer a chat file link opens (the
   workspace check is lexical, on whole segments, in the page); a path on
   the workspace's first segment that fails that check, or an unknown slug,
-  opens nothing and shows the panel's notice. It claims nothing else (a
+  opens nothing and shows the panel's notice. A workspace that is not a POSIX
+  path (a Windows `C:\...` workspace) claims no path at all, so only the
+  artifact claim applies there. It claims nothing else (a
   staged-dashboard reference and a deeper `/artifacts/...` route included) and
   nothing on a click that asked for a new tab; a path needs the full tie
   (`tiedToFrame`). Nothing goes back to the frame. A page of this dashboard that
@@ -2762,6 +2779,16 @@ and `artifact_get_comments`, which both handle `from_app`). Without it they are 
 out, so a tab still running a script from before the stamp existed never shows one
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
+
+**The version list on the Crew API.** `GET /v1/crew/owner/artifacts/{artifact_id}/versions`
+(`dashboard/crew_api_owner_artifacts.py`) serves the handler of
+`GET /api/artifacts/{slug}/versions`, with the path's `artifact_id` as the twin's `slug`,
+so a success body is the twin's body: every version of an artifact of any kind, in one
+answer. It serves the machine owner alone: `owner_route` refuses an app credential, and
+`_host_owner_refusal` refuses a Shared Crew teammate, each 403 `owner_only` before the
+store is read (`test_crew_api_owner_artifacts.py`). With the `crew_api_data` feature
+preview on, the dashboard's version list (`api.artifactVersions`) reads it, and falls back
+to `/api` on `owner_only`; off, it reads `/api` alone.
 
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits

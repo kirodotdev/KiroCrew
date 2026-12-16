@@ -393,6 +393,8 @@ The CLI has no flag for this. `kirocrew cron add` leaves `strict_schedule` at it
 
 `kirocrew cron history <id>` prints the job's latest runs, newest first: start time, status, duration, run id and the first line of the error or result. `-n 50` sets how many (default 20), `--status error` keeps the runs that did not succeed, `--all` reads every job's runs, `--run <run-id>` prints one full record with its trace, and `--json` prints `{"runs": [...], "total": N}`. It is read-only and hides the same credentials the Schedule page hides. Inside an agent's sandbox the run store is not readable, so the command exits 1 there instead of reporting no runs.
 
+`kirocrew cron list --json` prints `{"jobs": [...]}`, one object per job with its `id`, `name`, `enabled`, `schedule`, `last_run_ts` (epoch seconds) and `last_status` (`ok` or `error`); the last two are `null` for a job that has not run. It reads the job store, which a script cron can read inside the sandbox, so a watchdog job can use it to see when each job last ran.
+
 `kirocrew cron add --managed-by <key>` registers a job for an external installer. The key is unique across the store: a second add with the same key is refused, so a re-install runs `kirocrew cron remove --managed-by <key>` first and then adds again. `kirocrew cron list` prints the key as `managed by: <key>`.
 
 ### Where jobs are stored

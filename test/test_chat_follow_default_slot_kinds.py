@@ -80,6 +80,10 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
     ("dashboard/handlers/cron_runs.py", "api_cron_to_chat"): (
         "excluded: origin=SlotOrigin.CRON on both calls"
     ),
+    ("dashboard/handlers/computer_use_desktop_agent.py", "_new_desktop_slot"): (
+        "excluded: origin=SlotOrigin.DESKTOP_AGENT at birth; the owner is also stamped as "
+        "created_by"
+    ),
     ("dashboard/handlers/members_thread.py", "api_member_thread"): (
         "excluded: mode=members_mod.DM_SLOT_MODE ('member') at birth"
     ),

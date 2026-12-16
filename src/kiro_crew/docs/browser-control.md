@@ -280,9 +280,17 @@ tailnet name or a `KIROCREW_CORS_ORIGINS` entry. An address that reaches the
 dashboard without being one of those (a private DNS alias, say) is not
 recognised.
 
-The gate does not resolve DNS names. A hostname that later resolves to a private
-address can therefore pass this check, so a successful navigation is not proof
-that the destination is public.
+A host name is also looked up before it opens, and refused when an answer is
+loopback, unspecified (`0.0.0.0/8`, `::`), IPv4 link-local (`169.254.0.0/16`) or
+one of the cloud metadata addresses outside that range (`fd00:ec2::254`,
+`fd20:ce::254`, `100.100.100.200`), including the IPv4 address inside an
+IPv4-mapped or NAT64 answer. A listed local preview origin is not looked up.
+Other private, CGNAT, ULA, IPv6 link-local, `198.18.0.0/15` (fake-ip) and NAT64
+answers are admitted, so this is not an intranet fence, and a successful
+navigation is not proof that the destination is public. Through a proxy, the
+proxy looks the name up itself, so the rule holds only as far as the proxy's own
+destination rules: if the browser or `http_get` goes through one, set it to
+refuse those same destinations.
 
 ## The live view
 

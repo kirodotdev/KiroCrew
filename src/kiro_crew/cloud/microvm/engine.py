@@ -53,6 +53,7 @@ from kiro_crew.cloud.microvm import states
 from kiro_crew.cloud.microvm.image import ImageResolver
 from kiro_crew.cloud.microvm.payload import RunHookPayload
 from kiro_crew.cloud.microvm.record import CrewRecord, CrewStore
+from kiro_crew.config.paths import data_home_display
 
 # The id and kind this lane publishes, DEFINED THERE and imported here -- the
 # same direction ``fargate_engine`` takes it. The descriptor that carries the id
@@ -81,8 +82,8 @@ ACTIVATION_EXPIRY_MINUTES = 60
 #: Seconds to wait for the guest's SSM node to come ``Online``.
 #:
 #: Online is NOT "the guest answers": a wait that passed and a first real call
-#: that failed with a connect error is how a healthy crew got stamped a pack
-#: failure. Callers that need the guest treat this as the floor and then wait on
+#: that failed with a connect error would mark a healthy crew's launch failed.
+#: Callers that need the guest treat this as the floor and then wait on
 #: the guest itself.
 ONLINE_TIMEOUT_SECONDS = 300
 
@@ -345,9 +346,9 @@ class MicroVmLaunchEngine:
             if not spec.bundle_dir:
                 raise ValueError(
                     "this lane builds a crew's image and was given no crew bundle to build "
-                    "it from. Write microvm.bundle_dir in ~/.kiro/crew/cloud.json, pointing "
-                    "at the directory `kirocrew crew-bundle build` produced -- the same "
-                    "artifact the Fargate lane's crew layer is built from."
+                    f"it from. Write microvm.bundle_dir in {data_home_display('cloud.json')}, "
+                    "pointing at the directory `kirocrew crew-bundle build` produced -- the "
+                    "same artifact the Fargate lane's crew layer is built from."
                 )
             recipe_mod.check_layout(Path(spec.bundle_dir))
 
@@ -1126,7 +1127,7 @@ class ApiVmLauncher(VmLauncher):
                 "this lane needs the IAM role a hybrid activation registers the guest's SSM "
                 "node under: ssm:CreateActivation refuses the call without --iam-role. It is "
                 "the base template's HybridActivationRoleArn output; write it as "
-                "microvm.activation_role_arn in ~/.kiro/crew/cloud.json."
+                f"microvm.activation_role_arn in {data_home_display('cloud.json')}."
             )
         # The role NAME, never the ARN. ``iamRole``'s own pattern is
         # ``^[\p{L}\p{N}+=,.@\-_/]*$``, which has no colon in it, so an ARN is
@@ -1195,7 +1196,7 @@ class ApiVmLauncher(VmLauncher):
                 "this lane has no image to launch: it needs either a prebuilt image and its "
                 "version, or a base image, a build role and a recipe bucket so the crew's "
                 "image can be built from its own bundle. Both are written in the microvm "
-                "block of ~/.kiro/crew/cloud.json."
+                f"block of {data_home_display('cloud.json')}."
             )
         if not spec.bundle_dir:
             raise ValueError(
@@ -1434,7 +1435,7 @@ def spec_account_id(spec: MicroVmLaunchSpec) -> str:
             f"{shown}. One account holds this crew's control and identity secrets and "
             "registers its node, and the account is baked into the image as the only "
             "payload the guest will accept -- so there is no single value to bake. Point "
-            "the microvm block in ~/.kiro/crew/cloud.json at one account."
+            f"the microvm block in {data_home_display('cloud.json')} at one account."
         )
     return next(iter(found), "")
 

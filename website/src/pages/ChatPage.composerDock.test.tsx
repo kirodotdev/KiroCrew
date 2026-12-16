@@ -6,7 +6,7 @@
  * session control.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, act, screen, fireEvent } from '@testing-library/react'
+import { render, act, screen } from '@testing-library/react'
 import { forwardRef, type ReactNode } from 'react'
 
 type Captured = Record<string, (...args: never[]) => unknown> & Record<string, unknown>
@@ -52,6 +52,7 @@ vi.mock('./chat/TaskProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/TurnClock', () => ({ default: () => null }))
 vi.mock('./chat/WorkflowProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/KnowledgePicker', () => ({ KnowledgePicker: (p: Captured) => { seen.knowledge = p; return null } }))
+vi.mock('../components/NextPromptButton', () => ({ default: (p: Captured) => { seen.nextPrompt = p; return null } }))
 vi.mock('../app-sdk/ChatScrollChrome', async (orig) => ({ ...(await orig<typeof import('../app-sdk/ChatScrollChrome')>()), JumpToBottomButton: () => null }))
 // The dock reads where the chat runs (a react-query read); here it runs on this machine.
 const runsHere = vi.hoisted(() => ({ value: true as boolean | undefined }))
@@ -73,7 +74,6 @@ import ComposerDockView from './chat/page/ComposerDockView'
 import { dismissFollowupItem } from '../store/chatSlice'
 import { i18nT } from '../i18n/t'
 import { OVERLAY_Z_MAX } from '../lib/themeDecorLayer'
-import { pressMouse } from '../test/mousePress'
 
 type DockProps = Parameters<typeof ComposerDockView>[0]
 
@@ -81,7 +81,7 @@ function dockProps(over: Partial<DockProps> = {}): DockProps {
   return {
     activeSlot: 'slot-a', currentSlot: { key: 'slot-a', project: '/p', folder_id: 'f1' } as never, dispatch: vi.fn() as never,
     navigate: vi.fn() as never, messages: [], embedded: false, knowledgeFetch: { results: [], loading: false, error: null } as never,
-    historySuggestions: [], sessionControls: [], composerAbove: null as never, queuedMessages: [] as never,
+    sessionControls: [], composerAbove: null as never, queuedMessages: [] as never,
     agentDropdown: false, modelDropdown: false, projectPickerOpen: false, openSessionControl: null, followUpOptions: [],
     pasteSlice: {} as never, composerChips: {} as never, chatConfig: {} as never, messageQuote: { pendingQuote: null, clearQuote: vi.fn() } as never,
     dropTargetProps: {} as never, followUpPickedRef: { current: new Set() } as never, effectiveAgents: [] as never,
@@ -223,28 +223,25 @@ describe('ComposerDockView', () => {
     expect(refreshSessionControlStatuses).toHaveBeenCalled()
   })
 
-  it('labels an untitled history suggestion "Untitled session" and resumes its key (#20877)', () => {
-    const handleResumeSession = vi.fn()
-    render(<ComposerDockView {...dockProps({
-      showHistorySuggestions: true,
-      handleResumeSession,
-      historySuggestions: [
-        { key: 'chat-9-1785440411', title: '' },
-        { key: 'chat-8-1785440400', title: 'chat-8-1785440400' },
-        { key: 's-named', title: 'Named work' },
-      ] as never,
-    })} />)
-    const options = screen.getAllByRole('option')
-    // The name line never shows the key; an untitled row's second line does,
-    // so two untitled rows stay distinct.
-    expect(options.map(o => o.querySelector('.text-\\[13px\\]')?.textContent)).toEqual(['Untitled session', 'Untitled session', 'Named work'])
-    expect(options.map(o => o.querySelector('.text-\\[11px\\]')?.textContent ?? null)).toEqual(['chat-9-1785440411', 'chat-8-1785440400', null])
+  it('shows the next-prompt control only while the transcript is not at its bottom', () => {
+    const nextPrompt = { active: true, turns: [], scrollerRef: { current: null } }
+    const view = render(<ComposerDockView {...dockProps({ nextPrompt, isAtBottom: true })} />)
+    expect(seen.nextPrompt!.active).toBe(false)
+    view.rerender(<ComposerDockView {...dockProps({ nextPrompt, isAtBottom: false })} />)
+    expect(seen.nextPrompt!.active).toBe(true)
+    view.rerender(<ComposerDockView {...dockProps({ nextPrompt: { ...nextPrompt, active: false }, isAtBottom: false })} />)
+    expect(seen.nextPrompt!.active).toBe(false)
+    seen.nextPrompt = null
+    view.rerender(<ComposerDockView {...dockProps({ isAtBottom: false })} />)
+    expect(seen.nextPrompt).toBeNull()
+  })
 
-    // Mouse and keyboard resume still send the key and the old `title || key`.
-    pressMouse(options[0])
-    expect(handleResumeSession).toHaveBeenLastCalledWith('chat-9-1785440411', 'chat-9-1785440411')
-    fireEvent.keyDown(options[1], { key: 'Enter' })
-    expect(handleResumeSession).toHaveBeenLastCalledWith('chat-8-1785440400', 'chat-8-1785440400')
+  it('carries the rail\'s report to the next-prompt control', () => {
+    const nextPrompt = { active: true, turns: [], scrollerRef: { current: null } }
+    const view = render(<ComposerDockView {...dockProps({ nextPrompt: { ...nextPrompt, railDrawn: true }, isAtBottom: false })} />)
+    expect(seen.nextPrompt!.railDrawn).toBe(true)
+    view.rerender(<ComposerDockView {...dockProps({ nextPrompt: { ...nextPrompt, railDrawn: false }, isAtBottom: false })} />)
+    expect(seen.nextPrompt!.railDrawn).toBe(false)
   })
 
   it('hands the transcript quote jump to the composer, so the staged card jumps like a sent one (#34335)', () => {

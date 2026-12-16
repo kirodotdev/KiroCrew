@@ -441,7 +441,9 @@ def add_gateway_arguments(gw_parser: argparse.ArgumentParser) -> None:
             "explicitly set to a non-default location); 'interactive' uses "
             "the standard Slack/dashboard prompt flow. When omitted, config "
             "agent.approval_mode (default: auto) decides; 'auto' approves "
-            "every channel tool call the tool gate allows, without asking."
+            "every channel tool call the tool gate allows, without asking. "
+            "Whatever the mode, a dynamic workflow's agent steps (workflow_run) "
+            "approve every tool call the tool gate allows, without asking."
         ),
     )
     gw_parser.add_argument(
@@ -1305,7 +1307,8 @@ def main() -> None:
             # The desktop app's pid-pinned stop, which it runs before an update and to
             # restart a stuck gateway, and its "Stop and restart" of an older gateway
             # (``--keeps-grants``): not a stop the user chose, so grants are kept.
-            _stop(args.port, expect_pid=args.expect_pid)
+            keeps = bool(getattr(args, "keeps_grants", False))
+            _stop(args.port, expect_pid=args.expect_pid, keeps_grants=keeps)
         else:
             # The mark always lands in this data home: a spurious one ends only this
             # home's kept grants, the safe direction. A --port gateway this home

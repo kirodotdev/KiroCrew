@@ -55,10 +55,9 @@ class TestServerAppliers:
         """The workflow ceiling and the channel caps are bound by their OWNERS'
         constructors (``live.bind``), so the dashboard registers nothing for them."""
         subs = self._register(SimpleNamespace(workflow_service=None, channel_manager=None))
-        # `dashboard.channels_enabled` is the Channels page's sidebar switch, a plain
-        # dashboard setting whose applier only pushes a refresh frame; no owner binds it.
-        owner_bound = [n for n in subs if n != "dashboard.channels_enabled"]
-        assert not any("workflow_run_timeout" in n or "channel" in n for n in owner_bound)
+        # `dashboard.channels_enabled` rides `dashboard.sidebar_switches`, an applier that
+        # only pushes a refresh frame; no owner binds it, and no name below says "channel".
+        assert not any("workflow_run_timeout" in n or "channel" in n for n in subs)
 
     @pytest.mark.asyncio
     async def test_browser_settings_written_outside_the_dashboard_push_a_refresh(self) -> None:
@@ -659,22 +658,32 @@ class TestServerAppliers:
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({key})))
         state.push_refresh.assert_called_once_with("config")
 
-    def test_a_channels_switch_change_tells_every_dashboard_to_refresh(self) -> None:
-        """`kirocrew app enable channels` reaches open dashboards.
+    @pytest.mark.parametrize(
+        "key",
+        ["dashboard.channels_enabled", "dashboard.schedule_enabled", "dashboard.bots_enabled"],
+    )
+    def test_a_sidebar_switch_change_tells_every_dashboard_to_refresh(self, key: str) -> None:
+        """`kirocrew app enable channels` or a `config set` of a sidebar switch reaches
+        open dashboards.
 
-        Channels' sidebar row and Settings row read a config query that never goes
-        stale on its own, so only a refresh frame makes them re-read the switch.
+        The Channels, Schedule and Bots sidebar rows read a config query that never goes
+        stale on its own, so only a refresh frame makes them re-read the switch. An
+        unrelated dashboard write pushes nothing.
         """
         state = SimpleNamespace(
             workflow_service=None, channel_manager=None, push_refresh=MagicMock()
         )
-        sub = self._register(state)["dashboard.channels_enabled"]
-        assert sub.prefixes == ("dashboard.channels_enabled",)
+        sub = self._register(state)["dashboard.sidebar_switches"]
+        assert sub.prefixes == (
+            "dashboard.channels_enabled",
+            "dashboard.schedule_enabled",
+            "dashboard.bots_enabled",
+        )
         apply = sub.callback()
         cfg = KiroCrewConfig()
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
         state.push_refresh.assert_not_called()
-        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.channels_enabled"})))
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({key})))
         state.push_refresh.assert_called_once_with("config")
 
     def test_a_language_change_tells_every_dashboard_to_refresh(self) -> None:

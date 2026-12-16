@@ -37,6 +37,24 @@ class TestControllerDispatch:
             rc = controller.install_service()
         assert rc == 2
 
+    @pytest.mark.parametrize("verb", ["install_service", "uninstall_service", "service_status"])
+    @pytest.mark.parametrize(
+        "os_name,named,not_named",
+        [
+            ("win32", "windows-install.md#running-the-gateway-without-the-desktop-app", "tmux"),
+            ("linux", "tmux/screen", "desktop app"),
+        ],
+    )
+    def test_unsupported_names_the_route_this_os_has(
+        self, monkeypatch, capsys, verb, os_name, named, not_named
+    ):
+        monkeypatch.setattr(controller, "current_platform", lambda: Platform.UNSUPPORTED)
+        monkeypatch.setattr(controller.sys, "platform", os_name)
+        assert getattr(controller, verb)() == 2
+        err = capsys.readouterr().err
+        assert named in err
+        assert not_named not in err
+
     def test_install_systemd_returns_0(self):
         from kiro_crew.service import controller
         from kiro_crew.service import linux as svc_linux

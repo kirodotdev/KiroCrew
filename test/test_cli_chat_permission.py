@@ -369,6 +369,33 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
         with pytest.raises(cli_chat.StdinPoisonedError):
             await cli_chat._interactive(provider, types.SimpleNamespace())
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="a pseudo-terminal is POSIX")
+    def test_a_line_queued_before_the_prompt_does_not_answer_it(self, monkeypatch):
+        """The rest of a paste at ``you>`` already waits on the terminal when the
+        question appears; only the line typed once the prompt shows answers it."""
+        import kiro_crew.cli_chat as cli_chat
+
+        leader, follower = os.openpty()
+        screen = []
+
+        class _Screen:
+            def write(self, text):
+                screen.append(text)
+
+            def flush(self):
+                os.write(leader, b"n\n")  # the person answers the prompt they see
+
+        try:
+            os.write(leader, b"y\n")  # queued by the paste before the question
+            with open(follower, "r", encoding="utf-8", closefd=False) as terminal:
+                monkeypatch.setattr(sys, "stdin", terminal)
+                monkeypatch.setattr(sys, "stdout", _Screen())
+                assert cli_chat._read_line_blocking("answer: ") == "n\n"
+            assert screen == ["answer: "]
+        finally:
+            os.close(follower)
+            os.close(leader)
+
     @pytest.mark.asyncio
     async def test_teardown_never_awaits_the_backend(self, monkeypatch):
         """Cancelling frees the coroutine, not the reader thread, and a wedged

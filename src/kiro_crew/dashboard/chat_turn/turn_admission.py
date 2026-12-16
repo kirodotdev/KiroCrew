@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import turn_timing
 from kiro_crew.agent_sdk.kas_telemetry_notice import deliver as deliver_kas_telemetry_note
+from kiro_crew.agent_sdk.mcp_problems import APP_CHAT_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.config.loader import normalize_agent_model
 from kiro_crew.context import discard_memory_prefetch
 from kiro_crew.dashboard.chat_utils import (
@@ -1190,6 +1191,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # Held but not yet marked acquired: release it if this await is cancelled, like
     # the reprojection above.
     try:
+        if is_new and app_agent_binding_applies(slot):
+            # The eager spawn skips an app-bound slot, so this turn started the
+            # app agent's MCP servers; its prompt waits (bounded) for them.
+            await wait_for_declared_mcp(client, APP_CHAT_MCP_WAIT_SECS, run="App chat turn")
         _fallback = await _fallback_turn_project(
             _turn_project,
             getattr(client, "cwd", None),

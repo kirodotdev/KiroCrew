@@ -79,7 +79,12 @@ from kiro_crew.constants import (
     DENY_CAUSE_POLICY,
 )
 from kiro_crew.executors import run_in_tool_gate_pool
-from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, identity_grant_covers_child
+from kiro_crew.hooks import (
+    TOOL_AUTO_APPROVE,
+    TOOL_DENY,
+    approver_present,
+    identity_grant_covers_child,
+)
 from kiro_crew.llm_helpers import _steer_host_deny, approval_expiry_watch
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR, ApprovalWithdrawn
 from kiro_crew.subagent_host_decision import HostSpawnDecision
@@ -490,8 +495,13 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
         ask.deny_waivers = await policy.session_waivers(ask)
     # The gate's path tier waits on the mc-pathres resolver on the calling
     # thread; run it on the tool-gate pool so a slow resolution parks a gate
-    # worker, not the event loop. A call no worker ran is refused unjudged.
-    verdict = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
+    # worker, not the event loop. A call no worker ran is refused unjudged. Only an
+    # attended responder lets a person answer it; with none, the gate judges a
+    # Windows share read as before (``hooks.approver_present``).
+    with approver_present(_attended(ask, policy, _low_fidelity(ask, policy))):
+        verdict = await run_in_tool_gate_pool(
+            policy.gate.judge, ask, on_queue_timeout=_gate_unjudged
+        )
     if isinstance(verdict, Refusal):
         return await _deny_rule_pass(ask, policy, verdict) or await _refuse(ask, policy, verdict)
     low = _low_fidelity(ask, policy)

@@ -257,4 +257,18 @@ describe('CrewApprovalCards (owner decision B)', () => {
     await renderCards([{ key: 'root', crew_mode_root: true }])
     expect(screen.queryByTestId('crew-approval-cards')).toBeNull()
   })
+
+  it.each([false, true])('draws hidden characters in the tool name, purpose, task and input as their code (compact %s)', async compact => {
+    const rlo = String.fromCodePoint(0x202e)
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [{ key: 'w1', summary: `Fix${rlo} the build`, group: 'approval' }] })
+    const slot = waiting('w1')
+    const info = { ...slot.pending_approval_info, tool: `Shell${rlo}`, tool_input: `echo hi #${rlo} x`, tool_purpose: `list${rlo} files` }
+    await renderCards([{ key: 'root', crew_mode_root: true }, { ...slot, pending_approval_info: info }], compact)
+    const card = screen.getByTestId('crew-approval-card')
+    expect(await within(card).findByText('Fix[U+202E] the build')).toBeInTheDocument()
+    const shown = [card.textContent ?? '', ...Array.from(card.querySelectorAll('[title]'), el => el.getAttribute('title') ?? '')].join('\n')
+    expect(shown).toContain('Shell[U+202E]')
+    expect(shown).toContain('list[U+202E] files')
+    expect(shown).not.toContain(rlo)
+  })
 })

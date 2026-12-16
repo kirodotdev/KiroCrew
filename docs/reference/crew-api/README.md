@@ -41,6 +41,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Available now: owner and apps | preview |
 | [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner and apps | preview |
 | [`GET /v1/crew/chats/{chat_id}/items`](public-chats.md#get-v1crewchatschat_iditems) | Read one chat's messages, paged | Available now: owner only | preview |
+| [`GET /v1/crew/chats/{chat_id}/stream`](public-chats.md#get-v1crewchatschat_idstream) | Follow the running turn of one of the user's chats | Available now: owner only | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Available now: owner and apps | preview |
@@ -88,6 +89,7 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | [`GET /v1/crew/owner/approvals`](owner-approvals.md#get-v1crewownerapprovals) | List tool approvals | Available now: owner only | stable |
 | [`GET /v1/crew/owner/approvals/{approval_id}`](owner-approvals.md#get-v1crewownerapprovalsapproval_id) | Read one tool approval | Available now: owner only | stable |
 | [`POST /v1/crew/owner/approvals/{approval_id}/decision`](owner-approvals.md#post-v1crewownerapprovalsapproval_iddecision) | Answer a tool approval | Available now: owner only | stable |
+| [`GET /v1/crew/owner/artifacts/{artifact_id}/versions`](owner-artifacts.md#get-v1crewownerartifactsartifact_idversions) | An artifact's versions (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/connectors`](owner-connectors.md#get-v1crewownerconnectors) | List consented connectors | Planned | stable |
 | [`GET /v1/crew/owner/connectors/{client_id}`](owner-connectors.md#get-v1crewownerconnectorsclient_id) | Read a connector's manifest and hash | Planned | stable |
 | [`GET /v1/crew/owner/bundles`](owner-bundles.md#get-v1crewownerbundles) | List capability bundles that came from apps | Planned | stable |

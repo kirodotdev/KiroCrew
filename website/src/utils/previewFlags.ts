@@ -105,6 +105,19 @@ export const PREVIEW_ARTIFACT_DEPLOY = `${PREVIEW_FLAG_PREFIX}artifact-deploy`
 export const PREVIEW_BRIDGE_APPROVALS = `${PREVIEW_FLAG_PREFIX}bridge-approvals`
 
 /**
+ * Channel servers (Slack v2): chat apps served as channel MCP servers to the Bots
+ * named in `channel_servers.servers` (`kiro_crew/channel_host`). Server-only: the
+ * gateway reads `dashboard.feature_previews.channel_servers` once at start, so a
+ * change needs a gateway restart and nothing in the dashboard reads this key.
+ * Default OFF, and OFF starts no channel server; the built-in channels work as
+ * before either way.
+ */
+export const PREVIEW_CHANNEL_SERVERS = `${PREVIEW_FLAG_PREFIX}channel-servers`
+
+/** The config doc's Channel servers section: how to add a bot, linked from the row. */
+export const CHANNEL_SERVERS_DOC = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#channel-servers'
+
+/**
  * Creating a chat that RUNS ON a connected remote crew — the "New chat on crew"
  * entry in the sidebar's create menu: sessions dispatched to another MACHINE
  * over the instances tunnel.
@@ -281,6 +294,15 @@ export const PREVIEW_WORKER_GRILL = `${PREVIEW_FLAG_PREFIX}worker-grill`
 export const PREVIEW_USAGE_LIMIT_WINDOWS = `${PREVIEW_FLAG_PREFIX}usage-limit-windows`
 
 /**
+ * Pause agent work until your usage limit resets: a usage limit that runs out mid-turn and names its
+ * reset holds Kiro Crew's own sub-agents, scheduled jobs and background passes until
+ * then instead of failing them (`kiro_crew/usage_limit_pause.py`). Server-only: the
+ * gateway reads `dashboard.feature_previews.usage_limit_pause` through
+ * `usage_limit_pause_on`. Default OFF, and OFF is every limit handled as before.
+ */
+export const PREVIEW_USAGE_LIMIT_PAUSE = `${PREVIEW_FLAG_PREFIX}usage-limit-pause`
+
+/**
  * Worker guidance for conductor chats (rfc-conductor-worker-profiles.md v0): named
  * text files under `~/.kiro/crew/workers/` and `<workspace>/.kiro/crew/workers/`
  * that a conductor hands one kind of worker, and `conductor.md` rules after the
@@ -336,6 +358,17 @@ export const PREVIEW_CREW_CLIENT = `${PREVIEW_FLAG_PREFIX}crew-client`
 export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-status`
 
 /**
+ * Dashboard pages read through the Crew API: a page this switch covers reads its
+ * data from the Crew API's Owner route instead of its `/api/*` route, and falls
+ * back to the `/api/*` route when the Owner route refuses the caller
+ * (`owner_only`, a Shared Crew teammate). Today it covers an artifact's version
+ * list (`api.artifactVersions`). The Owner route serves the same handler, so the
+ * page shows the same thing. Default OFF, and OFF is every page reading `/api/*`
+ * as it does on `main`.
+ */
+export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -357,6 +390,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_SESSION_HARNESS,
   PREVIEW_DASHBOARD_STALE_WAKE,
   PREVIEW_BRIDGE_APPROVALS,
+  PREVIEW_CHANNEL_SERVERS,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_POD_HOST_SIGN_IN,
@@ -369,6 +403,8 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CREW_CLIENT,
   PREVIEW_CREW_REPLY_STATUS,
   PREVIEW_USAGE_LIMIT_WINDOWS,
+  PREVIEW_CREW_API_DATA,
+  PREVIEW_USAGE_LIMIT_PAUSE,
 ]
 
 /**

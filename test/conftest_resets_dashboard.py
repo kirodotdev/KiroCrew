@@ -81,7 +81,8 @@ def _forget_chat_turn_event_writes():
 @per_test_guard
 def _forget_chat_list_event_books():
     """Start and end each test with no chat list book, served state,
-    pending compare or started turn (``crew_api_chat_list_events``).
+    pending compare or started turn (``crew_api_chat_list_events``), and no live
+    turn stream record (``crew_api_chat_stream``).
 
     Each is keyed weakly by a state or slot object, but a state a module-scoped
     fixture keeps across tests would carry an earlier test's book (read from that
@@ -97,6 +98,10 @@ def _forget_chat_list_event_books():
             module._SERVED.clear()
             module._SOON.clear()
             module._STARTED.clear()
+        # The live turn stream's records (crew_api_chat_stream), keyed by state too.
+        stream = sys.modules.get("kiro_crew.dashboard.crew_api_chat_stream")
+        if stream is not None:
+            stream._BOOKS.clear()
 
     clear()
     try:
@@ -298,3 +303,25 @@ def _reset_crew_workers_cache():
     if mod is not None:
         mod._reset_for_tests()
     yield
+
+
+@per_test_guard
+def _forget_app_event_declarations():
+    """Start and end each test with no app in ``ws_event_scope._declared_cache``.
+
+    It keeps each app's enablement, declared events and token cutoff for 30 s, keyed by
+    the app's name, and tests reuse names under a fresh home, so an entry one test read
+    would decide a later test's socket. Read from ``sys.modules``, so it never loads the
+    module for a test.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.ws_event_scope")
+        if module is not None:
+            module._declared_cache.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

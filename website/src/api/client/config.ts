@@ -16,6 +16,50 @@ import type { ClientTransport } from './transport'
 export type AcpBackendInstalled = 'installed' | 'missing' | 'unknown'
 
 /**
+ * Why a Strands provider's Test connection failed (`POST /api/strands-providers/test`).
+ * A code, not text, so the card words the remedy in the reader's language.
+ */
+export type StrandsProviderTestCode =
+  | 'unknown_entry'
+  | 'no_key'
+  | 'url_refused'
+  | 'redirect'
+  | 'auth'
+  | 'model_not_found'
+  | 'field_rejected'
+  | 'no_tool_call'
+  | 'timeout'
+  | 'unreachable'
+  | 'vendor_error'
+
+/** The Strands project's Python environment (`GET /api/strands-python-env`). */
+export interface StrandsPythonEnvStatus {
+  /** The environment's path on the gateway host. */
+  venv: string
+  /** Why a session cannot run on it, `''` when it can. */
+  issue: string
+  /** Each pinned package: the pin and the releases installed, empty when absent. */
+  packages: { name: string; pinned: string; installed: string[] }[]
+  /** A pinned package is installed at another release than its pin. */
+  behind: boolean
+  installing: boolean
+  /** Why the last install failed, `''` when it did not. */
+  error: string
+  /** The known cause of that failure (`no_release`, `unreachable`, `timeout`), `''` otherwise. */
+  error_code: string
+}
+
+/** The answer of a Test connection. `code` is set when `ok` is false. */
+export interface StrandsProviderTestResult {
+  ok: boolean
+  code?: StrandsProviderTestCode
+  /** The vendor's HTTP status, when it answered. */
+  status?: number
+  /** For `field_rejected`: the request field the vendor refused. */
+  field?: string
+}
+
+/**
  * What a Crew bot with no pin of its own runs on (`GET /api/acp-backends`
  * `crewmate_harness`), in the config spelling, and which setting decided it:
  * `legacy` is a stored `agent.member_acp_backend`, `settings` is
@@ -264,6 +308,16 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     // notion of a row. A POST, because it mutates spawn-path state; the GET above can
     // only report the divergence, which is what `restart_required` says.
     acpBackendRecheck: (backend: string) => post('/api/acp-backends/recheck', { backend }).then(j) as Promise<{ backend: AcpBackendProbe }>,
+    // Owner-only. One small tool-call request on the saved entry's own wire and
+    // model; the answer names a status and a reason code, never the vendor's body.
+    strandsProviderTest: (id: string) =>
+      post('/api/strands-providers/test', { id }).then(j) as Promise<StrandsProviderTestResult>,
+    // Owner-only. The Strands project's Python environment, and the background job
+    // that creates it and installs the pinned packages, from one https index if named.
+    strandsPythonEnv: () =>
+      fetch('/api/strands-python-env').then(j) as Promise<StrandsPythonEnvStatus>,
+    strandsPythonEnvInstall: (indexUrl: string) =>
+      post('/api/strands-python-env/install', indexUrl ? { index_url: indexUrl } : {}).then(j) as Promise<StrandsPythonEnvStatus>,
   }
 
   const dashboardRead = {

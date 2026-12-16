@@ -882,6 +882,10 @@ def _pin_answer(op: Any, d: dict[str, Any]) -> str:
         return f"Error: {d['error']}"
     if d.get("ok") is not True:
         reason = str(d.get("reason") or "")
+        if op == "remember_and_pin" and reason == "restricted_session":
+            # The route refuses the save with the code a temporary chat gets for every
+            # op, but an incognito chat still pins and unpins existing memories.
+            return "Nothing saved or pinned: this chat's session mode saves no new memories."
         text = _PIN_REFUSALS.get(reason, f"Refused: {reason or 'unknown reason'}")
         return text.format(
             detail=str(d.get("detail") or "refused"),
@@ -1035,8 +1039,11 @@ def pinned_memory(name: str, args: dict[str, Any]) -> str:
             # context; a pin is sent whole to this chat only, so a longer
             # directive is saved as a fact and pinned instead of refused.
             body = {"op": "remember_and_pin", "kind": "fact", "content": content}
-            answer = _pin_answer(op, mcp_core._post("/api/pinned-memory", body, session_key=sk))
-            if answer.startswith("Pinned"):
+            d = mcp_core._post("/api/pinned-memory", body, session_key=sk)
+            answer = _pin_answer(op, d)
+            # A refusal's text can also begin "Pinned memory ...", and nothing was
+            # saved then, so the route's own answer must say it took the save.
+            if answer.startswith("Pinned") and isinstance(d, dict) and d.get("ok") is True:
                 return (
                     f"Saved as a fact, because it is longer than the {rule_max} "
                     f"characters a lesson holds. {answer}"

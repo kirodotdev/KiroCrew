@@ -292,6 +292,7 @@ async def run_script_hook(
     from kiro_crew.hook_fire_timing import (
         CURRENT_FIRE_TIMING,
         HookFireTiming,
+        audit_append_queue_full,
         hook_audit_executor,
         hook_prepare_executor,
     )
@@ -416,6 +417,24 @@ async def run_script_hook(
         # In-memory flag, set only for the shipped entry in its own spec slot.
         from kiro_crew.shell_audit_record import append_shell_audit_record
 
+        if audit_append_queue_full():
+            # Appends already wait behind stuck workers: queueing this one too would
+            # hold its record in memory for as long as the data home stays stuck.
+            # Each skipped append is one failed run, logged as a warning.
+            error = "skipped the audit.log append: earlier appends are still waiting"
+            hook.last_run = time.time()
+            hook.run_count += 1
+            hook.last_status = "error"
+            hook.last_error = error
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=error,
+                exit_code=1,
+                duration_ms=int((time.monotonic() - start) * 1000),
+                command=command,
+            )
         env = _hook_subprocess_env(hook, context, acp_session_id, session_model)
         try:
             # Bounded like the process it replaces: a data home on a stuck mount
@@ -1254,6 +1273,7 @@ class ScriptHookStore:
             CURRENT_FIRE_TIMING,
             EventFireTiming,
             HookFireTiming,
+            hook_persist_executor,
         )
 
         event_timing = EventFireTiming(event)
@@ -1465,9 +1485,13 @@ class ScriptHookStore:
                     )
             # Snapshot inside the worker under the mutex: a snapshot taken on the event
             # loop leaves a window for a concurrent CRUD mutation before the write.
+            # On its own pool, so saves stalled on the data home never hold the
+            # workers other hooks' governance checks run on.
             if touched and self._persists_fire_status:
                 persist_timing = HookFireTiming("hook status write", event)
-                await persist_timing.hop("persist", self._persist_current)
+                await persist_timing.hop(
+                    "persist", self._persist_current, executor=hook_persist_executor()
+                )
                 persist_timing.warn_if_slow(logger)
         finally:
             event_timing.warn_if_slow(logger)

@@ -69,6 +69,7 @@ from kiro_crew import (  # noqa: F401
     sandbox_mount_sweep,
     sandbox_plan,
     sandbox_seatbelt,
+    supervised_tree,
 )
 from kiro_crew.apps import agent_readonly_dirs, credential_masks  # noqa: F401
 from kiro_crew.atomic_write import fsync_dir, refuse_linked_parent  # noqa: F401
@@ -253,6 +254,7 @@ _NOT_EXPORTED = frozenset(
         "sandbox_mount_sweep",
         "sandbox_plan",
         "sandbox_seatbelt",
+        "supervised_tree",
     }
 )
 __all__ = sorted(
@@ -550,6 +552,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         RLIMIT_PROFILE_TOOL,
         RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
         RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
+        _fail_as_a_removed_interpreter,
         _fork_free_spawn_plan,
         _is_transient_interpreter_enoent,
         _needs_path_search,
@@ -814,6 +817,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         warn_readonly_layer_unenforced,
     )
     from kiro_crew.sandbox_unavailable import (  # noqa: F401
+        _CHANGED_OCCUPANT_HEAD,
+        _CHANGED_OCCUPANT_TAIL,
         _LAUNCHER_REFUSAL_RE,
         _SSH_VISIBLE_TIERS,
         _TRUSTED_LAUNCHER_TIMEOUT_SECS,
@@ -846,9 +851,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _warn_mode_off_unconfined,
         agent_confinement_evidence,
         agent_confinement_is_kirocrew_own,
+        launch_refused_pipe,
         launcher_exit_line,
         launcher_refusal,
+        published_config_files,
         refuse_unaudited_on_dead_fs,
+        refused_by_config_save,
         ssh_auth_sock_consent_notice,
         unsandboxed_exec_permitted_by,
     )

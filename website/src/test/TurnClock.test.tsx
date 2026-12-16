@@ -14,11 +14,14 @@ import '../i18n/all'
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => false) }))
 import { isEmbeddedPane } from '../lib/embedded'
 
-// Epoch seconds the run started; the clock reads now - this.
+// Epoch seconds the turn started; the clock reads now - this.
 const T0_SECS = 1_800_000_000
 
+/** A run of one turn that started at *ts*: the run and the turn share the start. */
+const startedAt = (ts: number | null): Partial<ChatSlot> => ({ run_started_ts: ts, turn_started_ts: ts })
+
 const slot = (over: Partial<ChatSlot>): ChatSlot =>
-  ({ key: 'slot-1', messages: 1, running: true, run_started_ts: T0_SECS, ...over }) as ChatSlot
+  ({ key: 'slot-1', messages: 1, running: true, ...startedAt(T0_SECS), ...over }) as ChatSlot
 
 function storeWith(slots: ChatSlot[]) {
   return configureStore({ reducer: { dashboard: dashboardReducer }, preloadedState: { dashboard: { slots } } as never })
@@ -83,8 +86,8 @@ describe('TurnClock', () => {
     expect(screen.queryByTestId('turn-clock-notify') !== null).toBe(notify === null)
   })
 
-  it("hides the clock again when a person's message restamps the run", () => {
-    const { rerender } = renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 120 })])
+  it("hides the clock again when a person's message starts its own turn", () => {
+    const { rerender } = renderWith(<TurnClock slot="slot-1" />, [slot(startedAt(T0_SECS - 120))])
     expect(screen.getByTestId('turn-clock')).toBeTruthy()
     rerender(<Provider store={storeWith([slot({})])}><TurnClock slot="slot-1" /></Provider>)
     expect(screen.queryByTestId('turn-clock')).toBeNull()
@@ -92,8 +95,25 @@ describe('TurnClock', () => {
     expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 1m 0s')
   })
 
+  it("counts from the running turn's own start, not the run's, as a loop's wake turn has it", () => {
+    // The run began an hour ago; this turn, the loop's next wake, has just started.
+    renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 3600 })])
+    expect(screen.queryByTestId('turn-clock')).toBeNull()
+    advance(CHAT_COMPLETE_OFFER_MIN_SECONDS + 15)
+    expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 1m 15s')
+  })
+
+  it("counts from the run's start only on an older gateway's row, which has no turn start", () => {
+    // A current gateway's null (no turn task runs) hides the clock, whatever the run's stamp.
+    const { rerender } = renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 120, turn_started_ts: null })])
+    expect(screen.queryByTestId('turn-clock')).toBeNull()
+    // The row JSON of a gateway from before `turn_started_ts` has no such key.
+    rerender(<Provider store={storeWith([slot({ run_started_ts: T0_SECS - 120, turn_started_ts: undefined })])}><TurnClock slot="slot-1" /></Provider>)
+    expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 2m 0s')
+  })
+
   it('hides the offer when another window of this browser dismisses it', () => {
-    renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 120 })])
+    renderWith(<TurnClock slot="slot-1" />, [slot(startedAt(T0_SECS - 120))])
     expect(screen.getByTestId('turn-clock-notify')).toBeTruthy()
     localStorage.setItem(CHAT_COMPLETE_OFFER_DISMISSED_KEY, '1')
     act(() => { window.dispatchEvent(new StorageEvent('storage', { key: CHAT_COMPLETE_OFFER_DISMISSED_KEY })) })
@@ -109,7 +129,7 @@ describe('TurnClock', () => {
   })
 
   it('reads a stamp from before this view opened, as a reload would', () => {
-    renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 600 })])
+    renderWith(<TurnClock slot="slot-1" />, [slot(startedAt(T0_SECS - 600))])
     expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 10m 0s')
   })
 
@@ -117,7 +137,7 @@ describe('TurnClock', () => {
     const { unmount } = renderWith(<TurnClock slot="slot-1" />, [slot({ running: false })])
     expect(screen.queryByTestId('turn-clock')).toBeNull()
     unmount()
-    renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: null })])
+    renderWith(<TurnClock slot="slot-1" />, [slot(startedAt(null))])
     expect(screen.queryByTestId('turn-clock')).toBeNull()
   })
 
@@ -139,7 +159,7 @@ describe('TurnClock', () => {
     const requestPermission = vi.fn()
     vi.stubGlobal('Notification', { permission: 'denied', requestPermission })
 
-    renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 120 })])
+    renderWith(<TurnClock slot="slot-1" />, [slot(startedAt(T0_SECS - 120))])
     fireEvent.click(screen.getByTestId('turn-clock-notify'))
 
     expect(localStorage.getItem(CHAT_COMPLETE_NOTIFY_KEY)).toBe('1')
@@ -157,26 +177,26 @@ describe('TurnClock', () => {
   })
 
   it('stops offering once dismissed, in later turns too', () => {
-    const { unmount } = renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 120 })])
+    const { unmount } = renderWith(<TurnClock slot="slot-1" />, [slot(startedAt(T0_SECS - 120))])
     fireEvent.click(screen.getByTestId('turn-clock-dismiss'))
     expect(screen.queryByTestId('turn-clock-notify')).toBeNull()
     expect(localStorage.getItem(CHAT_COMPLETE_OFFER_DISMISSED_KEY)).toBe('1')
     expect(localStorage.getItem(CHAT_COMPLETE_NOTIFY_KEY)).toBeNull()
     unmount()
-    renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 120 })])
+    renderWith(<TurnClock slot="slot-1" />, [slot(startedAt(T0_SECS - 120))])
     expect(screen.queryByTestId('turn-clock-notify')).toBeNull()
   })
 
   it('makes no offer while the toast is on', () => {
     localStorage.setItem(CHAT_COMPLETE_NOTIFY_KEY, '1')
-    renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 120 })])
+    renderWith(<TurnClock slot="slot-1" />, [slot(startedAt(T0_SECS - 120))])
     expect(screen.queryByTestId('turn-clock-notify')).toBeNull()
     expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 2m 0s')
   })
 
   it('hides the offer in a standalone dashboard where notifications are denied', () => {
     vi.stubGlobal('Notification', { permission: 'denied', requestPermission: vi.fn() })
-    renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 120 })])
+    renderWith(<TurnClock slot="slot-1" />, [slot(startedAt(T0_SECS - 120))])
     expect(screen.queryByTestId('turn-clock-notify')).toBeNull()
   })
 })

@@ -21,6 +21,7 @@
   "post_v1_crew_bots_bot_id_wake": "createBotWake",
   "get_v1_crew_chats": "listChats",
   "get_v1_crew_chats_chat_id_items": "listChatItems",
+  "get_v1_crew_chats_chat_id_stream": "getChatStream",
   "get_v1_crew_artifacts": "listArtifacts",
   "post_v1_crew_artifacts": "createArtifact",
   "get_v1_crew_artifacts_artifact_id": "getArtifact",
@@ -45,5 +46,6 @@
   "post_v1_crew_owner_grant_requests_request_id_decision": "decideOwnerGrantRequest",
   "get_v1_crew_owner_approvals": "listOwnerApprovals",
   "get_v1_crew_owner_approvals_approval_id": "getOwnerApproval",
-  "post_v1_crew_owner_approvals_approval_id_decision": "decideOwnerApproval"
+  "post_v1_crew_owner_approvals_approval_id_decision": "decideOwnerApproval",
+  "get_v1_crew_owner_artifacts_artifact_id_versions": "listOwnerArtifactVersions"
 }

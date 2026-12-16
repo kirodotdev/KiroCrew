@@ -416,6 +416,11 @@ async def _start_channel_transports(
     # with the same per-channel restart the edit would have triggered a
     # moment later.
     self._channel_transports_started = True
+    # Channel MCP servers (``channel_servers``): off by default, a no-op then, and
+    # detached so a slow server start never holds boot open (channel-host.md).
+    from kiro_crew.channel_host.boot import start_channel_host
+
+    await start_channel_host(self, _channel_transport_permitted)
     # Tell the sender of whatever the SHUTDOWN GATE refused on the way down
     # that it was never processed. Ordered AFTER the transports
     # because the notice is sent through the channel that received the

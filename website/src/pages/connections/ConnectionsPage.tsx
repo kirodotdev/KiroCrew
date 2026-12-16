@@ -367,7 +367,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     const readsBefore = statusReadsStarted
     const cleared: string[] = []
     const mintFailures: Array<{
-      slug: string; name: string; guide?: string; reason?: string; endpoint?: string
+      slug: string; name: string; guide?: string; reason?: string; endpoint?: string; port?: number
       fence: { sinceTs: number; completedBefore: boolean }
     }> = []
     const grantedMints: string[] = []
@@ -402,6 +402,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
           // A reasonless expiry is the sign-in window running out.
           reason: mint.reason ?? (mint.state === 'expired' ? 'expired' : undefined),
           endpoint: mint.rejected_endpoint,
+          port: mint.port,
           // Only the banner the attempt was fenced on (`sinceTs`) can say it was
           // still open; any other newest banner leaves the fence shut.
           fence: {
@@ -442,6 +443,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
         name: provider.name,
         guide: provider.org_admin_guide,
         reason: status.mintFailure,
+        port: status.mintFailurePort,
         fence: { sinceTs: banner?.timestamp ?? 0, completedBefore: banner ? !!banner.completed : true },
       })
     }
@@ -485,7 +487,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     )
     // Each failure's line, decided here so its fence can name the line it wrote.
     const lines: Record<string, Feedback> = {}
-    for (const { slug, name, guide, reason, endpoint } of mintFailures) {
+    for (const { slug, name, guide, reason, endpoint, port } of mintFailures) {
       let error: string
       let detail: string | undefined
       let help: Feedback['help']
@@ -513,6 +515,9 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
         case 'crew_oauth_callback_temporarily_unavailable':
         case 'crew_oauth_callback_refused':
           error = t('pages.connectionsPage.mint_failure_callback_refused', { provider: name })
+          break
+        case 'crew_oauth_callback_port_busy':
+          error = t('pages.connectionsPage.mint_failure_callback_port_busy', { port })
           break
         case 'mint_timeouterror':
           error = t('pages.connectionsPage.mint_failure_timed_out')
@@ -756,8 +761,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
       // KiroCrew-managed scope. mcpToggle would write the GLOBAL mcp.json
       // (creating an empty stub for kirocrew-scoped names), so use the
       // scope-preserving apply instead: kirocrew on, every observed global
-      // scope passed through unchanged (the backend defaults kiroGlobal to
-      // false when omitted).
+      // scope passed through unchanged (an omitted one is left as it is too).
       if (!existing.enabled) {
         const reenable: McpApplyChange = { name: existing.name, kirocrew: true }
         for (const [scope, present] of Object.entries(existing.presence ?? {})) {

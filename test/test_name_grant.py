@@ -981,6 +981,30 @@ class TestDispatchers:
         assert refusal is not None
         assert refusal.code == name_grant.DISPATCHER
 
+    @pytest.mark.parametrize(
+        "wrapper", ["taskset", "flock", "unshare", "nsenter", "setpriv", "prlimit", "sg", "chroot"]
+    )
+    def test_linux_wrapper_is_refused(self, world, wrapper):
+        # A grant on `taskset` would otherwise be honoured for whatever program
+        # follows it, resolved from PATH without the shadowing check.
+        system_dir, _ = world
+        _program(system_dir, wrapper)
+        _program(system_dir, "head")
+        refusal = name_grant.name_grant_refusal(f"{wrapper} 1 head file")
+        assert refusal is not None
+        assert refusal.code == name_grant.DISPATCHER
+        assert name_grant.name_grant_refusal("head file") is None
+
+    def test_every_deny_floor_wrapper_is_a_dispatcher(self):
+        # The deny floor unwraps these because they run the command after them,
+        # which is exactly what makes a grant on one unable to name what runs.
+        # `time` is a reserved word the walk already refuses as unmodelled, and
+        # `start`/`call` are cmd.exe's, held in `_WINDOWS_DISPATCHERS`.
+        from kiro_crew.security import argv_rules
+
+        posix_wrappers = set(argv_rules._WRAPPERS) - {"time", "start", "call"}
+        assert posix_wrappers - name_grant._DISPATCHERS == set()
+
     @pytest.mark.parametrize("builtin", ["exec", "eval", "builtin", "source", "."])
     def test_dispatching_builtin_is_refused(self, world, builtin):
         # A builtin is invisible to `which`, and an unresolvable

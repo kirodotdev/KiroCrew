@@ -1,25 +1,21 @@
-"""Dev Fleet make-live: switching the live gateway to another worktree.
+"""Make live: Kiro Crew's cutover of the live gateway to another worktree.
 
-Covers the worktree detail view, that neither Dev Fleet process serves a restart or
-a cutover of its own, and Kiro Crew's cutover driven with the fleet's worktree
-lookup as its target check (``gateway_cutover``): the make-live plan, cutover and
-undo, the committed latch, live-worktree resolution, the pod guard, the staged-only
-path and the user-unit status probes.
+Covers Kiro Crew's cutover (``gateway_cutover``) with the target check answered from the
+worktree a test stubs: the make-live plan, cutover and undo, the committed latch,
+live-worktree resolution, the pod guard, the staged-only path and the user-unit status
+probes.
 """
 
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import gateway_cutover_facade as cutover_mod
 import pytest
-from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _POSIX_ONLY
-from dev_fleet_cutover_helpers import _cutover_targets_the_fleet  # noqa: F401 - fixture
+from dev_fleet_cutover_helpers import _cutover_targets_the_stubbed_worktree  # noqa: F401 - fixture
 from dev_fleet_cutover_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_cutover_helpers import (
     _mk_make_live_wt,
@@ -27,138 +23,12 @@ from dev_fleet_cutover_helpers import (
     simulate_live_platform,
 )
 
-import kiro_crew.apps.builtins.dev_fleet.server as mod
-from kiro_crew.apps.builtins.dev_fleet import fleet_state as fleet_state_mod
-from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
-from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
+from kiro_crew.gateway_cutover import host_tools
 
-# Own-commits-only argv in _worktree_detail
-
-
-@pytest.mark.asyncio
-async def test_worktree_detail_uses_own_commits_log():
-    """_worktree_detail must use `log <remote>/main..HEAD` (own commits only),
-    never a bare `log -6` that bleeds shared history."""
-    git_calls: list[list[str]] = []
-
-    async def mock_git(path, *args, **kw):
-        git_calls.append(list(args))
-        if "rev-parse" in args and "--abbrev-ref" in args:
-            return "feat-x"
-        if "rev-parse" in args and "--short=7" in args:
-            return "abc1234"
-        if "status" in args:
-            return ""
-        if "rev-list" in args:
-            return "2"
-        if "log" in args and any("main..HEAD" in a for a in args):
-            return "abc1234\x1ffix bug\x1f2 hours ago"
-        if "diff" in args and "--name-only" in args:
-            return ""
-        if "log" in args and "--format=%ct" in args:
-            return "1700000000"
-        return None
-
-    with (
-        patch.object(
-            repository_mod,
-            "_find_worktree",
-            new_callable=AsyncMock,
-            return_value=({"path": "/fake/wt", "branch": "feat-x", "is_main": False}, None),
-        ),
-        patch.object(repository_mod, "_git", side_effect=mock_git),
-        patch.object(
-            fleet_state_mod, "_pr_status_cached", new_callable=AsyncMock, return_value=None
-        ),
-        patch.object(repository_mod, "_own_commits_count", new_callable=AsyncMock, return_value=2),
-        patch.object(repository_mod, "_real_dirty", new_callable=AsyncMock, return_value=False),
-        patch.object(
-            runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "50\t/fake/wt\n", "")
-        ),
-        patch.object(
-            repository_mod, "_upstream_remote", new_callable=AsyncMock, return_value="origin"
-        ),
-        patch.object(runtime_mod, "_POD_AVAILABLE", False),
-    ):
-        result = await mod._worktree_detail("feat-x")
-
-    assert result["commits"] == [{"hash": "abc1234", "subject": "fix bug", "when": "2 hours ago"}]
-    log_calls = [c for c in git_calls if "log" in c and any("main..HEAD" in a for a in c)]
-    assert len(log_calls) == 1
-    bare_log_calls = [
-        c
-        for c in git_calls
-        if c[:1] == ["log"] and "-6" in c and not any("main..HEAD" in a for a in c)
-    ]
-    assert len(bare_log_calls) == 0
-
-
-# design_docs filter
-
-
-@pytest.mark.asyncio
-async def test_worktree_detail_design_docs_filter():
-    """design_docs filters for paths starting docs/ or containing /docs/ or design."""
-
-    async def mock_git(path, *args, **kw):
-        if "rev-parse" in args and "--abbrev-ref" in args:
-            return "feat-x"
-        if "rev-parse" in args and "--short=7" in args:
-            return "abc1234"
-        if "status" in args:
-            return ""
-        if "rev-list" in args:
-            return "0"
-        if "log" in args and "origin/main..HEAD" in args:
-            return ""
-        if "diff" in args and "--name-only" in args:
-            return "docs/README.md\nsrc/main.py\npackage/docs/spec.md\ndesign-doc.md\n"
-        if "log" in args and "--format=%ct" in args:
-            return "1700000000"
-        return None
-
-    with (
-        patch.object(
-            repository_mod,
-            "_find_worktree",
-            new_callable=AsyncMock,
-            return_value=({"path": "/fake/wt", "branch": "feat-x", "is_main": False}, None),
-        ),
-        patch.object(repository_mod, "_git", side_effect=mock_git),
-        patch.object(
-            fleet_state_mod, "_pr_status_cached", new_callable=AsyncMock, return_value=None
-        ),
-        patch.object(repository_mod, "_own_commits_count", new_callable=AsyncMock, return_value=0),
-        patch.object(repository_mod, "_real_dirty", new_callable=AsyncMock, return_value=False),
-        patch.object(
-            runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "50\t/fake/wt\n", "")
-        ),
-        patch.object(runtime_mod, "_POD_AVAILABLE", False),
-    ):
-        result = await mod._worktree_detail("feat-x")
-
-    assert set(result["design_docs"]) == {"docs/README.md", "package/docs/spec.md", "design-doc.md"}
-
-
-# Restart: the dashboard's own POST /api/restart, which no Dev Fleet process serves
-
-
-def test_neither_process_serves_a_restart_of_its_own():
-    """Restart is the dashboard's ``POST /api/restart`` (the one About uses), so neither
-    the backend nor the copy's in-gateway routes serve a second one."""
-    from aiohttp import web as _web
-
-    from kiro_crew.apps.builtins.dev_fleet import gateway_routes
-
-    backend_paths = [
-        getattr(r.resource, "canonical", None) for r in mod.create_app().router.routes()
-    ]
-    assert "/api/restart-gateway" not in backend_paths
-    gw = _web.Application()
-    gateway_routes.register_routes(gw)
-    gw_paths = [getattr(r.resource, "canonical", None) for r in gw.router.routes()]
-    assert "/api/apps/dev-fleet/restart-gateway" not in gw_paths
-    assert not hasattr(gateway_routes, "handle_restart_gateway")
+_POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX-only make-live semantics",
+)
 
 
 # make-live (switch the live gateway to another worktree)
@@ -177,7 +47,7 @@ async def test_make_live_dry_run_plan(monkeypatch, tmp_path):
         calls.append(cmd)
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is True and res["dry_run"] is True
     plan = res["plan"]
@@ -192,21 +62,20 @@ async def test_make_live_dry_run_plan(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_make_live_unknown_path(monkeypatch):
-    """A path that is not a discovered worktree is refused."""
-    monkeypatch.setattr(repository_mod, "_discover_worktrees", AsyncMock(return_value=[]))
-    monkeypatch.setattr(cutover_mod, "_in_pod", lambda: False)
-    res = await cutover_mod.make_live("/nope/not-a-worktree", dry_run=True)
-    assert res["ok"] is False and res["code"] == "unknown_path"
-
-
-@pytest.mark.asyncio
 async def test_make_live_refuses_in_pod(monkeypatch, tmp_path):
     """Refuse to cut the real live gateway from inside a pod plane (even dry_run)."""
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
     _stub_make_live(monkeypatch, wt, in_pod=True)
     res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "pod"
+
+
+@pytest.mark.asyncio
+async def test_make_live_unknown_path(monkeypatch):
+    """A path that is not a known worktree is refused."""
+    monkeypatch.setattr(cutover_mod, "_in_pod", lambda: False)
+    res = await cutover_mod.make_live("/nope/not-a-worktree", dry_run=True)
+    assert res["ok"] is False and res["code"] == "unknown_path"
 
 
 @pytest.mark.asyncio
@@ -287,7 +156,7 @@ async def test_make_live_real_cutover_writes_pointer(monkeypatch, tmp_path):
         calls.append(cmd)
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True and res.get("cutover") is True
     assert res.get("staged_only") is not True
@@ -419,7 +288,7 @@ async def test_make_live_staged_only_leaves_service_definition_untouched(
     monkeypatch,
     tmp_path,
 ):
-    """On a host whose service Dev Fleet cannot drive, only the pointer is
+    """On a host whose service the cutover cannot drive, only the pointer is
     staged: the definition there runs the current binary, so touching it could
     only break it.
     """
@@ -434,7 +303,7 @@ async def test_make_live_staged_only_leaves_service_definition_untouched(
         calls.append(cmd)
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True and res["staged_only"] is True
     assert (ptr_dir / "live_target.json").is_file()
@@ -456,7 +325,7 @@ async def test_make_live_latches_after_cutover(monkeypatch, tmp_path):
     async def fake_run_cmd(cmd, **kw):
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     assert cutover_mod._MAKE_LIVE_COMMITTED is False
     res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True and res.get("cutover") is True
@@ -496,7 +365,7 @@ async def test_make_live_write_failure_does_not_latch(monkeypatch, tmp_path):
     async def fake_run_cmd(cmd, **kw):
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is False and res["code"] == "write_failed"
     assert cutover_mod._MAKE_LIVE_COMMITTED is False
@@ -523,7 +392,7 @@ async def test_live_worktree_path_reads_working_directory_with_spaces(monkeypatc
     monkeypatch.setattr(
         cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
     )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
     monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", None, raising=False)
     got = await cutover_mod._live_worktree_path()
@@ -547,7 +416,7 @@ async def test_live_worktree_path_falls_back_to_execstart(monkeypatch, tmp_path)
     monkeypatch.setattr(
         cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
     )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
     monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", None, raising=False)
     got = await cutover_mod._live_worktree_path()
@@ -571,26 +440,6 @@ async def test_make_live_already_live_space_path(monkeypatch, tmp_path):
     _stub_make_live(monkeypatch, wt, live=str(wt.resolve()))
     res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "already_live"
-
-
-def test_make_live_is_kiro_crews_cutover_route_not_one_of_this_apps():
-    """Make live is Kiro Crew's ``POST /api/gateway/live-target/cutover``: the pointer it
-    writes is masked from the backend and every child it spawns, and this app's own
-    in-gateway namespace serves no second cutover."""
-    from aiohttp import web as _web
-
-    from kiro_crew.apps.builtins.dev_fleet import gateway_routes
-
-    backend_paths = [
-        getattr(r.resource, "canonical", None) for r in mod.create_app().router.routes()
-    ]
-    assert "/api/make-live" not in backend_paths
-    assert not hasattr(mod, "api_dev_fleet_make_live")
-    gw = _web.Application()
-    gateway_routes.register_routes(gw)
-    gw_paths = [getattr(r.resource, "canonical", None) for r in gw.router.routes()]
-    assert "/api/apps/dev-fleet/make-live" not in gw_paths
-    assert not hasattr(gateway_routes, "handle_make_live")
 
 
 # --- make-live: fail-closed pod guard ---
@@ -646,7 +495,7 @@ async def test_make_live_stages_only_when_service_not_drivable(monkeypatch, tmp_
             calls.append(cmd)
             return (0, "", "")
 
-        monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+        monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
         res = await cutover_mod.make_live(str(wt), dry_run=False)
         assert res["ok"] is True, f"status={status}: {res}"
         assert res["staged_only"] is True
@@ -682,7 +531,7 @@ async def test_live_user_unit_status_darwin_no_agent(monkeypatch):
     monkeypatch.setattr(
         cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
     )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(1, "", "no such")))
+    monkeypatch.setattr(host_tools, "run_tool", AsyncMock(return_value=(1, "", "no such")))
     assert await cutover_mod._live_user_unit_status() == "no_agent"
 
 
@@ -697,7 +546,7 @@ async def test_live_user_unit_status_darwin_agent_not_indirected(monkeypatch, tm
     monkeypatch.setattr(
         cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
     )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "  pid = 7\n", "")))
+    monkeypatch.setattr(host_tools, "run_tool", AsyncMock(return_value=(0, "  pid = 7\n", "")))
     plist = tmp_path / "agent.plist"
     plist.write_text("<string>/usr/local/bin/kirocrew</string>")
     monkeypatch.setattr(
@@ -713,7 +562,7 @@ async def test_live_user_unit_status_darwin_ok(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
     )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "  pid = 7\n", "")))
+    monkeypatch.setattr(host_tools, "run_tool", AsyncMock(return_value=(0, "  pid = 7\n", "")))
     link = tmp_path / "live-gateway"
     link.write_text("#!/bin/sh\nexec '/usr/local/bin/kirocrew' \"$@\"\n")
     plist = tmp_path / "agent.plist"
@@ -751,7 +600,7 @@ async def test_live_user_unit_status_darwin_loaded_contract_outdated(monkeypatch
     monkeypatch.setattr(
         cutover_mod.gateway_service, "loaded_restart_contract_current", lambda _out: False
     )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "pid = 7\n", "")))
+    monkeypatch.setattr(host_tools, "run_tool", AsyncMock(return_value=(0, "pid = 7\n", "")))
 
     assert await cutover_mod._live_user_unit_status() == "agent_restart_contract_outdated"
 
@@ -776,13 +625,13 @@ async def test_live_user_unit_status_ok_and_missing(monkeypatch):
         assert "cat" in cmd
         return (0, "# unit contents", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", loaded_and_running)
+    monkeypatch.setattr(host_tools, "run_tool", loaded_and_running)
     assert await cutover_mod._live_user_unit_status() == "ok"
 
     async def cat_missing(cmd, **kw):
         return (1, "", "No files found for kirocrew.service.")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", cat_missing)
+    monkeypatch.setattr(host_tools, "run_tool", cat_missing)
     assert await cutover_mod._live_user_unit_status() == "no_user_unit"
 
 

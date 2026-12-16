@@ -568,6 +568,17 @@ def backfill_missing_embeddings(
         if norm > 0:
             arr = arr / norm
         blob = arr.tobytes()
+        # As write_episodic(): a vector the readers' rule reads as none stays NULL, so the
+        # row stays a candidate instead of reading as embedded for good. DEBUG, not
+        # WARNING: a text that always embeds this way is visited again on every lap.
+        if unit_vector(blob, store._embedding_dim) is None:
+            logger.debug(
+                "Backfill embed for %s has a non-finite value or is all zeros — leaving NULL",
+                row["id"],
+            )
+            if progress is not None:
+                progress(embedded, total)
+            continue
         with store._vector_commit(vec) as current:
             if should_stop is not None and should_stop():
                 break

@@ -939,6 +939,9 @@ class AcpSessionProvider(LLMProvider):
                             cancel_keeps_history=lambda: capabilities_for(
                                 self.backend
                             ).keeps_history_on_cancel,
+                            unanswered_failure_keeps_history=lambda: capabilities_for(
+                                self.backend
+                            ).keeps_history_on_unanswered_failure,
                         ),
                     ),
                 )

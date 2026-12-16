@@ -29,10 +29,13 @@ the rows it already holds against the transcript by content, not by inode: the
 dashboard's save replaces the file on every turn, so an inode or mtime test would
 rebuild every chat after every turn. Row 0, the last ``VERIFY_ROWS`` rows it
 covers and every row the chat may still edit in place (:func:`editable`) are
-compared by digest. A changed row 0, a changed oldest row of that window, a different chain of files (a size rotation), fewer rows than before (a
+compared by digest. A changed row 0, a changed oldest row of that window, a
+different chain of files, fewer rows than before (a
 rewind or a compaction), another format version or other redaction rules
 (``history_index.loaded_rules_marker``) rebuild the cache; a changed row inside the
-window or a changed watched row is read again; rows past it are appended. The
+window or a changed watched row is read again; rows past it are appended. A size
+rotation moves no row of the corpus the search pages (``archived_prefix.page_reader``),
+so the update appends the rows written since. The
 window stays at 256 rows: a turn often writes more rows than that (tool rows
 included), and rows of the turn in progress are edited in place.
 

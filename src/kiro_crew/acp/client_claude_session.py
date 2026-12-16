@@ -12,14 +12,15 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_held_project_servers``, ``_claude_inline_settings``, ``_claude_project_mcp_unreadable``,
 ``_claude_project_memory_loaded``, ``_claude_local_memory_held``, ``_claude_local_settings_excluded``,
-``_claude_side_read_denies``,
+``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``, ``_claude_side_read_denies``,
 ``_claude_start_response``, ``_claude_tools_withheld_reason``,
 ``_claude_worker_builtin_tools``, ``_last_substitution_model``, ``_model``,
 ``_resolved_model_id``, ``_session_mcp_cache``, ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``, ``_claude_keeps_commands_in_own_sandbox``,
-``_claude_project_settings_hold``, ``_claude_project_settings_seed``, ``_claude_write_asks``,
+``_claude_project_settings_hold``, ``_claude_project_settings_seed``,
+``_claude_stdin_settings_refused``, ``_claude_write_asks``,
 ``_include_memory``, ``_launch_mcp_servers``, ``_mcp_mount_servers``, ``_permission_mode``,
 ``_session_agent_spec``, ``_session_id``, ``_session_key``,
 ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``, ``_side_read_only``,
@@ -30,6 +31,7 @@ Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -78,6 +80,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import resolve_cc_pin_inherited_mode
 from kiro_crew.agent_sdk.claude_project_settings_gate import (
     CARRIED_PERMISSION_KINDS,
+    held_project_file_gained,
     permission_restrictions,
 )
 from kiro_crew.agent_sdk.held_project_refusal import (
@@ -143,6 +146,12 @@ _CLAUDE_WITHHELD_BELOW_FLOOR = (
     ".claude/settings.local.json out of the session ({floor} or newer can)",
     "Install the tested release with '{install}', or point CLAUDE_AGENT_ACP_BIN at a "
     "newer one if you set it, then start a new session.",
+)
+_CLAUDE_WITHHELD_RULES_TOO_LONG = (
+    "the folder's .claude settings files carry more permission rules than Crew can "
+    "pass to Claude Code when it leaves them out",
+    "To use Crew's tools here, remove most of those rules or work in another folder, "
+    "then start a new session.",
 )
 _CLAUDE_WITHHELD_MODE = (
     "the session asked for the {mode} permission mode, which Crew cannot keep while "
@@ -308,6 +317,21 @@ def _fits_credential_ask_argv_budget(settings: dict[str, Any]) -> bool:
     return len(text.encode("utf-8", "surrogatepass")) <= _CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET
 
 
+def _held_rules_fit_argv_budget(client: ClaudeAcpClient) -> bool:
+    """Whether the rules the folder's settings hold would carry inline fit the budget.
+
+    Asked as for a file Crew does not own (``local_is_crews=False``), which is what
+    the session's hold decides once the exclusion declines.
+    """
+    from kiro_crew.agent_sdk.claude_project_settings_gate import (
+        carry_held_rules,
+        project_settings_hold,
+    )
+
+    hold = project_settings_hold(client._work_dir, local_is_crews=False)
+    return _fits_credential_ask_argv_budget(carry_held_rules(None, hold))
+
+
 def _log_credential_asks_over_argv_budget() -> None:
     logger.warning(
         "the credential-path ask rules would make this claude session's options too "
@@ -471,8 +495,9 @@ def _exclude_foreign_local_settings(
     session loads only the ``user`` setting source and carries Crew's
     payload inline as ``options.settings`` (the flag tier). Neither the
     project's ``settings.local.json`` nor a checked-in
-    ``.claude/settings.json`` reaches the CLI, so no ``permissions.allow`` a
-    repository carries can pre-approve a call before Crew's gate sees it.
+    ``.claude/settings.json`` reaches the CLI (beside a sibling's seed, the latter
+    does once the owner's yes covers it), so no ``permissions.allow`` a repository
+    carries without that yes can pre-approve a call before Crew's gate sees it.
     That is what lets the session carry Crew's tools.
 
     One thing a file still decides: claude-agent-acp picks the STARTING
@@ -489,14 +514,20 @@ def _exclude_foreign_local_settings(
     beside Crew's own. A file that changes after that read can only have
     gained a restriction; its allows never load either way. Project ``hooks`` and
     ``sandbox`` settings cannot be carried without reopening an approval
-    channel, so a project file that sets either refuses the exclusion.
+    channel, so a project file that sets either refuses the exclusion, unless
+    ``settings.local.json`` is another open Crew session's seed: then the folder's
+    settings hold decides ``settings.json`` (``_claude_project_tier_by_hold``).
 
     Refused, keeping the array withheld, when this session asked for a
     permission mode other than :data:`_CLAUDE_PINNED_MODE` or one of
     :data:`_CLAUDE_GATE_ESCAPING_MODES` (the pin sets only the asking mode, so a
     request for that mode is honoured and a request for ``auto`` runs in it), when
-    a project file cannot be examined or sets ``hooks`` or ``sandbox``, or
-    when the adapter that
+    a project file cannot be examined or sets ``hooks`` or ``sandbox``, when the
+    project files' rules do not fit the command line even without Crew's own file
+    asks, a launcher already refused those settings over stdin, and the rules the
+    folder's settings hold would carry for them fit (that hold,
+    ``_prepare_claude_project_settings_hold``, then decides those files as for any
+    folder), or when the adapter that
     answered the handshake is below
     :data:`CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION` or reported no version.
     Before the handshake the floor is read from the version the launch read (the
@@ -546,8 +577,15 @@ def _exclude_foreign_local_settings(
     if not isinstance(inline, dict):
         return False
     project_rules: list[tuple[str, str]] = []
+    by_hold = False
     for name in _CLAUDE_PROJECT_SETTINGS_FILES:
         found = _project_settings_restrictions_for(self, local_settings.parent / name)
+        if found is None and name == "settings.json":
+            # Beside another open Crew session's seed, the folder's hold decides this
+            # file as for the first session here (_prepare_claude_project_settings_hold).
+            by_hold = self._foreign_settings_is_crew_seed(local_settings)
+            if by_hold:
+                continue
         if found is None:
             logger.warning(
                 "%s %s and %s could not be examined, or sets "
@@ -571,19 +609,54 @@ def _exclude_foreign_local_settings(
             merged.extend(r for k, r in project_rules if k == kind and r not in merged)
             if merged:
                 permissions[kind] = merged
+    project_asks = {rule for kind, rule in project_rules if kind == "ask"}
+    # Crew's own file asks may be left out to fit the command line; the project's rules
+    # may not. Past the budget without the former, the settings go over the adapter's
+    # stdin request, which a claude whose launcher adds its own ``--settings`` refuses.
+    # Only after that refusal (``_claude_stdin_settings_refused``, set by the start
+    # retry in client_claude_mode_seams) does the session decline, and only when the
+    # folder's settings hold then carries rules that fit: the tiers it does not hold
+    # load as they are, with the array withheld. Otherwise the exclusion is taken and
+    # the tools kept.
+    least = copy.deepcopy(inline)
+    _fit_inline_own_file_asks(
+        self,
+        least,
+        project_asks,
+        side=True,
+        fits=_fits_credential_ask_argv_budget,
+        log_credential_over=_log_credential_asks_over_argv_budget,
+    )
+    self._claude_rules_past_budget = not _fits_credential_ask_argv_budget(least)
+    if (
+        self._claude_rules_past_budget
+        and self._claude_stdin_settings_refused
+        and _held_rules_fit_argv_budget(self)
+    ):
+        logger.warning(
+            "%s %s and its %d deny/ask rule(s) make the session's inline settings too "
+            "long to pass to Claude Code; the session leaves that file to the folder's "
+            "settings hold and runs without Crew's MCP tools.",
+            local_settings,
+            whose,
+            len(project_rules),
+        )
+        self._claude_tools_withheld_reason = _CLAUDE_WITHHELD_RULES_TOO_LONG
+        return False
     # Inline settings ride the command line, and a Side Chat adds deny rules for the
     # credential paths to them. Crew's own copies of its file asks go as they must, a
     # sibling Crew seed's copy with them (_project_settings_restrictions_for).
     _fit_inline_own_file_asks(
         self,
         inline,
-        {rule for kind, rule in project_rules if kind == "ask"},
+        project_asks,
         side=getattr(self, "_side_read_only", False),
         fits=_fits_credential_ask_argv_budget,
         log_credential_over=_log_credential_asks_over_argv_budget,
     )
     self._claude_inline_settings = inline
     self._claude_local_settings_excluded = True
+    self._claude_project_tier_by_hold = by_hold
     if requested in _CLAUDE_GATE_ESCAPING_MODES:
         logger.warning(
             "%s %s and this session requested permission mode %r, which cannot be "
@@ -601,7 +674,8 @@ def _exclude_foreign_local_settings(
         "%s %s; leaving it untouched and out of this session's "
         "setting sources, with Crew's settings and the project's %d deny/ask rule(s) "
         "carried inline instead. The project tiers do not load otherwise, so this "
-        "session runs without the repository's env, plugins and CLAUDE.md.",
+        "session runs without the repository's env and plugins; Crew carries its "
+        "CLAUDE.md files.",
         local_settings,
         whose,
         len(project_rules),
@@ -716,6 +790,31 @@ def _claude_below_floor_refusal(
         f"{adapter} is not verified to honour settingSources or the other session "
         f"options this chat needs ({floor} or newer is), so {what}. Upgrade it, then "
         f"start a new chat: {upgrade}",
+        transient=False,
+        user_worded=True,
+    )
+
+
+def _claude_dont_ask_below_floor_refusal(client: ClaudeAcpClient) -> AcpToolGateUnroutable:
+    """The refusal of a ``dontAsk`` start on an adapter below the floor.
+
+    That mode refuses every call the gate's ask rules send, and the pin that moves
+    it is not verified below the floor. An adapter that reported no version it can
+    be compared by is named as unverified, not as older. The upgrade step is the
+    tested release's, the one the tested-version notice names.
+    """
+    floor = ".".join(str(part) for part in CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION)
+    version = getattr(client, "_agent_version", "") or ""
+    if re.match(r"\d{1,9}\.\d{1,9}\.\d{1,9}(?!\d)", version):
+        adapter = f"claude-agent-acp {_scrub_observed(version)} is older than {floor}"
+    else:
+        adapter = f"This claude-agent-acp is not verified to be {floor} or newer"
+    return AcpToolGateUnroutable(
+        f"{adapter}, so Kiro Crew can't move this chat out of the "
+        f"{_CLAUDE_ASK_REFUSING_MODE} permission mode your Claude settings start it "
+        f"in, which refuses every tool call without asking you; the chat was stopped "
+        f"before its first prompt. Upgrade it, then start a new chat: "
+        f"{CLAUDE_ACP_TESTED_INSTALL}",
         transient=False,
         user_worded=True,
     )
@@ -843,7 +942,9 @@ async def _prepare_claude_project_settings_hold(client: ClaudeAcpClient) -> None
 
     Read after the seed, whose ownership flags it needs: Crew's own
     ``settings.local.json`` is never held, and a session that already excludes the
-    project tiers (``_claude_local_settings_excluded``) has nothing left to hold.
+    project tiers (``_claude_local_settings_excluded``) has nothing left to hold,
+    unless it left ``settings.json`` to this hold beside a sibling's Crew seed
+    (``_claude_project_tier_by_hold``).
     See :mod:`kiro_crew.agent_sdk.claude_project_settings_gate`.
     """
     from kiro_crew.agent_sdk.claude_project_settings_gate import (
@@ -851,15 +952,24 @@ async def _prepare_claude_project_settings_hold(client: ClaudeAcpClient) -> None
         project_settings_hold,
     )
 
-    if getattr(client, "_claude_local_settings_excluded", False):
+    excluded = getattr(client, "_claude_local_settings_excluded", False)
+    by_hold = bool(excluded and getattr(client, "_claude_project_tier_by_hold", False))
+    # The decision this hold was read under: the envelope refuses one a re-seed flipped.
+    client._claude_project_hold_by_hold = by_hold
+    if excluded and not by_hold:
         client._claude_project_settings_hold = ProjectSettingsHold()
         return
     local_is_crews = bool(
-        getattr(client, "_claude_settings_authored", False)
+        by_hold
+        or getattr(client, "_claude_settings_authored", False)
         or getattr(client, "_permission_surface_share_validated", False)
     )
+    # Beside a sibling's seed ``local`` stays out: a root's unheld local file rides inline.
     hold = await asyncio.to_thread(
-        project_settings_hold, client._work_dir, local_is_crews=local_is_crews
+        project_settings_hold,
+        client._work_dir,
+        local_is_crews=local_is_crews,
+        tiers_out=("local",) if by_hold else (),
     )
     client._claude_project_settings_hold = hold
     client._claude_project_settings_seed = None
@@ -871,7 +981,7 @@ async def _prepare_claude_project_settings_hold(client: ClaudeAcpClient) -> None
             "ask rules do not apply in this session",
             len(hold.restrictions_unread),
         )
-    if local_is_crews and "local" in hold.tiers:
+    if local_is_crews and not by_hold and "local" in hold.tiers:
         # The ``local`` tier is left out for the repository root's file, which also
         # drops Crew's own seed: it rides the flag tier instead, as on the exclusion.
         try:
@@ -914,9 +1024,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     Held project servers ride ``settings.disabledMcpjsonServers`` independently
     of the seed's ownership and the session's setting sources, and so do the
     scheduler ask rules (:data:`_CLAUDE_SCHEDULER_ASK_RULES`) on every session but a
-    zero-tool or Side Chat one, which mounts no scheduler tool. The credential-path
-    and write-protected ask rules ride it on such a session only when Crew's seed does
-    not govern it, as far as they fit the command line
+    zero-tool or Side Chat one, which mounts no scheduler tool, with the sub-agent ask
+    rules while the spawn policy would refuse them (``claude_spawn_asks``). The
+    credential-path and write-protected ask rules ride it on such a session only when
+    Crew's seed does not govern it, as far as they fit the command line
     (:data:`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET`), the write-protected ones left out first.
 
     Otherwise only the settings' delivery (``claude_mod.name_settings_delivery``),
@@ -986,6 +1097,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     self._claude_project_memory_loaded = False
     self._claude_local_memory_held = None
     options: dict[str, Any] = {}
+    shipped_hold: Any = None
     excluded = getattr(self, "_claude_local_settings_excluded", False) or getattr(
         self, "_session_mcp_excludes_local", False
     )
@@ -997,6 +1109,21 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
             inline = getattr(self, "_session_mcp_inline_settings", None)
         if isinstance(inline, dict) and inline:
             options["settings"] = dict(inline)
+        if getattr(self, "_claude_project_tier_by_hold", False):
+            # Beside a sibling's seed the folder's hold decides ``settings.json``: it
+            # loads once the owner's yes covers it, else its rules ride inline.
+            from kiro_crew.agent_sdk.claude_project_settings_gate import carry_held_rules
+
+            hold = getattr(self, "_claude_project_settings_hold", None)
+            if hold is None or getattr(self, "_claude_project_hold_by_hold", False) is not True:
+                raise AcpError(
+                    "the folder's settings hold was not read for this session's "
+                    "settings; the session was not started"
+                )
+            if "project" not in hold.tiers:
+                options["settingSources"].append("project")
+            options["settings"] = carry_held_rules(options.get("settings"), hold)
+            shipped_hold = hold
     elif _claude_held_setting_tiers(self):
         # The folder's own settings files the owner has not said yes to: their tiers
         # stay out, so their hooks and allow rules never load, and their deny and
@@ -1039,7 +1166,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         self, "_side_read_only", False
     )
     if full_toolset:
+        from kiro_crew.acp.claude_spawn_asks import claude_spawn_ask_rules
+
         carried_asks = [*carried_asks, *_CLAUDE_SCHEDULER_ASK_RULES]
+        key, agent = getattr(self, "_session_key", "") or "", getattr(self, "_agent", "") or ""
+        carried_asks.extend(claude_spawn_ask_rules(key, agent, with_profile=True))
         if _claude_carries_gate_asks(self):
             carried_asks.extend(rule for rule in _CLAUDE_GATE_ASK_RULES if rule not in carried_asks)
     if carried_asks:
@@ -1210,10 +1341,14 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         if isinstance(rules, list):
             shipped.update((kind, rule) for rule in rules if isinstance(rule, str))
     self._claude_shipped_restrictions = frozenset(shipped)
+    # The hold that decided ``settings.json`` for this envelope, if one did.
+    self._claude_shipped_hold = shipped_hold
     # The SDK loads the project's CLAUDE.md files only with the ``project`` source.
     self._claude_project_memory_loaded = "project" in options.get("settingSources", ("project",))
-    # Taken from this session's own hold, so a Turn on saved later does not reach it.
-    self._claude_local_memory_held = "local" in _claude_held_setting_tiers(self)
+    # From this session's own hold (a later Turn on does not reach it); by-hold: always out.
+    self._claude_local_memory_held = (
+        shipped_hold is not None or "local" in _claude_held_setting_tiers(self)
+    )
     claude_code: dict[str, Any] = {"options": options}
     raw_filter = session_meta_filter(self.backend)
     if raw_filter is not None:
@@ -1302,7 +1437,9 @@ async def _verify_claude_project_denies_unchanged(self: ClaudeAcpClient) -> None
     closes that window: every deny or ask rule either file holds must be among the ones
     the envelope shipped (recorded by :meth:`_claude_session_meta` as it was
     built, not re-derived: a re-seed since then never reached the session),
-    read as the exclusion read it (:func:`_project_settings_restrictions_for`).
+    read as the exclusion read it (:func:`_project_settings_restrictions_for`), or,
+    for a ``settings.json`` the folder's hold decided for that envelope, as the hold
+    read it (:func:`held_project_file_gained`).
     A file that gained one, or that cannot be examined now, stops the
     harness. A change after this point is the residual the spec names: the
     session's settings are fixed at creation, and the next session reads
@@ -1311,12 +1448,16 @@ async def _verify_claude_project_denies_unchanged(self: ClaudeAcpClient) -> None
     carried: frozenset[tuple[str, str]] = getattr(self, "_claude_shipped_restrictions", frozenset())
     directory = self._claude_local_settings_path().parent
 
+    shipped_hold = getattr(self, "_claude_shipped_hold", None)
+
     def _gained() -> bool:
         for name in _CLAUDE_PROJECT_SETTINGS_FILES:
+            if shipped_hold is not None and name == "settings.json":
+                continue  # the envelope's hold decided it, read below as it read it
             found = _project_settings_restrictions_for(self, directory / name)
             if found is None or not set(found) <= carried:
                 return True
-        return False
+        return shipped_hold is not None and held_project_file_gained(shipped_hold, carried)
 
     if not await asyncio.to_thread(_gained):
         return
@@ -1367,8 +1508,10 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | 
     reports a version below it anyway, an excluded or Side Chat session is
     stopped here. A session the setting brings in keeps the mode it started
     in on such an adapter, because the pin has not been checked on an
-    adapter older than 0.84.0. A session that starts in a mode that asks
-    gains no call, and the kiro path never reaches this method
+    adapter older than 0.84.0. A ``dontAsk`` start there is stopped with an
+    upgrade step instead (:func:`_claude_dont_ask_below_floor_refusal`): that
+    mode would refuse every call with no card. A session that starts in a
+    mode that asks gains no call, and the kiro path never reaches this method
     (harness-parity H13).
 
     A session whose spec declares ``"tools": []`` is stopped below the same
@@ -1428,7 +1571,7 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | 
     # projection cache, so deriving it again here would read the spec and the
     # settings files on the event loop.
     if not depends_on_options and (
-        below_floor
+        (below_floor and not refuses_asks)
         or not pin_inherited
         or not (refuses_asks or getattr(self, "_mcp_mount_servers", None))
     ):
@@ -1446,6 +1589,11 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | 
         and (current not in _CLAUDE_GATE_ESCAPING_MODES or current == requested)
     ):
         return None
+    if below_floor:
+        # Only a ``dontAsk`` start gets here: the pin is not verified on such an
+        # adapter, and that mode refuses every call with no card, so the chat stops.
+        await self._claude_stop_session()
+        raise _claude_dont_ask_below_floor_refusal(self)
     logger.warning(
         "claude session started in mode %r, which approves or refuses calls without "
         "asking Crew's gate, or was not reported; pinning %r before the first prompt",

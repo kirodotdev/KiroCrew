@@ -22,6 +22,7 @@ from kiro_crew.tool_call_title_shell_parse import (
     ENV_ASSIGN_RE,
     ToolAction,
     _at,
+    _drop_number_values,
     _split_at_double_dash,
     _split_value_bundles,
     awk_data_file_operand,
@@ -306,6 +307,23 @@ _SEARCH_TOOL_VALUE_FLAGS = {
     "ag": _AG_VALUE_FLAGS,
     "ack": _ACK_VALUE_FLAGS,
     "pt": _PT_VALUE_FLAGS,
+}
+# Options of ag and ack that take the next word as their value only when it is a number:
+# `ag -C 3 TODO src` shows three lines of context and `ag -C TODO src` searches `TODO`.
+# The long spellings of `ag` take a value only when it is attached (`--context=3`).
+_SEARCH_TOOL_NUMBER_FLAGS: dict[str, tuple[str, ...]] = {
+    "ag": ("-A", "-B", "-C"),
+    "ack": (
+        "-A",
+        "--after-context",
+        "-B",
+        "--before-context",
+        "-C",
+        "--context",
+        "-p",
+        "--proximate",
+    ),
+    "pt": (),
 }
 GIT_REF_PREFIX_RE = re.compile(r"^(origin|upstream|refs)/")
 NODE_PMS = frozenset(["npm", "pnpm", "yarn", "bun"])
@@ -878,9 +896,11 @@ def summarize_segment(segment: list[str], single: bool) -> ToolAction:
         # `-g` searches file names for its value, so a bundle that ends in `g` stays whole
         # and the word after it is read as what is searched for (`ag -ig readme src`).
         bundled = tuple(f for f in value_flags if f != "-g")
+        number_flags = _SEARCH_TOOL_NUMBER_FLAGS[head]
+        words = _drop_number_values(tail, number_flags, value_flags)
         non_flags = [
             a
-            for a in skip_flag_values(_split_value_bundles(tail, bundled), list(value_flags))
+            for a in skip_flag_values(_split_value_bundles(words, bundled), list(value_flags))
             if not a.startswith("-")
         ]
         second = _at(non_flags, 1)

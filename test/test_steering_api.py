@@ -428,6 +428,20 @@ class TestInclusionMetadata:
         entry = self._entry(fake_home, "---\ninclusion: manual\n---\n# Payroll rules\nbody\n")
         assert entry["description"] == "Payroll rules"
 
+    @pytest.mark.parametrize(
+        "body,expected",
+        [
+            ("---\ninclusion: always\n--- # end of front matter\n# Title\n", "Title"),
+            ("```bash\n# setup the client\n```\n# Title\n", "Title"),
+            ("    # fast suite only\n\nBody text.\n", "Body text."),
+            ("~~~\nonly code\n", ""),
+        ],
+        ids=["closing-fence-comment", "fenced-code", "indented-code", "only-code"],
+    )
+    def test_a_fence_comment_or_code_is_not_the_description(self, fake_home, body, expected):
+        """The rest of the closing fence's line and lines of code are not the title."""
+        assert self._entry(fake_home, body)["description"] == expected
+
     @pytest.mark.parametrize("mode", STEERING_INCLUSION_MODES)
     def test_each_documented_mode_round_trips(self, fake_home, mode):
         entry = self._entry(fake_home, f"---\ninclusion: {mode}\n---\n# Doc\n")

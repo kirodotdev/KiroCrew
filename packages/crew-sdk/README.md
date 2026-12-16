@@ -46,6 +46,16 @@ A generated function returns `{ data, error, response }`. `unwrap` gives the dat
 Streaming sends a request once and never retries it, because a second `POST /v1/responses`
 runs a second turn.
 
+To follow a dashboard chat's running turn, the machine owner uses
+`crew.streamChat(chatId, { responseId, startingAfter })` in TypeScript,
+`stream_chat(crew, chat_id, response_id=response_id, starting_after=cursor)` in Python,
+or `astream_chat` with `AsyncCrew`. Omit the response id and cursor to start from the
+running turn's first event. The helpers yield Responses events as they arrive; an idle
+chat raises `CrewApiError` with status `404` and code `turn_not_running`. A stream that
+ends before `response.completed`, `response.failed` or `response.incomplete` raises
+`StreamClosedError` with the last response id and sequence number seen; resume with
+that `response_id` and `starting_after`.
+
 ## Names
 
 Each operation's function name is a verb and a noun (snake case in Python, `list_models`), set in `tools/operation_names.json`. The
