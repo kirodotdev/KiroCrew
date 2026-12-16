@@ -5208,7 +5208,10 @@ floor, or off-until-the-owner-turns-it-on. Consequences of that split, all pinne
   principle as the `is_safe_user_regex` screen above): an edition writes fixed
   text before each gap, rewrites the gap as a bounded class such as `[^;&|\n]*`,
   which keeps the pattern one fragment, or uses the un-weakenable overlay if it
-  truly needs the loose form. Note the gate
+  truly needs the loose form. A user-added rule that lands on the capped engine
+  stays enforced over that window, and its Settings row says it matches only
+  within the first 2,000 characters of a command (`capped` on its snapshot row,
+  the matcher's own engine choice). Note the gate
   evaluates shell segments separately, so a pad behind a `;` was never the
   exposure — only a pad inside the SAME segment as the needle.
 - **Discoverable in the panel.** A contributed row carries `source: "edition"` in
