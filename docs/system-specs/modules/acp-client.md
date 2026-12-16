@@ -3112,7 +3112,14 @@ server about a second after the first report, which a slow `node` server can
 miss; the session then prompts without its tools. Chat lives with that, because
 a person sees it. A webhook or cron run has nobody, so before the first prompt
 of a NEW session it calls `wait_for_declared_mcp(UNATTENDED_MCP_WAIT_SECS)`
-(30 s, `agent_sdk/mcp_problems.py`) on the provider. Both transports implement
+(30 s, `agent_sdk/mcp_problems.py`) on the provider. An app chat is the one chat
+that waits too. The eager spawn skips an app-bound slot, so the turn that
+claims a NEW session for it starts the app agent's servers and its prompt in
+one go, and an app's own server can take three seconds to connect on a cold
+start. `_turn_admit` (`dashboard/chat_turn/turn_admission.py`) therefore calls
+`wait_for_declared_mcp(APP_CHAT_MCP_WAIT_SECS)` (10 s) after the claim, inside
+the block that releases the session if the turn is cancelled. A turn on a live
+session of the chat does not wait. Both transports implement
 it (`AcpSessionHandle.wait_for_declared_mcp`, and `AcpClient` through
 `_drain_notifications(until_declared=True)`): it keeps draining init frames,
 handled exactly as the drain handles them, until every enabled `mcpServers`
