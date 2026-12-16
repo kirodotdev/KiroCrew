@@ -383,6 +383,8 @@ function resumeHarness() {
     onUnresponsive: () => events.push("unresponsive"),
     now: () => clock.t,
     intervalMs: 10_000,
+    // Pinned: the cases count three failures, below the shipped default.
+    failureThreshold: 3,
     log: () => {},
   });
   // One interval between ticks: the probe took 8 s, the timer waits 2 s more.
