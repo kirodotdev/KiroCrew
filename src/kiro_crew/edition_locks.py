@@ -25,7 +25,7 @@ import logging
 import os
 import threading
 from collections.abc import Mapping
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any, Dict
 
 from kiro_crew import edition
@@ -227,6 +227,16 @@ def runtime_fabric_on(document: Any = None) -> bool:
     dashboard = document.get("dashboard")
     previews = dashboard.get("feature_previews") if isinstance(dashboard, Mapping) else None
     return isinstance(previews, Mapping) and previews.get(RUNTIME_FABRIC) is True
+
+
+def runtime_fabric_gate() -> ModuleType | None:
+    """The fabric's tool-gate module, ``kiro_crew.hooks_fabric``, imported on first use
+    while the switch is on; None off, so an off process loads none of our modules."""
+    if runtime_fabric_on():
+        from kiro_crew import hooks_fabric  # noqa: PLC0415 - off loads none of our modules
+
+        return hooks_fabric
+    return None
 
 
 def reset_logged() -> None:
