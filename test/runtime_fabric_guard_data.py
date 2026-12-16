@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "d7445bc7906"
+MAIN_BASE = "97372760272"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -183,7 +183,7 @@ OFF_LOAD_ALLOWED: frozenset[str] = frozenset(
 SWITCH_PROXIES: dict[str, str] = {
     "_fabric_on": "kiro_crew.crew_log.session_tree_projection_seed",
     # Returns kiro_crew.hooks_fabric on, None off: ``(gate := runtime_fabric_gate()) is
-    # not None`` folds to False (ruled 17:28 PST, gate_tiers' two seams).
+    # not None`` folds to False (ruled 17:28 PST; its callers moved to hooks.py in round 20).
     "runtime_fabric_gate": "kiro_crew.edition_locks",
 }
 
@@ -276,8 +276,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_tools.table", "ToolTable.call"),
         ("kiro_crew.fabric_texts", "_on_text"),
         ("kiro_crew.fabric_texts", "rules_block"),
-        ("kiro_crew.hook_runtime.gate_tiers", "_rule_sensitive_path"),
-        ("kiro_crew.hook_runtime.gate_tiers", "_tier_param_paths"),
         ("kiro_crew.mcp_dashboard_tool_list", "_list_tools"),
         ("kiro_crew.mcp_tool_titles", "declared_tool_title"),
         ("kiro_crew.mcp_tools.catalog.workflows", "schemas"),
@@ -793,6 +791,10 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
         # L4: main's send_message body, moved verbatim into _send (its caller's row,
         # _WorkflowSessionWorker.send_message, reads only the call).
         ("kiro_crew.workflows.agent_pool", "_WorkflowSessionWorker._send"),
+        # gate_tiers is main's file again (round 20); the seam moved to hooks.GATE_TIERS.
+        # Pinned so its two former seams stay main's functions.
+        ("kiro_crew.hook_runtime.gate_tiers", "_rule_sensitive_path"),
+        ("kiro_crew.hook_runtime.gate_tiers", "_tier_param_paths"),
         ("kiro_crew.mcp_gateway.abort", "RuntimeAbortTarget.build"),
         ("kiro_crew.mcp_gateway.abort", "schedule_abort_for"),
         ("kiro_crew.mcp_gateway.abort", "build_abort_frame"),
