@@ -2434,9 +2434,14 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   the credential plan reads (`compat.credential_plan`): the detectors read the text,
   each Secret hit's VALUE becomes a span replaced by the credential tag (a base64 or
   hex run whose decoded text holds a credential by `[REDACTED: encoded credential]`),
-  the label, header name or URL around it stays. The plan also reads long token runs
-  in NFKC only from their first boundary-valid folded `eyJ` anchor. A full-width
-  header value without that anchor is read by the header reader's full-width pass.
+  the label, header name or URL around it stays. The plan also reads in NFKC every
+  token run of at least `readings._MIN_RUN` characters (the shortest published token
+  format, a Slack token) that holds a non-ASCII character, so a link token or any
+  token format (`github_pat_`, `xoxb-`, `sk_live_`, ...) written in full-width or other
+  compatibility characters is masked where its ASCII spelling is, and only there. A
+  shorter run, and every character outside a token run (full-width punctuation such as
+  `：`), stays as written. A full-width header is read by the header reader's
+  full-width pass.
   A text that holds `eyJ` is also read with a link
   credential's line breaks, blanks, continuations or string joins removed
   (`redaction_structured/readings.py`), mapping a hit back onto the text; a stream holds
