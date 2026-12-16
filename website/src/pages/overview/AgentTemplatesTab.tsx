@@ -556,6 +556,10 @@ export default function AgentTemplatesTab() {
   // route), whose `default_template` is the effective name; this consumer
   // also needs `overridden` / `override_path`, so it takes the whole readout.
   const defaultReadout = useQuery(defaultAgentQuery)
+  // queryReadFailed, not `.error`: the 30s re-read of a failed readout clears
+  // `error` while it runs, so the failure line would blink out and the picker it
+  // disables would come back on for each re-read.
+  const defaultReadFailed = queryReadFailed(defaultReadout)
   const pickDefaultTemplate = useMutation({
     // Every row is sent by its own name, the runtime's built-in template
     // included. Never "": on this route an empty name writes the default
@@ -762,7 +766,7 @@ export default function AgentTemplatesTab() {
         </span>
         {/* Hidden while the bar reports a failed read: two readouts of one fact
             must not disagree on screen. */}
-        {isDefault && !defaultReadout.error && drill(firstOf('default'), i18nT('pages.overview.agentTemplatesTab.is_default_agent'))}
+        {isDefault && !defaultReadFailed && drill(firstOf('default'), i18nT('pages.overview.agentTemplatesTab.is_default_agent'))}
         {isConductor && <span>{i18nT('pages.overview.agentTemplatesTab.is_conductor_mode_agent')}</span>}
         {count('schedule') > 0
           ? drill(firstOf('schedule'), i18nT('pages.overview.agentTemplatesTab.schedules_count', { count: count('schedule') }))
@@ -831,7 +835,7 @@ export default function AgentTemplatesTab() {
                would otherwise render as the first option -- a stale config
                reading as a choice. Show the name it actually holds. */
             triggerFallback={effectiveDefaultTemplate && !defaultTemplateOptions.includes(effectiveDefaultTemplate) ? effectiveDefaultTemplate : undefined}
-            disabled={defaultReadout.isPending || !!defaultReadout.error || defaultTemplatePinned || pickDefaultTemplate.isPending}
+            disabled={defaultReadout.isPending || defaultReadFailed || defaultTemplatePinned || pickDefaultTemplate.isPending}
             onChange={next => pickDefaultTemplate.mutate(next)}
             aria-label={i18nT('pages.overview.agentTemplatesTab.default_template_label')}
             style={{ width: 220 }}
@@ -873,7 +877,7 @@ export default function AgentTemplatesTab() {
             /* A failed READ is an error too: without it the picker would sit
                enabled on an empty value, and a pick made against unknown state
                is one the user could not have judged. */
-            message={defaultPickError || (defaultReadout.error ? i18nT('pages.overview.agentTemplatesTab.default_template_read_failed') : '')}
+            message={defaultPickError || (defaultReadFailed ? i18nT('pages.overview.agentTemplatesTab.default_template_read_failed') : '')}
             variant="inline"
             testId="default-template-error"
             /* A refusal is a one-time report, so the reader can put it away;
@@ -887,7 +891,7 @@ export default function AgentTemplatesTab() {
               `error` and returns to pending, which would unmount this Retry --
               and the keyboard focus on it -- for the whole retry. aria-disabled,
               not native `disabled`, keeps it in the tab order while busy. */}
-          {queryReadFailed(defaultReadout) && !defaultPickError && (
+          {defaultReadFailed && !defaultPickError && (
             <Btn busy={defaultReadout.isFetching} onClick={() => void queryClient.invalidateQueries({ queryKey: defaultAgentQuery.queryKey })}>
               {i18nT('pages.overview.agentTemplatesTab.default_template_retry')}
             </Btn>

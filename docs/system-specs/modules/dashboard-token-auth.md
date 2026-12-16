@@ -566,7 +566,9 @@ Request flow:
      around the files.
    - Use a masked harness (OpenAI Codex, OpenCode or GitHub Copilot CLI): the
      Windows harness mask keeps the data folder's secrets, the local secret
-     included, unreadable to it. One gap remains open while a script cron runs.
+     included, unreadable to it. The copy of the local secret that a script
+     cron run puts in `%TEMP%` is unreadable to it too, unless its folder
+     cannot be labelled; the gateway log then warns.
    - Declare `agent.sandbox_allow_unsandboxed_exec=false`. KAS chat is then
      refused on Windows, and MCP servers, app backends, script crons and hooks
      report a sandbox error: the setting refuses these spawns, it does not
