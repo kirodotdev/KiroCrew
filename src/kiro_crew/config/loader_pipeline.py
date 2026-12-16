@@ -12,6 +12,8 @@ import json
 import logging
 import math
 import os
+import sys
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -19,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew.config.resolution as _resolution
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.aws_project_profiles import coerce_project_profiles
 from kiro_crew.config import loosening_provenance
@@ -192,6 +195,77 @@ def _drop_unsafe_agent_rows(data: dict) -> None:
         )
 
 
+#: Module-local platform switch, so tests drive either overlay-permission branch on any OS.
+_IS_WINDOWS = sys.platform == "win32"
+#: Overlay paths whose Windows ACL check is running, so repeated loads start one check each.
+_OVERLAY_ACL_IN_FLIGHT: set[str] = set()
+_OVERLAY_ACL_LOCK = threading.Lock()
+
+
+def _warn_if_overlay_permissions_unsafe(path: Path) -> None:
+    """Warn when ``config.local.json`` is writable outside this host's trust boundary.
+
+    CPython synthesizes permissive POSIX mode bits for native Windows files, so
+    ``st_mode & 0o002`` reports ordinary NTFS files as world-writable. On Windows the
+    answer comes from the security descriptor instead, through the shared trust check
+    :func:`kiro_crew.github_runner.check_provider_path_component_windows`.
+
+    That check resolves SIDs with ``LookupAccountSidW``, which can wait on an
+    unreachable domain controller, and config loads run on the gateway event loop
+    (``no-blocking-call-on-event-loop``). The check only logs, so it runs on a daemon
+    thread and the load never waits for it.
+    """
+    if not _IS_WINDOWS:
+        st_mode = path.stat().st_mode
+        if st_mode & 0o002:
+            logger.warning(
+                "SECURITY: config.local.json is world-writable (%o); "
+                "consider running: chmod 600 %s",
+                st_mode & 0o777,
+                path,
+            )
+        return
+    key = str(path)
+    with _OVERLAY_ACL_LOCK:
+        if key in _OVERLAY_ACL_IN_FLIGHT:
+            return
+        _OVERLAY_ACL_IN_FLIGHT.add(key)
+    threading.Thread(
+        target=_check_overlay_acl, args=(path,), daemon=True, name="mc-overlay-acl"
+    ).start()
+
+
+def _check_overlay_acl(path: Path) -> None:
+    """Log a warning when the shared Windows trust check refuses *path*.
+
+    Owner Rights is trusted as in the data-home walks: ``ensure_data_home`` locks the
+    data home with an owner-only DACL whose grants are ``(S-1-3-4, me)``. An
+    unreadable or partly understood DACL warns rather than reading as clean.
+    """
+    from kiro_crew import github_runner
+
+    try:
+        me_sid = platform_compat.current_user_sid()
+        if not me_sid:
+            logger.warning(
+                "SECURITY: config.local.json Windows ACL could not be verified: "
+                "the current user SID is unavailable"
+            )
+            return
+        github_runner.check_provider_path_component_windows(
+            path,
+            label="config.local.json",
+            me_sid=me_sid,
+            strict=False,
+            trust_owner_rights=True,
+        )
+    except ValueError as exc:
+        logger.warning("SECURITY: unsafe or unverifiable Windows ACL: %s", exc)
+    finally:
+        with _OVERLAY_ACL_LOCK:
+            _OVERLAY_ACL_IN_FLIGHT.discard(str(path))
+
+
 def _recording_config_reader(
     seen: list[bytes], *, overlay: bool = False
 ) -> Callable[[Path], bytes]:
@@ -211,14 +285,7 @@ def _recording_config_reader(
         if overlay:
             if not p.is_file():
                 raise FileNotFoundError(p)
-            st_mode = p.stat().st_mode
-            if st_mode & 0o002:
-                logger.warning(
-                    "SECURITY: config.local.json is world-writable (%o); "
-                    "consider running: chmod 600 %s",
-                    st_mode & 0o777,
-                    p,
-                )
+            _warn_if_overlay_permissions_unsafe(p)
         seen.append(retry_read_sharing_window(lambda: read_config_text(p), p).encode("utf-8"))
         return seen[-1]
 
