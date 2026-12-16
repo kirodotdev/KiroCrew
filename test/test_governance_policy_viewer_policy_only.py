@@ -3,7 +3,7 @@
 ``edition_locks.policy_permits`` answers its scopes from the installed ceiling
 alone, so a host profile row for one of them loads and changes nothing. The
 Security page must report what is enforced: the policy control, or
-``ungoverned`` (#52353).
+``ungoverned``.
 """
 
 from __future__ import annotations
