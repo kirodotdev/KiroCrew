@@ -100,7 +100,13 @@ OUTCOME_NON_CONGESTION = "non_congestion"
 
 
 def classify_run_outcome(info: Any) -> str:
-    """Bucket a finished run for the controller. Conservative by default."""
+    """Bucket a finished run for the controller. Conservative by default.
+
+    A stopped run (a person's Stop, or its parent's end) is a cancellation. A
+    stop leaves ``error`` unset, so the record's own ``outcome`` is what names
+    it, and a stop wins over any error text there too."""
+    if getattr(info, "outcome", None) == "stopped":
+        return OUTCOME_NON_CONGESTION
     error = str(getattr(info, "error", "") or "")
     if not error:
         return OUTCOME_SUCCESS
