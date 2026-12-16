@@ -9,8 +9,12 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+
 from kiro_crew.context_management import summarize_result
-from kiro_crew.dashboard.handlers.messaging import _spawn_result_view
+from kiro_crew.dashboard import grep_lines
+from kiro_crew.dashboard.handlers.messaging import _apply_result_view, _spawn_result_view
 
 
 class TestSummarizeResult:
@@ -79,3 +83,45 @@ class TestSpawnResultView:
         assert view == ""
         assert meta["returned_lines"] == 0
         assert meta["has_more"] is False
+
+
+class TestGrepBound:
+    """A backtracking grep must not hold the loop."""
+
+    @staticmethod
+    async def _read_while_ticking(text: str, grep: str) -> tuple[str, dict, int]:
+        request = SimpleNamespace(query={"grep": grep})
+        ticks = 0
+        reading = True
+
+        async def ticker() -> None:
+            nonlocal ticks
+            while reading:
+                await asyncio.sleep(0.01)  # flake-ok: counts loop turns, not a barrier
+                ticks += 1
+
+        task = asyncio.create_task(ticker())
+        try:
+            # In-test bound: a read the grep child does not end fails here, not at the
+            # suite timeout. It only fires while the loop runs, which the fix keeps true.
+            view, meta = await asyncio.wait_for(_apply_result_view(request, text), 30)
+        finally:
+            reading = False
+            await asyncio.wait_for(task, 5)
+        return view, meta, ticks
+
+    def test_nested_repetition_times_out_and_the_loop_keeps_running(self, monkeypatch):
+        monkeypatch.setattr(grep_lines, "GREP_TIMEOUT_SECS", 0.5)  # flake-ok: the bound under test
+        # 40 near-miss characters: about 2**40 steps, far past any test timeout in-process.
+        text = "ok line\n" + "a" * 40 + "!\nanother"
+        view, meta, ticks = asyncio.run(self._read_while_ticking(text, "(a+)+$"))
+        assert view == ""
+        assert meta["grep_error"] == grep_lines.GREP_TIMEOUT_ERROR
+        # About 50 ticks fit in the 0.5 s bound; a GIL-held match allows two or three.
+        assert ticks >= 10
+
+    def test_ordinary_grep_through_the_route_view(self):
+        view, meta, _ = asyncio.run(self._read_while_ticking("alpha\nBETA\ngamma", "beta|gam"))
+        assert view.splitlines() == ["BETA", "gamma"]
+        assert meta["matched_lines"] == 2
+        assert "grep_error" not in meta

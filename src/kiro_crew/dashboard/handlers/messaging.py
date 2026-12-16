@@ -74,6 +74,9 @@ from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
     cron_note_transition,
     recorded_cron_item,
 )
+from kiro_crew.dashboard.grep_lines import (  # noqa: F401 -- read by messaging_api.run_views
+    grep_line_indexes,
+)
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _pip_install_channel_available,
     body_not_object_error,
