@@ -8,8 +8,9 @@ settings and tokens are absent by construction, and so is ``NO_AT_BRIDGE``, whic
 would start the app with its accessibility bridge off. A toolkit switch that can
 also turn the bridge off is copied only with the value that keeps it on
 (:data:`BRIDGE_ON_VALUES`). The downloaded driver's child environment starts from
-the same allowlist (``driver_runtime/env.py``), and both Linux launch paths go
-through :func:`launch_linux.spawn_env`.
+the same allowlist (``driver_runtime/env.py``), both Linux launch paths go
+through :func:`launch_linux.spawn_env`, and the Windows launch
+(:func:`launch_windows.spawn_detached`) calls :func:`desktop_env` on ``os.environ``.
 """
 
 from __future__ import annotations
@@ -78,6 +79,22 @@ ALLOWED_NAMES: frozenset[str] = frozenset(
         "NUMBER_OF_PROCESSORS",
         "HOMEDRIVE",
         "HOMEPATH",
+        # The rest of the default Windows process environment. None holds a secret, and
+        # a launcher that expands one of them gets an empty path without it.
+        "ALLUSERSPROFILE",
+        "PUBLIC",
+        "PROGRAMW6432",
+        "COMMONPROGRAMW6432",
+        "COMMONPROGRAMFILES(X86)",
+        "COMPUTERNAME",
+        "OS",
+        "PROCESSOR_ARCHITEW6432",
+        "PROCESSOR_IDENTIFIER",
+        "PROCESSOR_LEVEL",
+        "PROCESSOR_REVISION",
+        "SESSIONNAME",
+        "LOGONSERVER",
+        "DRIVERDATA",
     }
 )
 

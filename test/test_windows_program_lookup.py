@@ -23,7 +23,7 @@ from kiro_crew import platform_compat as pc
 from kiro_crew import platform_compat_runtime as pc_runtime
 from kiro_crew.cloud import connect as cloud_connect
 from kiro_crew.cloud import login as cloud_login
-from kiro_crew.computer_use import launch_windows, windows_desktop
+from kiro_crew.computer_use import desktop_env, launch_windows, windows_desktop
 from kiro_crew.testing.wait import default_timeout
 
 NAME = "NoDefaultCurrentDirectoryInExePath"
@@ -285,7 +285,7 @@ def test_a_failed_opener_child_reads_as_the_opener_failing(monkeypatch):
     ]
 
 
-def test_a_computer_use_launch_gets_the_users_environment(monkeypatch):
+def test_a_computer_use_launch_gets_the_users_lookup_and_no_other_gateway_variable(monkeypatch):
     seen: dict[str, object] = {}
     monkeypatch.setattr(
         launch_windows,
@@ -301,7 +301,9 @@ def test_a_computer_use_launch_gets_the_users_environment(monkeypatch):
 
     launch_windows.spawn_detached(str(Path("C:/Apps/app.exe")))
 
-    assert seen["env"] == dict(os.environ)
+    assert seen["env"] == desktop_env.desktop_env(os.environ, case_insensitive=True)
+    assert "PYTEST_CURRENT_TEST" in os.environ
+    assert "PYTEST_CURRENT_TEST" not in seen["env"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows program lookup only")
