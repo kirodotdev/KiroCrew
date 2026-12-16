@@ -175,25 +175,53 @@ def test_with_nothing_held_a_claim_above_the_heavy_line_is_granted_up_to_the_lim
     assert asyncio.run(run())
 
 
+async def _behind(budget, head_weight, *claims):
+    """Queue an own-engine head of *head_weight*, then each of *claims* (name, kwargs);
+    the names granted, the head's grant and the waiters left."""
+    tasks = [asyncio.create_task(budget.acquire("head", own_engine=_heavy(head_weight)))]
+    await _settle()
+    for name, kwargs in claims:
+        tasks.append(asyncio.create_task(budget.acquire(name, **kwargs)))
+        await _settle()
+    seen = ("head" in budget._held, sorted(k for k in budget._held if k != "head"))
+    waiting = len(budget._waiters)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    return (*seen, waiting)
+
+
 @pytest.mark.parametrize("weight", [49, 60])
-def test_known_gap_a_claim_above_the_machine_ceiling_waits_and_holds_a_lean_claim_behind_it(weight):
-    """Pins today's answer, not a wish: nothing refuses a claim heavier than the
-    whole limit (48 here), so it waits and the lean claim behind it waits too."""
+def test_a_claim_above_the_machine_ceiling_holds_nobody_behind_it(weight):
     budget = _budget(48, 48)
     assert weight > budget.limit() == 48
+    lean = ("lean", {"lean": True})
+    heavy = ("heavy", {"own_engine": _heavy(8)})
+    assert asyncio.run(_behind(budget, weight, lean, heavy)) == (False, ["heavy", "lean"], 1)
 
-    async def run() -> tuple[bool, bool, int, float]:
-        head = asyncio.create_task(budget.acquire("head", own_engine=_heavy(weight)))
-        await _settle()
-        lean = asyncio.create_task(budget.acquire("lean", lean=True))
-        await _settle()
-        seen = ("head" in budget._held, "lean" in budget._held, len(budget._waiters))
-        for task in (head, lean):
-            task.cancel()
-        await asyncio.gather(head, lean, return_exceptions=True)
-        return (*seen, budget.in_use)
 
-    assert asyncio.run(run()) == (False, False, 2, 0)
+@pytest.mark.parametrize("weight", [49, 60])
+def test_known_gap_a_claim_above_the_machine_ceiling_itself_waits(weight):
+    """Pins what remains: nothing refuses it, so it waits (it holds nobody)."""
+    budget = _budget(48, 48)
+    assert asyncio.run(_behind(budget, weight)) == (False, [], 1)
+
+
+def test_a_claim_above_the_current_limit_but_under_the_machine_still_holds_the_line():
+    budget = _budget(30, 48)
+    assert 30 == budget.limit() < 40 <= 48
+    assert asyncio.run(_behind(budget, 40, ("lean", {"lean": True}))) == (False, [], 2)
+
+
+def test_with_the_machine_unknown_a_heavy_head_still_holds_the_line():
+    budget = _budget(48, 0)
+    assert asyncio.run(_behind(budget, 60, ("lean", {"lean": True}))) == (False, [], 2)
+
+
+def test_a_persons_claim_behind_an_over_ceiling_head_is_granted():
+    budget = _budget(48, 48)
+    person = ("person", {"priority": PRIORITY_PERSON})
+    assert asyncio.run(_behind(budget, 60, person)) == (False, ["person"], 1)
 
 
 # -- invariant 3: in_use stays the sum of the held weights ---------------------------

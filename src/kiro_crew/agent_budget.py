@@ -395,6 +395,8 @@ class AgentBudget:
         #: Whether the last reading was a free reading: only then may a claim weigh
         #: less than one slot (module doc).
         self._lean_priced = False
+        #: The machine's slots at the reading (0: unknown), the most a claim can ever get.
+        self._machine = 0
         #: The line under which a lean claim takes the lean price, set at the reading.
         self._lean_limit = 0.0
         #: Held keys weighing :data:`LEAN_WEIGHT`, kept as a count.
@@ -640,7 +642,7 @@ class AgentBudget:
             from kiro_crew import limits_off, platform_compat
 
             lifted = self._memory_lifted()
-            machine = self._read_machine()
+            machine = self._machine = self._read_machine()
             # A Mac's reading is never taken (module doc).
             free = NOT_READ if platform_compat.IS_MACOS else self._read_free()
             if free >= 0:
@@ -1448,7 +1450,8 @@ class AgentBudget:
                     continue
                 # Full: only a later child its parent can carry may pass the head,
                 # so the line keeps its order for everyone else.
-                ahead = max(ahead, weight)
+                if not 0 < self._machine < weight:  # above the machine it never fits: holds nobody
+                    ahead = max(ahead, weight)
                 index += 1
                 continue
             if ahead and self.in_use + ahead > limit:
