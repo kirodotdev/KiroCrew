@@ -38,8 +38,8 @@ export default function KiroCliSignInRow({
 }) {
   const { statusQuery, checkAgain, checking } = useKiroPrerequisite({ poll: false })
   const [open, setOpen] = useState(false)
-  // Set once this row's own Check sign-in again has answered: only that probe of
-  // the host, never the boot-time latch, may say the sign-in works again.
+  // Set when this row's own Check sign-in again answered signed in: only that
+  // probe of the host, never the boot-time latch, may say the sign-in works again.
   const [checked, setChecked] = useState(false)
   // Kiro Crew's own sign-in is the Crew's owner's: a teammate is not offered it.
   const { notOwner } = useViewerIsNotOwner()
@@ -63,7 +63,11 @@ export default function KiroCliSignInRow({
     ) : null
     if (!checkable && !crew) return null
     const check = (
-      <KiroCliCheckAgain installed busy={checking} onClick={() => void checkAgain().then(() => setChecked(true))} />
+      <KiroCliCheckAgain
+        installed
+        busy={checking}
+        onClick={() => void checkAgain().then(s => setChecked(!!s?.installed && !!s.authenticated))}
+      />
     )
     return (
       <div className="mt-3 flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-3">
@@ -104,7 +108,9 @@ export default function KiroCliSignInRow({
   // commands, with Check sign-in again where kiro-cli is installed and, on a relay
   // Kiro Crew's sign-in starts, the Sign in fallback.
   // A Check sign-in again that found kiro-cli signed in: the row says so and that
-  // the turn is sent again by hand, in place of the failed turn's text and buttons.
+  // the turn is sent again by hand, in place of the failed turn's text and Check
+  // button. On the relay the failed sign-in may be Kiro Crew's own, so its Sign in
+  // button (or a teammate's owner notice) stays under the line.
   if (checked && !statusQuery.isError && status?.installed && status.authenticated) {
     return (
       <Card className="mb-0 p-3 self-center w-full max-w-full min-w-0" data-testid="error-card" data-kiro-cli-sign-in="true">
@@ -112,6 +118,8 @@ export default function KiroCliSignInRow({
           <CheckCircle2 size={14} className="lucide-inline text-ok mr-1" aria-hidden="true" />
           {i18nT('pages.chat.errorCard.kiro_cli_signed_in')}
         </p>
+        {actions(false)}
+        {ownerOnly}
       </Card>
     )
   }

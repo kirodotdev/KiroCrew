@@ -87,16 +87,19 @@ export function useKiroPrerequisite({
       ? (query) => kiroPrerequisiteRefetchInterval(query.state.data, kiroGated())
       : false,
   })
-  const checkAgain = useCallback(async () => {
+  // Resolves to the explicit probe's own answer, or null when it failed or was
+  // replaced, so a caller never mistakes a later latch read for this probe.
+  const checkAgain = useCallback(async (): Promise<KiroPrerequisiteStatus | null> => {
     await queryClient.cancelQueries({ queryKey: KIRO_PREREQUISITE_KEY })
     try {
-      await queryClient.fetchQuery({
+      return await queryClient.fetchQuery({
         queryKey: KIRO_PREREQUISITE_KEY,
         queryFn: () => api.kiroPrerequisite('explicit'),
         staleTime: 0,
       })
     } catch {
       // The failure is on the shared entry: its readers render it.
+      return null
     }
   }, [queryClient])
   return { statusQuery, checkAgain, checking: statusQuery.isFetching }

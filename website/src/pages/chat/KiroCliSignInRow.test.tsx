@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import KiroCliSignInRow from './KiroCliSignInRow'
 import { api } from '../../api/client'
+import { KIRO_PREREQUISITE_KEY } from '../../hooks/useKiroPrerequisite'
 
 vi.mock('../../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../../api/client')>()
@@ -107,7 +108,23 @@ describe('KiroCliSignInRow', () => {
     expect(screen.queryByText('fallback text')).toBeNull()
     expect(screen.queryByText(SIGNED_OUT.login_command)).toBeNull()
     expect(screen.queryByRole('button', { name: /Check sign-in again/ })).toBeNull()
-    expect(screen.queryByTestId('kiro-sign-in-open')).toBeNull()
+    // On the relay the failed sign-in may be Kiro Crew's own: its Sign in stays.
+    expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
+  })
+
+  it('a failed Check again never says signed in, even when a later latch read does', async () => {
+    kiroPrerequisite.mockResolvedValueOnce(SIGNED_OUT as never)
+    const { queryClient } = renderWithProviders(<KiroCliSignInRow fallback="fallback text" />)
+    const button = await screen.findByRole('button', { name: /Check sign-in again/ }, { timeout: READ_TIMEOUT_MS })
+    kiroPrerequisite.mockRejectedValueOnce(new Error('gateway 500'))
+    fireEvent.click(button)
+    expect(await screen.findByTestId('kiro-cli-sign-in-recheck-error', {}, { timeout: READ_TIMEOUT_MS })).toBeInTheDocument()
+    // A latch read (no explicit probe) that still says signed in, like the gate's poll.
+    kiroPrerequisite.mockResolvedValue({ ...SIGNED_OUT, authenticated: true } as never)
+    await act(async () => { await queryClient.refetchQueries({ queryKey: KIRO_PREREQUISITE_KEY }) })
+    await waitFor(() => expect(screen.queryByTestId('kiro-cli-sign-in-recheck-error')).toBeNull(), { timeout: READ_TIMEOUT_MS })
+    expect(screen.queryByTestId('kiro-cli-sign-in-ok')).toBeNull()
+    expect(screen.getByText('fallback text')).toBeInTheDocument()
   })
 
   it('Check again that still reads signed out keeps the commands and no success line', async () => {
