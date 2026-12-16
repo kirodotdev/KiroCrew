@@ -795,12 +795,16 @@ async def _used_mate(homes: Homes, tmp_path: Path) -> tuple[MadeBot, AppliedDash
     return mate, board, export_archive(tmp_path / "a.zip")
 
 
-def _thread_files(mc: Path, bot: MadeBot) -> dict[str, bytes]:
+def _thread_files(mc: Path, bot: MadeBot) -> dict[str, bytes | None]:
+    """The slot's files under ``sessions/``, name -> bytes; a lock sidecar is ``None`` and never opened.
+
+    While the conversation log holds a sidecar's lock, Windows refuses to read it.
+    """
     sessions = mc / "sessions"
     if not sessions.is_dir():
         return {}
     return {
-        p.name: p.read_bytes()
+        p.name: None if p.name.endswith(".lock") else p.read_bytes()
         for p in sessions.iterdir()
         if p.is_file() and p.name.startswith(f"dashboard_{bot.slot_key}")
     }
@@ -1159,6 +1163,29 @@ async def test_remove_when_free_raises_any_other_error_at_once() -> None:
         await remove_when_free(remove)
 
     assert len(calls) == 1
+
+
+def test_thread_files_lists_a_lock_sidecar_without_opening_it(tmp_path, monkeypatch) -> None:
+    bot = MadeBot(name="Atlas", slug="atlas", member_id="m-1", store="atlas-mem", workspace="atlas")
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    stem = f"dashboard_{bot.slot_key}"
+    (sessions / f"{stem}.jsonl").write_bytes(b"chat")
+    (sessions / f"{stem}.jsonl.lock").write_bytes(b"")
+
+    def refusing(real):
+        def opened(path, *args, **kwargs):
+            if isinstance(path, (str, bytes, os.PathLike)) and os.fsdecode(path).endswith(".lock"):
+                raise PermissionError(13, "Permission denied")
+            return real(path, *args, **kwargs)
+
+        return opened
+
+    monkeypatch.setattr(Path, "open", refusing(Path.open))
+    monkeypatch.setattr("builtins.open", refusing(open))
+    monkeypatch.setattr(os, "open", refusing(os.open))
+
+    assert _thread_files(tmp_path, bot) == {f"{stem}.jsonl": b"chat", f"{stem}.jsonl.lock": None}
 
 
 @pytest.mark.asyncio
