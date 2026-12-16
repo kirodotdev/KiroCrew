@@ -10,8 +10,9 @@ map into the next daemon's environment.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import logging
-from typing import TYPE_CHECKING, Collection, Mapping
+from typing import TYPE_CHECKING, Any, Collection, Mapping
 
 from kiro_crew.mcp_gateway.launch_approval import target_env_stem, target_stem
 
@@ -50,11 +51,13 @@ def changed_entries(
 
 async def replace_targets(
     manager: GatewayManager, servers: Collection[str], new_env: Mapping[str, str]
-) -> bool:
-    """Send ``replace-targets`` for *servers*; True iff the daemon swapped them.
+) -> dict[str, Any] | None:
+    """Send ``replace-targets`` for *servers*; the daemon's reply iff it swapped them.
 
     *new_env* is the whole new target map; only the entries of *servers* are sent.
-    On success the manager's spec takes *new_env*, so a respawn uses it.
+    On success the manager's spec takes *new_env*, so a respawn uses it, and the
+    reply names the sessions whose stubs registered for *servers*
+    (:func:`chats_to_reset` reads it).
     """
     stems = {target_stem(s) for s in servers}
     targets = {k: v for k, v in new_env.items() if target_env_stem(k) in stems}
@@ -67,6 +70,37 @@ async def replace_targets(
             ", ".join(sorted(servers)),
             (reply or {}).get("reason") or (reply or {}).get("type") or "no answer",
         )
-        return False
+        return None
     manager._spec = dataclasses.replace(manager._spec, mcp_target_env=dict(new_env))
-    return True
+    return reply
+
+
+def chats_to_reset(sessions: Any, reply: Mapping[str, Any]) -> list[str]:
+    """The open chats a target swap must reset: those that may hold a stub of a changed server.
+
+    A chat's stub that registered before the swap re-attaches under its old pool
+    key, so it would keep the old launch, args and env (and a changed handshake
+    is refused for good). The daemon's reply names the sessions whose stubs
+    registered for the swapped servers, by the digest of their stub session
+    token. Every other chat keeps its MCP servers. A chat this cannot place is
+    reset, as before the swap existed: one whose provider carries no token, one
+    the daemon's ledger lost (``unplaced``), and every chat when the ledger may
+    have forgotten one (``complete`` false).
+    """
+    mounted = set(reply.get("mounted") or ()) | set(reply.get("unplaced") or ())
+    complete = reply.get("complete") is True
+    keys: list[str] = []
+    for key in sorted(sessions.session_keys()):
+        provider = sessions.get_provider(key)
+        if provider is None:
+            continue
+        inner = getattr(provider, "client", None) or getattr(provider, "_client", None) or provider
+        token = getattr(inner, "session_identity_token", "")
+        if (
+            not complete
+            or not isinstance(token, str)
+            or not token
+            or hashlib.sha256(token.encode("utf-8", "replace")).hexdigest() in mounted
+        ):
+            keys.append(key)
+    return keys

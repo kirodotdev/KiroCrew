@@ -923,6 +923,20 @@ async def _apply_replace_targets(
         logger.warning("gatewayd: replace-targets refused: %s", refusal)
         facade._audit_replace_targets(peer_pid, [], "denied", refusal)
         return {"type": "replace-targets-rejected", "reason": refusal}
+    # Which sessions' stubs registered for these servers, read from the mount
+    # ledger before the swap. An open chat that holds one re-attaches under its
+    # old pool key and would keep the old launch, args and env, so the gateway
+    # resets exactly those chats. A session whose list overflowed or was
+    # evicted cannot prove it holds none, and is named too.
+    # The ledger keeps a name cut to its cap, so the match cuts it the same way.
+    cap = _identity._MOUNT_NAME_CAP
+    names = {n[:cap] for s in servers for n in (s, mcp_server_alias(s))}
+    mounted = sorted(k for k, held in _identity._SESSION_MOUNTS.items() if names & set(held))
+    unplaced = sorted(
+        set(_identity._SESSION_MOUNTS_OVERFLOWED) | set(_identity._SESSION_MOUNTS_EVICTED)
+    )
+    # Evicted keys are kept up to a bound; past it a session may be forgotten.
+    complete = len(_identity._SESSION_MOUNTS_EVICTED) < _identity._MAX_EVICTED_KEYS
     # New entries first, then the stale ones are emptied, never removed: a
     # resolver thread copying ``os.environ`` meanwhile would raise on a key that
     # vanished under it, and ``_target_spec`` already skips an empty value.
@@ -946,6 +960,9 @@ async def _apply_replace_targets(
         "servers": servers,
         "evicted": evicted,
         "draining": draining,
+        "mounted": mounted,
+        "unplaced": unplaced,
+        "complete": complete,
     }
 
 

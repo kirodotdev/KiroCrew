@@ -996,7 +996,8 @@ def test_one_shared_servers_launch_edit_does_not_restart_the_broker(tmp_path, to
 
     The running daemon swaps just that server's target, so the broker is not
     restarted (no ``launch_approved`` apply, which resets every chat), and the
-    other shared server is not named.
+    other shared server is not named. Which chats the swap resets is
+    ``test_mcp_broker_replace_targets.py``'s.
     """
     applied: list[bool] = []
     orch = _watch_orch(applied)
@@ -1006,8 +1007,6 @@ def test_one_shared_servers_launch_edit_does_not_restart_the_broker(tmp_path, to
 
     assert orch.replaced == [["srv"]]
     assert True not in applied
-    # Chats that apply an MCP change at their next turn are marked; none is reset.
-    assert orch.marked
 
 
 def test_a_launch_edit_the_daemon_cannot_swap_still_restarts_the_broker(tmp_path, toggle_home):

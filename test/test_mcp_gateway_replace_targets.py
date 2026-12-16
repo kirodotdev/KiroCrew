@@ -15,6 +15,7 @@ import os
 import shlex
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -23,7 +24,11 @@ from test_mcp_gateway_recycle_server import _backend, _key
 from kiro_crew.mcp_gateway import launch_approval, rewriter
 from kiro_crew.mcp_gateway.daemon import control
 from kiro_crew.mcp_gateway.pool import BackendPool
-from kiro_crew.mcp_gateway.target_replace import changed_entries, replace_targets
+from kiro_crew.mcp_gateway.target_replace import (
+    changed_entries,
+    chats_to_reset,
+    replace_targets,
+)
 
 _CMD = sys.executable
 _PREFIX = "KIROCREW_MCP_TARGET_"
@@ -187,6 +192,55 @@ async def test_only_the_owning_gateway_may_swap_a_target(routed, approved, owner
     assert alpha.shutdown.await_count == 0
 
 
+@pytest.fixture
+def ledger(monkeypatch):
+    """A fresh mount ledger, so the reply names only this test's sessions."""
+    from collections import OrderedDict
+
+    from kiro_crew.mcp_gateway.daemon import identity
+
+    monkeypatch.setattr(identity, "_SESSION_MOUNTS", OrderedDict())
+    monkeypatch.setattr(identity, "_SESSION_MOUNTS_OVERFLOWED", set())
+    monkeypatch.setattr(identity, "_SESSION_MOUNTS_EVICTED", OrderedDict())
+    return identity
+
+
+@pytest.mark.asyncio
+async def test_the_reply_names_the_sessions_that_used_the_server(routed, approved, owner, ledger):
+    """The gateway resets exactly these chats; a lost or overflowed one is named as unplaced."""
+    approved["ALPHA"] = [["-V"]]
+    ledger._record_session_mount({"stub_session_token": "tok-used", "server_name": "alpha"})
+    ledger._record_session_mount({"stub_session_token": "tok-other", "server_name": "beta"})
+    ledger._SESSION_MOUNTS_OVERFLOWED.add(ledger._mount_key("tok-full"))
+    pool, _alpha, _beta = await _pool_with_both()
+    writer = _writer()
+
+    frame = {"type": "replace-targets", "servers": ["alpha"], "targets": _entries("ALPHA", "-V")}
+    await control._serve_control_frame(frame, writer, pool)
+
+    reply = _reply(writer)
+    assert reply["mounted"] == [ledger._mount_key("tok-used")]
+    assert reply["unplaced"] == [ledger._mount_key("tok-full")]
+    assert reply["complete"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_long_server_name_is_matched_as_the_ledger_cut_it(
+    routed, approved, owner, ledger, monkeypatch
+):
+    """The ledger keeps a name cut to its cap; the match cuts it the same way."""
+    approved["ALPHA"] = [["-V"]]
+    monkeypatch.setattr(ledger, "_MOUNT_NAME_CAP", 3)
+    ledger._record_session_mount({"stub_session_token": "tok-used", "server_name": "alpha"})
+    pool, _alpha, _beta = await _pool_with_both()
+    writer = _writer()
+
+    frame = {"type": "replace-targets", "servers": ["alpha"], "targets": _entries("ALPHA", "-V")}
+    await control._serve_control_frame(frame, writer, pool)
+
+    assert _reply(writer)["mounted"] == [ledger._mount_key("tok-used")]
+
+
 @pytest.mark.asyncio
 async def test_a_server_with_a_private_backend_is_left_to_the_restart(routed, approved, owner):
     """A drain leaves a connection-private backend alone, so it would keep the old launch."""
@@ -208,6 +262,33 @@ async def test_a_server_with_a_private_backend_is_left_to_the_restart(routed, ap
     assert "connection-private" in reply["reason"]
     assert _targets_now() == routed
     assert alpha.shutdown.await_count == 0
+
+
+def test_chats_to_reset_keeps_only_the_chats_it_can_place_as_unused():
+    import hashlib
+
+    class _Sessions:
+        tokens = {"used": "t1", "other": "t2", "lost": "t3", "claude": ""}
+
+        def session_keys(self):
+            return frozenset(self.tokens)
+
+        def get_provider(self, key):
+            # The ACP providers keep the token on their client.
+            return SimpleNamespace(client=SimpleNamespace(session_identity_token=self.tokens[key]))
+
+    def digest(token):
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    reply = {"mounted": [digest("t1")], "unplaced": [digest("t3")], "complete": True}
+    assert chats_to_reset(_Sessions(), reply) == ["claude", "lost", "used"]
+    # A ledger that may have forgotten a session cannot prove any chat unused.
+    assert chats_to_reset(_Sessions(), {**reply, "complete": False}) == [
+        "claude",
+        "lost",
+        "other",
+        "used",
+    ]
 
 
 def test_a_swap_applies_only_when_nothing_else_moved():
@@ -246,7 +327,7 @@ async def test_the_manager_takes_the_new_map_only_when_the_daemon_did():
         return {"type": "replace-targets-rejected", "reason": "no"}
 
     manager._control_roundtrip = _refused  # type: ignore[method-assign]
-    assert await replace_targets(manager, ["alpha"], new) is False
+    assert await replace_targets(manager, ["alpha"], new) is None
     assert manager._spec.mcp_target_env == old
     # Only alpha's entries go on the wire.
     assert sent[0]["targets"] == _entries("ALPHA", "-c", "1")
@@ -255,6 +336,6 @@ async def test_the_manager_takes_the_new_map_only_when_the_daemon_did():
         return {"type": "targets-replaced", "servers": frame["servers"]}
 
     manager._control_roundtrip = _took  # type: ignore[method-assign]
-    assert await replace_targets(manager, ["alpha"], new) is True
+    assert (await replace_targets(manager, ["alpha"], new) or {}).get("type") == "targets-replaced"
     # A watchdog respawn now bakes the new map.
     assert manager._spec.mcp_target_env == new
