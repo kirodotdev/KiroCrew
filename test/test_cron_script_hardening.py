@@ -9,7 +9,11 @@ request. The other files of this split are described in ``test_cron_script.py``.
 
 from __future__ import annotations
 
+import logging
 import os
+import shutil
+import sys
+import tempfile
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -20,7 +24,9 @@ from cron_script_helpers import (  # noqa: F401 -- the autouse fixtures register
 from own_thread_patch_helpers import patch_on_this_thread
 from redaction_structured_cases import github_classic
 
+from kiro_crew import cron_script as cron_facade
 from kiro_crew import platform_compat as pc
+from kiro_crew import sandbox_windows_launcher as launcher
 from kiro_crew.cron_script import (
     _MAX_BAD_OUTPUT_HEAD,
     _MAX_SCRIPT_OUTPUT_TAIL,
@@ -797,6 +803,70 @@ class TestResolveInternalSecret:
         ):
             run_script_sandboxed("/f.py:run", "j1", "", timeout=30)
         assert captured["secret"] == "realsecret"
+
+
+def _secret_file_seen_by_the_child(tmp_path) -> dict:
+    """Run a script cron and report the secret file as the child finds it at spawn."""
+    (tmp_path / ".local_secret").write_text("realsecret\n")
+    seen: dict = {}
+
+    def fake_popen(argv, **kwargs):
+        seen["path"] = kwargs["env"]["_KIROCREW_SECRET_FILE"]
+        seen["secret"] = open(seen["path"]).read()
+        if sys.platform == "win32":
+            advapi32, kernel32 = launcher._win()
+            handle, _is_dir = launcher.open_entry(kernel32, seen["path"])
+            try:
+                seen["label"] = launcher.read_label(advapi32, handle)
+            finally:
+                launcher.close_entry(kernel32, handle)
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.communicate.return_value = ('{"status": "ok"}', "")
+        return proc
+
+    env = {k: v for k, v in os.environ.items() if k != "KIROCREW_INTERNAL_SECRET"}
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch("kiro_crew.config.loader.config_dir", return_value=tmp_path),
+        patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
+        patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
+        patch("subprocess.Popen", side_effect=fake_popen),
+    ):
+        run_script_sandboxed("/f.py:run", "j1", "")
+    return seen
+
+
+class TestTheSecretFileIsOutOfLowIntegrityReach:
+    """On Windows a Low-integrity process of the same account cannot read the secret file."""
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="integrity labels are Windows only")
+    def test_the_file_is_born_under_the_harness_mask_s_hide_label(self, tmp_path):
+        seen = _secret_file_seen_by_the_child(tmp_path)
+        assert seen["secret"] == "realsecret"
+        assert launcher.label_matches(seen["label"], launcher.HIDE, False)
+        assert not os.path.exists(os.path.dirname(seen["path"]))
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="the path every other platform keeps")
+    def test_elsewhere_the_file_stays_in_the_temp_dir(self, tmp_path):
+        seen = _secret_file_seen_by_the_child(tmp_path)
+        assert os.path.dirname(seen["path"]) == tempfile.gettempdir()
+        assert not os.path.exists(seen["path"])
+
+    def test_a_folder_that_cannot_be_labelled_is_used_as_it_is(self, monkeypatch, caplog):
+        def refuse():
+            raise OSError(5, "the Win32 calls are not available")
+
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(launcher, "_win", refuse)
+        with caplog.at_level(logging.WARNING, logger=cron_facade.logger.name):
+            folder = cron_facade._secret_file_dir()
+        assert folder is not None
+        try:
+            assert os.path.isdir(folder)
+            assert "could not label the script cron's secret folder" in caplog.text
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 class TestPostKillDrainTimeoutHardening:

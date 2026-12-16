@@ -409,8 +409,9 @@ by default:
   around the files.
 - Use Codex, OpenCode or Copilot CLI, behind the
   [harness mask](#codex-opencode-and-copilot-cli-the-harness-mask), which keeps
-  the data folder's secrets unreadable. One gap remains open while a script cron
-  runs.
+  the data folder's secrets unreadable. The copy of the local secret that a
+  script cron run puts in `%TEMP%` is unreadable to it too, unless its folder
+  cannot be labelled; the gateway log then warns.
 - Declare the opt-out above. It refuses KAS chat and the spawns listed above;
   it does not confine them.
 - Run Kiro Crew in a Linux VM, or in WSL 2 with
@@ -681,7 +682,9 @@ Which files get it is a rule, not a list: every file passed to
 includes the token signing key, refresh-token state, per-app secrets, snapshot
 tarballs, `.env` (chat-channel tokens), and the vault's key `.vault\.vault_key`
 and store `.vault\secrets.enc`. The cron internal-secret temp file gets it
-too, in `%TEMP%` (`kirocrew_secret_*`, there only while a script cron runs).
+too. It sits in a folder of its own in `%TEMP%` (`kirocrew_secret_*`, there
+only while a script cron runs), whose integrity label refuses reads from below
+Medium integrity, as the harness mask's labels do.
 The remote-workspace relay token file (`<name>.relay`, in the session's scratch
 directory) gets the same two grants, applied directly rather than through those
 helpers.
