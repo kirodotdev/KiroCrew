@@ -379,11 +379,10 @@ class TestSelfServedCommand:
 
         shim, target = self._shim(tmp_path, "opencode-ai/bin/opencode")
         monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
-        monkeypatch.setattr(launch_mod, "_resolve_node_for_script", lambda script: None)
         monkeypatch.setattr(launch_mod.shutil, "which", lambda name, path=None: "/opt/node")
         assert launch_mod.self_served_command(ACP_BACKEND_OPENCODE, str(shim)) == [
             "/opt/node",
-            str(target),
+            str(target.resolve()),
         ]
 
     def test_a_script_entry_with_no_node_keeps_the_shim(self, tmp_path, monkeypatch):
@@ -391,7 +390,6 @@ class TestSelfServedCommand:
 
         shim, _target = self._shim(tmp_path, "opencode-ai/bin/opencode")
         monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
-        monkeypatch.setattr(launch_mod, "_resolve_node_for_script", lambda script: None)
         monkeypatch.setattr(launch_mod.shutil, "which", lambda name, path=None: None)
         assert launch_mod.self_served_command(ACP_BACKEND_OPENCODE, str(shim)) == [str(shim)]
 

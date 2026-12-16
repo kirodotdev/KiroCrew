@@ -288,6 +288,30 @@ def _npm_windows_shim_target(shim: str, bin_name: str, package_target: Path) -> 
     return str(target) if target.is_file() else None
 
 
+def _npm_windows_shim_argv(
+    shim: str, bin_name: str, package_entry: Path, search_path: str
+) -> list[str] | None:
+    """The argv that runs what an npm Windows ``.cmd`` shim launches, with no ``cmd.exe``.
+
+    ``None`` off Windows and when *shim* is not a ``.cmd``/``.bat`` npm wrote for
+    *bin_name* (:func:`_npm_windows_shim_target`). Otherwise a ``.exe`` target runs as
+    it is, and a script target runs under the ``node.exe`` beside the shim, as the
+    shim itself would pick, else the ``node`` on *search_path*; ``[]`` when there is
+    none. Blocking (stats files).
+    """
+    if not platform_compat.IS_WINDOWS or Path(shim).suffix.casefold() not in (".cmd", ".bat"):
+        return None
+    target = _npm_windows_shim_target(shim, bin_name, package_entry)
+    if target is None:
+        return None
+    resolved = str(Path(target).resolve())
+    if Path(resolved).suffix.casefold() == ".exe":
+        return [resolved]
+    beside = Path(shim).parent / "node.exe"
+    node = str(beside) if beside.is_file() else shutil.which("node", path=search_path)
+    return [node, resolved] if node else []
+
+
 def self_served_command(backend: str, binary: str) -> list[str]:
     """The argv prefix that runs *backend*'s resolved *binary* without ``cmd.exe``.
 
@@ -295,36 +319,23 @@ def self_served_command(backend: str, binary: str) -> list[str]:
     ``CreateProcess`` starts a ``.cmd`` through ``cmd.exe``. ``cmd.exe`` cannot keep a
     UNC working directory: it runs in ``%SystemRoot%`` instead, so a config read-back
     started there resolves no project layer for a mapped-drive project. For a row with
-    ``npm_bin_entries``, a shim npm wrote (:func:`_npm_windows_shim_target`) becomes
-    the file it launches: a ``.exe`` runs as it is, any other entry is a Node script
-    run by the ``node.exe`` beside the shim, as the shim itself prefers, else the node
-    the other npm adapters find.
+    ``npm_bin_entries``, such a shim becomes the file it launches
+    (:func:`_npm_windows_shim_argv`).
 
     ``[binary]`` off Windows, for anything that is not such a shim, and when no node
     is found for a script entry, which is the shim launch as before. Blocking (stats
     files); callers run it off the loop.
     """
-    shim = Path(binary)
-    if not platform_compat.IS_WINDOWS or shim.suffix.lower() not in (".cmd", ".bat"):
-        return [binary]
-    launch = launch_for(backend)
-    for entry in launch.npm_bin_entries:
-        target = _npm_windows_shim_target(binary, launch.binary, Path(entry))
-        if target is None:
-            continue
-        if Path(target).suffix.lower() == ".exe":
-            return [target]
-        # Function-local: this module binds no ``augmented_path`` of its own, so the
-        # ladders' reads of the client's one stay the only ones.
-        from kiro_crew.env import augmented_path
+    # Function-local: this module binds no ``augmented_path`` of its own, so the
+    # ladders' reads of the client's one stay the only ones.
+    from kiro_crew.env import augmented_path
 
-        beside = shim.parent / "node.exe"
-        node = (
-            (str(beside) if beside.is_file() else None)
-            or _resolve_node_for_script(target)
-            or shutil.which("node", path=augmented_path(os.environ.get("PATH", "")))
-        )
-        return [node, target] if node else [binary]
+    launch = launch_for(backend)
+    search_path = augmented_path(os.environ.get("PATH", ""))
+    for entry in launch.npm_bin_entries:
+        argv = _npm_windows_shim_argv(binary, launch.binary, Path(entry), search_path)
+        if argv is not None:
+            return argv or [binary]
     return [binary]
 
 
@@ -455,16 +466,10 @@ def _resolve_node_adapter_argv(
         candidates.append(on_path)
 
     for script in candidates:
-        shim_target = (
-            _npm_windows_shim_target(script, bin_name, package_entry)
-            if platform_compat.IS_WINDOWS and Path(script).suffix.casefold() in (".cmd", ".bat")
-            else None
-        )
-        if shim_target:
-            beside = Path(script).parent / "node.exe"
-            shim_node = str(beside) if beside.is_file() else shutil.which("node", path=search_path)
-            if shim_node:
-                return [shim_node, str(Path(shim_target).resolve())], search_path
+        shim_argv = _npm_windows_shim_argv(script, bin_name, package_entry, search_path)
+        if shim_argv is not None:
+            if shim_argv:
+                return shim_argv, search_path
             continue
         resolved = str(Path(script).resolve())
         node = _resolve_node_for_script(resolved)

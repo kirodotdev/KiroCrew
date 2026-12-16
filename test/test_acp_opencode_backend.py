@@ -799,6 +799,7 @@ def test_a_windows_npm_shim_is_replaced_by_its_exe_in_every_child(monkeypatch, t
     rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
     rig.BIN = str(shim)
     plan = rig.run()
+    exe = exe.resolve()
     assert rig.args_of("wrap_version")[0] == [str(exe), "--version"]
     assert rig.args_of("wrap_readback")[0] == [
         str(exe),

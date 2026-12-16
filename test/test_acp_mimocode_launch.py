@@ -212,7 +212,7 @@ def test_a_windows_npm_shim_is_replaced_by_node_and_its_script(monkeypatch, tmp_
     rig = _MimoCodeLaunchRig(monkeypatch, tmp_path)
     rig.BIN = str(shim)
     plan = rig.run()
-    command = [str(node), str(script)]
+    command = [str(node), str(script.resolve())]
     assert rig.event("wrap_version")[2][0] == [*command, "--version"]
     assert rig.event("wrap_readback")[2][0] == [*command, "debug", "config"]
     assert plan.argv == [*command, "acp"]
