@@ -8528,7 +8528,10 @@ start a CRLF line ending gets no segments either: PowerShell ends a statement
 there, and bash reads it as part of a word. A command holding a typographic quote
 (U+2018 to U+201E), which PowerShell reads as a quote and the splitter as text,
 matches no grant (`matches_trusted_pattern`); it keeps its segments, so a
-`confirm_tools` pattern is still matched against each one.
+`confirm_tools` pattern is still matched against each one. No grant covers a
+command with a `(` outside quotes in either reading, since PowerShell runs the
+command inside it first (`matches_trusted_pattern`): `type (Get-Date)` asks,
+while `dir "C:\Program Files (x86)"` keeps its `dir *` grant.
 
 **Child-fidelity split: identity vs arguments.** A backend-subagent permission
 event whose structured params never reached the tool_call cache is low-fidelity
