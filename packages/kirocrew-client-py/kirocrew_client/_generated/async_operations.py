@@ -1097,6 +1097,32 @@ async def decide_owner_approval(
     return result
 
 
+async def list_owner_artifact_versions(
+    t: AsyncTransport,
+    artifact_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.OwnerArtifactVersions:
+    """An artifact's versions (Owner view)
+
+    Proposed amendment, 2026-12-15. Every version number an artifact of any kind keeps, in one answer with no paging. It returns the same body as GET /api/artifacts/{slug}/versions, from the same handler. The dashboard's version list reads it while the crew_api_data feature preview is on. A malformed id is 400 and an id no artifact has is 404. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerArtifactVersions = await t.call(
+        "GET",
+        "/v1/crew/owner/artifacts/{artifact_id}/versions",
+        path_params={"artifact_id": artifact_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerArtifactVersions},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 404: m.Error},
+    )
+    return result
+
+
 async def list_owner_bots(
     t: AsyncTransport, *, crew_api_version: str | None = None, x_request_id: str | None = None
 ) -> m.BotRoster:

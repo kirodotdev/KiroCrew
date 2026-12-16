@@ -346,6 +346,17 @@ export const PREVIEW_CREW_CLIENT = `${PREVIEW_FLAG_PREFIX}crew-client`
 export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-status`
 
 /**
+ * Dashboard pages read through the Crew API: a page this switch covers reads its
+ * data from the Crew API's Owner route instead of its `/api/*` route, and falls
+ * back to the `/api/*` route when the Owner route refuses the caller
+ * (`owner_only`, a Shared Crew teammate). Today it covers an artifact's version
+ * list (`api.artifactVersions`). The Owner route serves the same handler, so the
+ * page shows the same thing. Default OFF, and OFF is every page reading `/api/*`
+ * as it does on `main`.
+ */
+export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -380,6 +391,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CREW_CLIENT,
   PREVIEW_CREW_REPLY_STATUS,
   PREVIEW_USAGE_LIMIT_WINDOWS,
+  PREVIEW_CREW_API_DATA,
 ]
 
 /**
