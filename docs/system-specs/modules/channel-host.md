@@ -53,6 +53,21 @@ it, and runs `e2e_fake_slack.py` and `e2e_files.py` against the built binary (th
 run it when `SERVER_COMMAND` holds its argv as a JSON list) on every change to
 either server, the channel host or those scripts.
 
+Each platform wheel (`build-platform-wheels.yml`: Linux x86_64 and aarch64, macOS
+arm64 and x86_64) carries the Rust build at
+`kirocrew_channel_slack/bin/kirocrew-channel-slack`
+(`scripts/kas_platform_wheel.py --channel-slack-bin`), with the license and notice
+texts of every crate it is built from beside it in `THIRD-PARTY-NOTICES.txt`
+(`packaging/slack_rs_notices.py`, which fails the leg when a crate has no license
+file). The Linux legs build it in the
+digest-pinned `manylinux_2_28` image, so it needs no glibc past the 2.28 floor the
+wheel's tag promises, and a gate fails the leg when `objdump -T` shows a later
+`GLIBC_` version. `python -m kirocrew_channel_slack` execs it only when the entry's
+`env` sets `SLACK_RUST_SERVER=1` and it is there and executable; otherwise (the
+default, the pure wheel, Windows, a source checkout) the Python server runs, so an
+entry's `command` is the same everywhere. The build stays opt-in until it has run
+against real Slack on each platform wheel.
+
 ## What the bot sees
 
 A bot gets a channel's tools only when its agent spec lists the stdio facade for
