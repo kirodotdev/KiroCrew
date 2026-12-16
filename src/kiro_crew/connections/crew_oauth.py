@@ -41,6 +41,15 @@ from kiro_crew.connections.callback_timing import _CALLBACK_PAGE_WAIT_SECS
 
 logger = logging.getLogger(__name__)
 
+
+def _names_localhost(redirect: str) -> bool:
+    """Does *redirect* name ``localhost``, which a client may reach on ``[::1]``?"""
+    try:
+        return urllib.parse.urlsplit(redirect).hostname == "localhost"
+    except ValueError:
+        return False
+
+
 #: The switch: the feature preview ``dashboard.feature_previews.crew_oauth``
 #: (Settings > Feature previews), the only key read: a hand-edited
 #: ``connections.crew_oauth`` turns nothing on.
@@ -166,11 +175,15 @@ def _group_lock(slug: str) -> asyncio.Lock:
 
 
 class CrewOAuthError(Exception):
-    """A failure with a coarse, value-free code (``needs_auth``, ``exchange_failed``…)."""
+    """A failure with a coarse, value-free code (``needs_auth``, ``exchange_failed``…).
 
-    def __init__(self, code: str) -> None:
+    *port* is set only on ``callback_port_busy``: the loopback port that would not bind.
+    """
+
+    def __init__(self, code: str, *, port: int | None = None) -> None:
         super().__init__(code)
         self.code = code
+        self.port = port
 
 
 _NOT_CODE_CHARS = re.compile(r"[^A-Za-z0-9_.-]")
@@ -852,7 +865,7 @@ class SignIn:
             if own is not None:
                 # The owner's app registered its own loopback redirect: bind that
                 # port, for this one consent only.
-                await self._bind(*own)
+                await self._bind(*own, localhost=_names_localhost(self._redirect))
             else:
                 # One port for every DCR sign-in (or the gateway's own public
                 # route); ``state`` routes the callback here.
@@ -871,7 +884,9 @@ class SignIn:
         if not redirect:
             raise CrewOAuthError("client_not_configured")
         auth = provider["auth"]  # type: ignore[index]
-        await self._bind(int(auth["redirect_port"]), CALLBACK_PATH)
+        await self._bind(
+            int(auth["redirect_port"]), CALLBACK_PATH, localhost=_names_localhost(redirect)
+        )
         self._client = client
         self._redirect = redirect
         self.url = authorize_url(
@@ -879,8 +894,12 @@ class SignIn:
         )
         return self.url
 
-    async def _bind(self, port: int, path: str) -> None:
-        """Hold this consent's own callback listener on loopback *port*."""
+    async def _bind(self, port: int, path: str, *, localhost: bool = False) -> None:
+        """Hold this consent's own callback listener on loopback *port*.
+
+        A *localhost* redirect holds ``[::1]:<port>`` as well, since a client may
+        try that address first; with no IPv6 loopback it keeps ``127.0.0.1`` alone.
+        """
         from aiohttp import web
 
         from kiro_crew.connections.crew_oauth_dcr import titled_page
@@ -909,8 +928,44 @@ class SignIn:
             )
             await self._runner.cleanup()
             self._runner = None
-            raise CrewOAuthError("callback_port_busy") from None
+            raise CrewOAuthError("callback_port_busy", port=port) from None
         self.bound_port = int(self._runner.addresses[0][1])
+        if localhost:
+            await self._bind_v6(self.bound_port)
+
+    async def _bind_v6(self, port: int) -> None:
+        """Hold ``[::1]:<port>`` beside the ``127.0.0.1`` listener, or none without IPv6.
+
+        Any other failure, a held port included, stops the sign-in rather than
+        leave ``[::1]:<port>`` to another process.
+        """
+        from aiohttp import web
+
+        from kiro_crew.dashboard import server
+        from kiro_crew.dashboard.entry_gate import _bind_ipv6_loopback
+
+        sock = None
+        try:
+            # The socket is bound here, not by TCPSite: asyncio's create_server
+            # drops EADDRNOTAVAIL and raises an OSError with no errno, which would
+            # read as a held port on a host without IPv6 loopback.
+            sock = await _bind_ipv6_loopback(server._bind_once, port)
+            if sock is None:
+                return
+            await web.SockSite(self._runner, sock).start()
+        except OSError as exc:
+            if sock is not None:
+                sock.close()
+            logger.warning(
+                "Crew OAuth loopback bind refused for %s: port %d on ::1, errno=%s",
+                self.slug,
+                port,
+                exc.errno,
+            )
+            await self._runner.cleanup()
+            self._runner = None
+            self.bound_port = 0
+            raise CrewOAuthError("callback_port_busy", port=port) from None
 
     def _iss_trusted(self, iss: str | None) -> bool:
         """RFC 9207: does the callback's ``iss`` fit this sign-in's authorization server?"""
@@ -1424,7 +1479,10 @@ async def _start_mint_row(
     try:
         url = await sign_in.start()
     except CrewOAuthError as exc:
-        await _set_row(row, token, {"state": "failed", "reason": f"crew_oauth_{exc.code}"})
+        failed: dict[str, Any] = {"state": "failed", "reason": f"crew_oauth_{exc.code}"}
+        if exc.port is not None:
+            failed["port"] = exc.port
+        await _set_row(row, token, failed)
         _audit("connections_crew_oauth_sign_in", "error", slug, exc.code)
         return token
     from kiro_crew.security import oauth_url_contains_credential

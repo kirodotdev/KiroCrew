@@ -4,7 +4,7 @@ A starter is the Bot owner's own text. It is shown as a button on the Bot's empt
 chat and a press sends it as the person's first message, so it is cleaned as the
 Bot's display name is (control and format characters removed, whitespace collapsed),
 refused when credential-shaped as its description is, and bounded in length and in
-how many a Bot keeps. Unlike a display name, it keeps an emoji newer than this
+how many a Bot keeps. Like a display name, it keeps an emoji newer than this
 Python's Unicode table: a code point in the emoji blocks (U+1F000..U+1FAFF) that the
 table calls unassigned is let through, so a new emoji saves as typed.
 
@@ -26,28 +26,17 @@ boot, keep a credential-shaped value out.
 
 from __future__ import annotations
 
-import unicodedata
 from typing import NamedTuple
 
 # The display name's own cleaner, from its light home: the config load runs this, and
 # kiro_crew.members would pull the roster and hook graph into every server's floor.
-from kiro_crew.control_chars import _strip_controls
+from kiro_crew.control_chars import _named_dropped, _strip_controls, _strip_keeping_new_emoji
 from kiro_crew.external_text import external_text_requires_redaction
 
 #: How many starters a Bot keeps. Four stacked buttons fit an empty chat on a phone.
 STARTER_MAX_COUNT = 4
 #: The longest starter, in characters, once it is cleaned.
 STARTER_MAX_CHARS = 120
-
-#: The emoji blocks. A code point here that this Python's Unicode table calls unassigned
-#: may be an emoji added since (Unicode 16.0 added U+1FAE9), so a starter keeps it.
-_EMOJI_BLOCKS = range(0x1F000, 0x1FB00)
-
-#: Besides every control character, what a save names when the cleaning takes it out:
-#: the joiners (U+200C, U+200D, U+2060) and the bidi controls.
-_NAMED = frozenset(
-    "\u200c\u200d\u2060\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
-)
 
 
 class LeftOut(NamedTuple):
@@ -85,32 +74,6 @@ class CleanedStarters(NamedTuple):
     left_out: list[LeftOut | DroppedCharacters]
 
 
-def _clean(raw: str) -> str:
-    """*raw* cleaned as a display name is, except that a newer emoji stays."""
-    return "".join(
-        (
-            ch
-            if ord(ch) in _EMOJI_BLOCKS and unicodedata.category(ch) == "Cn"
-            else _strip_controls(ch, keep_newlines=False)
-        )
-        for ch in raw
-    )
-
-
-def _dropped(raw: str) -> tuple[str, ...]:
-    """Each control, joiner or bidi control the cleaning takes out of *raw*, once, as
-    ``U+XXXX``, in typed order.
-
-    It asks the cleaner about each character alone, which matches the cleaning while
-    the cleaner judges every character by itself, as it does; a whitespace control
-    becomes a space, so it is not one of them.
-    """
-    named = (
-        ch for ch in raw if (ch in _NAMED or unicodedata.category(ch) == "Cc") and not _clean(ch)
-    )
-    return tuple(dict.fromkeys(f"U+{ord(ch):04X}" for ch in named))
-
-
 def clean_starters(raw: object, *, check_credentials: bool = True) -> CleanedStarters:
     """The starters in *raw* that pass, and a warning for each value left out.
 
@@ -135,11 +98,11 @@ def clean_starters(raw: object, *, check_credentials: bool = True) -> CleanedSta
         stripped = ""
         dropped: tuple[str, ...] = ()
         if isinstance(item, str):
-            text = " ".join(_clean(item).split())
-            # As a display name is cleaned, so an emoji-block code point the starter keeps
-            # cannot hide from the credential check a token it splits.
+            text = " ".join(_strip_keeping_new_emoji(item, keep_newlines=False).split())
+            # With the newer emoji taken out too, so an emoji-block code point the starter
+            # keeps cannot hide from the credential check a token it splits.
             stripped = " ".join(_strip_controls(item, keep_newlines=False).split())
-            dropped = _dropped(item)
+            dropped = _named_dropped(item)
         if text is None:
             reason, why = "not_text", "is not text"
         elif not text and dropped:

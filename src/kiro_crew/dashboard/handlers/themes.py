@@ -955,27 +955,20 @@ async def api_themes_install_zip(request: web.Request) -> web.Response:
     refused = _theme_install_admission()
     if refused is not None:
         return refused
-    if request.content_length and request.content_length > THEME_ZIP_MAX_UPLOAD_BYTES:
+    from kiro_crew.dashboard.handlers._shared import read_capped_body
+
+    data = await read_capped_body(request, THEME_ZIP_MAX_UPLOAD_BYTES)
+    if data is None:
         return web.json_response(
             {"error": "the theme archive is too large", "code": "theme_zip_too_large"},
             status=413,
         )
-    chunks: list[bytes] = []
-    received = 0
-    async for chunk in request.content.iter_chunked(64 * 1024):
-        received += len(chunk)
-        if received > THEME_ZIP_MAX_UPLOAD_BYTES:
-            return web.json_response(
-                {"error": "the theme archive is too large", "code": "theme_zip_too_large"},
-                status=413,
-            )
-        chunks.append(chunk)
-    if not received:
+    if not data:
         return web.json_response(
             {"error": "no theme archive was uploaded", "code": "theme_zip_empty"}, status=400
         )
     theme, err, status, code = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), _do_install_zip, b"".join(chunks)
+        discovery_executor(), _do_install_zip, data
     )
     return _install_response(theme, err, status, code)
 

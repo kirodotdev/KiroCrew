@@ -174,6 +174,13 @@ declare global {
     set: (on: boolean) => Promise<MinimizeToTrayState>
   }
 
+  /** Whether the desktop pets' overlays are hidden from screen capture. On by
+   *  default; the answer is the value the main process holds. */
+  interface PetContentProtectionAPI {
+    get: () => Promise<boolean>
+    set: (on: boolean) => Promise<boolean>
+  }
+
   /** First-run setup's "connect to a crew on another machine" exit. `start`
    *  opens the desktop app's remote-crew form; on "switching" the window is
    *  about to leave this page for the crew's dashboard. */
@@ -206,6 +213,57 @@ declare global {
    *  macOS desktop app only. */
   interface ComputerUseGrantAPI {
     ask: (grant: 'accessibility') => Promise<string>
+  }
+
+  /** The desktop agent's shortcut and setup, as the app holds them
+   *  (electron-store `desktopAgent.*`). `offered` is false when this app did
+   *  not spawn the gateway the window loads. */
+  interface DesktopAgentConfig {
+    enabled: boolean
+    hotkey: string
+    suggested: string
+    offered: boolean
+  }
+
+  /** Why the app refused a shortcut: `reserved` when another owner holds it,
+   *  `unavailable` when macOS would not register it, `invalid` when it does not
+   *  parse. Empty on success. */
+  type DesktopAgentConfigError = '' | 'reserved' | 'unavailable' | 'invalid'
+
+  type DesktopAgentMicStatus = 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown'
+
+  /** The desktop agent's bridge (`electron/` desktop agent owner): its
+   *  shortcut, the panel window, the microphone and the tray Stop. macOS
+   *  desktop app that spawned its own gateway only; every listener returns its
+   *  unsubscribe. */
+  interface DesktopAgentAPI {
+    getConfig: () => Promise<DesktopAgentConfig>
+    setConfig: (cfg: { enabled?: boolean; hotkey?: string }) => Promise<{ ok: boolean; error: DesktopAgentConfigError }>
+    /** The shortcut was pressed; the panel decides what it means. */
+    onShortcut: (cb: () => void) => () => void
+    /** What the panel is doing, for the tray Stop item and the shortcut.
+     *  Resolves true once the app has applied it, false when it refused it
+     *  (the panel's document went away while it waited, or the app's gate
+     *  refused the sender): the panel asks for a run only after a live report
+     *  the app took, so the app can stop that run if the panel goes away. */
+    reportState: (state: { live: boolean; listening: boolean }) => Promise<boolean>
+    hidePanel: () => void
+    /** Never prompts. */
+    getMicStatus: () => Promise<DesktopAgentMicStatus>
+    /** Asks macOS for the microphone, from a setup click only. */
+    askMic: () => Promise<{ granted: boolean; error: '' | 'no_recent_input' | 'unavailable' }>
+    /** The shell sent a stop (the tray's Stop, the shortcut during a run):
+     *  the panel ends its listening and sends and sends no stop of its own. */
+    onShellStop: (cb: () => void) => () => void
+    /** The panel started listening: a dashboard window's dictation stops. */
+    onStopOtherVoice: (cb: () => void) => () => void
+    /** The panel takes the microphone; the app tells every other window. */
+    claimMic: () => void
+    /** The size of what the panel shows; the app clamps it and resizes the
+     *  panel window, top edge and horizontal center fixed. Resolves true once
+     *  the window has taken it, false when it was refused. Absent in an app
+     *  that predates it. */
+    setPanelSize?: (size: { width: number; height: number }) => Promise<boolean>
   }
 
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in
@@ -466,10 +524,12 @@ declare global {
     closeActionAPI?: CloseActionAPI
     trayIconAPI?: TrayIconAPI
     minimizeToTrayAPI?: MinimizeToTrayAPI
+    petContentProtectionAPI?: PetContentProtectionAPI
     remoteCrewSetupAPI?: RemoteCrewSetupAPI
     gatewayRestartAPI?: GatewayRestartAPI
     desktopSignInAPI?: DesktopSignInAPI
     computerUseGrantAPI?: ComputerUseGrantAPI
+    desktopAgentAPI?: DesktopAgentAPI
     remoteCrewPaneAPI?: RemoteCrewPaneAPI
     crashReportsAPI?: CrashReportsAPI
     wslAPI?: WslAPI

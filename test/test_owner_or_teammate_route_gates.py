@@ -10,7 +10,8 @@ neither) is refused 403 ``owner_only``.
 
 The second half covers the follow-up families: approvals, lessons, cron reads and
 folders, sub-agent runs, notification writes, theme writes, speech, the owner's
-configuration reads, chat uploads, logs, saved workflows, task reads, and the
+configuration reads, chat uploads, logs, saved workflows, task reads, the artifact
+library reads, the config document, the MCP server list, the chat list, and the
 strict internal paths' cookie arm.
 """
 
@@ -61,6 +62,9 @@ def _fresh(tmp_path, _floor_monkeypatch: pytest.MonkeyPatch):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     people.reset_for_tests()
     owner.set_owner_subject(OWNER)
+    from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+
+    _floor_monkeypatch.setattr(mcp_handlers, "_mcp_probe_in_progress", True)  # arms no re-probe
     with patch("kiro_crew.sel.sel", return_value=MagicMock()):
         yield
     people.reset_for_tests()
@@ -345,7 +349,8 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
 )
 
 #: The owner's data and settings: feed writes, themes, speech, configuration
-#: reads, uploads, logs, saved workflows, tasks and task-runner plans.
+#: reads, uploads, logs, saved workflows, tasks, task-runner plans, the artifact
+#: library, the config document, the MCP server list and the chat list.
 FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
     {
         # notification writes
@@ -390,6 +395,28 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/taskrunner/refine"),
         ("GET", "/api/taskrunner/{task_id}/plan-context"),
         ("GET", "/api/taskrunner/{task_id}/plan.yaml"),
+        # the artifact library reads: what an artifact holds, its files, versions,
+        # comments and history
+        ("GET", "/api/artifacts"),
+        ("GET", "/api/artifacts/session-docs"),
+        ("GET", "/api/artifacts/{slug}"),
+        ("GET", "/api/artifacts/{slug}/app-preview"),
+        ("GET", "/api/artifacts/{slug}/asset"),
+        ("GET", "/api/artifacts/{slug}/assets/{name}"),
+        ("GET", "/api/artifacts/{slug}/comments"),
+        ("GET", "/api/artifacts/{slug}/docx"),
+        ("GET", "/api/artifacts/{slug}/events"),
+        ("GET", "/api/artifacts/{slug}/upstream-status"),
+        ("GET", "/api/artifacts/{slug}/versions"),
+        ("GET", "/api/artifacts/{slug}/versions/{version}"),
+        # the config document, the MCP server list and what it reports, the chat list
+        ("GET", "/api/config/kirocrew"),
+        ("GET", "/api/mcp"),
+        ("GET", "/api/mcp/active"),
+        ("GET", "/api/mcp/measure"),
+        ("GET", "/api/mcp/probe"),
+        ("GET", "/api/chat/slots"),
+        ("GET", "/api/chat/slots/unrestored"),
     }
 )
 
@@ -1031,6 +1058,7 @@ def _in_walked_family(method: str, canonical: str) -> bool:
     if under("/api/notifications", "/api/themes"):
         return method != "GET"  # the writes: the feed and the themes stay readable
     return method == "GET" and under(
+        "/api/artifacts",
         "/api/crons",
         "/api/hooks",
         "/api/webhooks",
@@ -1089,6 +1117,7 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     ("GET", "/api/security/trusted-apps"): "open: test_r6_owner_gate_regression keeps it so",
     ("GET", "/api/security/trusted-registries"): "open: test_r6_owner_gate_regression keeps it so",
     ("POST", "/api/voice/cancel"): "stops one synthesis its caller names; reads nothing",
+    ("GET", "/api/artifacts/publish-providers"): "open: the share panel's provider list",
 }
 
 

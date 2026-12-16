@@ -47,7 +47,7 @@ reads the name. New work goes to the owner of its responsibility:
 | `src/kiro_crew/session_pid_provider_kill.py` | the synchronous teardown of a leaked provider (`_sync_kill_provider`: the gate, the commit, the identity-pinned group and descendant signals, then on Linux the leftovers of the root's session), the orphaned spawn-group signalling (`signal_orphaned_spawn_group`, `_signal_orphaned_runtime_group`), and `_tracked_child_has_runtime_identity`, the argv check that the vouched members of the ACP runtime's group signalling must pass, and so must a tracked `kiro_pids.txt` child reparented to a `systemd` subreaper in the facade's `_cleanup_orphaned_mcp_servers` |
 | `src/kiro_crew/session_pid_orphan_kill.py` | the unreachable-gatewayd, browser-daemon and MCP-subtree orphan kills, and their security event log records |
 | `src/kiro_crew/session_pid_mappings.py` | pruning stale `session_pid_<pid>` and `session_token_*` identity mappings |
-| `src/kiro_crew/session_pid_rss.py` | a session tree's resident memory, and the leftovers of a runtime's session: processes in it that its live tree does not reach (`find_session_leftovers`), ended only through `platform_compat.terminate_pids_pinned` (`end_session_leftovers`). They are not runtimes, so no lease or tenancy covers them and the runtime gate is not asked; `session_cleanup_leftovers` decides when (after a recycle once the root is gone, or mid-turn behind `session.watchdog_end_leftovers_mid_turn`), and so do `AcpRuntime.kill`, `AcpClient.shutdown` and every other stop of a live `AcpClient` (`runtime_tree_kill.kill_ending_session_leftovers`: read before the kill, ended once the root is gone), and the synchronous teardown of an abandoned provider (`session_pid_provider_kill._sync_kill_provider`: read once its teardown is committed and its root verified, ended after the escalation) |
+| `src/kiro_crew/session_pid_rss.py` | a session tree's resident memory, and the leftovers of a runtime's session: processes in it that its live tree does not reach (`find_session_leftovers`), ended only through `platform_compat.terminate_pids_pinned` (`end_session_leftovers`). They are not runtimes, so no lease or tenancy covers them and the runtime gate is not asked; `session_cleanup_leftovers` decides when (after a recycle once the root is gone, or mid-turn behind `session.watchdog_end_leftovers_mid_turn`), and so do `AcpRuntime.kill`, `AcpClient.shutdown` and every other stop of a live `AcpClient` (`runtime_tree_kill.kill_ending_session_leftovers`: read before the kill, so the SIGTERM waits for it, and ended once the root is gone; on Linux a root with nothing outside its tree costs one `/proc` pass, which takes seconds on a gateway whose threads keep the GIL busy), and the synchronous teardown of an abandoned provider (`session_pid_provider_kill._sync_kill_provider`: read once its teardown is committed and its root verified, ended after the escalation) |
 | `src/kiro_crew/session_memory_guard.py` | the host memory guard's pass at critical memory (`rfc-host-memory-guard.md` §4): which tool tree under a session runtime it may stop (`scan`, `pick`: the largest topmost test-runner tree, else the largest shell-rooted tree, else the largest tree rooted at a marked tool command or an `rg` the engine runs (`TIER_ENGINE_CHILD`); on the `fall` trigger `pick_growing`: the tree that grew the most in 1 s, never a runtime, the engine below it, pool spare, companion, in-flight launch, managed harness, MCP root or the gateway), and the stop itself (`stop`), only through `platform_compat.terminate_pids_pinned`, so Linux with `pidfd_open` only (`can_stop_trees`). It never ends a runtime, so no lease or tenancy is asked |
 
 ### What the model is made of
@@ -488,6 +488,40 @@ rather than start one it could only stop by number. The in-process registry
 and the gateway's shutdown, which stop the children with their grace; a start that races a stop is
 refused through the app's stop fence, read before the grant and again as it registers;
 it is not what keeps them from outliving their owner.
+
+Any other tree with one owner is started the POSIX way, through
+`supervised_tree.spawn_supervised`: the supervisor in control mode with
+`--reap-survivors`, run as `python -I -S -c` (no site module, so no `.pth` file of the
+interpreter's site folders runs in it; on Linux the `python` is `/proc/self/exe`, the
+program the starter runs, not `sys.executable`, the path it was started from), a
+session of its own, an environment the starter names in full, and the control pipe's
+write end handed back to the starter alone; a host
+where `can_stop_a_tree()` is False is refused, Windows and macOS included, so such a tree
+has no Job path. Two opt-in flags tie the command closer, and neither gives the starter a
+signal to send. With `--parent-death-signal` the kernel sends the command SIGKILL when
+its supervisor dies, so a supervisor that is itself killed does not leave the command
+running; the tie is set in the supervisor's forked child before it execs, and a child
+whose parent is no longer the supervisor once the tie is set exits 127 without running
+the command. It reaches the command alone, not what the command started, and the kernel
+drops it when the command's credentials change, as when it execs a set-user-ID,
+set-group-ID or file-capability program: such a command outlives a killed supervisor.
+With `--exec-path` the supervisor execs that absolute program while the command keeps its
+own `argv[0]`; the options then end with `--`, so a name that starts with `--` is still
+the command's. The starter still signals nothing, and these trees add no kill site to the
+ratchet below.
+
+Computer Use's private desktop on a Linux gateway is such a starter, beside the App Kit
+child: its owner thread (`computer_use/private_desktop.py`) starts Xvfb, the session bus,
+the accessibility launcher and each app it opens as separate trees, every one with
+`parent_death` and its own folder, and holds each control pipe's write end and a pidfd for
+each supervisor and each helper's main process. None of them is an agent runtime, so no
+lease or tenancy covers them. A stop closes the pipes and waits each supervisor out for its
+grace plus 3 s; one still there marks the desktop stuck, and so does a supervisor that
+exited while its group or session still has a process or cannot be read, since parent
+death reaches its command alone. No start runs while such a session has members, and its
+start folder is kept, and locked, until then, so a second gateway on the same data home
+leaves it as well. The owner signals no process and adds no kill site; an in-place restart stops
+it first through `pre_exec_stops`, and the gateway exiting closes every pipe in the kernel.
 
 ## A death is a process event
 

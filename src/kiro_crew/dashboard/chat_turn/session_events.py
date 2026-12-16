@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         _TOOL_GROUP_ROLES,
         _cleared_segment_text,
         _flush_segment,
+        _redact_segment_unkept,
         _reset_segment_text,
     )
     from kiro_crew.dashboard.chat_turn.turn_admission import (
@@ -181,9 +182,14 @@ def _schedule_pinned_memory(turn: _ChatTurn, event) -> bool:
     """Start :func:`_steer_pinned_memory` after a real ``completed`` compaction terminal.
 
     A synthesized terminal is made once the turn has ended, so there is no running
-    turn to steer into. The task is held by the gateway's task set.
+    turn to steer into. A person's own ``/compact`` has none either: the turn is
+    the compaction, so the steer waits in the backend and reaches the next prompt
+    as a message from the person. That prompt sends the block anyway. The task is
+    held by the gateway's task set.
     """
     if event.text != "completed" or event.synthesized:
+        return False
+    if getattr(getattr(turn, "slot", None), "_compact_command_turn", False) is True:
         return False
     task = asyncio.create_task(_steer_pinned_memory(turn))
     tasks = getattr(turn.state, "_background_tasks", None)
@@ -324,6 +330,10 @@ async def _keep_cleared_turns(turn: _ChatTurn) -> None:
     slot._disk_older_count += foreign
     slot._disk_older_durable_count += foreign
     _drop_wire_tail(turn)
+    # Imported here: this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.drop(state, slot.key)
     _reset_segment_text(turn)
     turn._produced_visible_output = True
     # slot_clear FIRST: it wipes the client's message list, so the
@@ -565,6 +575,10 @@ async def _on_agent_switched(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | N
         selected_binding = _rebased[:1] + selected_binding[1:2] + _rebased[2:]
         turn.selected_binding = selected_binding
         _drop_wire_tail(turn)
+        # Imported here: this function runs on chat_runner's globals.
+        from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+        _live_stream.drop(state, slot.key)
         _reset_segment_text(turn)
         turn._produced_visible_output = True
         slot.append(
@@ -634,6 +648,10 @@ def _on_model_fallback(turn: _ChatTurn, event) -> None:
     slot = turn.slot
     slot.purge_chunks()
     _drop_wire_tail(turn)
+    # Imported here: this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.drop(turn.state, slot.key)
     if turn.assistant_text.strip():
         # Kept, so a refusal nothing recovered still shows the provider's own words.
         turn._refused_segment = (
@@ -659,6 +677,17 @@ def _restore_refused_text(turn: _ChatTurn) -> None:
         slot.segment_shown_sha,
         slot.segment_removed,
     ) = turn._refused_segment
+    # The hop withdrew it from the Crew API chat stream too; it is the reply again,
+    # redacted as one text as its saved row will be: per-delta redaction can leave a
+    # value split across two deltas whole. That pass empties the segment's raw copy,
+    # which the turn's final flush still redacts from, so the copy is put back, and
+    # its reveal handles go to a map nobody keeps: the flush mints the row's own.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    copy = slot.segment_raw_text, slot.segment_shown_sha, slot.segment_removed
+    shown, _ = _redact_segment_unkept(slot, turn.assistant_text, _reveal_pending={})
+    slot.segment_raw_text, slot.segment_shown_sha, slot.segment_removed = copy
+    _live_stream.note_text(turn.state, slot.key, shown)
 
 
 #: Harness notice rows a turn holds while a reply segment is open. A notice past it
@@ -751,10 +780,13 @@ def _arm_first_event_notice(turn: _ChatTurn) -> None:
     (``_disarm_first_event_notice``): a text or thinking chunk, a tool call, a
     permission request, or a harness notice such as Claude Code's retry row, which
     already tells the person the harness is alive. Every exit of the turn disarms it
-    too. It fires at most once and only says so: no retry, no cancel.
+    too. It fires at most once and only says so: no retry, no cancel. The wait is on
+    ``platform_compat.awake_now()``, which a host sleep does not advance.
     """
+    from kiro_crew import platform_compat
+
     turn._first_event_wait = asyncio.get_running_loop().call_later(
-        FIRST_EVENT_NOTICE_S, _post_first_event_notice, turn
+        FIRST_EVENT_NOTICE_S, _post_first_event_notice, turn, platform_compat.awake_now()
     )
 
 
@@ -783,7 +815,7 @@ def _disarm_first_event_notice(turn: _ChatTurn) -> None:
         wait.cancel()
 
 
-def _post_first_event_notice(turn: _ChatTurn) -> None:
+def _post_first_event_notice(turn: _ChatTurn, armed_at: float) -> None:
     """The notice row for a stream that sent nothing for ``FIRST_EVENT_NOTICE_S``.
 
     Held like a harness notice, so it never lands inside an open reply segment
@@ -791,8 +823,16 @@ def _post_first_event_notice(turn: _ChatTurn) -> None:
     the model answers, because the row stays in the transcript as the record of
     the wait. Runs as a loop callback, so it never raises.
     """
+    from kiro_crew import platform_compat
     from kiro_crew.dashboard import gateway_notice as gn
 
+    # The loop's timer counts a host sleep on Windows, so it can fire early.
+    left = FIRST_EVENT_NOTICE_S - (platform_compat.awake_now() - armed_at)
+    if left > 0:
+        turn._first_event_wait = asyncio.get_running_loop().call_later(
+            left, _post_first_event_notice, turn, armed_at
+        )
+        return
     turn._first_event_wait = None
     seconds = int(FIRST_EVENT_NOTICE_S)
     try:

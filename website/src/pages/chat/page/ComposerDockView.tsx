@@ -70,11 +70,12 @@ import PendingQuestionCard from '../../../components/PendingQuestionCard'
 import FlyingQuote from '../../../components/FlyingQuote'
 import QueueStack, { SubagentDeliveryProgress } from '../../../components/QueueStack'
 import McpLoadingBar from '../McpLoadingBar'
-import SubagentProgressBar from '../SubagentProgressBar'
+import ActivityDock from '../backgroundTasks/ActivityDock'
 import TaskProgressBar from '../TaskProgressBar'
 import type { ChatConfig } from '../ChatSettings'
 import { KnowledgePicker } from '../KnowledgePicker'
 import { JumpToBottomButton } from '../../../app-sdk/ChatScrollChrome'
+import NextPromptButton, { type NextPromptButtonProps } from '../../../components/NextPromptButton'
 import WorkflowProgressBar from '../WorkflowProgressBar'
 import { tryQuickSend } from '../../../lib/quickSend'
 import { THEME_MUTE_SLOT_Z, registerThemeMuteSlot } from '../../../lib/themeDecorLayer'
@@ -306,6 +307,8 @@ interface ComposerDockViewProps {
   flyingQuote: QuoteFlight | null
   inputAreaRef: RefObject<HTMLDivElement>
   isAtBottom: boolean
+  /** The chat page's next-prompt control; shown only while the transcript is not at its bottom. */
+  nextPrompt?: NextPromptButtonProps
   answerQuestionCard: (text: string) => void
   handleCancelQueued: (queueId: string) => void
   handleCancelAllQueued: QueuedMessageActions['onCancelAll']
@@ -386,7 +389,7 @@ export default function ComposerDockView({
   activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, replacePendingFiles, selectPickedFile, followupAddToSession,
   followupStartInNewChat, followupStartInWorktree, displayMode, _modelPinActive, _modelPinAgent, _modelPinPinned, _pinShownModel, _slotProject, defaultEffort, effectiveEffort, effortNotOffered, effortLevelsOverride,
   effortSupported, effortAutoNote = false, ultracode, fastMode, fastUnavailable, autoMode, approveForMe, modelMarker, pinModelToAgentMut, projectBranch, projectGit, projectGitError, shownModel, cardOwnsRecovery, resumeAfterSignIn, continuable, continuing, handleContinue, interrupted, dockGutter, dockRef,
-  endQuoteFlight, flyingQuote, inputAreaRef, isAtBottom, answerQuestionCard, handleCancelQueued, handleCancelAllQueued, handleEditQueued, handleEditOpenQueued, handleInterruptQueued, handleReorderQueued, keepQuestionAnswer, queuedMessages,
+  endQuoteFlight, flyingQuote, inputAreaRef, isAtBottom, nextPrompt, answerQuestionCard, handleCancelQueued, handleCancelAllQueued, handleEditQueued, handleEditOpenQueued, handleInterruptQueued, handleReorderQueued, keepQuestionAnswer, queuedMessages,
   queuePendingIds, steer, stopTurn, systemDeliveryCount, handleEditLastRequest, composerOptimizing, handleOptimizingChange, memorySwitching, showComposerMemoryChip, switchMemoryMode, composerAbove, typingLock, composerPresence,
   composerSessionControls, crewModeOffered, crewModeMidChatOffered = false, turnOnCrewMode, turnOffCrewMode, crewModeSwitching = null, agentPickerHidden = false, agentPickerKept = false, crewChipPressed = false, agentSwitchLocked = false, steerWorker, steerWorkerRoot = '',
 }: ComposerDockViewProps) {
@@ -465,6 +468,7 @@ export default function ComposerDockView({
                 `right: dockGutter` keeps the scrollbar column clear (above). */}
             <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root" {...{ [SELECTION_INERT_ATTR]: '' }} data-scroll-peek-stop="">
               <JumpToBottomButton visible={!isAtBottom && messages.length > 0} onClick={() => scrollBottom(true)} />
+              {nextPrompt && <NextPromptButton {...nextPrompt} active={nextPrompt.active && !isAtBottom} />}
               {/* On a phone ThemeExperienceLayer portals its sound mute toggle
                   here: right of the centred jump button, above the dock's top
                   edge, so it rises with the dock and never lands on send/stop.
@@ -517,7 +521,13 @@ export default function ComposerDockView({
                   and the live panel tab (`tabsCtl`), NOT the Redux
                   `activityTab`, which only tracks programmatic openActivityToTab
                   calls and goes stale when the user clicks a tab in the panel. */}
-              {!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'subagents') && <SubagentProgressBar slot={activeSlot} />}
+              {/* Sub-agents and background tasks share one pane (`ActivityDock`);
+                  with no task to show it is the sub-agent chip alone. */}
+              <ActivityDock
+                slot={activeSlot}
+                showSubagents={!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'subagents')}
+                showTasks={!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'background')}
+              />
               {!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'workflows') && <WorkflowProgressBar slot={activeSlot} />}
               <SubagentDeliveryProgress count={systemDeliveryCount} />
               <QueueStack key={activeSlot} messages={queuedMessages} onCancel={handleCancelQueued} onCancelAll={handleCancelAllQueued} onInterrupt={handleInterruptQueued} onEdit={handleEditQueued} onEditOpen={handleEditOpenQueued} onReorder={handleReorderQueued} pendingIds={queuePendingIds} fuseBelow={shownFollowUpOptions.length === 0 && !knowledgeFetch.pendingKnowledge} />

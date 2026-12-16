@@ -490,14 +490,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolve_line_assignments,
     )
     from kiro_crew.security.argv_floor_ssh_bodies import (  # noqa: F401
-        _COMMAND_SEPARATORS,
-        _PATH_SEPARATOR_BACKSLASH_RE,
-        _PROGRAM_WORD_RE,
         _line_may_name_ssh_verb,
         _live_substitutions,
         _reaches_self_over_ssh,
         _substitution_reaches_self,
-        _with_backslash_path_separators,
     )
     from kiro_crew.security.argv_floor_ssh_gate import (  # noqa: F401
         _GATE_WORD_SEPARATORS,
@@ -662,6 +658,12 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     )
     from kiro_crew.security.shell_normalizer_escapes import reads_escapes  # noqa: F401
     from kiro_crew.security.shell_normalizer_walk import _BACKTICK_BODY_ESCAPE_RE  # noqa: F401
+    from kiro_crew.security.shell_normalizer_windows_paths import (  # noqa: F401
+        _COMMAND_SEPARATORS,
+        _PATH_SEPARATOR_BACKSLASH_RE,
+        _PROGRAM_WORD_RE,
+        _with_backslash_path_separators,
+    )
     from kiro_crew.security.vocabulary import (  # noqa: F401
         _KILL_BY_NAME_PROGRAMS,
         _SELF_NAME_RE,

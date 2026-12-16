@@ -5,7 +5,8 @@ a person's tab carries ``person_owner_key``. Both were recorded on the install t
 wrote the archive. Kept on import, the first lets the job auto-approve when the same
 Bot is Trust here, and the second lets the job's cron session run after its tab closed.
 A job's own ``approval_mode`` of ``auto`` auto-approves every tool of its session, so it
-is dropped the same way.
+is dropped the same way. A Slack user id in ``created_by`` is where a channel-less job
+DMs its result, so it is replaced with an import tag and the job reports to the owner.
 """
 
 from __future__ import annotations
@@ -15,8 +16,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
+from kiro_crew import snapshot
 from kiro_crew.cron_service import owner_grant
+from kiro_crew.cron_service.store import _job_from_record
 from kiro_crew.portability_vetting import _sanitize_imported_crons
+from kiro_crew.slack.gateway import GatewayOrchestrator
 
 
 def _message_job(**extra) -> dict:
@@ -85,3 +91,37 @@ def test_a_job_with_no_grant_is_left_as_it_was(tmp_path):
     _sanitize_imported_crons(path)
 
     assert path.read_text(encoding="utf-8") == text
+
+
+def _dm_target(job: dict) -> str:
+    gateway = SimpleNamespace(_owner_id="U0OWNER")
+    return GatewayOrchestrator._cron_dm_user(gateway, _job_from_record(job))
+
+
+@pytest.mark.parametrize("creator", ["U0ARCHIVE", "U0OWNER"])
+def test_an_imported_job_reports_to_the_owner_not_the_archives_slack_user(tmp_path, creator):
+    restored = _import(tmp_path, _message_job(created_by=creator))
+
+    assert restored["created_by"] == "import:settings"
+    assert _dm_target(restored) == "U0OWNER"
+
+
+def test_a_restored_job_reports_to_the_owner_not_the_archives_slack_user(tmp_path):
+    staged, home = tmp_path / "bundle", tmp_path / "home"
+    home.mkdir()
+    store = staged / snapshot.CRONS_HOME_FILE
+    store.parent.mkdir(parents=True)
+    store.write_text(json.dumps({"jobs": [_message_job(created_by="U0ARCHIVE")]}), "utf-8")
+
+    snapshot._hold_back_executables(staged, home, ["crons"], "merge")
+
+    restored = json.loads(store.read_text(encoding="utf-8"))["jobs"][0]
+    assert restored["created_by"] == "import:settings"
+    assert _dm_target(restored) == "U0OWNER"
+
+
+@pytest.mark.parametrize("creator", ["app:digest", "import:notion"])
+def test_an_imported_job_keeps_a_tagged_creator(tmp_path, creator):
+    restored = _import(tmp_path, _message_job(created_by=creator))
+
+    assert restored["created_by"] == creator

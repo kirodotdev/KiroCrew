@@ -628,6 +628,13 @@ When `kiro_crew.edition.is_lts()` is true, neither channel above applies:
 - The central policy is required. `on_unavailable` is `fail_closed` whatever any
   document says, so a cold cache and a fetch that cannot complete abort boot. A
   last-known-good cache from the same source within its staleness bound is still served.
+- The first load of a signed-in process fetches even when a fresh cache exists
+  (`_lts_boot_fetches_first`), and serves the cache only when that fetch fails. The
+  cache is in the account-writable data home and nothing authenticates it, so on LTS it
+  is the outage fallback, not the boot answer (#52298). That fetch sends no cached
+  validators, so an "unchanged" answer cannot install the cached bytes, and a copy
+  another process writes during it is discarded rather than adopted. Later loads keep
+  the fresh-cache shortcut.
 - A cache-only child refuses a cache recorded against any other source.
 - `KIROCREW_POLICY_HEADERS` is still read but not sent: the LTS transport
   carries the sign-in's own credential.
@@ -1645,6 +1652,17 @@ an authored allow, so every ref of the sub-agent tool is asked about and one ref
 the rule. Its sibling `availableAgents` travels as a `deny` with the listed names in
 `exclude`, which only narrows and so travels whatever the ceiling says.
 
+The per-spawn check at the gate runs for a request with a stated target and for one whose
+engine or adapter names it its backend's own sub-agent tool, with or without a target
+(`hooks.names_subagent_tool`: kiro-cli's `subagent`, KAS's sub-agent `toolId`s, a harness
+table's `use_subagent` row). A request with no target cannot be checked against an
+`agents` scope, so a scope on the policy or the profile that refuses some agent (a deny list
+with entries, or an allow list without `*`) refuses it. With spawning on and no such scope,
+`allow: ["*"]` included, it is permitted as before. Claude Code asks about no sub-agent call
+by itself, so while the policy, or the profile the session's key and agent resolve to when it
+starts, would refuse such a request, a claude session's settings carry an `ask` rule for
+`Agent` and `Task` that brings the call to the gate (claude-code-provider.md).
+
 The projection is built per session, so the translated merge asks
 `may_skip_gate_for_session(session_key, app)` instead of `may_skip_gate_now`, and so does
 the spec's own sub-agent allow (`use_subagent` in `allowedTools`, a `subagent` allow in its
@@ -2207,7 +2225,23 @@ with no app or surface fallback (an unloaded store denies). A caller that alread
 resolved the active profile uses it to narrow that by a second agent's own
 profile without re-applying the surface default; its callers are a Bot stub's
 app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
-(`kas_workflows/policy.py`).
+(`kas_workflows/policy.py`); the messaging and browse asks below also call it, to
+find the agents that have a `task` profile.
+
+`capabilities.messaging` at the gateway's send and edit routes combines the two
+differently. The first ask resolves the caller's app or surface profile as above;
+then each agent the caller's key runs as that has a `task` profile is asked again
+under that profile alone, with no `app`, so an app's own profile does not answer
+for it (`channel_delivery._vet_caller_messaging`). Both must permit, so an
+agent's task profile can turn messaging off for that agent but cannot turn it on
+where the surface or app profile turns it off. The agent comes from the gateway:
+`_spawning_agents` for a `subagent:` or `cron:` key, else the agent of the open tab
+whose turns run on the key (`_displaying_slot`). A key with neither, such as a Slack
+thread's with no tab open, gets no second ask. `capabilities.browse` at the start of
+every browser op (`browser_ops.run_browser_op`) asks the same agents the same way
+(`browser_harness.governance.agents_deny_browse`, fail-closed like every gateway
+browse check); a refusal there ends that op only, and the browser goes on serving other
+chats.
 
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
@@ -2227,6 +2261,11 @@ member; the job's `agent` is the gate name only for a capture that selected no
 member. The template the alias collapses to is used only to acquire the session
 and build the message. Cron, heartbeat and
 Slack-thread nudge turns pass `stream_and_collect(unattended=True)`. A
+sub-agent's report turn in its parent's channel or `cron:` session
+(`_inject_with_retry`) hands the gate the parent's session key and no agent
+name, so the profile bound to the parent's surface judges it, the same identity
+the spawn gate gives that turn's spawns; it passes the marker only under the
+opt-in below. A
 structured monitor wake runs its gate call under the same marker on every
 surface: `build_tool_gate(unattended=True)` for a Slack thread and for a
 messaging channel's `drive_turn` with a `MonitorWake`, and the wrapped gate call
@@ -3219,6 +3258,16 @@ control with the host-surface PROFILE control using the model's own
 `{version, has_policy, profile, surface, other_bound_surfaces, fallback_profiles,
 unknown_profile_scopes, distribution, unavailable}`.
 
+**A policy-only scope reads no profile.** For a scope in
+`edition_locks.POLICY_ONLY_SCOPES` (the scopes `policy_permits` answers from the
+installed ceiling alone, such as `capabilities.computer_use`, `bind_address` and
+`dashboard_origins`) the snapshot skips the host profile's control, so the row
+reports the policy control or `ungoverned`, which is what is enforced. A host
+profile row for such a scope still loads and changes nothing.
+`test_governance_policy_viewer_policy_only.py` fails when a scope passed to
+`policy_permits` in `src/` is missing from the set (`network.egress` is exempt:
+the host gate also resolves it with the profile).
+
 **A row describes ONE surface, and must say which.** The host profile governs
 in-process host actions, so it legitimately pins capabilities the host process
 never performs — `cron`, `messaging`, `spawn` — OFF, while the surfaces that do
@@ -3459,7 +3508,9 @@ the running browser. Only the routes that end something stay open under a deny
 (`input/release`, `live/close`, `browser/disconnect`). Every refusal is 403
 `policy_denied`; `GET /api/dashboard/config` reports the answer as
 `browse_enabled`, and Settings → Browser and the live card then show one policy
-line with no install or takeover control),
+line with no install or takeover control. An agent's own `task` profile is asked
+once, at an op's start, and its refusal ends that op only, with no stop; see
+"Profile resolution + binding"),
 `capabilities.publish` (artifact publish chokepoint — see below),
 `capabilities.agentcore` (opt-in agent workload identity + Gateway MCP —
 see below),
@@ -5059,7 +5110,9 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
 - chokepoints: `sandbox.py`, `mcp_cron_vet.py`, `subagent_parts/agent_policy.py`, `mcp_core.py`,
   plus the audit-only seam `computer_use/gate.py` (not a governance chokepoint:
   `require_computer_use` always proceeds and audits, and `apply_observation_ceiling`
-  passes the payload through).
+  narrows only the screenshot channel, withheld from a desktop agent session while
+  the keystone `desktop_agent_screenshots` leaf is not literally `true`; see
+  [computer-use: The desktop agent (macOS)](computer-use.md#the-desktop-agent-macos)).
 - `cli_parser_admin.py` (its arguments), `cli.py` (dispatch) / `cli_commands_security.py` — the `policy` command.
 
 ## Tests

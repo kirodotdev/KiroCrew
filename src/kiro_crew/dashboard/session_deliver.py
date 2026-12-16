@@ -82,6 +82,10 @@ class Origin:
     #: A peer's queue-or-run delivery of a held steer its turn outlived: a queue
     #: entry goes to the HEAD, ahead of messages queued meanwhile.
     at_head: bool = False
+    #: The text is not the owner's (a chat app's sender): its turn starts as a
+    #: Dashboard card's does, taking no YOLO or Trust grant, and a queue entry
+    #: carries the card mark so its drain does the same.
+    untrusted: bool = False
 
 
 def cron(label: str) -> Origin:
@@ -96,6 +100,7 @@ def peer(
     mark: str = "",
     entry: object = None,
     at_head: bool = False,
+    untrusted: bool = False,
 ) -> Origin:
     """A peer session's text.
 
@@ -104,9 +109,17 @@ def peer(
     makes the one queue-or-run delivery itself (``steer=False``). *sender* is the
     peer's session key, read only to link the turn the text starts to the sender's.
     *at_head* (``steer=False`` only) queues the entry at the head of the queue.
+    *untrusted* (``steer=False`` only) runs the text as an untrusted turn.
     """
     return Origin(
-        ORIGIN_PEER, steer=steer, sender=sender, held=held, mark=mark, entry=entry, at_head=at_head
+        ORIGIN_PEER,
+        steer=steer,
+        sender=sender,
+        held=held,
+        mark=mark,
+        entry=entry,
+        at_head=at_head,
+        untrusted=untrusted,
     )
 
 
@@ -497,11 +510,15 @@ async def _deliver_peer(
         if outcome == STEER_REQUEUED:
             return DELIVERED_REQUEUED
         return NOT_DELIVERED
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.chat_runner import _run_chat
     from kiro_crew.tracing import steps as trace_steps
 
     async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
-        await _run_chat(run_state, run_slot, prompt, _sound_automation=True)
+        if origin.untrusted:
+            await _run_chat(run_state, run_slot, prompt, _sound_automation=True, _card_origin=True)
+        else:
+            await _run_chat(run_state, run_slot, prompt, _sound_automation=True)
 
     ids_before = {item["id"] for item in slot._queue}
     # The turn this starts, now or at its drain, links to the sender's (tracing/steps.py).
@@ -514,6 +531,7 @@ async def _deliver_peer(
                 **(queue_meta or {}),
                 **sender_meta,
                 SOUND_AUTOMATION_META_KEY: True,
+                **({CARD_ORIGIN_META_KEY: True} if origin.untrusted else {}),
             },
             relay_meta=relay_meta,
             author=author,

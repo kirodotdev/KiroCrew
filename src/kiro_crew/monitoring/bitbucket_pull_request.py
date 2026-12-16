@@ -204,7 +204,22 @@ class BitbucketPullRequestProvider:
 
     @staticmethod
     def _auth_headers(credentials: Mapping[str, str]) -> dict[str, str]:
+        """Build the Authorization header from the owner's Bitbucket credentials.
+
+        A workspace or repository access token only authenticates as Bearer, and
+        it wins over the email + API token pair (sent as Basic), so an operator who
+        moves to the workspace-issued token is not held back by a stale pair.
+        """
         headers = {"Accept": "application/json"}
+        access_token = credentials.get("BITBUCKET_ACCESS_TOKEN", "")
+        if access_token:
+            # A Bearer value is sent as-is, so refuse one that is not a single
+            # printable token here: urllib's own refusal would quote the secret.
+            if not all("!" <= char <= "~" for char in access_token):
+                _audit_bitbucket("denied", reason="credentials_malformed")
+                raise PermissionError("Bitbucket access token is malformed")
+            headers["Authorization"] = f"Bearer {access_token}"
+            return headers
         email = credentials.get("BITBUCKET_EMAIL", "")
         token = credentials.get("BITBUCKET_API_TOKEN", "")
         if bool(email) != bool(token):

@@ -852,6 +852,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             _platform_extra[_k] = _v
     env = minimal_env(
         PORT=str(port),
+        # A backend that listens on PORT alone (Node's ``listen(port)``) binds the
+        # wildcard address; frameworks that read HOST bind loopback instead.
+        HOST="127.0.0.1",
         KIROCREW_APP_NAME=app_name,
         KIROCREW_HOME=str(config_dir()),
         **_platform_extra,

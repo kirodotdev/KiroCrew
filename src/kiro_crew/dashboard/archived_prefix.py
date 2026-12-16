@@ -14,7 +14,9 @@ moves it up by the count. Each function answers "the full reader" (``None``, or
 true from :func:`reaches`) whenever the page needs archived rows themselves or
 the count is not known to be right. :func:`live_offset` hands the same count to
 the resume route, whose first page is counted in live rows, and reads the full
-corpus when the count cannot place that page.
+corpus when the count cannot place that page. :func:`page_reader` gives the history
+search routes the paging corpus itself for every chat, so their row indexes are
+the ones slot detail serves.
 """
 
 from __future__ import annotations
@@ -27,6 +29,12 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard import prompt_above
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES
 from kiro_crew.history_archive_text import rotated_row_count
+from kiro_crew.history_projection import (
+    ChainRevision,
+    TranscriptPage,
+    TranscriptRevisionChanged,
+)
+from kiro_crew.history_summaries import intent_archive_term
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -202,3 +210,109 @@ async def settle(
         return None
     placed = found and (found[0] + archived, found[1])
     return rows, total + archived, True, start + archived, plan and (placed, 0, 0)
+
+
+def page_reader(conv_log: ConversationLog | None) -> CorpusPages | None:
+    """What a reader that indexes a chat's rows as slot detail does pages through. No IO.
+
+    A :class:`CorpusPages` over *conv_log* for every chat, rotated or not: it takes
+    :func:`count` per revision of the live chain, so a cache build queued before
+    the chat's first rotation and run after it still indexes the rows slot detail
+    shows, and every request and build index one corpus.
+    """
+    return None if conv_log is None else CorpusPages(conv_log)
+
+
+class CorpusPages:
+    """``read_messages_chained_page`` over a chat's paging corpus.
+
+    The corpus is ``read_messages_chained_full``: each chain member's archived
+    rows, then its live rows. A page that lies wholly in the live rows, and the
+    ``limit=0`` probe, is read from the live chain and moved up by :func:`count`,
+    counted once per revision of the live chain, as slot detail places its
+    bounded pages. Any other page, or any page while the count is not known, is
+    cut from one read of the whole corpus, kept for the revision it was read at.
+    A rotation rewrites a live file, so it changes that revision; a retention
+    sweep that removes a segment drops the chat's search cache first, and
+    :meth:`archive_segments` names the segments for a token that must change
+    with it. An instance may outlive its request in the cache build it queues,
+    and serve both on two threads at once; each result it keeps is keyed by the
+    live chain's revision.
+    """
+
+    def __init__(self, conv_log: ConversationLog) -> None:
+        self._log = conv_log
+        self._dir = conv_log._dir
+        self._counted: tuple[str, ChainRevision, int | None] | None = None
+        self._held: tuple[str, ChainRevision, list[dict]] | None = None
+
+    def chained_keys(self, key: str) -> list[str]:
+        return self._log.chained_keys(key)
+
+    def rotation_generation(self, key: str) -> int:
+        return self._log.rotation_generation(key)
+
+    def delete_in_flight(self, key: str) -> bool:
+        return self._log.delete_in_flight(key)
+
+    def archive_segments(self, key: str) -> list[str]:
+        """The ``rotate`` segment names of *key*'s chain; ``OSError`` when unlisted."""
+        return intent_archive_term(self._log, key)
+
+    def read_messages(self, key: str) -> list[dict]:
+        """The corpus, for the display floor's hidden-row count (``_hidden_row_count``)."""
+        return self._corpus(key, pinned=False)[1]
+
+    def read_messages_chained_page(
+        self,
+        key: str,
+        *,
+        limit: int,
+        before: int | None = None,
+        expected_revision: ChainRevision | None = None,
+    ) -> TranscriptPage:
+        revision, archived = self._count(key)
+        if archived is not None and not reaches(archived, before, limit):
+            live = self._log.read_messages_chained_page(
+                key,
+                limit=limit,
+                before=None if before is None else before - archived,
+                expected_revision=expected_revision,
+            )
+            # A page from the first live row may be short of rows the archive holds.
+            if live.revision == revision and (live.next_before > 0 or not archived):
+                start = live.next_before + archived
+                return TranscriptPage(
+                    live.messages, live.total + archived, start, start > 0, revision
+                )
+        revision, rows = self._corpus(key, pinned=expected_revision is not None)
+        if expected_revision is not None and revision != expected_revision:
+            raise TranscriptRevisionChanged(f"{key} changed between two pages")
+        total = len(rows)
+        end = total if before is None else max(0, min(before, total))
+        start = max(0, end - limit)
+        return TranscriptPage(rows[start:end], total, start, start > 0, revision)
+
+    def _count(self, key: str) -> tuple[ChainRevision, int | None]:
+        """The live chain's revision and :func:`count` at it; ``OSError`` when unlisted."""
+        revision = self._log.read_messages_chained_page(key, limit=0).revision
+        counted = self._counted
+        if counted is None or counted[:2] != (key, revision):
+            counted = (key, revision, count(self._log, key))
+            self._counted = counted
+        return revision, counted[2]
+
+    def _corpus(self, key: str, *, pinned: bool = True) -> tuple[ChainRevision, list[dict]]:
+        """The whole corpus and the revision it was read at. A write during the read
+        fails a *pinned* read; an unpinned one takes the rows and keeps none."""
+        revision = self._log.read_messages_chained_page(key, limit=0).revision
+        held = self._held
+        if held is None or held[:2] != (key, revision):
+            rows = self._log.read_messages_chained_full(key)
+            if self._log.read_messages_chained_page(key, limit=0).revision != revision:
+                if pinned:
+                    raise TranscriptRevisionChanged(f"{key} changed while its corpus was read")
+                return revision, rows
+            held = (key, revision, rows)
+            self._held = held
+        return held[1], held[2]

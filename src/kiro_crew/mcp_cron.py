@@ -137,7 +137,7 @@ def _never_fires_note(job: CronJob) -> str:
 def _sub_floor_timeout_note(timeout_secs_val: object) -> str:
     """Return a caller-facing note when ``timeout_secs`` is below the reaper floor.
 
-    The primary ``asyncio.wait_for`` guard in ``_execute_with_timeout`` honors any
+    The primary deadline wait (``_wait_awake``) in ``_execute_with_timeout`` honors any
     value in ``1..86400``, so a sub-floor budget IS enforced on the normal path.
     The reaper force-kill backstop, however, clamps its deadline to at least
     ``_JOB_TIMEOUT_SECS`` (``max(min(timeout_secs, 86400), _JOB_TIMEOUT_SECS)``),
@@ -1094,6 +1094,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         timeout_secs_val = args.get("timeout_secs", 0)
         auto_pause_val = args.get("auto_pause_after_failures")
         alert_after_val = args.get("alert_after_failures")
+        if agent and not (command or script or args.get("notify_only") is True):
+            from kiro_crew.cron_service.agent_presence import unknown_cron_agent_refusal
+
+            agent_err = unknown_cron_agent_refusal(
+                agent, args.get("member_id", ""), maker_session=owner_key
+            )
+            if agent_err:
+                return agent_err
         # Resolve the folder BEFORE add_job so an unresolvable reference never
         # leaves an orphaned job behind (same position as the model check
         # above). A folder auto-created here that a subsequent add_job failure
@@ -1216,6 +1224,15 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         auto_err = _refuse_tool_auto_approval("cron_update", args)
         if auto_err:
             return auto_err
+        prior_job = svc.get_job(jid) if args.get("agent") else None
+        if prior_job is not None and not (
+            prior_job.command or prior_job.script or prior_job.notify_only is True
+        ):
+            from kiro_crew.cron_service.agent_presence import unknown_cron_agent_refusal
+
+            agent_err = unknown_cron_agent_refusal(args["agent"], job=prior_job)
+            if agent_err:
+                return agent_err
         kwargs: dict[str, Any] = {}
         for key in ("name", "message"):
             if key in args and args[key]:

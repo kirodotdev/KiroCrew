@@ -14,6 +14,7 @@ import { usePlainDiff } from '../hooks/usePlainDiff'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { pathBasename, decodePathForDisplay } from '../utils/pathBasename'
+import { showInvisible } from '../utils/invisibleText'
 import { ChatProjectDirCtx } from './markdown/contexts'
 import { joinProjectRelative } from './markdown/pathReferences'
 import { useCanReveal } from './FilePathMenu'
@@ -199,7 +200,12 @@ function changeNote(words: string[]) {
 
 /** `lineLinks={false}`: the gutter is not the file's lines even where the hunks
  *  carry numbers, so no line number opens the editor. */
-export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, lineLinks = true }: { code: string; complete: boolean; onFileOpen?: (path: string) => void; pathHint?: string; lineLinks?: boolean }) {
+export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, lineLinks = true, escapeHidden = false }: { code: string; complete: boolean; onFileOpen?: (path: string) => void; pathHint?: string; lineLinks?: boolean; escapeHidden?: boolean }) {
+  // `escapeHidden` (a call that waits for approval): the drawn path and patch
+  // show hidden characters as their code (the patch keeps its line-end
+  // carriage returns); copy, the file probe and Open keep the stored text.
+  const shown = escapeHidden ? showInvisible : (text: string) => text
+  const shownPatch = (text: string) => (escapeHidden ? showInvisible(text, true) : text)
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [copied, setCopied] = useState(false)
   // Shares the app-wide `mc-diff-split` preference with the side panel and
@@ -372,7 +378,7 @@ export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, l
           disabled={!filePath}
           aria-hidden={!filePath}
           tabIndex={filePath ? undefined : -1}
-          title={filePath ? i18nT('components.diffBlock.open_in_side_panel', { path: filePath }) : undefined}
+          title={filePath ? i18nT('components.diffBlock.open_in_side_panel', { path: shown(filePath) }) : undefined}
           aria-label={filePath ? i18nT('components.diffBlock.open_in_side_panel', { path: filePath }) : undefined}
         >
           {i18nT('components.diffBlock.open')}
@@ -402,7 +408,7 @@ export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, l
   return (
     /* The header shows the basename, so two changed files sharing a name render
        as identical blocks; the full path lives here as a tooltip. */
-    <div className="diff-block group/diff rounded-xl border border-border overflow-hidden" title={headerPath ?? undefined}>
+    <div dir="ltr" className="diff-block group/diff rounded-xl border border-border overflow-hidden" title={headerPath == null ? undefined : shown(headerPath)}>
       <div className="relative pierre-surface">
         {/* One title row per file, drawn by the block for the block's whole
             life: filename, a note in words where the file's change is more
@@ -436,7 +442,7 @@ export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, l
           return (
             <div key={`${section.name ?? ''}:${i}`} data-diff-section={i} className="contents">
               <PlainFilePairHeader
-                filename={sectionTitle(section, i === 0 ? headerPath : null)}
+                filename={shown(sectionTitle(section, i === 0 ? headerPath : null))}
                 label={cardRow ? undefined : plainViewLabel}
                 stats={section}
                 renderHeaderFilenameSuffix={words.length > 0 ? () => changeNote(words) : undefined}
@@ -449,8 +455,8 @@ export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, l
                  the last, rendered `degraded`, reports. */}
               <PlainPatchBodyContext.Provider value={plain ? null : plainBodyOwner}>
                 {standInForStream
-                  ? <PlainCodeFallback text={section.text} />
-                  : <PierrePatch patch={section.text} options={lineLinked ? editorOptions : options} />}
+                  ? <PlainCodeFallback text={shownPatch(section.text)} />
+                  : <PierrePatch patch={shownPatch(section.text)} options={lineLinked ? editorOptions : options} />}
               </PlainPatchBodyContext.Provider>
             </div>
           )

@@ -502,9 +502,10 @@ describe('My Crews — an unsigned cloud crew', () => {
     // The user can sign in on the crew itself once connected, so the missing
     // sign-in is shown but never holds Connect back.
     renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
-    expect(await screen.findByRole('button', { name: /^Connect$/i })).toBeEnabled()
+    // The badge waits on the box's answer, which can land after the row renders.
+    expect(await screen.findByText(/Needs sign-in/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Connect$/i })).toBeEnabled()
     expect(screen.queryByRole('button', { name: /Connect after sign-in/i })).not.toBeInTheDocument()
-    expect(screen.getByText(/Needs sign-in/i)).toBeInTheDocument()
   })
 
   it('names its crew and sits under the row header, not above every row', async () => {

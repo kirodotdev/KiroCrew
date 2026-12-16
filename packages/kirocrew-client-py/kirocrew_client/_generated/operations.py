@@ -246,6 +246,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "get_chat_stream": Operation(
+        "getChatStream",
+        "get_v1_crew_chats_chat_id_stream",
+        "GET",
+        "/v1/crew/chats/{chat_id}/stream",
+        "public",
+        "1b",
+        "available",
+        "ResponseStreamEvent",
+    ),
     "list_events": Operation(
         "listEvents",
         "get_v1_crew_events",
@@ -1262,6 +1272,42 @@ def list_chat_items(
     return result
 
 
+def get_chat_stream(
+    t: Transport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    response_id: str | None = None,
+    starting_after: int | None = None,
+) -> httpx.Response:
+    """Follow the running turn of one of the user's chats
+
+    Amendment, 2026-12-15, proposed: The running turn of one of the user's dashboard chats, as Server-Sent Events of the Responses subset, for the machine owner only; no scope reads it yet. Nothing is stored. The stream starts with response.created and response.in_progress; the Response's id names this run of the turn, and its metadata carries chat and turn, the crew-log turn number of chat.turn.started and chat.turn.completed. Each text segment of the reply (the text between two tool calls or approvals) is one message output item. sequence_number counts within the run and is the same for every reader; with response_id and starting_after=N a reader gets the events after N of that run. A regenerate reruns a turn under its turn number with a new response id, so a cursor of the first run is 410 response_ended. The stream ends with the turn's terminal event, by its result, and closes; a stopped turn ends response.incomplete with status cancelled. It also closes, with no event, when the chat leaves the list or the credential fails its check. A run whose text passes 8 MiB, the most one event stream keeps, ends response.incomplete there and the turn runs on. When no turn runs the answer is 404 turn_not_running and the chat's items hold the reply. Known limit: a tab whose turns the scheduler runs on its own cron session opens no turn in the chat, so its stream is 404 turn_not_running while the list may say running (#53358). A client reads the stream once and resumes with response_id and starting_after itself; in the TypeScript SDK that is streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488).
+    """
+    result: httpx.Response = t.call(
+        "GET",
+        "/v1/crew/chats/{chat_id}/stream",
+        path_params={"chat_id": chat_id},
+        query={"response_id": response_id, "starting_after": starting_after},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            410: m.Error,
+            429: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 def list_events(
     t: Transport,
     *,
@@ -1325,7 +1371,7 @@ def run_github_command(
 ) -> httpx.Response:
     """Run an approved gh command for an installed App
 
-    Installed Apps amendment. Accepted by a maintainer on 2026-12-10, as recorded in #50485, is this sentence only: POST /v1/crew/github/commands/{command_id} runs one command from the gateway's fixed catalog that the grant holds, with the scope github:run, issued only to a grant of kind installed. The answer carries the exit code and the redacted output, never a token. Proposed, 2026-12-12: what follows. (1) Only the credential of a grant of kind installed may call it: the scope github:run and the entitlement github.run are held only by such a grant, and only while the App's manifest lists github:run in permissions.crewApi and the owner approved it. A credential of another kind is 403 entitlement_required, and a first-party session, which has no App, is 404 not_found. Behind the installed_app_crew_api feature preview: while it is off the operation is 404 not_found. (2) It runs the command the path names, for the App the grant belongs to, with the checks the App's ctx.github_cli makes on every call: the App's live manifest lists the command in permissions.githubCli, the owner approved it, the App is on, the argv is exactly that command's shape, the host is github.com or one the operator listed in dashboard.github_hosts, and a pull request write is on a branch under the App's approved branch prefix. A command this App may not run now is 403 command_refused, and the body's reason says which check refused it (not_declared, not_enabled, command_not_allowed, command_not_approved, host_not_allowed, branch_prefix_missing, branch_not_owned, ownership_unverified). An argv that is not the command's shape, or a body that is not the one below, is 400 invalid_request (unsupported_parameter for a field it does not name). (3) The body is a JSON object: args (required, the argv after gh), input (stdin, only for a command that reads --input -, at most 1 MiB), host (a GitHub host to pin) and timeout_seconds (default 45, cut to 600). A body over 5 MiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (4) When nothing ran because the gateway cannot run gh now (no trusted gh on its machine, or its audit log refused the row it writes first), it is 503 instance_unavailable. (5) The App never gets the person's GitHub token: gh runs on the gateway's machine with the person's gh login, and the answer carries only the exit code and the redacted output. (6) Every body field is checked for type and range before use, and a body that cannot be parsed, nests too deep or holds a lone surrogate is 400 invalid_request, never a 5xx. (7) After the body is read the credential is judged again as a fresh request would be (pause, expiry, App off, preview off, scope, entitlement, grant kind and App), and the answer is what that fresh request gets. (8) Idempotency-Key is not read.
+    Installed Apps amendment. Accepted by a maintainer on 2026-12-10, as recorded in #50485, is this sentence only: POST /v1/crew/github/commands/{command_id} runs one command from the gateway's fixed catalog that the grant holds, with the scope github:run, issued only to a grant of kind installed. The answer carries the exit code and the redacted output, never a token. Amendments, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111: what follows. (1) Only the credential of a grant of kind installed may call it: the scope github:run and the entitlement github.run are held only by such a grant, and only while the App's manifest lists github:run in permissions.crewApi and the owner approved it. A credential of another kind is 403 entitlement_required, and a first-party session, which has no App, is 404 not_found. Behind the installed_app_crew_api feature preview: while it is off the operation is 404 not_found. (2) It runs the command the path names, for the App the grant belongs to, with the checks the App's ctx.github_cli makes on every call: the App's live manifest lists the command in permissions.githubCli, the owner approved it, the App is on, the argv is exactly that command's shape, the host is github.com or one the operator listed in dashboard.github_hosts, and a pull request write is on a branch under the App's approved branch prefix. A command this App may not run now is 403 command_refused, and the body's reason says which check refused it (not_declared, not_enabled, command_not_allowed, command_not_approved, host_not_allowed, branch_prefix_missing, branch_not_owned, ownership_unverified). An argv that is not the command's shape, or a body that is not the one below, is 400 invalid_request (unsupported_parameter for a field it does not name). (3) The body is a JSON object: args (required, the argv after gh), input (stdin, only for a command that reads --input -, at most 1 MiB), host (a GitHub host to pin) and timeout_seconds (default 45, cut to 600). A body over 5 MiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (4) When nothing ran because the gateway cannot run gh now (no trusted gh on its machine, or its audit log refused the row it writes first), it is 503 instance_unavailable. (5) The App never gets the person's GitHub token: gh runs on the gateway's machine with the person's gh login, and the answer carries only the exit code and the redacted output. (6) Every body field is checked for type and range before use, and a body that cannot be parsed, nests too deep or holds a lone surrogate is 400 invalid_request, never a 5xx. (7) After the body is read the credential is judged again as a fresh request would be (pause, expiry, App off, preview off, scope, entitlement, grant kind and App), and the answer is what that fresh request gets. (8) Idempotency-Key is not read.
     """
     result: httpx.Response = t.call(
         "POST",

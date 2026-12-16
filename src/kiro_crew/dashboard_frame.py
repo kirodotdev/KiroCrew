@@ -69,7 +69,6 @@ one is still due, and the crewmate's turn block names the same fields
 
 from __future__ import annotations
 
-import decimal
 import json
 import logging
 import math
@@ -1408,6 +1407,8 @@ def _js_number(value: float) -> str:
         return "Infinity" if value > 0 else "-Infinity"
     if value == 0:
         return "0"
+    import decimal  # one call site; most processes that load this frame never reach it
+
     sign, digits, raw_exponent = decimal.Decimal(repr(value)).as_tuple()
     # NaN and the infinities returned above, so the exponent is an int here.
     exponent = cast(int, raw_exponent)

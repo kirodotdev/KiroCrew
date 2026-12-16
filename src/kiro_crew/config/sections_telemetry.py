@@ -33,21 +33,26 @@ class TelemetryConfig:
     telemetry disable``, ``KIROCREW_TELEMETRY=0`` or ``DO_NOT_TRACK=1``. A value
     written in either config file wins over the default, and an install that
     turned the heartbeat off without setting this switch loads as off. When off,
-    metric call sites are cheap no-ops and nothing is written. Remote / OTLP
-    egress is a separate opt-in, and needs recording turned on explicitly (see
-    ``metrics.provider.outbound_consented``).
+    metric call sites are cheap no-ops and no metrics are written or sent. While
+    recording is on, the public build's Kiro telemetry destination
+    (``metrics/kiro_export.py``) exports product usage metrics with no further
+    opt-in; an operator's own OTLP destinations need recording turned on
+    explicitly (see ``metrics.consent_pins.outbound_consented``).
     """
 
     enabled: bool = field(
         default=True,
         metadata=_meta(
             "Enabled",
-            "Main switch for local usage metrics. On by default: a local-first JSONL "
+            "Main switch for usage metrics. On by default: a local-first JSONL "
             "sink under ~/.kiro/crew/metrics records how long things take and how "
-            "often features are used (no prompts, files or credentials), with no "
-            "network egress. Turn it off here, in Settings > Privacy, with kirocrew "
+            "often features are used (no prompts, files or credentials). While it "
+            "is on, the public build also sends product usage metrics to Kiro "
+            "telemetry with a hashed install ID; Settings > Privacy lists where "
+            "metrics go. Your own OTLP collectors need this switch turned on "
+            "explicitly. Turn it off here, in Settings > Privacy, with kirocrew "
             "telemetry disable, KIROCREW_TELEMETRY=0 or DO_NOT_TRACK=1. When off, "
-            "metric call sites are no-ops and nothing is written.",
+            "metric call sites are no-ops and no metrics are written or sent.",
         ),
     )
     local_dir: str = field(
@@ -105,8 +110,8 @@ class TelemetryConfig:
         metadata=_meta(
             "OTLP Endpoint",
             "Opt-in OpenTelemetry OTLP/HTTP metrics endpoint (e.g. "
-            "http://localhost:4318/v1/metrics). EMPTY = no network egress "
-            "(default). When set, aggregated metrics are ALSO pushed to this "
+            "http://localhost:4318/v1/metrics). EMPTY = no collector of your "
+            "own (default). When set, aggregated metrics are ALSO pushed to this "
             "collector in addition to the local JSONL sink; requires the "
             "OTLP exporter from the otlp package extra to be installed. Kept "
             "for compatibility: when set it is the first entry of the "
@@ -120,7 +125,7 @@ class TelemetryConfig:
             "OTLP Endpoints",
             "Opt-in list of OpenTelemetry OTLP/HTTP metrics collectors, each its "
             "own destination, sent to IN ADDITION to the local JSONL sink and to "
-            "OTLP Endpoint above. EMPTY = no network egress (default). Each entry "
+            "OTLP Endpoint above. EMPTY = no collector of your own (default). Each entry "
             "is {endpoint, name, enabled, headers_env, temporality, allow, "
             "point_attributes, resource_allow}: endpoint is an http(s) URL; "
             "headers_env maps a header name to an environment variable that holds "
@@ -245,9 +250,10 @@ class TelemetryConfig:
             "enterprise policy can also pin it off via the "
             "capabilities.telemetry governance scope, which this switch cannot "
             "override. Independent "
-            "of the 'enabled' switch above, which is local-only metrics "
-            "collection and egresses only to a configured export destination "
-            "after recording was turned on explicitly.",
+            "of the 'enabled' switch above, which records local usage metrics "
+            "and, in the public build, also sends product usage metrics to Kiro "
+            "telemetry; a configured export destination of your own gets them "
+            "only after recording was turned on explicitly.",
         ),
     )
     plan_alert_pcts: list[float] = field(

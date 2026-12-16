@@ -43,8 +43,9 @@ rather than copying them, so ``register_selectable_backend`` and
 they were imported.
 
 The leaf property is preserved and it is load-bearing. Nothing on the import
-chain this module now sits behind (``agent_sdk/__init__`` ->
-``backend_install`` + ``native_commands`` -> ``agent_sdk.drivers.acp``) imports
+chain this module now sits behind (``agent_sdk/__init__``, whose re-exports load
+on first use, and ``backend_install`` + ``native_commands`` ->
+``agent_sdk.drivers.acp`` once they do) imports
 ``kiro_crew.config``, ``kiro_crew.platform`` or ``kiro_crew.acp`` at module
 scope — the driver defers every ACP import into a function body — so
 ``config.loader`` can still reach the registry from inside
@@ -489,7 +490,7 @@ ACP_BACKEND_PI = "pi"
 # applied to a session that already exists -- see
 # :data:`Routing.VERIFIED_SEEDED_SETTINGS`.
 #
-# VERIFIED RANGE: goose 1.61.x (1.61.1 is the recorded binary). Three things Crew holds
+# VERIFIED RANGE: goose 1.62.x (1.62.0 is the recorded binary). Three things Crew holds
 # this harness to are wire FACTS of that release rather than spec guarantees, and they do
 # not all fail the same way, so each is named with its direction:
 #
@@ -1337,12 +1338,17 @@ def resolve_selected_backend(value: object) -> str:
     # config load would bury that notice under copies of a vaguer one.
     if isinstance(value, str) and value in _host_unservable:
         return floor
-    logger.warning(
+    # Once per disk read of the config files: ``load()`` and run-time callers repeat it.
+    # Imported here (circular import): the config sections import this module.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(
         "Ignoring agent.acp_backend %r (not selectable in this build); using "
         "the %s floor. Selectable values: %s",
         value,
         floor_label(),
         ", ".join(repr(b) for b in selectable_stored_backend_values()),
+        log=logger.warning,
     )
     return floor
 

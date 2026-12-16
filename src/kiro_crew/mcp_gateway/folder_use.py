@@ -40,6 +40,45 @@ def edition_folder_free() -> frozenset[str]:
     )
 
 
+def edition_per_chat(names: Collection[str]) -> frozenset[str]:
+    """*names* the edition keeps in each chat (``per_chat_mcp_servers``). BLOCKING.
+
+    A name matches the edition's list by itself or its canonical alias. A name
+    the operator lets receive the gateway's ssh-agent socket
+    (``ssh_auth_sock_consent.mcp_gateway_backends_granted``, matched by the name or
+    its alias, the name gatewayd serves the backend under) is left out: shared, its
+    backend still gets the socket. So is a name with a vault reference in any
+    declaration, which keeps its gateway routing: only the gateway resolves
+    ``secret://``. An older edition, or a hook that fails, keeps none.
+    """
+    from kiro_crew import ssh_auth_sock_consent
+    from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def _read() -> frozenset[str]:
+        reader = getattr(current_context().mcp_tooling, "per_chat_mcp_servers", None)
+        listed = reader() if callable(reader) else ()
+        return frozenset(n for n in listed if isinstance(n, str) and n)
+
+    listed: frozenset[str] = safe_context_call(
+        _read,
+        fallback_factory=frozenset,
+        log_message="per_chat_mcp_servers lookup failed; keeping no server per chat",
+    )
+    if not listed:
+        return frozenset()
+    kept = frozenset(n for n in names if roots_observed(n, listed))
+    if not kept:
+        return kept
+    vault = read_declarations(kiro_agents_dir(), mate_agents_dir()).vault
+    granted = ssh_auth_sock_consent.mcp_gateway_backends_granted()
+    return frozenset(
+        n
+        for n in kept
+        if n not in granted and mcp_server_alias(n) not in granted and not roots_observed(n, vault)
+    )
+
+
 def folder_free_source(
     name: str,
     edition: frozenset[str] | None = None,
@@ -142,8 +181,10 @@ class FolderDeclarations:
     #: pooled, whatever the share list says.
     labelled: set[str] = field(default_factory=set)
     #: One digest per declared stdio launch read: the launch (name, command,
-    #: args, env, disabled) and the file that declares it, so a watcher can tell
-    #: an added, changed or removed launch from an unrelated spec edit. In memory only.
+    #: args, env, disabled), the file that declares it and the tools the specs'
+    #: ``tools`` grant its stub one by one, so a watcher can tell an added,
+    #: changed or removed launch, or a changed grant, from an unrelated spec
+    #: edit. In memory only.
     launch_digest: set[str] = field(default_factory=set)
     #: Set when a declaration file was read but would not parse: the read stays
     #: usable, but a server missing from it is not proven removed.
@@ -223,7 +264,9 @@ class FolderDeclarations:
         )
 
 
-def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
+def _launch_digest(
+    source: str, name: str, entry: Mapping[str, Any], granted: Collection[Any] = ()
+) -> str:
     import hashlib
     import json
 
@@ -244,6 +287,9 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
     # (``auto_share.edited_launch_names``): the same server added to one more
     # agent is a new stub for that agent's chats, not a new launch for the
     # daemon. A hex digest holds no colon; a server name may.
+    # The file's part also holds *granted* (:func:`_per_tool_grants`), the
+    # ``--granted-tools`` the overlay writes on this stub, so a ``tools`` edit
+    # reads as an overlay change, not a new launch.
     # The launch leaves out the VALUE of a per-launch env nonce
     # (``agent_spec_format.volatile_env_keys``), as the MCP source-file digest
     # does: a launcher re-stamps it into every agent spec on each launch, and a
@@ -270,7 +316,21 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
         command = _resolve_target_command(command, pairs, None) or command
     # No args and an empty list launch the same argv, as do no env and an empty one.
     launch = [name, command, args, env or {}, stable.get("disabled")]
-    return f"{name}:{sha(launch)}:{sha(source)}"
+    return f"{name}:{sha(launch)}:{sha([source, list(granted)])}"
+
+
+def _per_tool_grants(name: str, tools_by_file: Mapping[str, Any]) -> list[list[Any]]:
+    """``[file, tools]`` for each file whose ``tools`` grants *name*'s stub one tool at a time.
+
+    What ``rewriter_spec._build_stub_entry`` writes on that stub as
+    ``--granted-tools``; Kiro Crew's own servers carry none.
+    """
+    from kiro_crew.agent_sdk.mcp_refs import per_tool_grants
+
+    if name in KIROCREW_BIN_MCP_SERVERS:
+        return []
+    grants = ((path, per_tool_grants(tools, name)) for path, tools in tools_by_file.items())
+    return sorted([path, sorted(tools)] for path, tools in grants if tools is not None)
 
 
 def _owned_env_quietly(env: Any) -> dict[str, str]:
@@ -316,8 +376,15 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
     from kiro_crew.user_json import loads_user_json
 
     facts = FolderDeclarations()
+    # Each spec's ``tools``: a spec's own server is granted from its own, and a
+    # settings server, injected into every spec under its alias, from each spec's.
+    spec_tools: dict[str, Any] = {}
 
-    def collect(spec: Any, *, source: str, binding: bool = False, mate: bool = False) -> None:
+    def collect(
+        spec: Any, *, source: str, binding: bool = False, mate: bool = False, injected: bool = False
+    ) -> None:
+        if isinstance(spec, dict) and not (binding or injected):
+            spec_tools[source] = spec.get("tools")
         servers = spec.get("mcpServers") if isinstance(spec, dict) else None
         if not isinstance(servers, dict):
             return
@@ -331,7 +398,12 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
                         facts.mate_vault.update((name, mcp_server_alias(name)))
                 if entry.get("command"):
                     facts.stdio.add(name)
-                    facts.launch_digest.add(_launch_digest(source, name, entry))
+                    granted = (
+                        _per_tool_grants(mcp_server_alias(name), spec_tools)
+                        if injected
+                        else _per_tool_grants(name, {source: spec.get("tools")})
+                    )
+                    facts.launch_digest.add(_launch_digest(source, name, entry, granted))
                     if detects_chat_folder(name, entry):
                         facts.folder_named.add(name)
                     if declares_session_label(entry):
@@ -383,7 +455,11 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
                     continue
         settings = source_dir.parent / "settings" / "mcp.json"
         try:
-            collect(loads_user_json(settings.read_text(encoding="utf-8")), source=str(settings))
+            collect(
+                loads_user_json(settings.read_text(encoding="utf-8")),
+                source=str(settings),
+                injected=True,
+            )
         except FileNotFoundError:
             pass
         except ValueError:

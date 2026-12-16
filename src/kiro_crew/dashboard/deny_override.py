@@ -98,8 +98,9 @@ class DenyOverrideOffer:
 #: only keys. The rest get ``""``, the card's generic line, because no family line
 #: fits: the SSM read rules only read a command's output, the SSM run rules run
 #: commands on remote instances, and the export rules set keys rather than read
-#: or send them.
+#: or send them. The bcdedit rule changes how Windows starts, which no family names.
 _FAMILY_BY_RULE_ID: dict[str, str] = {
+    "local-destructive-win-bcdedit-change": "",
     "credential-exfil-s3-cp": "file_upload",
     "credential-exfil-s3-mv": "file_upload",
     "credential-exfil-s3-sync": "file_upload",
@@ -131,6 +132,9 @@ _FAMILY_BY_RULE_PREFIX: tuple[tuple[str, str], ...] = (
     ("local-destructive-chmod-", "permissions"),
     ("local-destructive-chown-", "permissions"),
     ("local-destructive-git-reset-", "discard_changes"),
+    ("local-destructive-win-icacls-", "permissions"),
+    ("local-destructive-win-takeown-", "permissions"),
+    ("local-destructive-win-", "wipe"),
     ("pipe-to-shell-", "download_run"),
     ("sql-", "database"),
 )

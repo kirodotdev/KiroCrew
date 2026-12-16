@@ -1,0 +1,188 @@
+/**
+ * The pieces every background-task surface shares: the kind icon, the status
+ * badge, the run-time figure, the small action buttons, and the Stop action.
+ * The dock section above the composer, the side panel's list and the tool row
+ * draw a task with these, so a task reads the same wherever it appears.
+ */
+import { useCallback, useEffect, useState } from 'react'
+import { useMutation } from '@tanstack/react-query'
+import { AlertCircle, Bot, CheckCircle, CircleDashed, CircleSlash, Clock, Loader2, PauseCircle, Square, TerminalSquare, Wrench } from 'lucide-react'
+import { api } from '../../../api/client'
+import type { BackgroundTask, BackgroundTaskList } from '../../../api/client/backgroundTasks'
+import { Btn } from '../../../components/ui'
+import { i18nT } from '../../../i18n/t'
+import { fmtElapsed, fmtTime } from '../../../i18n/format'
+import type { AppDispatch } from '../../../store'
+import { openActivityPanel } from '../../../store/chatSlice'
+import { openPanelView } from '../../../hooks/usePanelTabs'
+import { focusTaskOutput } from './taskFocus'
+import { sanitizeLlmOutput } from '../../../utils/sanitize'
+import { isEndUnknown, isTaskRunning, useBgQueryClient } from './backgroundTasksData'
+
+export function TaskKindIcon({ kind, size = 13 }: { kind: BackgroundTask['kind']; size?: number }) {
+  if (kind === 'subagent') return <Bot size={size} className="shrink-0 text-accent" />
+  if (kind === 'tool') return <Wrench size={size} className="shrink-0 text-accent" />
+  return <TerminalSquare size={size} className="shrink-0 text-accent" />
+}
+
+/** The task's own words, or its kind when the backend gave none. */
+export function taskLabel(t: BackgroundTask): string {
+  const d = sanitizeLlmOutput(t.description).trim()
+  if (d) return d
+  if (t.kind === 'subagent') return i18nT('pages.chat.backgroundTasks.kind_subagent')
+  if (t.kind === 'tool') return i18nT('pages.chat.backgroundTasks.kind_tool')
+  return i18nT('pages.chat.backgroundTasks.kind_shell')
+}
+
+/** One word for the task's state. */
+export function taskStatusLabel(t: BackgroundTask): string {
+  if (isEndUnknown(t)) return i18nT('pages.chat.backgroundTasks.status_launched')
+  switch (t.status) {
+    case 'running': return i18nT('pages.chat.backgroundTasks.status_running')
+    case 'completed': return i18nT('pages.chat.backgroundTasks.status_completed')
+    case 'failed': return i18nT('pages.chat.backgroundTasks.status_failed')
+    case 'cancelled':
+    case 'stopped': return i18nT('pages.chat.backgroundTasks.status_stopped')
+    case 'timed_out': return i18nT('pages.chat.backgroundTasks.status_timed_out')
+    case 'detached': return i18nT('pages.chat.backgroundTasks.status_detached')
+    default: return i18nT('pages.chat.backgroundTasks.status_unknown')
+  }
+}
+
+/** Who or what stopped a stopped task, or null when nothing says. */
+export function taskStopCause(t: BackgroundTask): string | null {
+  if (t.status !== 'cancelled') return null
+  switch (t.stop_reason) {
+    case 'user': return i18nT('pages.chat.backgroundTasks.stopped_by_user')
+    case 'model': return i18nT('pages.chat.backgroundTasks.stopped_by_agent')
+    case 'session_close': return i18nT('pages.chat.backgroundTasks.stopped_session_close')
+    case 'shutdown': return i18nT('pages.chat.backgroundTasks.stopped_shutdown')
+    case 'memory_watchdog': return i18nT('pages.chat.backgroundTasks.stopped_memory')
+    case 'trust_expired': return i18nT('pages.chat.backgroundTasks.stopped_trust_expired')
+    default: return null
+  }
+}
+
+type Tone = 'run' | 'ok' | 'bad' | 'muted'
+export function taskTone(t: BackgroundTask): Tone {
+  if (isEndUnknown(t)) return 'muted'
+  if (t.status === 'running') return 'run'
+  if (t.status === 'completed') return t.exit_code ? 'bad' : 'ok'
+  if (t.status === 'failed' || t.status === 'timed_out') return 'bad'
+  return 'muted'
+}
+
+const TONE_CLASS: Record<Tone, string> = {
+  run: 'text-accent bg-accent-subtle',
+  ok: 'text-ok-text bg-ok-subtle',
+  bad: 'text-danger-text bg-danger-subtle',
+  muted: 'text-muted bg-bg-hover',
+}
+
+export function TaskStatusIcon({ task, size = 10 }: { task: BackgroundTask; size?: number }) {
+  if (isEndUnknown(task)) return <CircleDashed size={size} className="shrink-0" />
+  switch (taskTone(task)) {
+    case 'run': return <Loader2 size={size} className="shrink-0 animate-spin" />
+    case 'ok': return <CheckCircle size={size} className="shrink-0" />
+    case 'bad': return task.status === 'timed_out' ? <Clock size={size} className="shrink-0" /> : <AlertCircle size={size} className="shrink-0" />
+    default: return task.status === 'cancelled' || task.status === 'stopped' ? <Square size={size} className="shrink-0" /> : <CircleSlash size={size} className="shrink-0" />
+  }
+}
+
+export function TaskStatusBadge({ task }: { task: BackgroundTask }) {
+  return (
+    <span className={`shrink-0 inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[11px] leading-4 font-medium ${TONE_CLASS[taskTone(task)]}`} data-testid="background-task-status">
+      <TaskStatusIcon task={task} />
+      {taskStatusLabel(task)}
+    </span>
+  )
+}
+
+/** Milliseconds the task has run: the backend's figure once it ended, else
+ *  the time since it moved to the background. Null when neither is known. */
+export function taskRunMs(t: BackgroundTask, now: number): number | null {
+  if (t.duration_ms !== null) return t.duration_ms
+  const start = t.started_at ? Date.parse(t.started_at) : NaN
+  if (!Number.isFinite(start)) return null
+  const end = t.ended_at ? Date.parse(t.ended_at) : (isTaskRunning(t) ? now : NaN)
+  return Number.isFinite(end) ? Math.max(0, end - start) : null
+}
+
+/** A clock that ticks once a second while *on*, and stands still otherwise. */
+export function useTick(on: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!on) return
+    setNow(Date.now())
+    const id = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [on])
+  return now
+}
+
+/** The run time and, when the backend gave one, the exit code. */
+export function TaskRunFigure({ task, now }: { task: BackgroundTask; now: number }) {
+  // A launch whose end is never reported has no run time worth a clock.
+  const ms = isEndUnknown(task) ? null : taskRunMs(task, now)
+  const parts: string[] = []
+  if (ms !== null) parts.push(fmtElapsed(ms, { wholeSeconds: true }))
+  if (task.exit_code !== null) parts.push(i18nT('pages.chat.backgroundTasks.exit_code_short', { code: task.exit_code }))
+  if (parts.length === 0) return null
+  return <span className="shrink-0 font-mono tabular-nums text-muted/70" data-testid="background-task-figure">{parts.join(' · ')}</span>
+}
+
+export const smallBtn = 'shrink-0 gap-1 text-[11px] px-1.5 py-0.5 rounded'
+
+/** Stop one task. The `cancelled` end arrives on the live channel; until then
+ *  the button reads as asked. */
+export function useStopTask(slot: string) {
+  const client = useBgQueryClient()
+  // Held here, not read off the mutation: a second Stop pressed before the
+  // first settles replaces the observed mutation, and its success would hide
+  // the first one's failure.
+  const [failed, setFailed] = useState(false)
+  const m = useMutation({ mutationFn: (taskId: string) => api.backgroundTaskCancel(slot, taskId), onError: () => setFailed(true) }, client)
+  const stop = useCallback((taskId: string) => m.mutate(taskId), [m])
+  const { reset: resetMutation } = m
+  const reset = useCallback(() => { setFailed(false); resetMutation() }, [resetMutation])
+  return { stop, pendingId: m.isPending ? m.variables ?? null : null, failed, reset }
+}
+
+export function StopTaskBtn({ task, onStop, pending, iconOnly = false }: { task: BackgroundTask; onStop: (id: string) => void; pending: boolean; iconOnly?: boolean }) {
+  if (!task.can_cancel) return null
+  const label = i18nT('pages.chat.backgroundTasks.stop_task', { name: taskLabel(task) })
+  return (
+    <Btn
+      danger
+      className={smallBtn}
+      busy={pending}
+      onClick={() => onStop(task.id)}
+      aria-label={label}
+      title={label}
+      data-testid="background-task-stop"
+    >
+      <Square size={10} />
+      {!iconOnly && i18nT('pages.chat.backgroundTasks.stop')}
+    </Btn>
+  )
+}
+
+/** Open the side panel on Background tasks, with *taskId*'s output open. */
+export function openBackgroundTasks(dispatch: AppDispatch, slot: string, taskId?: string): void {
+  if (taskId) focusTaskOutput(slot, taskId)
+  openPanelView(slot, 'background')
+  dispatch(openActivityPanel())
+}
+
+/** The notice that the gateway stopped starting turns for finished tasks. */
+export function WakePausedNotice({ list }: { list: BackgroundTaskList }) {
+  if (!list.wake_paused_until) return null
+  const until = Date.parse(list.wake_paused_until)
+  if (!Number.isFinite(until)) return null
+  return (
+    <div className="flex items-start gap-1.5 rounded-md border border-warn/40 bg-warn/5 px-2.5 py-1.5 text-[12px] leading-4 text-warn-text" role="status" data-testid="background-wake-paused">
+      <PauseCircle size={13} className="shrink-0 mt-px" />
+      <span>{i18nT('pages.chat.backgroundTasks.wake_paused', { time: fmtTime(until) })}</span>
+    </div>
+  )
+}

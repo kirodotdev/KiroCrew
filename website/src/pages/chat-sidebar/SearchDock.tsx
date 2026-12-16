@@ -153,6 +153,8 @@ const SORT_OPTIONS: { value: SortKey }[] = [
   // The running sessions on top, the rest newest first. Last, so the rows above
   // keep the places people know them by.
   { value: 'active-then-date' },
+  // The unread sessions on top, the rest newest first.
+  { value: 'unread-then-date' },
 ]
 // Kept beside `SortKey`, where the manual order's notice reads it too.
 export { SORT_LABEL_KEY }
@@ -1662,6 +1664,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
           <ErrorNotice
             title={remoteSessionsError.title}
             message={remoteSessionsError.message}
+            report={remoteSessionsError.report}
             askAgent
             actionPlacement="below"
             className="mx-2 mt-2 shrink-0"

@@ -121,6 +121,14 @@ _PROXY_HOP_HEADERS = frozenset(
     }
 )
 
+#: Response headers an app's backend may not send to the dashboard's origin: the
+#: dashboard page calls ``/apps/<app>/api/``, and relays the fetch route, with its
+#: own credentials, so a ``Set-Cookie`` would overwrite or expire its session and a
+#: ``Clear-Site-Data`` would wipe its cookies and storage.
+APP_RESPONSE_HEADERS_DROPPED = ("Set-Cookie", "Clear-Site-Data")
+#: What the relay never copies from a backend's answer.
+_PROXY_RESPONSE_DROPPED = _PROXY_HOP_HEADERS | {h.lower() for h in APP_RESPONSE_HEADERS_DROPPED}
+
 # Strip sensitive auth headers — app backends authenticate via the per-app
 # X-KiroCrew-Proxy HMAC (injected below), never via user cookies or the
 # gateway's own internal-auth headers. The internal-auth set (X-Internal-Secret,
@@ -522,7 +530,7 @@ async def handle_app_api_proxy(
                         headers=[
                             (k, v)
                             for k, v in upstream.headers.items()
-                            if k.lower() not in _PROXY_HOP_HEADERS
+                            if k.lower() not in _PROXY_RESPONSE_DROPPED
                         ],
                     )
                     # The head leaves on prepare(), before the dashboard middleware

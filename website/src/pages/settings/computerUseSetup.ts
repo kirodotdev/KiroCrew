@@ -148,6 +148,46 @@ export type SetupView =
   | 'no_desktop'
   | 'unsupported'
   | 'error'
+  | 'private_desktop'
+
+/** The private desktop's problems. Each gets the private desktop's view rather than
+ *  the driver's error view, whose Reset removes the open-source driver's install. */
+const PRIVATE_DESKTOP_PROBLEMS = new Set([
+  'private_desktop_missing',
+  'private_desktop_unavailable',
+  'private_desktop_failed',
+  'private_desktop_crash_loop',
+  'private_desktop_stuck',
+])
+
+function verifyCurrent(doc: ComputerUseSetupDoc): boolean {
+  return doc.steps.some(s => s.id === 'verify' && s.status === 'current')
+}
+
+/** Whether the private desktop decides the view: Start is the next step, or it
+ *  cannot run. Start is the next step while its key is off and while another driver
+ *  than the built-in one is set, as the backend decides; both sit on the check step a
+ *  start leaves current. Once the next call or the desktop check can start it, the
+ *  check's own views answer, as on any desktop. The offer keeps its view under a
+ *  refused Start's problem: the driver's Install would download the open-source
+ *  driver on a computer with no desktop. */
+export function privateDesktopAsks(doc: ComputerUseSetupDoc): boolean {
+  if (!doc.private_desktop || doc.state === 'disabled') return false
+  if (doc.problem && PRIVATE_DESKTOP_PROBLEMS.has(doc.problem.code)) return true
+  return doc.state === 'not_configured' && (doc.private_desktop.state === 'off' || doc.driver.kind !== 'native')
+}
+
+/** Whether the private desktop stands in for the desktop session: its block is in the
+ *  document, it does not run yet, and the host is not refused for good. With the key off
+ *  there is a block only where no desktop session was found, a display forwarded over
+ *  the network included; with the key on the session is the private desktop's own once
+ *  it runs. The session's facts and its advice (start Kiro Crew inside a desktop
+ *  session) are then not shown; a host refused for good keeps them, since that advice is
+ *  the way on, and so does a running private desktop, whose facts they are. */
+export function privateDesktopReplacesSession(doc: ComputerUseSetupDoc): boolean {
+  const block = doc.private_desktop
+  return Boolean(block) && block?.state !== 'running' && doc.problem?.code !== 'private_desktop_unavailable'
+}
 
 /** A macOS permission step the dialog walks: a grant that reads missing,
  *  Accessibility before Screen Recording, then one restart once the person turned
@@ -260,6 +300,7 @@ export function viewFor(
   screenRecordingTurnedOn = false,
 ): SetupView {
   if (grantStep(doc, permissions, screenRecordingTurnedOn) !== null) return 'permission'
+  if (privateDesktopAsks(doc)) return 'private_desktop'
   switch (doc.state) {
     case 'disabled':
       return 'intro'
@@ -267,7 +308,7 @@ export function viewFor(
       // Installed but never checked: the backend reports not_configured with
       // the verify step current, and the answer is Run check, not another
       // download.
-      return doc.steps.some(s => s.id === 'verify' && s.status === 'current') ? 'verify' : 'install'
+      return verifyCurrent(doc) ? 'verify' : 'install'
     case 'installing':
       return 'installing'
     case 'install_failed':
@@ -376,6 +417,33 @@ export function setupPollInterval(
 export function waitExpired(state: ComputerUseSetupState | undefined, since: number, now: number): boolean {
   if (state === undefined || !MOVING_STATES.has(state)) return false
   return now - since >= waitBound(state)
+}
+
+/** Private desktop states the gateway leaves on its own: a start ends running or
+ *  failed, and a stuck desktop clears once the programs it could not stop end. */
+const PRIVATE_MOVING_STATES = new Set<string>(['starting', 'stuck'])
+
+export function privateDesktopMoving(doc: ComputerUseSetupDoc | undefined): boolean {
+  const state = doc?.private_desktop?.state
+  return state !== undefined && PRIVATE_MOVING_STATES.has(state)
+}
+
+/** Whether a start of the private desktop is running. Until it ends, the card's switch
+ *  is the only control that acts on it: a check or a second Start would race it. */
+export function privateDesktopStarting(doc: ComputerUseSetupDoc | undefined): boolean {
+  return doc?.private_desktop?.state === 'starting'
+}
+
+/** The state whose poll and bound a view waits on: the document's own, or
+ *  `validating` while the private desktop moves on its own. */
+export function waitingState(doc: ComputerUseSetupDoc | undefined): ComputerUseSetupState | undefined {
+  return privateDesktopMoving(doc) ? 'validating' : doc?.state
+}
+
+/** The card's poll: only while the private desktop moves on its own, with the
+ *  dialog's interval and bound; the dialog polls every other wait. */
+export function privateDesktopPollInterval(doc: ComputerUseSetupDoc | undefined, since: number, now: number): number | false {
+  return privateDesktopMoving(doc) ? setupPollInterval(waitingState(doc), since, now) : false
 }
 
 /** Settings panel readiness summary. */
@@ -532,11 +600,12 @@ export function permissionStep(step: GrantStep, responsible: ComputerUseResponsi
 }
 
 /** Whether the document's problem is a desktop check that did not pass: one that
- *  failed (`verify_failed`), or one that had not ended (`verify_waiting`). Only a
- *  new check clears either, so the button for it runs the check. */
+ *  failed (`verify_failed`, or `private_desktop_no_apps` on an empty private
+ *  desktop), or one that had not ended (`verify_waiting`). Only a new check clears
+ *  any of them, so the button for it runs the check. */
 export function retriesCheck(doc: ComputerUseSetupDoc): boolean {
   const code = doc.problem?.code
-  return code === 'verify_failed' || code === 'verify_waiting'
+  return code === 'verify_failed' || code === 'verify_waiting' || code === 'private_desktop_no_apps'
 }
 
 /** Whether the built-in macOS driver's desktop check passed for this install: its

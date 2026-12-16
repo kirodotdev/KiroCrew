@@ -24,6 +24,10 @@ a closing connection from deleting a ``-wal`` that another process may still be
 writing through.
 
 ``wal_truncated`` empties the ``-wal`` after an erasure and says whether it did.
+
+``wal_files_on_disk`` names the ``-wal`` and ``-shm`` beside a database, and
+``wal_files_replaced`` says whether the ones a store recorded when it opened were deleted
+under it.
 """
 
 from __future__ import annotations
@@ -236,6 +240,25 @@ def wal_truncated(conn: Any, *, sleep: Callable[[float], None] = time.sleep) -> 
         if attempt + 1 < WAL_TRUNCATE_ATTEMPTS:
             sleep(WAL_TRUNCATE_RETRY_SECS)
     return False
+
+
+def wal_files_on_disk(db_path: str) -> tuple[tuple[int, int] | None, ...]:
+    """``(st_dev, st_ino)`` of the ``-wal`` and ``-shm`` beside *db_path*, None when missing."""
+    files: list[tuple[int, int] | None] = []
+    for suffix in ("-wal", "-shm"):
+        try:
+            st = Path(f"{db_path}{suffix}").stat()
+        except FileNotFoundError:
+            files.append(None)
+            continue
+        files.append((st.st_dev, st.st_ino))
+    return tuple(files)
+
+
+def wal_files_replaced(held: tuple[str, tuple[tuple[int, int] | None, ...]] | None) -> bool:
+    """Whether the ``(path, wal_files_on_disk(path))`` a store recorded when it opened is
+    stale: a file was already missing then, or the disk holds other files now."""
+    return held is not None and (None in held[1] or wal_files_on_disk(held[0]) != held[1])
 
 
 def close_keeping_wal(conn: Any) -> None:

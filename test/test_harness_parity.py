@@ -1496,9 +1496,9 @@ _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     (
         "src/kiro_crew/acp/runtime_session_setup.py",
         "_pooled_session_servers_and_ref_spec",
-    ): "Only KAS subtracts a crewmate worker's stubbed servers from its own custom-agent "
-    "projection, so only there must the pooled lookup be keyed by the worker session "
-    "(mcp_gateway.mate_overlays). Every other host keeps the by-name lookup it had.",
+    ): "Only KAS subtracts a worker's stubbed servers from its projection, so only it keys the "
+    "lookup by worker session (mcp_gateway.mate_overlays); only KAS shares one stub among a "
+    "chat's agents and narrows each itself, so only it takes stubs without the per-tool grant.",
     (
         "src/kiro_crew/acp/runtime_session_setup.py",
         "_kas_worker_stub_names",

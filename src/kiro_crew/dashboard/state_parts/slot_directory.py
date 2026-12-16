@@ -306,6 +306,10 @@ class SlotOrigin:
     APP = "app"  # initiated by an app SDK call (carries owner _app)
     CRON = "cron"  # initiated by a cron job
     SYSTEM = "system"  # gateway-internal (startup, migration, etc.)
+    # The desktop agent's chat: set ONLY by its ask route
+    # (``handlers/computer_use_desktop_agent``), never from a request body. Computer
+    # Use reads it as the desktop agent identity (``computer_use.desktop_agent``).
+    DESKTOP_AGENT = "desktop_agent"
 
 
 def request_slot_origin(app: str, *, cron_creator: str = "") -> str:

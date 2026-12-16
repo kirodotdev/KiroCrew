@@ -1674,6 +1674,67 @@ components:
             via:
               type: string
               description: api. Open set.
+        background_request:
+          type:
+          - object
+          - 'null'
+          description: 'Only on a pending approval that a background job raised (a cron job, a subagent, a task
+            run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it
+            waits. It says which kind of job asked (source) and which job (requester), the task run a task gate
+            belongs to, and the card marks that change what approving means; id, instance and ts name the request.
+            The tool, its input, its reason and the session are fields of the approval itself. Null on every other
+            approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.'
+          required:
+          - id
+          - instance
+          - source
+          - ts
+          properties:
+            id:
+              type: string
+              description: The id the job gave the request. It can recur; instance names this request.
+            instance:
+              type: string
+            source:
+              type: string
+              description: Which kind of job raised it. Open set.
+            requester:
+              type: string
+              description: Which job asked, in plain text, when the job names itself (a cron job's id, agent and
+                name). Redacted, one line, bounded.
+            ts:
+              type: number
+              description: When the request was raised, in Unix seconds.
+            aws_first_use:
+              type: string
+              description: Set when the call is a first use of an AWS account and role, which a person must approve.
+            soft_confirm:
+              type: string
+              description: Names the high-risk row the call matched, set when a person must confirm it.
+            soft_confirm_why:
+              type: string
+              description: That row's reason.
+            deny_override_rule:
+              type: string
+              description: Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
+            deny_override_reason:
+              type: string
+              description: The rule's reason.
+            deny_override_family:
+              type: string
+              description: The rule's family, which names what it protects.
+            deny_override_detail:
+              type: string
+              description: More detail on the rule, redacted.
+            deny_override_command:
+              type: string
+              description: The refused command, redacted.
+            run_task_id:
+              type: string
+              description: The task run a task gate belongs to.
+            task_index:
+              type: integer
+              description: The task in that run.
     OwnerApprovalList:
       type: object
       required:

@@ -161,8 +161,9 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   still forces a private backend. The batch share remains on `_stub_eligibility`
   and skips any server with the hazard.
   The fingerprint keeps `stub_servers` and the managed-launch signature based on
-  the configured roster. `roots_excluded` holds only the names the common check
-  made per-chat; it invalidates cached overlays without changing the live refresh
+  the configured roster. `roots_excluded` holds the names the common check made
+  per-chat and the edition's per-chat names (`per_chat`, "Auto-share at gateway
+  start", below); it invalidates cached overlays without changing the live refresh
   policy. The rewriter reads it by exact name for a name the check decided, so a
   name the check routes is wrapped even when an alias twin is kept per chat. A
   spelling the check did not decide (a raw settings key whose alias is routed)
@@ -191,7 +192,11 @@ the one per-caller hook on the forward path):
   never names it. Only an absolute path is kept.
 - **Tool scopes** are learned from the backend's own complete `tools/list`
   answers. A tool is confinable when its schema is readable and it has no
-  command or URL argument. A server is confinable when every tool is.
+  command or URL argument. A server is confinable when every tool is. A stub
+  whose agent's `tools` grants this server one tool at a time narrows the
+  answer to those tools after the daemon has read it (`--granted-tools`;
+  `docs/architecture/mcp.md`, "A stub lists the tools `tools` grants"), so the
+  scopes and this verdict still read every tool the backend publishes.
 - **`tools/call`** of a third-party server: a relative folder argument
   (`repo_path`, `cwd`, ...) becomes absolute against the caller's folder, and a
   missing required one is filled with it. Other path arguments (`path`,
@@ -511,7 +516,8 @@ review dialog or folder question for such a server.
   whose command, args or env name the chat's folder (`detects_chat_folder`), and one
   with any declaration that opts into the per-session label
   (`x-kirocrew-session-label: true`, `FolderDeclarations.labelled_among`; only
-  the literal `true` opts in), since a shared backend could carry no chat's label.
+  the literal `true` opts in), since a shared backend could carry no chat's label,
+  and one the edition keeps in each chat (`folder_use.edition_per_chat`).
   An IANA time zone such as `America/Chicago` does not name a folder. The filter-flag
   rule above also clears `--agent-sop-filter foo/*`, but `-cp lib/*` names a relative
   classpath and keeps the Java server per chat.
@@ -536,6 +542,24 @@ review dialog or folder question for such a server.
   by the opt-in, because the per-session element withholds the label from such
   an entry anyway and an unwrapped entry would launch with the literal
   reference.
+- **The edition's per-chat list holds on every start.** An edition names, in
+  `McpToolingProvider.per_chat_mcp_servers`, servers that sign in with something
+  only a chat's own copy can reach, such as the chat's ssh-agent: a shared backend
+  runs from gatewayd with `SSH_AUTH_SOCK` scrubbed, and only a name in
+  `ssh_auth_sock_consent.json` `mcp_gateway_backends` gets the gateway's socket back
+  (`daemon/launch.py`, `agent_socket_resolver`). `folder_use.edition_per_chat`
+  matches a declared name to the list by itself or its canonical alias, leaves out
+  a name granted that socket (shared as before) and one with a vault reference in
+  any declaration (it keeps its gateway routing, since unwrapped it would launch
+  with the literal reference), and keeps none when the hook raises. Auto-share
+  skips the rest, and every rewrite pass adds them to `roots_excluded` (the
+  `per_chat` input of `launch_resolve.rewrite_kwargs`), so a
+  `stub_overrides` true already recorded stops wrapping the server at the next start,
+  the entry left as it is, and a change in the list or the grant changes the
+  rewrite fingerprint. The row reports `can_stub: false` and `edition_per_chat:
+  true`, turning Sharing on is refused `409 edition_per_chat`, the batch share skips
+  it with that reason, and the memory footprint counts it as not shareable. The
+  public Default lists none.
 - **Crewmate servers are shared like any other (owner-accepted risk).** The crewmate
   folder (`config.paths.mate_agents_dir`, its conductor and worker specs included)
   sits outside the sandbox's read-only seal, so a session can add a stdio server to
@@ -580,13 +604,20 @@ review dialog or folder question for such a server.
   changed the shared set or the launch of a server the broker routes moved
   (`auto_share.changed_launch_names`); an edit to a per-chat server, or sharing
   switched back on with nothing new to share, applies without one. An unrelated
-  spec edit restarts nothing.
+  spec edit restarts nothing. When the launch of routed servers is the only
+  thing that moved, the running daemon swaps just their targets first
+  (`_replace_mcp_targets`, the `replace-targets` frame in
+  `mcp-gateway-daemon-lifecycle.md`) and only the chats whose stubs registered
+  for them are reset; the restart runs only when that swap does not apply.
   A launch is keyed by its declaring file too, so the same server added to one
   more agent counts as a change. That change is not a restart: when only the
   files that declare a routed server moved and its launch did not
   (`auto_share.edited_launch_names` names no routed server), the daemon already
   holds the launch, so the watch rewrites the agent overlays in place
-  (`_refresh_mcp_overlays`) and resets no chat. A reserved `kirocrew-*` name
+  (`_refresh_mcp_overlays`) and resets no chat. A changed per-tool grant (a spec's
+  `tools` naming the server one tool at a time, the stub's `--granted-tools`) is keyed
+  with the declaring file the same way, so a `tools` edit also rewrites the overlays in
+  place and restarts nothing. A reserved `kirocrew-*` name
   is keyed by the managed invocation the rewriter launches in place of its
   declared `command` and `args`, and by only the `env` keys its ownership rule
   lets through (`folder_use._launch_digest`), so a spec that

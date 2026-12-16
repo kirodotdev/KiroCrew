@@ -132,6 +132,7 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # spec-write-allowlist row reads this.
         spec_write_allowlist=e.spec_write_allowlist,
         spec_write_cwd=e.spec_write_cwd,
+        session_cwd=e.session_cwd,
         # Same row as spec_granted_builtins, with the denies it is checked against.
         spec_denied_grant=e.spec_denied_grant,
         # Dropping this would let a Bot worker run a command its spec's unjudged
@@ -288,6 +289,9 @@ async def stream(
                 send,
                 lambda: self.context_incarnation,
                 cancel_keeps_history=lambda: self.capabilities.keeps_history_on_cancel,
+                unanswered_failure_keeps_history=lambda: (
+                    self.capabilities.keeps_history_on_unanswered_failure
+                ),
             )
         ) as events:
             async for e in events:

@@ -297,13 +297,16 @@ def _rewrite_layer_b_envelope(env: dict[str, Any], new_sid: str, agent: str) -> 
     compaction/turn state that IS the resumable context) is kept verbatim. Only
     the fields that reference the SOURCE host are rewritten, because they would
     otherwise point a resumed session at paths, an id, or an agent that do not
-    exist here:
+    exist here, plus the sender's tool grants:
 
     * ``session_id`` → a FRESH uuid, so copy-never-move holds — a repeat send
       cannot collide with an earlier copy on this host;
     * ``cwd`` and ``permissions.filesystem.allowed_*_paths`` → cleared, matching
       the deliberate decision to drop ``project``; the imported session is
       unscoped until the user re-picks a checkout;
+    * ``permissions.trusted_tools`` and ``permissions.allowed_commands`` → emptied
+      when present, so this host's approval posture applies, as the KAS import
+      drops ``autopilot``; the deny-only fields are kept;
     * ``agent_name`` → the target-resolved agent (or ``None``);
     * timestamps refreshed; ``title`` dropped (it lives on the Layer A slot).
     """
@@ -322,6 +325,9 @@ def _rewrite_layer_b_envelope(env: dict[str, Any], new_sid: str, agent: str) -> 
         if k in fs:
             fs[k] = []
     perms["filesystem"] = fs
+    for k in ("trusted_tools", "allowed_commands"):
+        if k in perms:
+            perms[k] = []
     ss["permissions"] = perms
     e["session_state"] = ss
     return e
@@ -378,7 +384,8 @@ def _write_layer_b_files(layer_b: dict[str, Any], agent: str) -> str | None:
     try:
         new_sid = str(uuid.uuid4())
         # Installed BYTE-EXACT. The envelope is rewritten only where it names the
-        # SOURCE HOST (sid / cwd / paths / agent / timestamps) -- never in the
+        # SOURCE HOST (sid / cwd / paths / agent / timestamps) and where it grants
+        # tools (trusted_tools / allowed_commands) -- never in the
         # conversation payload, whose thinking-block signatures the provider
         # validates on replay. See _read_layer_b for why redacting and
         # transplanting cannot both hold.

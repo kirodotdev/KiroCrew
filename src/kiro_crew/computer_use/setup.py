@@ -6,7 +6,8 @@ and never raising:
 * :func:`get_setup_status` reads state (install record, in-flight install, the
   session, persisted progress) and NEVER starts the driver;
 * :func:`run_setup_action` runs one owner action (``install``, ``verify``,
-  ``restart_driver``, ``reset``, ``use_builtin_driver``) and returns the same
+  ``restart_driver``, ``reset``, ``use_builtin_driver``,
+  ``start_private_desktop``, ``stop_private_desktop``) and returns the same
   document.
 
 Nothing here enables the feature. The keystone enable stays the existing
@@ -33,6 +34,14 @@ keystone is on and the desktop session is supported, and its ``verify`` step is
 driver, and ``restart_driver``, like ``verify`` on native Windows, only returns the
 document there: neither ever builds the supervisor or runs a leftover upstream
 install. The check runs only on the owner's ``verify`` action, never on a status read.
+
+On a Linux gateway with no desktop session the document also carries the private
+desktop's block (:mod:`private_desktop_setup`), and its state decides the
+document's until the desktop runs under the native driver; from there the desktop
+check decides, as on any desktop, and that check starts the desktop while the key
+is on. Only its two actions write the key: Start turns it on (with the native
+driver) and Stop turns it off. Stop also runs under the organization's policy, as
+``reset`` does.
 
 Progress (the last step, the last upstream check's outcome) persists in
 ``<data-home>/computer-use/setup-state.json``; an install's failure or block is
@@ -67,6 +76,7 @@ from typing import Any
 
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.computer_use import check_record, desktop_session
+from kiro_crew.computer_use import private_desktop_setup as private_setup
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime.pin import DRIVER_VERSION, OS_MACOS, asset_for
 from kiro_crew.computer_use.types import (
@@ -164,10 +174,16 @@ PROBLEM_CODES: tuple[str, ...] = (
     PROBLEM_STATUS_UNREADABLE,
     PROBLEM_KEYSTONE_UNREADABLE,
     PROBLEM_ACTION_FAILED,
+    *private_setup.PROBLEM_CODES,
 )
 #: Problems no action in this dialog can clear (another OS or desktop is needed).
 _UNRECOVERABLE = frozenset(
-    {PROBLEM_NO_NATIVE_DRIVER, PROBLEM_UNSUPPORTED_PLATFORM, PROBLEM_UNSUPPORTED_SESSION}
+    {
+        PROBLEM_NO_NATIVE_DRIVER,
+        PROBLEM_UNSUPPORTED_PLATFORM,
+        PROBLEM_UNSUPPORTED_SESSION,
+        *private_setup.UNRECOVERABLE,
+    }
 )
 
 ACTIONS: tuple[str, ...] = (
@@ -176,7 +192,10 @@ ACTIONS: tuple[str, ...] = (
     "restart_driver",
     "reset",
     "use_builtin_driver",
+    *private_setup.ACTIONS,
 )
+
+TEXT_TURN_ON = "Turn on Computer Use to let the agent use your desktop."
 
 STEP_DONE = "done"
 STEP_CURRENT = "current"
@@ -347,11 +366,16 @@ def build_status(
     verifying: bool = False,
     has_asset: bool = True,
     check: "check_record.CheckEntry | None" = None,
+    private: "private_setup.View | None" = None,
 ) -> dict[str, Any]:
     """The setup document from already-read inputs. Pure; every branch is unit-tested.
 
     *check* is the native driver's recorded desktop check (Linux, macOS) for the
     desktop *session* names, on this version, or ``None`` when it never ran there.
+    *private* is the private desktop's view on a Linux gateway it applies to: the
+    document then carries its block, and its state decides the document's unless the
+    desktop runs under the native driver, where the desktop check decides as on any
+    desktop.
     """
     sup_blocked = str((supervisor_status or {}).get("blocked") or "")
     install_blocked = (
@@ -450,6 +474,28 @@ def build_status(
         doc["steps"] = [_step(n, status_of[n]) for n in order]
         return doc
 
+    if private is not None:
+        doc["private_desktop"] = dict(private.block)
+        # The organization's policy answers first, as below.
+        decided = (
+            None if locked else _private_outcome(private, kind, keystone_enabled, session, check)
+        )
+        if decided is not None:
+            order = ["verify", "ready"]
+            status_of = {name: STEP_PENDING for name in order}
+            held.add("verify")
+            if verifying:
+                # A running check has not failed, and a Start now would only be refused.
+                return finish(VALIDATING, "", current="verify")
+            return finish(
+                decided.state,
+                decided.user_action,
+                decided.current,
+                decided.failed,
+                problem=decided.problem,
+                detail=decided.detail,
+            )
+
     # The native driver has no install or driver-owned permission step here, and a
     # failed session is the ready step's. Native Linux and macOS run a desktop
     # check; on Windows the verify step does not apply in any outcome.
@@ -517,6 +563,7 @@ def build_status(
             if check is None:
                 return finish(NOT_CONFIGURED, "Run the desktop check.", current="verify")
             if not check.passed:
+                no_apps = private is not None and private_setup.check_problem(check.detail)
                 # A check that had not ended says nothing about the grants yet.
                 return finish(
                     ERROR,
@@ -526,13 +573,15 @@ def build_status(
                         else "Fix the reason above, then check again."
                     ),
                     failed="verify",
-                    problem=PROBLEM_VERIFY_WAITING if check.waiting else PROBLEM_VERIFY_FAILED,
+                    problem=(
+                        PROBLEM_VERIFY_WAITING
+                        if check.waiting
+                        else no_apps or PROBLEM_VERIFY_FAILED
+                    ),
                     detail=check.detail,
                 )
         if not keystone_enabled:
-            return finish(
-                DISABLED, "Turn on Computer Use to let the agent use your desktop.", current="ready"
-            )
+            return finish(DISABLED, TEXT_TURN_ON, current="ready")
         return finish(READY)
 
     if macos:
@@ -644,10 +693,26 @@ def build_status(
     if verified is None:
         return finish(NOT_CONFIGURED, "Run the desktop check.", current="verify")
     if not keystone_enabled:
-        return finish(
-            DISABLED, "Turn on Computer Use to let the agent use your desktop.", current="ready"
-        )
+        return finish(DISABLED, TEXT_TURN_ON, current="ready")
     return finish(READY)
+
+
+def _private_outcome(
+    private: private_setup.View,
+    kind: str,
+    keystone_enabled: bool,
+    session: desktop_session.SessionInfo,
+    check: "check_record.CheckEntry | None",
+) -> "private_setup.Outcome | None":
+    """The document's state as the private desktop decides it, or ``None``."""
+    if private.on and not keystone_enabled:
+        return private_setup.Outcome(DISABLED, TEXT_TURN_ON, current="ready")
+    return private_setup.outcome(
+        private,
+        native=kind == DRIVER_NATIVE,
+        session_supported=session.supported,
+        checked=check is not None and check.passed,
+    )
 
 
 def _native_linux_session() -> desktop_session.SessionInfo:
@@ -677,16 +742,25 @@ def _check_dir(root: Path) -> Path:
 
 
 def _native_check(
-    root: Path, platform: str, kind: str, session: desktop_session.SessionInfo
+    root: Path,
+    platform: str,
+    kind: str,
+    session: desktop_session.SessionInfo,
+    private: "private_setup.View | None" = None,
 ) -> "check_record.CheckEntry | None":
-    """The native driver's recorded check for the desktop *session* names, on this version."""
-    if (
-        kind != DRIVER_NATIVE
-        or platform not in DESKTOP_CHECK_PLATFORMS
-        or not session.check_identity
-    ):
+    """The native driver's recorded check for the desktop *session* names, on this version.
+
+    While the private desktop is on and waits, no session names it, so its own identity
+    does: a check it passed on an earlier start still holds.
+    """
+    if kind != DRIVER_NATIVE or platform not in DESKTOP_CHECK_PLATFORMS:
         return None
-    return check_record.lookup(_check_dir(root), session.check_identity, _product_version())
+    identity = session.check_identity
+    if not identity and private is not None and private.on:
+        identity = private_setup.check_identity()
+    if not identity:
+        return None
+    return check_record.lookup(_check_dir(root), identity, _product_version())
 
 
 def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
@@ -709,6 +783,7 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
         choice = enable_state.driver_choice(keystone)
         kind = effective_driver(choice)
         session = _session(platform, kind)
+        private = private_setup.view(keystone)
         return build_status(
             platform=platform,
             choice=choice,
@@ -721,7 +796,8 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
             supervisor_status=sup_status,
             verifying=_verify_running.is_set(),
             has_asset=asset_for(_os_of(platform)) is not None,
-            check=_native_check(root, platform, kind, session),
+            check=_native_check(root, platform, kind, session, private),
+            private=private,
         )
     except Exception as exc:  # noqa: BLE001 - the handler must always get a document
         logger.debug("computer-use setup status failed", exc_info=True)
@@ -883,11 +959,15 @@ def _native_verify(root: Path, platform: str) -> None:
     that names no desktop, records nothing: the document already says why.
     """
     from kiro_crew.computer_use import backend as backend_mod
-    from kiro_crew.computer_use import desktop_check, enable_state
+    from kiro_crew.computer_use import desktop_check, enable_state, private_desktop
 
     if platform == PLATFORM_MACOS:
         _macos_verify(root)
         return
+    # While the keystone asks for the private desktop, the check starts it.
+    private = private_desktop.wanted()
+    if private:
+        private_setup.ensure_for_check()
     session = _native_linux_session()
     if not session.supported or not session.check_identity:
         return
@@ -896,6 +976,7 @@ def _native_verify(root: Path, platform: str) -> None:
         enable_state.load_policy_config(),
         # A session that claims no capture route (Wayland) is checked on its tree.
         capture=session.capabilities.get("screenshot") is True,
+        no_target=private_setup.ERR_NO_APPS if private else desktop_check.ERR_NO_TARGET,
     )
     _record_check(root, session, outcome.passed, outcome.detail)
 
@@ -1006,10 +1087,13 @@ def run_setup_action(action: str, home: "str | os.PathLike[str] | None" = None) 
             return doc
         from kiro_crew.computer_use import enable_state
 
-        if action != "reset" and enable_state.locked_by_policy():
+        if action not in ("reset", private_setup.ACTION_STOP) and enable_state.locked_by_policy():
             # The organization's ceiling turns computer use off: nothing is
-            # downloaded or run. Removing what is already there stays allowed.
+            # downloaded or run. Removing what is already there, and stopping the
+            # private desktop, stay allowed.
             return get_setup_status(root)
+        if action in private_setup.ACTIONS:
+            return _private_action(root, action)
         if action == "install":
             _start_install(root)
         elif action == "reset":
@@ -1053,14 +1137,7 @@ def run_setup_action(action: str, home: "str | os.PathLike[str] | None" = None) 
                 try:
                     set_driver_choice(DRIVER_AUTO)
                 except KeystoneUnreadable as exc:
-                    # Never overwrite it: the owner must repair the file first.
-                    doc = get_setup_status(root)
-                    doc["problem"] = {
-                        "code": PROBLEM_KEYSTONE_UNREADABLE,
-                        "message": f"{exc}; fix or remove it, then try again.",
-                        "recoverable": True,
-                    }
-                    return doc
+                    return _keystone_unreadable(root, exc)
         elif action in ("verify", "restart_driver"):
             # Both act on the upstream driver, except ``verify`` on the built-in
             # Linux and macOS drivers, which runs that driver's own desktop check.
@@ -1101,6 +1178,59 @@ def run_setup_action(action: str, home: "str | os.PathLike[str] | None" = None) 
             "recoverable": True,
         }
         return doc
+
+
+def _with_problem(root: Path, code: str, message: str) -> dict[str, Any]:
+    """The document with *message* as why an action did not run.
+
+    A problem the private desktop decided keeps its code and only its text changes, so
+    the dialog keeps the private desktop's view rather than the driver's error view,
+    whose Reset removes the open-source driver's install. *message* is the whole answer,
+    its next step included, so the next step of the state the action left unchanged is
+    dropped: the card and the dialog would add it after *message*.
+    """
+    doc = get_setup_status(root)
+    shown = (doc.get("problem") or {}).get("code")
+    if shown in private_setup.OUTCOME_PROBLEMS:
+        code = shown
+    doc["problem"] = {"code": code, "message": message, "recoverable": code not in _UNRECOVERABLE}
+    doc["user_action"] = ""
+    return doc
+
+
+def _keystone_unreadable(root: Path, exc: Exception) -> dict[str, Any]:
+    # Never overwrite it: the owner must repair the file first.
+    return _with_problem(
+        root, PROBLEM_KEYSTONE_UNREADABLE, f"{exc}; fix or remove it, then try again."
+    )
+
+
+def _private_action(root: Path, action: str) -> dict[str, Any]:
+    """Start or stop the private desktop; the document, with why the action did not run."""
+    from kiro_crew.config.loader_document import PendingEditBlocksSave
+
+    if action == private_setup.ACTION_START and _verify_running.is_set():
+        # The document shows the running check; Start is offered again once it ends.
+        return get_setup_status(root)
+    try:
+        if action == private_setup.ACTION_START:
+            refusal = private_setup.start(_keystone_for_update)
+        else:
+            private_setup.stop(_keystone_for_update)
+            refusal = ""
+    except KeystoneUnreadable as exc:
+        return _keystone_unreadable(root, exc)
+    except PendingEditBlocksSave as exc:
+        # Only the owner's Apply or Discard writes a file with a hand edit pending.
+        return _with_problem(root, PROBLEM_ACTION_FAILED, str(exc))
+    except Exception as exc:  # noqa: BLE001 -- the document says why, as for every action
+        logger.debug("computer-use setup action %s failed", action, exc_info=True)
+        return _with_problem(root, PROBLEM_ACTION_FAILED, f"{action} failed: {exc}")
+    if refusal:
+        return _with_problem(root, PROBLEM_ACTION_FAILED, refusal)
+    # The next tool call builds its backend for the driver the keystone names now.
+    _reset_backend()
+    return get_setup_status(root)
 
 
 class KeystoneUnreadable(Exception):
