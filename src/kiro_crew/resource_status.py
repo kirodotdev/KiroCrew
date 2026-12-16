@@ -1528,19 +1528,19 @@ def inject_xdist_auto_cap(env: MutableMapping[str, str]) -> None:
     """
     if env.get(XDIST_AUTO_ENV):
         return  # already set by the operator/user — respect it
-    from kiro_crew.edition_locks import runtime_fabric_on
-
-    if runtime_fabric_on():
-        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
-
-        if limits_off.lifted(limits_off.HOST_MEMORY):  # this child's own backend decides
-            return  # no memory reading sizes a child's test run (limits_off.HOST_MEMORY)
     cap = _xdist_cap_config()
     if cap == 0:
         return  # disabled: leave xdist's own auto resolution untouched
     if cap > 0:
         env[XDIST_AUTO_ENV] = str(cap)
         return
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+
+        if limits_off.lifted(limits_off.HOST_MEMORY):  # this child's own backend decides
+            return  # a stored cap is kept above; no memory reading sizes the automatic one
     available_gb = _read_available_gb()
     if available_gb < 0:
         return  # probe unavailable — fail open to xdist's default

@@ -680,9 +680,11 @@ def _scope_memory_high_mb(max_mem_mb: int, rl: ResourceLimitsConfig | None) -> i
     if runtime_fabric_on():
         from kiro_crew import limits_off  # noqa: PLC0415 -- on only
 
-        if limits_off.lifted(limits_off.HOST_MEMORY):
-            # No soft ceiling while memory limits are lifted (the default): the
-            # scope's hard MemoryMax still stops a runaway tree.
+        stored = rl is not None and rl.scope_memory_high_pct is not None
+        if not stored and limits_off.lifted(limits_off.HOST_MEMORY):
+            # No automatic soft ceiling while memory limits are lifted (a stored
+            # percentage is kept below): the scope's hard MemoryMax still stops a
+            # runaway tree.
             return None
     pct = _CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT
     # Range-checked at the parse site (0..100), so a value that arrives here is
