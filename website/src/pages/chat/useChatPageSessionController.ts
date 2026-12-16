@@ -4,6 +4,7 @@ import { autoOpenRows, runsConductor } from '../../lib/crewMode'
 import { yieldToMain } from '../../lib/yieldToMain'
 import { unwrapResult } from '@reduxjs/toolkit'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { shallowEqual } from 'react-redux'
 import { matchPath } from 'react-router-dom'
 
 import { api } from '../../api/client'
@@ -128,8 +129,11 @@ export function useChatPageSessionController({
   // gateway can drop between renders.
   const connectedRef = useRef(connected)
   connectedRef.current = connected
-  const lastCreatedActivation = useAppSelector(s => s.chat.lastCreatedActivation)
-  const lastOwnTabOpen = useAppSelector(s => s.chat.lastOwnTabOpen ?? null)
+  // One subscription for both: every mounted selector runs on every dispatch.
+  const { lastCreatedActivation, lastOwnTabOpen } = useAppSelector(s => ({
+    lastCreatedActivation: s.chat.lastCreatedActivation,
+    lastOwnTabOpen: s.chat.lastOwnTabOpen ?? null,
+  }), shallowEqual)
   const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab, lastOwnTabOpen)
   /**
    * Every tab path that activates a session is gated on `connected`, for the
