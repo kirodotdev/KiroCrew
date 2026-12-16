@@ -134,6 +134,31 @@ def test_contains_gate_refuses_alias_spellings(path: str) -> None:
     assert security.path_contains_sensitive(path)
 
 
+VOLUME = "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}"
+GLOBALROOT = "\\\\.\\GLOBALROOT\\Device\\HarddiskVolume3"
+DEVICE_ROOTS = (VOLUME, GLOBALROOT, "//?/GLOBALROOT/Device/HarddiskVolume3", "\\??\\" + VOLUME[4:])
+
+
+def _on_device(path: str, root: str) -> str:
+    return root + path[2:].replace("\\", "/" if root.startswith("//") else "\\")
+
+
+@pytest.mark.usefixtures("windows")
+@pytest.mark.parametrize("root", DEVICE_ROOTS)
+def test_a_device_namespace_spelling_is_refused_by_every_floor(root: str) -> None:
+    cred = _on_device(CRED, root)
+    assert security.is_sensitive_path(cred)
+    assert security.sensitive_path_refusal(cred) == f"Blocked: access to sensitive path: {cred}"
+    assert security.is_sensitive_write_path(_on_device(LEAF_W, root))
+    assert security.path_contains_sensitive(_on_device(HOME, root))
+
+
+@pytest.mark.parametrize("root", DEVICE_ROOTS)
+def test_off_windows_a_device_namespace_spelling_is_not_refused(monkeypatch, root: str) -> None:
+    monkeypatch.setattr(security.paths, "_ON_WINDOWS", False)
+    assert not security.paths._is_device_namespace(root + "\\x")
+
+
 @pytest.mark.usefixtures("windows")
 @pytest.mark.parametrize("suffix", ["::$DATA", "::$data", "::$Data"])
 def test_default_stream_suffix_on_a_protected_file_is_refused(suffix: str) -> None:

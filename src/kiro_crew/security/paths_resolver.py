@@ -800,6 +800,22 @@ _ON_WINDOWS = os.name == "nt"
 _WIN_LOCAL_NS_RE = re.compile(r"^(?:[\\/]{2}[?.]|\\\?\?)[\\/](?=[A-Za-z]:(?:[\\/]|$))")
 
 
+#: A namespace prefix whose remainder is neither a drive nor ``UNC``: a volume GUID,
+#: ``GLOBALROOT`` or another device root, as ``hook_runtime.windows_paths.is_unc_shape`` reads it.
+_WIN_DEVICE_NS_RE = re.compile(
+    r"^(?:[\\/]{2}[?.]|\\\?\?)[\\/](?![A-Za-z]:(?:[\\/]|$)|UNC(?:[\\/]|$))", re.IGNORECASE
+)
+
+
+def _is_device_namespace(path: str) -> bool:
+    """Whether Windows reads *path* through a device root the floors cannot fold to a drive.
+
+    Such a spelling can name a protected local file, and resolving it would open a handle
+    on agent-chosen text, so the floors refuse it as written. ``False`` off Windows.
+    """
+    return _ON_WINDOWS and any(_WIN_DEVICE_NS_RE.match(p) for p in _expanded_spellings(path))
+
+
 _WIN_DEFAULT_STREAM_RE = re.compile(
     r"(?:::\$DATA|::\$INDEX_ALLOCATION|:\$I30:\$INDEX_ALLOCATION)$", re.IGNORECASE
 )

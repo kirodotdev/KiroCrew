@@ -282,6 +282,8 @@ def _matches_gate_rows(
     """
     if not path_str:
         return False
+    if _is_device_namespace(path_str):
+        return True  # refused as written: see _is_device_namespace
     try:
         if candidates is None:
             candidates = _candidate_forms(path_str, base_dir, pre_resolved=pre_resolved)
@@ -681,6 +683,8 @@ def path_contains_sensitive(
     """
     if not dir_str:
         return False
+    if _is_device_namespace(dir_str):
+        return True  # refused as written: see _is_device_namespace
     try:
         roots = _decision_roots(inline=pre_resolved)
         target_sets = [_home_dir_targets(_SENSITIVE_HOME_DIRS, inline=pre_resolved, roots=roots)]
@@ -1013,6 +1017,7 @@ from .paths_lists import (  # noqa: E402
 from .paths_resolver import (  # noqa: E402
     PathResolutionStalled,
     _fold_windows_alias,
+    _is_device_namespace,
     _path_resolve_clock,
     _path_resolve_degraded,
     _path_resolve_lock,
