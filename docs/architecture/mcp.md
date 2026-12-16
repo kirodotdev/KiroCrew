@@ -4758,8 +4758,8 @@ of its responsibility:
 
 ### An app's tools follow the app's enablement
 
-Every first-party app's agent tools (Design Tweak's, Issue Radar's and Ops Mission
-Control's, whose pin rows froze them when their wheel copies were deleted, and Dev Fleet's) are
+Every first-party app's agent tools (Design Tweak's, Issue Radar's, Ops Mission
+Control's and Dev Fleet's, whose pin rows froze them when their wheel copies were deleted) are
 declared in its manifest and listed by the `app_tools` domain;
 the `apps` domain that once held the hand-written ones is gone. `POST
 /api/app-tools/call` refuses a disabled app's call with `app_not_enabled`, on

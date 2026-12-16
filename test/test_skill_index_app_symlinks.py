@@ -49,7 +49,12 @@ def _packaged_app_skill() -> Path:
     instead of a bare ``FileNotFoundError`` from ``os.symlink``.
     """
     skill = (
-        Path(skills_mod.__file__).parent / "apps" / "builtins" / "dev_fleet" / "skills" / "pod-e2e"
+        Path(skills_mod.__file__).parent
+        / "apps"
+        / "builtins"
+        / "auto_improvement"
+        / "skills"
+        / "metric-design"
     )
     assert skill.is_dir(), f"fixture drift: expected a built-in app skill at {skill}"
     return skill
@@ -61,11 +66,11 @@ class TestBuiltinAppSkillsAreVisible:
         """A built-in app's skill lives under the installed package, not the skills base."""
         base = tmp_path / "skills"
         base.mkdir()
-        os.symlink(str(_packaged_app_skill()), str(base / "pod-e2e"))
+        os.symlink(str(_packaged_app_skill()), str(base / "metric-design"))
 
         found = dict(_iter_skill_files(base))
-        assert "pod-e2e" in found, "app skill symlinked into the skills tree must be indexed"
-        assert found["pod-e2e"].is_file()
+        assert "metric-design" in found, "app skill symlinked into the skills tree must be indexed"
+        assert found["metric-design"].is_file()
 
     def test_double_registration_yields_one_key(self, tmp_path: Path) -> None:
         """bridges registers BOTH ``skills/<app>/<skill>`` and a flat ``skills/<skill>``.
@@ -76,13 +81,13 @@ class TestBuiltinAppSkillsAreVisible:
         """
         packaged = _packaged_app_skill()
         base = tmp_path / "skills"
-        (base / "dev-fleet").mkdir(parents=True)
-        os.symlink(str(packaged), str(base / "dev-fleet" / "pod-e2e"))
-        os.symlink(str(packaged), str(base / "pod-e2e"))
+        (base / "auto-improvement").mkdir(parents=True)
+        os.symlink(str(packaged), str(base / "auto-improvement" / "metric-design"))
+        os.symlink(str(packaged), str(base / "metric-design"))
 
         names = [name for name, _ in _iter_skill_files(base)]
         assert (
-            names.count("dev-fleet/pod-e2e") + names.count("pod-e2e") == 1
+            names.count("auto-improvement/metric-design") + names.count("metric-design") == 1
         ), f"one skill must yield one key, got {names}"
 
     def test_surviving_key_is_a_function_of_the_names_not_the_filesystem(
@@ -91,24 +96,24 @@ class TestBuiltinAppSkillsAreVisible:
         """The sort buys DETERMINISM, not a namespacing preference.
 
         Which of the two registered keys survives depends on how the app
-        directory name collates against the skill name — ``dev-fleet`` sorts
-        before ``pod-e2e`` so the namespaced key wins, while ``zzz-app`` sorts
+        directory name collates against the skill name — ``auto-improvement`` sorts
+        before ``metric-design`` so the namespaced key wins, while ``zzz-app`` sorts
         after it so the flat key wins. Both are correct; the point is that the
         outcome is a pure function of the names rather than of ``scandir`` order.
         """
         packaged = _packaged_app_skill()
 
         early = tmp_path / "early"
-        (early / "dev-fleet").mkdir(parents=True)
-        os.symlink(str(packaged), str(early / "dev-fleet" / "pod-e2e"))
-        os.symlink(str(packaged), str(early / "pod-e2e"))
-        assert "dev-fleet/pod-e2e" in [n for n, _ in _iter_skill_files(early)]
+        (early / "auto-improvement").mkdir(parents=True)
+        os.symlink(str(packaged), str(early / "auto-improvement" / "metric-design"))
+        os.symlink(str(packaged), str(early / "metric-design"))
+        assert "auto-improvement/metric-design" in [n for n, _ in _iter_skill_files(early)]
 
         late = tmp_path / "late"
         (late / "zzz-app").mkdir(parents=True)
-        os.symlink(str(packaged), str(late / "zzz-app" / "pod-e2e"))
-        os.symlink(str(packaged), str(late / "pod-e2e"))
-        assert "pod-e2e" in [n for n, _ in _iter_skill_files(late)]
+        os.symlink(str(packaged), str(late / "zzz-app" / "metric-design"))
+        os.symlink(str(packaged), str(late / "metric-design"))
+        assert "metric-design" in [n for n, _ in _iter_skill_files(late)]
 
         # Repeating a walk must give the identical key both times.
         assert [n for n, _ in _iter_skill_files(early)] == [n for n, _ in _iter_skill_files(early)]

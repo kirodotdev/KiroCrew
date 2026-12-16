@@ -968,21 +968,6 @@ def _forget_app_turn_approver():
 
 
 @per_test_guard
-def _disable_dev_fleet_background_tasks(_floor_monkeypatch):
-    """Stop dev-fleet's app-startup hook from starting its background loops.
-
-    A test that boots the real app via ``dev_fleet.server.create_app()`` (to
-    exercise middleware, for instance) otherwise starts ``_status_refresher``,
-    a genuine network ``git fetch``, as a fire-and-forget task. That task can
-    still be running when the test's client tears down, and cancelling it then
-    is what leaked into unrelated tests and flaked the macOS backend job. A
-    test that wants the real refresher overrides this itself
-    via ``monkeypatch.setattr(worktree_ops, "_background_tasks_disabled", lambda: False)``.
-    """
-    _floor_monkeypatch.setenv("KIROCREW_DEVFLEET_NO_BACKGROUND", "1")
-
-
-@per_test_guard
 def _no_restart_ready_timeout_override(_floor_monkeypatch):
     """Keep a developer's ``KIROCREW_RESTART_READY_TIMEOUT`` out of every test.
 

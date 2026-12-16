@@ -3,8 +3,8 @@
 Kiro Crew's ``_service_live_worktree`` (``gateway_cutover``, driven through
 ``gateway_cutover_facade``) asks the live unit for ``WorkingDirectory``, then for the
 ``path=`` of ``ExecStart``, and keeps a path only when it is a checkout. Every
-``systemctl`` call goes to a scripted ``_run_cmd`` queue, and every file is under
-``tmp_path``.
+``systemctl`` call goes to a scripted ``host_tools.run_tool`` queue, and every file is
+under ``tmp_path``.
 """
 
 from __future__ import annotations
@@ -13,21 +13,31 @@ from pathlib import Path
 
 import gateway_cutover_facade as cutover_mod
 import pytest
-from dev_fleet_cutover_helpers import _checkout
 
-from kiro_crew.apps.builtins.dev_fleet import runtime
+from kiro_crew.gateway_cutover import host_tools
 from kiro_crew.gateway_cutover import service as live_service
 
 
+def _checkout(root: Path) -> Path:
+    """A directory ``live_target.validate`` accepts: an executable venv entry point
+    and ``src/kiro_crew``."""
+    kcbin = root / ".venv" / "bin" / "kirocrew"
+    kcbin.parent.mkdir(parents=True)
+    kcbin.write_text("#!/bin/sh\n")
+    kcbin.chmod(0o755)
+    (root / "src" / "kiro_crew").mkdir(parents=True)
+    return root
+
+
 def _run_cmd_queue(monkeypatch, results: list[tuple[int, str, str]]) -> list[list[str]]:
-    """Replace ``_run_cmd`` with a scripted queue; return the argv log."""
+    """Replace ``host_tools.run_tool`` with a scripted queue; return the argv log."""
     seen: list[list[str]] = []
 
     async def _fake(cmd, **kwargs):
         seen.append(list(cmd))
         return results[len(seen) - 1] if len(seen) <= len(results) else (1, "", "")
 
-    monkeypatch.setattr(runtime, "_run_cmd", _fake)
+    monkeypatch.setattr(host_tools, "run_tool", _fake)
     return seen
 
 
