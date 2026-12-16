@@ -1201,8 +1201,6 @@ def wait_for_local_port(
     port open (:func:`~kiro_crew.cloud.ssm_forward_stdout.port_opened`), a
     listener answering there may be another process's, even while the child runs.
     """
-    import socket
-
     deadline_iters = int(timeout / 0.5)
     for _ in range(max(1, deadline_iters)):
         if proc is not None and proc.poll() is not None:
