@@ -1,12 +1,12 @@
 ---
 title: Let the owner start scheduled jobs while the host sign-in has expired
-status: accepted
+status: in-progress
 author: buluoray
 created: 2026-12-16
 last-audited: 2026-12-16
 audited-at: 09be67772f
 doc-pr: 54411
-implementation-prs: []
+implementation-prs: [54489]
 tracking-issues: [54407]
 supersedes: []
 superseded-by: []
@@ -14,9 +14,9 @@ superseded-by: []
 
 # RFC: Let the owner start scheduled jobs while the host sign-in has expired
 
-- Status: accepted. The maintainer buluoray decided it on 2026-12-16: add an
+- Status: in-progress, built in #54489. The maintainer buluoray decided it on 2026-12-16: add an
   option so the person chooses whether scheduled jobs run only while the host
-  sign-in is valid, with a seam if one is needed. Nothing is on main yet. Claims about today's code were
+  sign-in is valid, with a seam if one is needed. Claims about today's code were
   checked at `09be67772f` (main).
 - Author: buluoray
 - Issue: #54407
@@ -57,39 +57,50 @@ the boot config), as `cron.sign_in_notice` is, so a change needs no restart.
 With it off, `_awaits_host_sign_in` answers `False` before it asks the edition,
 so no probe runs.
 
-### The seam: `IdentityProvider.has_host_credential()`
+### The seam: `IdentityProvider.host_sign_in_setting()`
 
-The setting means something only on an edition that has a host sign-in. The
-Settings page must not list it elsewhere. `credential_freshness()` cannot
+The setting means something only on an edition that has a host sign-in, and
+only that edition can name the sign-in (the internal edition calls it Midway).
+The Settings page must not list it elsewhere. `credential_freshness()` cannot
 answer that cheaply: it reads the credential, and the page builds its list on
 every load.
 
 New v1 method on the `IdentityProvider` Protocol, no `CONTRACT_VERSION` bump:
 
 ```python
-def has_host_credential(self) -> bool:
-    """Whether the edition's tools sign in with the host's own credential at all."""
+def host_sign_in_setting(self) -> "HostSignInSetting | None":
+    """The Settings text for cron.wait_for_host_sign_in, in the edition's words."""
+
+@dataclass(frozen=True)
+class HostSignInSetting:
+    label: str
+    help: str
 ```
 
 - A static answer. It reads no credential.
-- Public `DefaultIdentityProvider` returns `False`.
-- An edition with a host sign-in returns `True`.
-- The core calls it under `safe_context_call` with fallback `False`, so a
-  companion built before the method lists nothing and breaks nothing.
+- Public `DefaultIdentityProvider` returns `None`.
+- An edition with a host sign-in returns its own label and help.
+- The core calls it under `safe_context_call` with fallback `None`, so a
+  companion built before the method lists nothing and breaks nothing. An answer
+  without a non-empty `label` lists nothing either.
 
 `dashboard/handlers/config_all_settings.py` lists `cron.wait_for_host_sign_in`
-(Settings > Advanced) only when the seam answers `True`. Where it is not listed,
-the generic PATCH route refuses it too. A hand-written value in `config.json`
-still works on any edition; on the public edition it changes nothing, because
+(Settings > Advanced) only when the seam answers, and shows the edition's
+`label` and `help` in place of the core's. The core's own schema text names no
+sign-in: label `Wait for host sign-in`. Where the key is not listed, the generic
+PATCH route refuses it too. A hand-written value in `config.json` still works on
+any edition; on the public edition it changes nothing, because
 `credential_freshness()` answers `None` there.
 
 ## 3. What the person sees
 
-Settings > Advanced, on an edition with a host sign-in:
+Settings > Advanced, on the internal edition:
 
-> **Run scheduled jobs only while signed in**
-> On, a scheduled agent job waits while this computer's sign-in has expired.
-> Off, it starts anyway, and a tool that needs the sign-in fails.
+> **Run scheduled jobs only with active Midway**
+> Off: jobs start anyway, and tools that need Midway fail.
+
+That text comes from the internal edition's `host_sign_in_setting()`; buluoray
+chose it on 2026-12-16. Another edition writes its own.
 
 | Case | Today | Setting on (default) | Setting off |
 |---|---|---|---|
@@ -120,7 +131,8 @@ Settings > Advanced, on an edition with a host sign-in:
 - `test/test_cron_host_sign_in_hold.py`: off, an expired sign-in starts a
   message job and a bot's goal check-in and stale-wake tick, the edition is not
   asked, nobody is told; on by default, the run is held and the owner is told.
-- `test/test_config_all_settings.py`: the key is listed and editable only when
-  the seam answers `True`; not listed for the public default, for `False`, or for
-  a companion without the method.
-- The edition's own package tests its `has_host_credential()` answer.
+- `test/test_config_all_settings.py`: the key is listed and editable, with the
+  edition's label and help, only when the seam answers; not listed for the
+  public default, for `None`, for an empty label, or for a companion without the
+  method.
+- The edition's own package tests its `host_sign_in_setting()` text, and that it reads no credential.
