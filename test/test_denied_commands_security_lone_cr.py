@@ -45,13 +45,25 @@ def test_a_lone_carriage_return_is_a_statement_end_on_windows(
     assert _rule(is_denied(f"{lead}\r\n{_PRODUCT} {verb}")) == semicolon
 
 
+@pytest.mark.parametrize("verb", _VERBS)
+def test_a_backslash_before_a_lone_carriage_return_does_not_hide_the_statement_end(
+    monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    # PowerShell reads the backslash as text, so the carriage return still ends the
+    # ``echo`` statement there, though bash would read ``\`` + CR as an escape.
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    semicolon = _rule(is_denied(f"echo hi;{_PRODUCT} {verb}"))
+    assert semicolon is not None
+    assert _rule(is_denied(f"echo hi\\\r{_PRODUCT} {verb}")) == semicolon
+
+
 @pytest.mark.parametrize(
     "cmd",
     [
         f"echo 'hi\r{_PRODUCT} stop'",
         f"echo 'hi\r{_PRODUCT}' stop",
-        # The split reads quotes and escapes as the line-feed split does: a CR inside
-        # a message value, or one a backslash escapes, is data, not a statement end.
+        # A CR inside a double-quoted message value is data, and so is the CR of a
+        # CRLF pair after an escaped backslash: neither is a statement end.
         f'gh pr create --title t --body "\\\\\r\n`{_PRODUCT} restart\\\\\r\n`"',
     ],
     ids=["quoted-verb", "quoted-product", "message-value-crlf"],

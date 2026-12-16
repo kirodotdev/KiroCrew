@@ -11,14 +11,20 @@ from __future__ import annotations
 
 from .shell_normalizer_walk import _iter_shell_chars
 
+# What follows the carriage return of a CRLF pair: the line feed, or the ``\x03`` the
+# payload walk masks a line feed after a backslash with.
+_CRLF_TAIL = ("\n", "\x03")
+
 
 def _lone_cr_as_newline(command: str) -> str:
     """*command* with each unquoted lone carriage return read as a line feed, on Windows.
 
-    Only a carriage return the shared quote walk reads as active becomes a line feed,
-    the same characters the tokenizer's line-feed split treats as a statement end: a
-    quoted or backslash-escaped one stays data, and a CRLF pair is left alone, so its
-    reading does not change. Off Windows the text is returned as is: bash keeps a lone
+    A carriage return outside quotes becomes a line feed the tokenizer's line-feed
+    split treats as a statement end. One after a backslash does too, with the
+    backslash kept as a literal character: PowerShell does not escape with a
+    backslash, so ``echo hi\\`` + CR + a protected command is two statements there.
+    A quoted carriage return stays data, and a CRLF pair is left alone, so its reading
+    does not change. Off Windows the text is returned as is: bash keeps a lone
     carriage return inside the word.
     """
     if "\r" not in command:
@@ -29,6 +35,12 @@ def _lone_cr_as_newline(command: str) -> str:
         return command
     out = []
     for step in _iter_shell_chars(command):
-        crlf = command[step.offset + 1 : step.offset + 2] == "\n"
-        out.append("\n" if step.active and step.char == "\r" and not crlf else step.text)
+        end = step.offset + len(step.text)
+        lone = step.char == "\r" and command[end : end + 1] not in _CRLF_TAIL
+        if lone and step.active:
+            out.append("\n")
+        elif lone and step.state == 0 and step.text == "\\\r":
+            out.append("\\\\\n")
+        else:
+            out.append(step.text)
     return "".join(out)
