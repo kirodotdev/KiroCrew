@@ -482,7 +482,7 @@ for the chats that sweep reaches), with the step's chat now reading Trust. A cha
 to Trust reads, and a Trust, Trust reads or YOLO press on one of the chat's
 permission requests, answer that one request and leave a held step waiting, as they
 leave the chat's own. Plans, unreadable commands, requests a held rule covers and
-requests a person is answering are left alone. The one exception is item 6's
+requests a person is answering are left alone. The one exception to the held rule is item 6's
 `soft_held` request when the mode is set to YOLO.
 
 `router_answers` keeps one claim per request from the moment the reader reads it.

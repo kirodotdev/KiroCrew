@@ -23,8 +23,8 @@ a monitor's self-wake turn started), and writes the row too. That a self-wake tu
 started a run is kept in memory until Kiro Crew restarts, for the latest
 ``MAX_ROUTED_RUNS`` such runs, so a step of a run reattached after a restart, or
 of one past that bound, asks its person as a step of a person's run does. Turning
-YOLO on while any Kiro Workflows step waits on this question judges it again: it
-goes ahead only where YOLO then reaches its run and nothing else holds it.
+YOLO on lets a Kiro Workflows step that waits on this question go ahead only
+where YOLO then reaches its run and nothing else held it.
 
 Matching reads the parsed command (``shell_commands.read_commands``), never the raw
 text, so a command that only mentions another (``echo``, ``grep``, a commit
