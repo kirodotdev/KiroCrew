@@ -1,0 +1,4 @@
++33
+The Windows reading of a lone carriage return as a statement end in the
+self-protection tokenizer (#52034): a 31-line module holding one helper and
+its reason, plus its import and call in shell_normalizer.
