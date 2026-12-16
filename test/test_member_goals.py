@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -590,6 +591,60 @@ def test_the_reminders_hidden_turn_may_record_a_reading_and_only_its_goal_cards(
     assert status == 200 and body["key_results"][0]["current"] == "half, two suites left"
     status, body = _call(state, PROPOSE, {"request": "model", "params": {"model": "x"}}, slot.key)
     assert (status, body["code"]) == (403, "not_user_turn")
+
+
+def _newer_emoji() -> str:
+    """An emoji this Python's Unicode table does not have yet: U+1FAE9 (Unicode 16.0) on
+    3.12 and 3.13, else the next code point of the emoji blocks the table leaves unassigned."""
+    codes = (*range(0x1FAE9, 0x1FB00), *range(0x1F000, 0x1FAE9))
+    return next(chr(cp) for cp in codes if unicodedata.category(chr(cp)) == "Cn")
+
+
+def test_a_newer_emoji_stays_in_goal_text_and_the_tool_names_a_removed_joiner(
+    monkeypatch,
+) -> None:
+    """A goal, a key result and a reading keep an emoji newer than this Python's table,
+    as a conversation starter does; the tool's answer names the joiner and the bidi
+    control taken out of the reading, which its argument pass drops before the gateway."""
+    emoji = _newer_emoji()
+    _seed()
+    state = FakeState()
+    slot = _thread(state, ASSISTANT_MEMBER_NAME)
+    slug = _slug(ASSISTANT_MEMBER_NAME)
+    member_goals.set_goal(slug, ASSISTANT_MEMBER_NAME, f"Ship the {emoji} badge", by="user")
+    member_goals.set_key_results(
+        slug, ASSISTANT_MEMBER_NAME, [{"text": f"{emoji} docs", "target": "yes"}]
+    )
+    rec = member_goals.read_goals(slug, ASSISTANT_MEMBER_NAME)
+    assert _goal(rec) == f"Ship the {emoji} badge"
+    (kr,) = rec["key_results"]
+    assert kr["text"] == f"{emoji} docs"
+    posted: list[dict] = []
+
+    def through_the_route(path: str, body: dict, session_key: str) -> dict:
+        assert (path, session_key) == (KR[1], f"dashboard:{slot.key}")
+        posted.append(dict(body))
+        return _call(state, KR, body, slot.key)[1]
+
+    monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: (f"dashboard:{slot.key}", ""))
+    monkeypatch.setattr(mcp_mate, "_post", through_the_route)
+    reading = {"id": kr["id"], "current": f"half\u200d {emoji}\u2067"}
+    out = json.loads(mcp_mate._call_tool("key_result_progress", reading))
+    assert posted == [{"id": kr["id"], "current": f"half {emoji}"}]
+    assert out["item"]["current"] == f"half {emoji}"
+    assert out["warnings"] == ["the reading was kept without U+200D, U+2067"]
+
+
+def test_a_token_a_kept_emoji_would_split_is_cleaned_as_before_and_masked() -> None:
+    """Every goal string leaves the record through the scrub, which would not see a token
+    split by a kept code point; such a text is cleaned as before, so the view masks it."""
+    emoji = _newer_emoji()
+    _seed()
+    slug = _slug(ORDINARY)
+    member_goals.set_goal(slug, ORDINARY, f"rotate {TOKEN[:12]}{emoji}{TOKEN[12:]}", by="user")
+    assert _goal(member_goals.read_goals(slug, ORDINARY)) == f"rotate {TOKEN}"
+    shown = _goal(member_goals.public_view(member_goals.read_goals(slug, ORDINARY)))
+    assert TOKEN[12:] not in shown and shown.startswith("rotate ")
 
 
 def _capture_proposals(monkeypatch) -> list[dict]:

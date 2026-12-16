@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         _MAX_SLOT_MESSAGES,
         _MAX_TURN_FULL_CONTENT_CHARS,
         _ChatSlot,
+        _share_as_drive,
         logger,
         safe_read_file,
         validate_file_path,
@@ -78,11 +79,11 @@ def _safe_read_file_text(path: str, *, whole: bool) -> _Snapshot | None:
     """
     max_bytes = _MAX_RECONSTRUCT_BYTES if whole else _SNAPSHOT_READ_BYTES
     try:
-        validated = validate_file_path(path)
+        validated = validate_file_path(_share_as_drive(path))
         if validated is None:
             return None
         raw = safe_read_file_bytes_nolink(
-            validated,
+            _share_as_drive(validated),
             within_root=os.path.dirname(validated),
             max_bytes=max_bytes + 1 if whole else max_bytes,
             allow_truncate=True,
@@ -488,7 +489,7 @@ def _snapshot_write_target(
     # The canonical form rides on every snapshot: this runs off the event loop,
     # and _flush_file_changes buckets spellings of one file by it without
     # resolving paths itself.
-    canonical = validate_file_path(path)
+    canonical = validate_file_path(_share_as_drive(path))
     if canonical is None:
         return None
 
