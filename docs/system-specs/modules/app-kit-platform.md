@@ -3630,6 +3630,13 @@ there, and a stat that raises from `Path.is_file()` raises from the grant check
 where it did before. `held_back_app_grants`, which words a refusal (and may
 make a legacy set's one-time freeze), hands its record read the same reader for
 the same reason.
+The app-loop disabled check and the disable request's loop stop (`stop_app_loops`)
+count a slot as the app's when it carries the app's stamp, or carries none and
+either a palette command opened it for the app's agent (`app_agent_owner`) or its
+agent resolves (`session_agent_spec_path`) to an `<app>--<agent>.json` that
+`deregister_app` removes for the app; otherwise a Bot binding, a project spec of
+the name its live session's backend, else a new one's, runs (`overlay_project_scope`:
+not on KAS), any other file and a name two specs claim with no pin are no app's.
 `_write_installed` judges the record on disk, not the
 caller's copy: it never turns one that is key-less or already pending into
 "no consent needed" unless the write is `enable_app`'s consent write or the

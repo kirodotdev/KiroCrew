@@ -692,6 +692,9 @@ describe('every api method issues one well-formed /api request', () => {
     // `chatHistoryPrompts(slot, limit, signal)`: `limit` is a count.
     chatHistoryPrompts: ['sw-1', 20, CALLER_SIGNAL],
     spawnStatus: ['sw-1', { signal: CALLER_SIGNAL }],
+    backgroundTasks: ['sw-1', CALLER_SIGNAL],
+    // `backgroundTaskOutput(slot, taskId, lines, signal)`: `lines` is a count.
+    backgroundTaskOutput: ['sw-1', 'sw-2', 100, CALLER_SIGNAL],
     fileSearch: ['sw-1', 'sw-2', CALLER_SIGNAL],
     pathComplete: ['sw-1', 'sw-2', 'sw-3', CALLER_SIGNAL],
     browseFiles: ['sw-1', CALLER_SIGNAL],

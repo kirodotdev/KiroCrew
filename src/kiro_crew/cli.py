@@ -441,7 +441,9 @@ def add_gateway_arguments(gw_parser: argparse.ArgumentParser) -> None:
             "explicitly set to a non-default location); 'interactive' uses "
             "the standard Slack/dashboard prompt flow. When omitted, config "
             "agent.approval_mode (default: auto) decides; 'auto' approves "
-            "every channel tool call the tool gate allows, without asking."
+            "every channel tool call the tool gate allows, without asking. "
+            "Whatever the mode, a dynamic workflow's agent steps (workflow_run) "
+            "approve every tool call the tool gate allows, without asking."
         ),
     )
     gw_parser.add_argument(

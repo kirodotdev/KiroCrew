@@ -173,7 +173,7 @@ def _knowledge(args) -> int:
         )
         return 1
     finally:
-        store.db.close()
+        store.close()
     sel().log_tool_invocation(
         session_key="cli",
         source="cli",

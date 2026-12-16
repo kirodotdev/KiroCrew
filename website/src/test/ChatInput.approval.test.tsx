@@ -136,6 +136,21 @@ describe('ChatInput approval flow', () => {
     expect(screen.getByTestId('deny-override-trigger')).toBeInTheDocument()
   })
 
+  it('draws hidden characters in the approval card\'s heading and command as their code', () => {
+    // Built with fromCodePoint so this file holds no live control itself.
+    const rlo = String.fromCodePoint(0x202e)
+    const command = `echo hi #${rlo} x`
+    const state = stateWithApproval()
+    const row = (state.chat as unknown as { messages: { content: string; meta: Record<string, unknown> }[] }).messages[1]
+    row.content = `Running: ${command}`
+    Object.assign(row.meta, { tool_input: JSON.stringify({ command }), tool_title: row.content, full_command: command, base_command: 'echo' })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    const card = screen.getByTestId('approval-card')
+    expect(screen.getByTestId('approval-title').textContent).toContain('echo hi #[U+202E] x')
+    expect(screen.getByTestId('approval-command').textContent).toBe('echo hi #[U+202E] x')
+    expect(card.textContent).not.toContain(rlo)
+  })
+
   it('offers both rejection tiers behind ONE Reject trigger', () => {
     // The row is already at the count AUTOSDE's max-two-buttons-per-row exempts
     // as pre-existing, so a second rejection BUTTON would breach the cap.

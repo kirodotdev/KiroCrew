@@ -24,6 +24,20 @@ Two watching surfaces show a live run:
 A run streams to the panel while it executes and injects its result into the
 chat on completion, so you do not have to poll it yourself.
 
+A workflow's agent steps run with automatic approval in every approval mode,
+Normal and Reads included. The deny rules, any governance policy, the step
+agent's own guards and the OS sandbox still apply to each call a step makes,
+and a call only a person may approve, such as the first use of an AWS account
+and role, is refused, since a step has nobody to ask. A cloud command that
+cannot be undone runs without asking and is recorded in the security log
+([Cloud commands that ask once](blocked-commands.md#cloud-commands-that-ask-once)).
+On the Kiro CLI and KAS, a chat on the default agent starts a workflow
+without asking too: `workflow_run` is one of Kiro Crew's own pre-approved
+tools. To make a Normal or Reads chat ask before the agent starts one, name a
+`@kirocrew-core` tool in
+`hooks.confirm_tools`; it applies from the next restart
+([Interactive approval](security-model.md#interactive-approval)).
+
 ## Where each step runs
 
 On the KAS backend, with `agent.session_sharing` on (the default), each agent
@@ -86,8 +100,9 @@ workflow can take its name. To change one, save a copy under a new name.
 `/workflow ci-red-triage <pr> [repo folder] [base branch]` is the first: it
 reads a pull request's red CI checks, sorts each into PR, main, flake, infra
 or timeout, and names the next step for each. Its steps are told only to
-read, never to edit, push, rerun or comment; they still run with the normal
-agent tools, sandbox and approval rules.
+read, never to edit, push, rerun or comment. That is an instruction, not a
+limit: they have the normal agent tools and sandbox, and run with automatic
+approval like every workflow's agent steps ([Starting one](#starting-one)).
 
 ## What comes back
 

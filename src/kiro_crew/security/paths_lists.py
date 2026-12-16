@@ -42,6 +42,25 @@ def _leaf_segments(spec: str) -> list[str]:
 #: ``sandbox_credential_targets`` re-anchor it under the override too.
 _KAS_KEYS_DIR = ".kiro/keys"
 
+#: The desktop app's Electron ``userData`` folder is named after its npm package
+#: name, one per channel. Must equal ``cli_desktop.PACKAGE_NAMES``; a test pins it.
+_DESKTOP_PACKAGE_NAMES = ("kirocrew-desktop", "kirocrew-desktop-nightly", "kirocrew-desktop-lts")
+
+#: ``userData`` parents, home-relative: Linux ``~/.config``, macOS
+#: ``~/Library/Application Support``, Windows ``%APPDATA%`` (``~/AppData/Roaming``).
+_DESKTOP_USER_DATA_PARENTS = (".config", "Library/Application Support", "AppData/Roaming")
+
+#: Chromium's ``Network`` folder under the desktop app's ``userData`` holds its
+#: cookie jar, and so the persistent ``mc_token_<port>`` dashboard session cookie
+#: the gateway sets for the app. Only ``Network`` is fenced: the sibling ``logs``
+#: folder stays readable for ``kirocrew desktop``. Home-anchored, so an
+#: ``XDG_CONFIG_HOME`` or ``APPDATA`` outside the home is not covered.
+_DESKTOP_COOKIE_DIRS = [
+    f"{parent}/{name}/Network"
+    for parent in _DESKTOP_USER_DATA_PARENTS
+    for name in _DESKTOP_PACKAGE_NAMES
+]
+
 
 _SENSITIVE_HOME_DIRS: list[str] = [
     _KAS_KEYS_DIR,
@@ -101,6 +120,7 @@ _SENSITIVE_HOME_DIRS: list[str] = [
     # a host that does not have it — legitimate readers (the companion cookie
     # jar) open it directly + SEL-audited, not through this shared gate.
     ".midway",
+    *_DESKTOP_COOKIE_DIRS,
     # kiro-cli / amazon-q auth stores hold the live SSO bearer token, read by
     # the dashboard credit pill via the audited kiro_usage_api._token_from_sqlite
     # helper. Classify the WHOLE data directories (not just data.sqlite3) so the

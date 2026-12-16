@@ -253,11 +253,10 @@ def _get_knowledge_search(db_path: Path, cfg_path: Path) -> tuple[Any, Any]:
     with _KNOWLEDGE_CACHE_LOCK:
         if _KNOWLEDGE_CACHE is not None and _KNOWLEDGE_CACHE[0] == sig:
             return _KNOWLEDGE_CACHE[1], _KNOWLEDGE_CACHE[2]
-        # Rebuild. Build the new store FIRST; only close the stale connection
-        # after the build succeeds. If KnowledgeStore.__init__ raises (locked or
+        # Rebuild. Build the new store FIRST; only close the stale store after
+        # the build succeeds. If KnowledgeStore.__init__ raises (locked or
         # corrupt DB, disk-full during the migrate DELETE), we leave the existing
-        # cache entry — and its still-open connection — intact rather than
-        # stranding a closed connection in the cache for the next caller.
+        # cache entry intact for the next caller.
         prev = _KNOWLEDGE_CACHE
         store = KnowledgeStore(str(db_path))
         try:
@@ -267,12 +266,13 @@ def _get_knowledge_search(db_path: Path, cfg_path: Path) -> tuple[Any, Any]:
         if not isinstance(cfg, dict):
             cfg = {}
         embedder = create_embedder_from_config(cfg)
-        # Close the stale connection only AFTER the full rebuild (store + cfg +
+        # Close the stale store only AFTER the full rebuild (store + cfg +
         # embedder) succeeds. If any step above raised, the existing cache entry
-        # — and its open connection — is left intact and usable for the next call.
+        # is left intact and usable for the next call. close() closes only the
+        # connection this thread holds; each search closes its own when it ends.
         if prev is not None:
             with contextlib.suppress(Exception):
-                prev[1].db.close()
+                prev[1].close()
         # Re-fingerprint AFTER building: KnowledgeStore.__init__ creates/migrates
         # the DB (writing the file + -wal), so the pre-build signature no longer
         # matches the on-disk state. Caching under the post-build signature lets
