@@ -61,6 +61,7 @@ from kiro_crew.config import paths as _config_paths
 # one copy, owned with the other config field coercers. Re-exported here because
 # ``dashboard/handlers/security.py`` imports it from this module.
 from kiro_crew.config.fields import _coerce_bool  # noqa: F401
+from kiro_crew.edition_locks import runtime_fabric_tier  # the two path rows' seam
 
 # The owners the hook subsystem's rules live in, and the names they define. Every
 # one is re-exported here unchanged: ``kiro_crew.hooks`` is the import path and the
@@ -1649,12 +1650,19 @@ GATE_TIERS: tuple[GateTier, ...] = (
         "deny",
         _tier_targets,
         rules=(
-            GateRule("sensitive-path", _rule_sensitive_path),
+            GateRule(
+                "sensitive-path",
+                lambda *a: runtime_fabric_tier(_rule_sensitive_path, "rule_sensitive_path", *a),
+            ),
             GateRule("sensitive-bash", _rule_sensitive_bash, "is_sensitive_bash_command"),
             GateRule("exfil", _rule_exfil, "audit_bash_exfiltration"),
         ),
     ),
-    GateTier("param-paths", "deny", _tier_param_paths),
+    GateTier(
+        "param-paths",
+        "deny",
+        lambda *a: runtime_fabric_tier(_tier_param_paths, "tier_param_paths", *a),
+    ),
     GateTier("write-protected", "deny", _tier_write_protected),
     GateTier("deny-rules", "deny", _tier_deny_rules, "is_denied"),
     GateTier("mcp-auto-deny", "deny", _tier_mcp_auto_deny),

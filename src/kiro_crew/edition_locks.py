@@ -239,6 +239,12 @@ def runtime_fabric_gate() -> ModuleType | None:
     return None
 
 
+def runtime_fabric_tier(main: Any, name: str, *args: Any) -> Any:
+    """A gate tier: *main* with the switch off; ``hooks_fabric.<name>`` with it on."""
+    gate = runtime_fabric_gate()
+    return main(*args) if gate is None else getattr(gate, name)(*args)
+
+
 def reset_logged() -> None:
     """Forget which locks have logged.  Test helper."""
     with _logged_lock:
