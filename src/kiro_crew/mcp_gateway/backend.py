@@ -859,10 +859,12 @@ async def spawn_backend(
             server=pool_key.server_name,
             managed_control_plane=managed_control_plane,
         )
-        if sandboxed:
+        if not managed_control_plane:
+            # Every third-party backend, wrapped or not: Windows never wraps.
             spawn_env = _without_inherited_channel_credentials(
                 spawn_env, (*declared_env_keys, *secret_env_keys)
             )
+        if sandboxed:
             # Inside our sandbox only: Chrome's own cannot nest in it.
             spawn_env.update(_puppeteer_chrome_sandbox_off([command, *args], spawn_env))
         process = await _spawn_backend_process(
@@ -1041,9 +1043,10 @@ def _without_inherited_channel_credentials(
 ) -> dict[str, str]:
     """*env* without the gateway's channel credentials it inherited from the daemon.
 
-    A shared third-party backend runs in the agent's ``standard`` sandbox, which
-    leaves ``sandbox._AGENT_DENIED_ENV_KEYS`` (the Slack, Telegram and Discord
-    tokens and the owner id) in place; the agent's own spawn drops them
+    Applied to every third-party backend. One in the agent's ``standard``
+    sandbox keeps ``sandbox._AGENT_DENIED_ENV_KEYS`` (the channel tokens, the
+    owner id, the policy-fetch and Connections client secrets) through the wrap,
+    and one on Windows has no wrap at all; the agent's own spawn drops them
     (``sandbox_spawn.scrub_agent_denied_env``), so the backend does too. A key
     the server's own declaration names (*declared_keys*) is kept whatever its
     value, since the operator chose it for this server.
@@ -1051,8 +1054,8 @@ def _without_inherited_channel_credentials(
     from kiro_crew.sandbox_spawn import scrub_agent_denied_env
 
     kept = scrub_agent_denied_env(dict(env))
-    # Exact names, as the scrub matches them off Windows (the only hosts that wrap):
-    # ``slack_bot_token`` declared is not ``SLACK_BOT_TOKEN`` inherited.
+    # A declared key is kept by its exact name: ``slack_bot_token`` declared does
+    # not keep ``SLACK_BOT_TOKEN`` inherited (the scrub folds case on Windows).
     declared = set(declared_keys)
     return {k: v for k, v in env.items() if k in kept or k in declared}
 

@@ -153,7 +153,8 @@ forwarded, the inherited Python environment kept as it is unwrapped), in its cgr
 session-host resource limits (`create_subprocess_limited`). The gateway's channel
 credentials (`_AGENT_DENIED_ENV_KEYS`) it would inherit from the daemon are dropped
 first, as the agent's own spawn drops them
-(`backend._without_inherited_channel_credentials`); a key the server's own
+(`backend._without_inherited_channel_credentials`), for every third-party backend
+wrapped or not, so a Windows backend, which is never wrapped, drops them too; a key the server's own
 declaration names is kept whatever its value (`spawn_backend(declared_env_keys=...)`). No project folder,
 mask, seal or scope change is added: the profile is the one an unshared server
 already runs in, so `~/.aws`, `~/.ssh`, `~/.midway` and every project folder
