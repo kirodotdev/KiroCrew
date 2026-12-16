@@ -81,8 +81,3 @@ async def process_discord_attachments(
         handle_audio=True,
     )
     return await transcribe_audio_attachments(result, "Discord")
-
-
-# append_attachment_context is re-exported from messaging.attachments (imported above).
-# Kept in this module's public API so existing `from kiro_crew.discord.attachments
-# import append_attachment_context` continues to resolve without a code change.
