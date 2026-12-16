@@ -537,7 +537,7 @@ export function FeaturePreviewsSection() {
             onChange={v => setPreviewFlag(PREVIEW_CREW_REPLY_STATUS, v)}
           />
         )}
-        {/* Pages read through the Crew API (`crew_api_data`): dashboard-only.
+        {/* Artifacts via Crew API (`crew_api_data`): dashboard-only.
             NO ingress button: a covered page reads its Owner route, the rest is unchanged. */}
         {!previewsOff && (
           <SettingsToggle
