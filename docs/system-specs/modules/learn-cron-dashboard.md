@@ -2944,7 +2944,12 @@ defaults used by new sessions.
 Office text previews use `doc_parser.extract_text`. For DOCX that text is the
 structured preview's walk (`doc_blocks`) flattened by `doc_blocks.docx_text`: one
 line per paragraph, heading and list item, and one per non-empty table cell, so the
-two formats read a document the same way. The text keeps its own whole-unit soft
+two formats read a document the same way. The preview redacts what it always did
+(the text whole; in blocks, each paragraph's joined runs and each other text), then
+puts a run's line breaks and tabs back in at the cuts it finds outside every masked span.
+The text format then shows a line per part; the structured view draws paragraphs,
+headings and list items with collapsed white space, so a break there shows as a
+space, and a table cell keeps its lines. The text keeps its own whole-unit soft
 budget (`max_chars`) and has no element or column ceiling. For PPTX, slide order and
 `Slide N` labels come from `ppt/presentation.xml`'s `p:sldIdLst`, resolved through
 its internal slide relationships. ZIP filenames do not determine presentation
