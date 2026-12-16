@@ -119,8 +119,8 @@ MAX_SEL_SCAN_BYTES: Final[int] = 8 * 1024 * 1024
 #: refusal appears either as a ``tool_denial`` row or as a ``tool_invocation`` /
 #: ``api_access`` row whose outcome is denied or rejected. Reading the real
 #: vocabulary rather than the spec's wording is the approved reading; the spec is
-#: being corrected to match. The batch write guard's own row is read too, under its
-#: own outcome (:func:`_read_refusals`).
+#: being corrected to match. The batch write guard's and the transport floor's own
+#: rows are read too, under their own outcomes (:func:`_read_refusals`).
 REFUSAL_OUTCOMES: Final[frozenset[str]] = frozenset({"denied", "rejected"})
 
 #: The batch write guard's own audit row: its ``source``, ``outcome`` and metadata
@@ -129,6 +129,12 @@ REFUSAL_OUTCOMES: Final[frozenset[str]] = frozenset({"denied", "rejected"})
 GUARD_SOURCE: Final[str] = "batch_guard"
 GUARD_OUTCOME: Final[str] = "rejected_batch_guard"
 GUARD_MECHANISM: Final[str] = "batch_write_guard"
+
+#: The transport permission floor's own audit row (``permission_floor.audit_refusal``):
+#: its ``source`` and ``outcome``. Literals, which ``test_debug_refusals_floor.py``
+#: reads back from the floor's real row.
+FLOOR_SOURCE: Final[str] = "transport_floor"
+FLOOR_OUTCOME: Final[str] = "rejected_transport_floor"
 
 #: Event types whose rows can carry a refusal at all. ``tool_approval`` is excluded
 #: on purpose: an approval row with a refusal outcome would be a contradiction, and
@@ -939,9 +945,9 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
     ``keys`` of ``None`` means no session narrowing, which only the owner arm
     reaches; otherwise a row is kept when its ``caller_identity`` is in the set.
 
-    A batch-guard refusal is read from the guard's own row (:data:`GUARD_SOURCE`),
-    which names the session and the reason; a consumer's row for the same request is
-    skipped, so it is listed once.
+    A batch-guard or transport-floor refusal is read from the refuser's own row
+    (:data:`GUARD_SOURCE`, :data:`FLOOR_SOURCE`), which names the session and the
+    reason; a consumer's row for the same request is skipped, so it is listed once.
     """
     from datetime import datetime
 
@@ -980,6 +986,10 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 # which names its reason; the consumer's row for it names none.
                 if row.get("source") != GUARD_SOURCE:
                     continue
+            elif outcome == FLOOR_OUTCOME:
+                # The same for a transport-floor refusal, from the floor's own row.
+                if row.get("source") != FLOOR_SOURCE:
+                    continue
             elif outcome not in REFUSAL_OUTCOMES:
                 continue
             identity = str(row.get("caller_identity") or "")
@@ -995,9 +1005,11 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
             raw_metadata = row.get("metadata")
             metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
             guarded = metadata.get("mechanism") == GUARD_MECHANISM
-            kind = "batch_guard" if guarded else _classify_refusal(row)
-            # A guard row keeps its reason in its metadata.
+            # A guard or floor row keeps its reason in its metadata, and a floor
+            # row is classed by it; every other row is classed by its ``error``.
             reason = str(row.get("error") or metadata.get("reason") or "")
+            judged = {**row, "error": reason} if outcome == FLOOR_OUTCOME else row
+            kind = "batch_guard" if guarded else _classify_refusal(judged)
             entry: dict[str, Any] = {
                 "ts": stamp,
                 "session": identity,
@@ -1011,7 +1023,7 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 "reason": _redact_text(reason)[:800],
             }
             if kind == "denied_rule":
-                diagnostic = _refusal_diagnostic_id(row)
+                diagnostic = _refusal_diagnostic_id(judged)
                 if diagnostic:
                     entry["refusal_diagnostic"] = diagnostic
             if kind == "unverifiable_path":
