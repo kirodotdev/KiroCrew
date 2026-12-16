@@ -21,7 +21,7 @@ rest lives in sibling modules, and new work for each part goes to its module:
 | `cli_parser_admin.py` | the registrars of the `Security and privacy`, `Move it and back it up` and `Develop Kiro Crew itself` commands, but `bench`, `perf`, `desktop` and `connected-computer`, which register from `cli_bench.py`, `cli_perf.py`, `cli_desktop.py` and `connected_computers/cli.py` |
 | `cli_logging.py` | console and `gateway.log` logging: `_setup_cli_logging`, the log queue listener and its drains |
 | `cli_jail.py` | the process-isolation jail gate: `_JAILED_COMMANDS`, `_jail_reexec_gate` |
-| `cli_gateway_boot.py` | what the `gateway` branch prepares before `asyncio.run`: `_resolve_gateway_args`, `_install_child_watcher`, the lock-refusal diagnostics, and `_refuse_unpersistable_data_home`, the branch's first step, which exits 1 when the data home cannot hold files, with one `Cannot persist state` line plus the ownership notice when another account owns files there |
+| `cli_gateway_boot.py` | what the `gateway` branch prepares before `asyncio.run`: `_resolve_gateway_args`, `_install_child_watcher`, the lock-refusal diagnostics, and `_refuse_unpersistable_data_home`, the branch's first step, which exits 1 when the data home cannot hold files, with one `Cannot persist state` line plus the ownership notice when another account owns files there, or, on Windows, when another account owns the relocated home folder itself |
 | `cli_knowledge.py` | the `knowledge` and `consolidate` handlers |
 
 A registrar is one `register_<command>_parser(sub)` function per command (`chat`,
@@ -2163,7 +2163,13 @@ The preflight runs `probe_file_persistence` on the data home (created through
 `config_dir()` when missing) and, when the home cannot hold files, prints one
 `❌ Cannot persist state: …` line (then the ownership notice when another account
 owns files there) and exits 1, so a read-only home, a missing home
-under a read-only parent or a read-only mount never reaches a traceback.
+under a read-only parent or a read-only mount never reaches a traceback. On
+Windows it then exits 1, before `maybe_reexec`, with one `❌ Kiro Crew will not
+start on …` line when the home is not the default `~/.kiro/crew`, sits on a local
+volume, and its folder is owned by neither this account nor the local
+Administrators group or its owner cannot be read
+(`data_home_owner.foreign_owner_refusal`); a FAT/exFAT volume (owner `Everyone`,
+no DACL) or a network share starts as before.
 
 `maybe_reexec` reads the live-target pointer (`config_dir() / "live_target.json"`)
 and, when it names a different checkout, `os.execve`s into that checkout's own

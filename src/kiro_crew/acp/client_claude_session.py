@@ -662,7 +662,8 @@ def _exclude_foreign_local_settings(
         "%s %s; leaving it untouched and out of this session's "
         "setting sources, with Crew's settings and the project's %d deny/ask rule(s) "
         "carried inline instead. The project tiers do not load otherwise, so this "
-        "session runs without the repository's env, plugins and CLAUDE.md.",
+        "session runs without the repository's env and plugins; Crew carries its "
+        "CLAUDE.md files.",
         local_settings,
         whose,
         len(project_rules),
