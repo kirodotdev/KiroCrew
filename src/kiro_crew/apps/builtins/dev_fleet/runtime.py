@@ -238,7 +238,10 @@ _GIT_ENV_NEUTRALIZERS: dict[str, str] = {
     "GIT_CONFIG_KEY_0": "core.fsmonitor",
     "GIT_CONFIG_VALUE_0": "false",
     "GIT_CONFIG_KEY_1": "core.hooksPath",
-    "GIT_CONFIG_VALUE_1": "/dev/null",
+    # ``os.devnull``, not ``/dev/null``: on Windows git resolves ``/dev/null``
+    # against the working drive as ``\dev\null\<hook>``, a folder another local
+    # user can create and fill with a program git then runs as the hook.
+    "GIT_CONFIG_VALUE_1": os.devnull,
     "GIT_CONFIG_KEY_2": "credential.helper",
     "GIT_CONFIG_VALUE_2": "",
     "GIT_CONFIG_KEY_3": "core.sshCommand",

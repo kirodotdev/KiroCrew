@@ -2527,7 +2527,9 @@ Two different jobs live in that one dict, and they are worth keeping apart:
 - **Config-driven execution.** `GIT_ALLOW_PROTOCOL` / `GIT_PROTOCOL_FROM_USER`
   make git itself refuse `ext::` and custom remote helpers; the nine
   `GIT_CONFIG_KEY_*` / `VALUE_*` pairs disable `core.fsmonitor` and
-  `core.hooksPath`, reset `credential.helper` to empty, pin `core.sshCommand`
+  `core.hooksPath` (pointed at `os.devnull`, which is `nul` on Windows: there a
+  literal `/dev/null` names `\dev\null` on the working drive, a folder another
+  local user can create), reset `credential.helper` to empty, pin `core.sshCommand`
   to plain `ssh`, pin all four signature-program spellings, and turn
   `log.showSignature` off. Each of those is a config key a repo can set to name a
   program git will spawn. (The operator's own *global* credential helpers are

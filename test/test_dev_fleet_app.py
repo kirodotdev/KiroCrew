@@ -28,6 +28,7 @@ from kiro_crew.apps.builtins.dev_fleet import http_api as http_api_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # Removal and the fleet payload run in the backend: their pointer reads go to Kiro
 # Crew's route, which names nothing live or staged unless a test says so.
@@ -913,7 +914,7 @@ def test_git_env_neutralizers_present():
     assert n["GIT_CONFIG_KEY_0"] == "core.fsmonitor"
     assert n["GIT_CONFIG_VALUE_0"] == "false"
     assert n["GIT_CONFIG_KEY_1"] == "core.hooksPath"
-    assert n["GIT_CONFIG_VALUE_1"] == "/dev/null"
+    assert n["GIT_CONFIG_VALUE_1"] == os.devnull
     assert n["GIT_CONFIG_KEY_2"] == "credential.helper"
     assert n["GIT_CONFIG_VALUE_2"] == ""
     assert n["GIT_CONFIG_KEY_3"] == "core.sshCommand"
@@ -939,6 +940,33 @@ def test_git_env_neutralizers_present():
     assert n["GIT_CONFIG_COUNT"] == str(pairs), "the count must cover every pinned pair"
     for i in range(pairs):
         assert f"GIT_CONFIG_VALUE_{i}" in n, f"key {i} has no value beside it"
+
+
+def test_hooks_path_pin_is_the_platform_null_device():
+    """``core.hooksPath`` follows ``os.devnull``, so Windows gets ``nul``.
+
+    On Windows git reads ``/dev/null`` as ``\\dev\\null\\<hook>`` on the working
+    drive, a folder another local user can plant a hook program in. A child
+    interpreter imports the module with ``os.devnull`` set to Windows' value, so
+    the check runs on every host CI has.
+    """
+    import subprocess
+    import sys
+
+    probe = (
+        "import os; os.devnull = 'nul'\n"
+        "from kiro_crew.apps.builtins.dev_fleet import runtime\n"
+        "print(runtime._GIT_ENV_NEUTRALIZERS['GIT_CONFIG_VALUE_1'])\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "nul"
 
 
 def _allowlisted_fixture_git_env() -> dict[str, str]:
