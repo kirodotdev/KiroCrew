@@ -206,6 +206,10 @@ def test_the_scope_argv_carries_a_stored_memory_high(home, monkeypatch, block, w
         with (
             patch("kiro_crew.sandbox._probe_cgroup_scope", return_value=(True, "ok")),
             patch(
+                "kiro_crew.platform_compat.trusted_system_bin",
+                return_value="/usr/bin/systemd-run",
+            ),
+            patch(
                 "kiro_crew.sandbox._cgroup_limits_from_config", return_value=(8192, 10_000, 50, 0)
             ),
             patch("kiro_crew.sandbox._cpu_controller_delegated", return_value=False),
