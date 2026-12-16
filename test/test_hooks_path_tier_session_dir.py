@@ -1,10 +1,12 @@
-"""With the runtime fabric on, the path tier reads a KAS built-in's relative spelling
-where the engine opens it: the session's folder.
+"""With the runtime fabric on, the path tier judges a KAS built-in's relative spelling
+where main judges it, and again at the session's folder.
 
 KAS titles its file tools with a generic label (``Read File``, ``List Directory``) and the
-path tier judges the title as a path. With the switch on the anchor is the session's own
-folder (``spec_write_cwd``, where KAS resolves a relative path); with no absolute session
-folder it is the process directory. With the switch off the tier gives main's answer.
+path tier judges the title as a path. With the switch on main's tier runs first, against
+the process directory, and keeps its refusal; the session's own folder (``spec_write_cwd``)
+is a second anchor that can only add one. So a gateway started inside a fenced folder
+refuses a generic title on as on main (the first half pins on equal to main there). With
+the switch off the tier gives main's answer.
 
 The second half pins that nothing the tier refused before is admitted: absolute fenced
 paths, relative spellings that climb into a fence from the session folder, a session
@@ -70,23 +72,38 @@ def _read(
     )
 
 
+def _as_on_main(*args, **kwargs):
+    """``_read`` with the switch on, and the same call with it off (main's answer)."""
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+
+    on = _read(*args, **kwargs)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv(RUNTIME_FABRIC_ENV, "0")
+        main = _read(*args, **kwargs)
+    return (on.action, on.reason, on.tier), (main.action, main.reason, main.tier)
+
+
 def _refused_as_sensitive(result) -> bool:
     return result.action == TOOL_DENY and "sensitive path" in (result.reason or "")
 
 
 @pytest.mark.parametrize("title", _GENERIC_TITLES)
-def test_generic_title_in_own_job_folder_is_not_refused(gateway_in_ledger, job_dir, title):
-    result = _read(title, str(job_dir / "calc.py"), str(job_dir))
-    assert not _refused_as_sensitive(result), result.reason
+def test_generic_title_in_own_job_folder_is_judged_as_on_main(gateway_in_ledger, job_dir, title):
+    # Main resolves the title from the fenced process directory and refuses it; on keeps
+    # that refusal (the session folder is an added anchor, never a replacement).
+    on, main = _as_on_main(title, str(job_dir / "calc.py"), str(job_dir))
+    assert on == main and main[0] == TOOL_DENY, on
 
 
-def test_two_sessions_share_one_folder(gateway_in_ledger, job_dir):
+def test_two_sessions_share_one_folder_as_on_main(gateway_in_ledger, job_dir):
     for _ in range(2):
-        assert not _refused_as_sensitive(_read("Read File", str(job_dir / "calc.py"), str(job_dir)))
+        on, main = _as_on_main("Read File", str(job_dir / "calc.py"), str(job_dir))
+        assert on == main, on
 
 
-def test_relative_argument_resolves_in_the_session_folder(gateway_in_ledger, job_dir):
-    assert not _refused_as_sensitive(_read("Read File", "calc.py", str(job_dir)))
+def test_relative_argument_is_judged_as_on_main(gateway_in_ledger, job_dir):
+    on, main = _as_on_main("Read File", "calc.py", str(job_dir))
+    assert on == main, on
 
 
 def test_no_session_folder_keeps_the_process_directory(gateway_in_ledger, job_dir):
@@ -159,10 +176,11 @@ def test_symlinked_job_folder_into_a_fence_is_refused(tmp_path):
     assert _refused_as_sensitive(_read("Read File", str(link / "items"), str(link)))
 
 
-def test_symlinked_plain_job_folder_is_not_refused(gateway_in_ledger, job_dir, tmp_path):
+def test_symlinked_plain_job_folder_is_judged_as_on_main(gateway_in_ledger, job_dir, tmp_path):
     link = tmp_path / "w-link"
     make_dir_link(link, job_dir)
-    assert not _refused_as_sensitive(_read("Read File", str(link / "calc.py"), str(link)))
+    on, main = _as_on_main("Read File", str(link / "calc.py"), str(link))
+    assert on == main, on
 
 
 def test_with_the_fabric_off_the_process_directory_anchors_as_on_main(monkeypatch, job_dir):

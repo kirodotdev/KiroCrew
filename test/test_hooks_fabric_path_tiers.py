@@ -1,10 +1,9 @@
-"""The tool gate's two path tiers: main's lines off, the anchored copy on.
+"""The tool gate's two path tiers: main's function off, main's plus the anchor on.
 
-``gate_tiers._rule_sensitive_path`` and ``gate_tiers._tier_param_paths`` read the
-Runtime Fabric switch first and, on, hand the call to ``hooks_fabric``, whose copy
-also judges a KAS built-in's relative path against the session's folder. With
-``hooks.<name>`` read as ``<name>`` and the anchor argument dropped, each copy is
-the tier's own body after its switch read, so the two cannot drift apart.
+The ``sensitive-path`` rule and the ``param-paths`` tier of ``hooks.GATE_TIERS`` read
+the Runtime Fabric switch first and, on, hand the call to ``hooks_fabric``, which runs
+main's tier and then judges a KAS built-in's path again against the session's folder.
+The fabric repeats only main's exemption condition, pinned here to main's own.
 """
 
 from __future__ import annotations
@@ -16,47 +15,43 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
 from kiro_crew import hooks, hooks_fabric
 from kiro_crew.hook_runtime import gate_tiers
 
 
-class _AsMain(ast.NodeTransformer):
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-        self.generic_visit(node)
-        if isinstance(node.value, ast.Name) and node.value.id == "hooks":
-            return ast.copy_location(ast.Name(id=node.attr, ctx=node.ctx), node)
-        return node
-
-    def visit_Call(self, node: ast.Call) -> ast.AST:
-        self.generic_visit(node)
-        if isinstance(node.func, ast.Name) and node.func.id == "sensitive_path_refusal":
-            node.args = [a for a in node.args if not isinstance(a, ast.Starred)]
-        return node
+def _exemption_of_main() -> str:
+    """The condition main's ``_rule_sensitive_path`` judges a target under."""
+    fn = ast.parse(textwrap.dedent(inspect.getsource(gate_tiers._rule_sensitive_path))).body[0]
+    ret = fn.body[-1]  # type: ignore[attr-defined]
+    assert isinstance(ret, ast.Return) and isinstance(ret.value, ast.IfExp)
+    return ast.dump(ret.value.test)
 
 
-def _body(func: object) -> list[ast.stmt]:
-    fn = ast.parse(textwrap.dedent(inspect.getsource(func))).body[0]  # type: ignore[arg-type]
-    assert isinstance(fn, ast.FunctionDef)
-    return fn.body[1:] if isinstance(fn.body[0], ast.Expr) else fn.body
+def _exemption_of_fabric() -> str:
+    """The fabric's skip condition, negated back into main's form."""
+    fn = ast.parse(textwrap.dedent(inspect.getsource(hooks_fabric.rule_sensitive_path))).body[0]
+    skip = next(
+        s
+        for s in fn.body  # type: ignore[attr-defined]
+        if isinstance(s, ast.If)
+        and isinstance(s.test, ast.BoolOp)
+        and isinstance(s.test.values[0], ast.Compare)
+    )
+    first, second = skip.test.values  # type: ignore[attr-defined]
+    assert isinstance(first, ast.Compare) and isinstance(first.ops[0], ast.In)
+    as_main = ast.BoolOp(
+        op=ast.And(),
+        values=[
+            ast.Compare(left=first.left, ops=[ast.NotIn()], comparators=first.comparators),
+            ast.UnaryOp(op=ast.Not(), operand=second),
+        ],
+    )
+    return ast.dump(as_main)
 
 
-def _dump(body: list[ast.stmt]) -> str:
-    return "\n".join(ast.dump(stmt) for stmt in body)
-
-
-@pytest.mark.parametrize(
-    ("tier", "copy"),
-    [
-        (gate_tiers._rule_sensitive_path, hooks_fabric.rule_sensitive_path),
-        (gate_tiers._tier_param_paths, hooks_fabric.tier_param_paths),
-    ],
-    ids=["rule_sensitive_path", "tier_param_paths"],
-)
-def test_the_on_copy_is_the_tiers_own_lines_plus_the_anchor(tier, copy):
-    own = [s for s in _body(copy) if not isinstance(s, ast.ImportFrom)]
-    assert _dump([_AsMain().visit(s) for s in own]) == _dump(_body(tier))
+def test_the_fabric_skips_exactly_the_targets_main_exempts() -> None:
+    """The anchored check keeps main's exemptions: the one condition it repeats."""
+    assert _exemption_of_fabric() == _exemption_of_main()
 
 
 def _rows() -> tuple[Any, Any]:
