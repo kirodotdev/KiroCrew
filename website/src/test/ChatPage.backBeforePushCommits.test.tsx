@@ -321,7 +321,7 @@ describe('one Back entry per session open, none per close', () => {
     expect(idx()).toBe(1)
     const push = vi.spyOn(window.history, 'pushState')
 
-    await act(async () => { screen.getByLabelText('Close tab Beta').click() })
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
 
     await waitFor(() => expect(idx()).toBe(0))
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
@@ -339,7 +339,7 @@ describe('one Back entry per session open, none per close', () => {
       const back = vi.spyOn(window.history, 'back')
       const go = vi.spyOn(window.history, 'go')
 
-      await act(async () => { screen.getByLabelText('Close tab Beta').click() })
+      await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
 
       await waitFor(() => expect(liveSid()).toBe(ORIGIN.key))
       expect(idx()).toBe(1)
@@ -358,7 +358,7 @@ describe('one Back entry per session open, none per close', () => {
     const push = vi.spyOn(window.history, 'pushState')
 
     // The right neighbour takes the selection.
-    await act(async () => { screen.getByLabelText('Close tab Beta').click() })
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
 
     await waitFor(() => expect(liveSid()).toBe(THIRD.key))
     expect(idx()).toBe(1)
@@ -393,7 +393,7 @@ describe('one Back entry per session open, none per close', () => {
     await waitFor(() => expect(committedPath).toBe('/chat/beta-two'))
     const push = vi.spyOn(window.history, 'pushState')
 
-    await act(async () => { screen.getByLabelText('Close tab Beta Two').click() })
+    await act(async () => { (await screen.findByLabelText('Close tab Beta Two')).click() })
 
     await waitFor(() => expect(idx()).toBe(0))
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
@@ -412,12 +412,12 @@ describe('one Back entry per session open, none per close', () => {
     expect(idx()).toBe(2)
 
     // Closing the last tab lands on its left neighbour, Beta, one entry down.
-    await act(async () => { screen.getByLabelText('Close tab Gamma').click() })
+    await act(async () => { (await screen.findByLabelText('Close tab Gamma')).click() })
     await waitFor(() => expect(idx()).toBe(1))
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
     await waitFor(() => expect(committedPath).toBe('/chat/beta'))
 
-    await act(async () => { screen.getByLabelText('Close tab Beta').click() })
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
     await waitFor(() => expect(idx()).toBe(0))
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
     expect(liveSid()).toBe(ORIGIN.key)
@@ -439,7 +439,7 @@ describe('one Back entry per session open, none per close', () => {
     const back = vi.spyOn(window.history, 'back')
     const go = vi.spyOn(window.history, 'go')
 
-    await act(async () => { screen.getByLabelText('Close tab Beta').click() })
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
 
     await waitFor(() => expect(liveSid()).toBe(ORIGIN.key))
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
@@ -464,7 +464,7 @@ describe('one Back entry per session open, none per close', () => {
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(THIRD.key))
     await waitFor(() => expect(committedPath).toBe('/chat/gamma'))
 
-    await act(async () => { screen.getByLabelText('Close tab Gamma').click() })
+    await act(async () => { (await screen.findByLabelText('Close tab Gamma')).click() })
 
     await waitFor(() => expect(idx()).toBe(1))
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(THIRD.key))
