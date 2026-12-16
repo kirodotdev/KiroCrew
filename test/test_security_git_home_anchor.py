@@ -61,6 +61,19 @@ def test_home_is_a_root(homes, monkeypatch) -> None:
     assert _covered(profile) == [True, True, True]
 
 
+def test_a_linked_home_is_covered_under_both_spellings(homes, monkeypatch, tmp_path) -> None:
+    """The mask denies the paths it is handed, so it needs the link's spelling too."""
+    _profile, git_home = homes
+    link = tmp_path / "githome-link"
+    try:
+        link.symlink_to(git_home, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a directory symlink")
+    monkeypatch.setenv("HOME", str(link))
+    assert _covered(link) == [True, True, True]
+    assert _covered(git_home) == [True, True, True]
+
+
 def test_homedrive_homepath_is_a_root_when_home_is_unset(homes, monkeypatch) -> None:
     _profile, git_home = homes
     _set_homedrive(monkeypatch, git_home)
@@ -78,7 +91,7 @@ def test_the_profile_folder_adds_no_root(homes, monkeypatch) -> None:
     profile, _git_home = homes
     monkeypatch.setenv("HOME", str(profile) + os.sep)
     assert paths_git_home.git_home_root(str(profile)) is None
-    assert paths._resolve_root_anchors(str(profile)).git_home is None
+    assert paths._resolve_root_anchors(str(profile)).git_home == ()
 
 
 @pytest.mark.parametrize("leaf", ["nope", ".netrc"])
@@ -92,7 +105,7 @@ def test_a_value_naming_no_folder_adds_no_mask_target(homes, monkeypatch, leaf) 
 def test_unset_keeps_the_roots_and_targets_unchanged(homes) -> None:
     profile, git_home = homes
     roots = paths._resolve_root_anchors(str(profile))
-    assert roots.git_home is None
+    assert roots.git_home == ()
     assert _covered(git_home) == [False, False, False]
 
 
