@@ -462,7 +462,10 @@ def status() -> str:
     One headline per scope — ``system scope: …`` then ``user scope: …`` — stating
     ``not installed``, ``not reachable from this shell (…)``, or the unit's
     ``ActiveState (SubState)``, followed by the ``systemctl status`` block for
-    each scope that actually has a unit. A scope with no unit never shows
+    each scope that actually has a unit. A unit of ours the manager still counts
+    as running after its file was removed and the manager reloaded
+    (:attr:`_UnitState.runs_without_unit_file`) is one: its headline adds ``its
+    unit file is gone (load state not-found)``. A scope with no unit never shows
     systemd's ``inactive (dead)`` for it: that line, printed for the system
     scope alone, is what makes a running user-scope gateway read as dead. A
     loaded unit of ours that lags this build's unit gets one more line under its
@@ -486,7 +489,7 @@ def status() -> str:
         restart_line = _restart_policy_line(state)
         if restart_line:
             lines.append(f"  Warning: {restart_line}")
-        if state.installed:
+        if state.installed or state.runs_without_unit_file:
             res = _systemctl(
                 "status", f"{SERVICE_NAME}.service", "--no-pager", sudo=False, user=user
             )

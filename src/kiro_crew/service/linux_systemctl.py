@@ -312,11 +312,26 @@ class _UnitState:
         """
         return self.ours and (self.running or (self.load == "loaded" and self.enabled))
 
+    @property
+    def runs_without_unit_file(self) -> bool:
+        """Our unit is ``not-found`` (its file was removed and the manager
+        reloaded) and the manager still counts it as running (:attr:`acts_on`),
+        with an ``ActiveState`` reported: any state but ``inactive`` or
+        ``failed``, so a crash loop waiting to restart counts too, with no
+        process at that moment. :func:`status` names that state and says the
+        unit file is gone, never ``not installed``."""
+        return self.load == "not-found" and bool(self.active) and self.acts_on
+
     def headline(self) -> str:
         """One line naming the scope and its state — never a bare ``inactive``
         standing in for "no unit here"."""
         if not self.reachable:
             return f"{self.scope} scope: not reachable from this shell ({self.error})"
+        if self.runs_without_unit_file:
+            return (
+                f"{self.scope} scope: {self.active} ({self.sub}), "
+                f"its unit file is gone (load state {self.load})"
+            )
         if not self.installed:
             return f"{self.scope} scope: not installed"
         alias = f", an alias of {self.unit_id}" if self.is_alias else ""
