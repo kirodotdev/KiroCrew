@@ -1,2 +1,2 @@
-+41
-The IMDS expansion gate in exfil.py resolves a PowerShell $(..) arithmetic subexpression octet, with an evaluator mode that holds values to Int32 and exact division so it agrees with PowerShell.
++58
+The IMDS expansion gate in exfil.py resolves a PowerShell $(..) arithmetic subexpression octet, with an evaluator mode that holds values to Int32 and exact division so it agrees with PowerShell, and scans each command under both the bash and the PowerShell reading so a single-paren $(..) never joins a bash token.

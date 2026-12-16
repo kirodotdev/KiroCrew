@@ -683,8 +683,11 @@ class TestIsSensitiveBashCommand:
             expansion = f"$({expr})"
             assert _safe_arith(expr, pwsh=True) == expected, expr
             assert _safe_arith(expr) == expected, expr
-            assert _arith_span(expansion, 0) == (len(expansion), expr)
-            assert _resolve_octet(expansion) == expected, expr
+            assert _arith_span(expansion, 0, pwsh=True) == (len(expansion), expr)
+            assert _resolve_octet(expansion, pwsh=True) == expected, expr
+            # bash runs a single-paren ``$(..)`` as a command: no span, no value
+            assert _arith_span(expansion, 0, pwsh=False) is None, expr
+            assert _resolve_octet(expansion, pwsh=False) is None, expr
         for expr in (
             "255/2*2",
             "127/2*4",
@@ -698,23 +701,46 @@ class TestIsSensitiveBashCommand:
             "-2147483647-1+2147483647+255",  # conservative negative bound
         ):
             assert _safe_arith(expr, pwsh=True) is None, expr
-            assert _arith_span(f"$({expr})", 0) is None, expr
-            assert _resolve_octet(f"$({expr})") is None, expr
+            for pwsh in (False, True):
+                assert _arith_span(f"$({expr})", 0, pwsh=pwsh) is None, expr
+                assert _resolve_octet(f"$({expr})", pwsh=pwsh) is None, expr
 
     def test_imds_arithmetic_span_preserves_bash_parsing_and_bound(self) -> None:
         from kiro_crew.security.exfil import _ARITH_MAX_LEN, _arith_span, _resolve_octet
 
         # A $(( prefix always takes the existing bash branch, even when the final
         # two characters are not )). Do not reinterpret it as a PowerShell span.
-        for expansion in ("$((253)+1)", "$((508)/2)", "$((254) )"):
-            assert _arith_span(expansion, 0) == (len(expansion), expansion[3:-2])
-            assert _resolve_octet(expansion) is None
-        assert _resolve_octet("$((255/2*2))") == 254  # bash still truncates
-        assert _resolve_octet("$((100+(154)))") == 254
-        for prefix, suffix in (("$(", ")"), ("$((", "))")):
-            expansion = prefix + "1" + " " * (_ARITH_MAX_LEN + 4) + suffix
-            assert _arith_span(expansion, 0) is None
-            assert _arith_span(prefix * 5000, 0) is None
+        for pwsh in (False, True):
+            for expansion in ("$((253)+1)", "$((508)/2)", "$((254) )"):
+                span = _arith_span(expansion, 0, pwsh=pwsh)
+                assert span == (len(expansion), expansion[3:-2])
+                assert _resolve_octet(expansion, pwsh=pwsh) is None
+            assert _resolve_octet("$((255/2*2))", pwsh=pwsh) == 254  # bash truncates
+            assert _resolve_octet("$((100+(154)))", pwsh=pwsh) == 254
+            for prefix, suffix in (("$(", ")"), ("$((", "))")):
+                expansion = prefix + "1" + " " * (_ARITH_MAX_LEN + 4) + suffix
+                assert _arith_span(expansion, 0, pwsh=pwsh) is None
+                assert _arith_span(prefix * 5000, 0, pwsh=pwsh) is None
+
+    def test_imds_bash_command_substitution_does_not_join_octet(self) -> None:
+        # Bash runs a single-paren ``$(0)`` as a command (empty output), so it must
+        # not extend the token: ``...$((254))$(0)`` is ``.254`` to bash, ``.2540`` to
+        # PowerShell. The gate refuses when EITHER reading reaches IMDS.
+        from kiro_crew.security import _check_imds_access
+
+        for cmd in (
+            "curl http://169.254.169.$((254))$(0)/latest/meta-data/",
+            "curl http://169.254.169.25$((2+2))$(1)/latest/meta-data/",
+            "curl http://$(1)169.254.169.$((254))/latest/meta-data/",
+            "curl http://$(1)169.254.169.$((254))$(0)/x",
+            "curl http://169.254.169.$[254]$(7)/x",
+        ):
+            reason = _check_imds_access(cmd)
+            assert reason is not None, cmd
+            assert is_sensitive_bash_command(cmd) is not None, cmd
+            assert "$((" in reason or "$[" in reason, reason  # the unexpanded token
+        # the PowerShell splice still resolves under its own reading
+        assert _check_imds_access('iwr "http://$(1)69.254.169.$(254)/x"') is not None
 
     def test_imds_expansion_reason_names_unexpanded_token(self) -> None:
         # The deny reason carries the UNEXPANDED token, never expanded bytes.

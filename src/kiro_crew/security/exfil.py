@@ -1106,14 +1106,16 @@ _IP_TOKEN_CHARS = frozenset("0123456789abcdefABCDEFxX.")
 _ARITH_MAX_LEN = 256
 
 
-def _arith_span(command: str, i: int) -> "tuple[int, str] | None":
+def _arith_span(command: str, i: int, *, pwsh: bool) -> "tuple[int, str] | None":
     """If an arithmetic expansion starts at *i*, return ``(end, expr)``, else None.
 
     Handles ``$((expr))`` (balanced parens, so a nested ``$((100+(154)))`` is spanned
     whole), the older ``$[expr]`` form, and a PowerShell ``$(expr)`` subexpression
-    whose body is pure integer arithmetic. *end* is the index just past the span;
-    *expr* is the inner text handed to the safe evaluator. Any other single-paren
-    ``$(..)`` is a command substitution with an unknown value and returns None.
+    whose body is pure integer arithmetic, read only with *pwsh*: bash runs a
+    single-paren ``$(..)`` as a command, so without *pwsh* it returns None as on
+    main. *end* is the index just past the span; *expr* is the inner text handed to
+    the safe evaluator. Any other single-paren ``$(..)`` is a command substitution
+    with an unknown value and returns None.
     """
     n = len(command)
     if i + 1 >= n or command[i] != "$":
@@ -1126,7 +1128,7 @@ def _arith_span(command: str, i: int) -> "tuple[int, str] | None":
         if close == -1:
             return None
         return (close + 1, command[i + 2 : close])
-    if command[i + 1] != "(":
+    if command[i + 1] != "(" or (not pwsh and command[i + 2 : i + 3] != "("):
         return None
     paren = _balanced_close(command, i + 1, limit)
     if paren is None:
@@ -1234,14 +1236,14 @@ def _safe_arith(expr: str, *, pwsh: bool = False) -> "int | None":
     return _eval_arith(tree.body, pwsh)
 
 
-def _resolve_octet(octet: str) -> "int | None":
+def _resolve_octet(octet: str, *, pwsh: bool) -> "int | None":
     """Resolve one dotted octet to its int value, substituting arithmetic spans; None
     if any non-arithmetic expansion (``$VAR``/``${..}``/``$(..)``/backtick) leaves it
     with an UNKNOWN run-time value, or the result is not a valid octet literal."""
     out: list[str] = []
     i, n = 0, len(octet)
     while i < n:
-        span = _arith_span(octet, i)
+        span = _arith_span(octet, i, pwsh=pwsh)
         if span is not None:
             end, expr = span
             value = _safe_arith(expr)
@@ -1257,7 +1259,7 @@ def _resolve_octet(octet: str) -> "int | None":
     return _octet_literal_value("".join(out))
 
 
-def _arith_ip_tokens(command: str) -> "list[str]":
+def _arith_ip_tokens(command: str, *, pwsh: bool) -> "list[str]":
     """Maximal dotted tokens made of IP characters and whole arithmetic spans. A token
     stops at the first character that is neither (so a ``$VAR``/``$(..)``/backtick ends
     it); the scan is one linear pass, each arithmetic span one balanced lookahead."""
@@ -1265,10 +1267,10 @@ def _arith_ip_tokens(command: str) -> "list[str]":
     n = len(command)
     i = 0
     while i < n:
-        if command[i] in _IP_TOKEN_CHARS or _arith_span(command, i) is not None:
+        if command[i] in _IP_TOKEN_CHARS or _arith_span(command, i, pwsh=pwsh):
             start = i
             while i < n:
-                span = _arith_span(command, i)
+                span = _arith_span(command, i, pwsh=pwsh)
                 if span is not None:
                     i = span[0]
                 elif command[i] in _IP_TOKEN_CHARS:
@@ -1292,10 +1294,25 @@ def _imds_access_via_expansion(command: str) -> str | None:
 
     Scope: the four-part dotted form, per GHSA-x2m8-5ff9-f479. The 2-/3-part inet_aton
     short forms are outside this check.
+
+    The scan runs once per dialect and refuses if EITHER reading reaches IMDS: bash
+    ends a token at a single-paren ``$(`` (it runs a command), PowerShell splices an
+    arithmetic ``$(..)`` in, so ``...$((254))$(0)`` is ``.254`` to bash only.
     """
     if "$(" not in command and "$[" not in command:
         return None  # nothing statically resolvable here -> the canonicalizer owns it
-    for token in _arith_ip_tokens(command):
+    for pwsh in (False, True):
+        if not pwsh and "$((" not in command and "$[" not in command:
+            continue  # no bash arithmetic span -> bash reading resolves nothing new
+        reason = _imds_token_reason(command, pwsh=pwsh)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _imds_token_reason(command: str, *, pwsh: bool) -> str | None:
+    """The IMDS denial for the first token resolving to it under one dialect."""
+    for token in _arith_ip_tokens(command, pwsh=pwsh):
         octets = token.split(".")  # arithmetic spans carry no dot, so this is safe
         if len(octets) == 5 and octets[-1] == "":
             octets = octets[:-1]  # a single trailing dot (FQDN root) the resolver drops
@@ -1303,7 +1320,7 @@ def _imds_access_via_expansion(command: str) -> str | None:
             continue
         values: list[int] = []
         for octet in octets:
-            value = _resolve_octet(octet)
+            value = _resolve_octet(octet, pwsh=pwsh)
             if value is None:
                 break
             values.append(value)
