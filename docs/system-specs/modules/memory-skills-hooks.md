@@ -1068,7 +1068,12 @@ cursor, on the key index, the store lock released between pages; each row carrie
 only `key`, `value_json`, `confidence` and `updated_at`, never the stored vector,
 except under `memory.consolidation_selection: "relevance"`, whose pages are whole rows
 because the relevance score below reads each row's stored vector), rendered as the
-JSON array the model updates against, and the block, its omission notice included, is held under
+JSON array the model updates against, with its text as written (`ensure_ascii=False`,
+as the per-turn facts block renders it: only a quote, a backslash and a C0 control are
+escaped, so a Han, Hangul or Cyrillic character costs the cap one character, not a
+six-character `\uXXXX` escape; a fact row whose stored `value_json` already holds escape
+text renders as stored, while a lesson row renders its rule prose, decoded first), and
+the block, its omission notice included, is held under
 `_SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION = 65_536` characters
 (`history_consolidation_selection._select_semantic_block`). A table that fits
 renders byte-identical to the uncapped form, with no notice, and costs no
@@ -1080,9 +1085,10 @@ rows the block shows:
   count with the real renderer, in key order, followed by
   `_SEMANTIC_OMISSION_NOTICE_NEWEST`, which says the least recently updated rows
   were left out. The rows fit the cap and the notice is added past it. No row is
-  scored, and the rotation cursor below is neither read nor moved. This is the
-  block word for word as it was before relevance selection, so the setting's
-  default changes no prompt.
+  scored, and the rotation cursor below is neither read nor moved. For a table
+  that shows no DEL and no non-ASCII character this is the block word for word
+  as it was before relevance selection, so the setting's default changes no prompt;
+  any other table is rendered and cut by its characters as written (above).
 - `relevance` (opt-in, RFC [memory hygiene](../../request-for-change/rfc-memory-hygiene.md)
   part 2) fills the block from the pools below (`_bounded_semantic_table`).
 
