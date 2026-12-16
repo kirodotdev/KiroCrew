@@ -68,6 +68,23 @@ async def person_background_for_turn(
     return await open_person(owner_session_key, StartPriority.BACKGROUND, spawn_backend)
 
 
+async def _apply_background_effort(handle: Any, sessions: Any, agent: str) -> None:
+    """Put the session on the effort main's background provider starts *agent* at:
+    ``resolve_session_effort`` on the manager's own config. None resolved sends nothing;
+    a level that cannot be read or sent leaves the session as it is."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.drivers.acp import apply_effort_config_option
+
+    try:
+        if level := sessions._cfg.resolve_session_effort(agent):
+            advertised = handle.get_valid_effort_levels()
+            await apply_effort_config_option(
+                handle, level, backend=ACP_BACKEND_KAS, advertised=advertised
+            )
+    except Exception:
+        logger.warning("person background: could not apply effort to its session", exc_info=True)
+
+
 @asynccontextmanager
 async def person_background_turn(
     person: Any,
@@ -90,6 +107,7 @@ async def person_background_turn(
     turn_started = time.monotonic()
     block_completed = False  # as main's background_turn: a failed or cut block reports no event
     try:
+        await _apply_background_effort(person.handle, sessions, BACKGROUND_AGENT)
         with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
             yield client
         block_completed = True
