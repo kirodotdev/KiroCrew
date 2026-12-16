@@ -97,6 +97,31 @@ describe('CodeBlock: one sticky header carries every action', () => {
       expect(headerIn(undefined, 1000).className).not.toContain('sticky')
       expect(headerIn('150px', 1000).className).toContain('sticky')
     })
+
+    it('subtracts the scroller bottom padding the composer covers', () => {
+      // A 900px block in a 1000px scroller with 50px on top fits; the chat's
+      // composer clearance (paddingBottom) of 200px leaves 750px, so it sticks.
+      const { container } = render(
+        <div data-h={1000} style={{ overflowY: 'auto', paddingBottom: '200px', ['--mc-transcript-top-inset' as string]: '50px' }}>
+          <CodeBlock code={'line one\nline two'} complete />
+        </div>,
+      )
+      expect((container.querySelector('.code-block')!.firstElementChild as HTMLElement).className).toContain('sticky')
+    })
+
+    it('re-measures when the inset changes on the scroller without a resize', async () => {
+      // The pinned prompt card expanding writes a larger inset on the scroller;
+      // neither the block nor the scroller resizes.
+      const { container } = render(
+        <div data-testid="scroller" data-h={1000} style={{ overflowY: 'auto', ['--mc-transcript-top-inset' as string]: '50px' }}>
+          <CodeBlock code={'line one\nline two'} complete />
+        </div>,
+      )
+      const header = () => container.querySelector('.code-block')!.firstElementChild as HTMLElement
+      expect(header().className).not.toContain('sticky')
+      screen.getByTestId('scroller').style.setProperty('--mc-transcript-top-inset', '150px')
+      await waitFor(() => expect(header().className).toContain('sticky'))
+    })
   })
 
   it('stops the header one code line short of the block bottom, so a tall block keeps its last line in view', () => {

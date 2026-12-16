@@ -44,13 +44,11 @@ function verticalScroller(el: HTMLElement): HTMLElement | null {
 }
 
 /** Whether the block is taller than the part of its scroller the header can
- *  stick in (the scroller's height less `--mc-transcript-top-inset`). Only
+ *  stick in: the scroller's height less `--mc-transcript-top-inset` at the top
+ *  and less its bottom padding (the strip the floating composer covers). Only
  *  then does the header need to stick: a block that fits shows its header and
  *  its last line together, and a sticky header on it only slides down over
- *  its code while it scrolls past the stop line.
- *  shortcut: a change of the inset alone (the pinned prompt card expanding)
- *  is read at the next resize of the block or scroller, not at once; watch the
- *  inset too if a block near the threshold is seen to stick late. */
+ *  its code while it scrolls past the stop line. */
 function useTallerThanView(rootRef: React.RefObject<HTMLElement | null>): boolean {
   const [tall, setTall] = useState(false)
   useLayoutEffect(() => {
@@ -60,8 +58,10 @@ function useTallerThanView(rootRef: React.RefObject<HTMLElement | null>): boolea
     const measure = () => {
       // Read on the scroller: usePinnedPrompt writes the inset there, and
       // chat-transcript.css resets it to 0px on any scroller inside a transcript.
-      const inset = parseFloat(getComputedStyle(scroller ?? el).getPropertyValue('--mc-transcript-top-inset')) || 0
-      const view = (scroller ? scroller.clientHeight : window.innerHeight) - inset
+      const style = getComputedStyle(scroller ?? el)
+      const inset = parseFloat(style.getPropertyValue('--mc-transcript-top-inset')) || 0
+      const floor = scroller ? parseFloat(style.paddingBottom) || 0 : 0
+      const view = (scroller ? scroller.clientHeight : window.innerHeight) - inset - floor
       setTall(el.getBoundingClientRect().height > view)
     }
     measure()
@@ -72,7 +72,11 @@ function useTallerThanView(rootRef: React.RefObject<HTMLElement | null>): boolea
     const onWindow = !scroller || !ro
     if (scroller) ro?.observe(scroller)
     if (onWindow) window.addEventListener('resize', measure)
-    return () => { if (onWindow) window.removeEventListener('resize', measure); ro?.disconnect() }
+    // The inset (pinned prompt expanding) and the bottom padding (composer
+    // height) are written on the scroller's inline style without resizing it.
+    const mo = scroller && typeof MutationObserver !== 'undefined' ? new MutationObserver(measure) : null
+    if (scroller) mo?.observe(scroller, { attributes: true, attributeFilter: ['style'] })
+    return () => { if (onWindow) window.removeEventListener('resize', measure); ro?.disconnect(); mo?.disconnect() }
   }, [rootRef])
   return tall
 }
