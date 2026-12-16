@@ -128,6 +128,8 @@ declare global {
     setGlobalHotkey?: (accelerator: string) => Promise<ElectronGlobalHotkeyInfo>
     /** Evict the HTTP cache of one loopback pane origin; resolves to whether a purge ran. */
     clearPaneHttpCache?: (origin: string) => Promise<boolean>
+    /** A remote-crew pane failed to load a document (its URL). Absent on a remote gateway window and an older shell. */
+    onPaneLoadFailed?: (cb: (url: string) => void) => () => void
     /** Memory and CPU of the remote Crews loaded in this window. Absent on a remote gateway window and an older shell. */
     remoteCrewUsage?: (origins: string[]) => Promise<RemoteCrewUsage>
     /** Copy the image drawn at a main-frame point (CSS pixels). Optional: absent on an older shell. */
@@ -170,6 +172,13 @@ declare global {
   interface MinimizeToTrayAPI {
     get: () => Promise<MinimizeToTrayState>
     set: (on: boolean) => Promise<MinimizeToTrayState>
+  }
+
+  /** Whether the desktop pets' overlays are hidden from screen capture. On by
+   *  default; the answer is the value the main process holds. */
+  interface PetContentProtectionAPI {
+    get: () => Promise<boolean>
+    set: (on: boolean) => Promise<boolean>
   }
 
   /** First-run setup's "connect to a crew on another machine" exit. `start`
@@ -464,6 +473,7 @@ declare global {
     closeActionAPI?: CloseActionAPI
     trayIconAPI?: TrayIconAPI
     minimizeToTrayAPI?: MinimizeToTrayAPI
+    petContentProtectionAPI?: PetContentProtectionAPI
     remoteCrewSetupAPI?: RemoteCrewSetupAPI
     gatewayRestartAPI?: GatewayRestartAPI
     desktopSignInAPI?: DesktopSignInAPI

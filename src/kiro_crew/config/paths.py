@@ -218,36 +218,46 @@ def _is_unsafe_home(p: Path) -> bool:
     Windows drive root is its own parent (``/`` -> ``/``, ``C:\\`` -> ``C:\\``),
     so this refuses a bare "/" on every OS (not just POSIX).
 
-    Both system-directory checks are PREFIX matches, so a system directory and
-    everything under it are refused together, on Linux and macOS alike. Callers
+    Both POSIX system-directory checks are PREFIX matches, so a system directory
+    and everything under it are refused together, on Linux and macOS alike. Callers
     pass an already-``resolve()``d path, so on macOS ``KIRO_HOME=/etc`` arrives
     as ``/private/etc``; see ``_UNSAFE_RESOLVED_PREFIXES`` for why only that
-    subtree of ``/private`` is refused.
+    subtree of ``/private`` is refused. On Windows a system folder ITSELF is
+    refused too (:func:`_is_windows_system_folder`), never a folder inside one.
 
-    Shared by :func:`_valid_override_home` (``KIROCREW_HOME``) and
-    :func:`kiro_home` (``KIRO_HOME``) so both overrides refuse the same targets.
+    Shared by :func:`_valid_override_home` (``KIROCREW_HOME``), :func:`kiro_home`
+    (``KIRO_HOME``) and :func:`kiro_oauth_cache_home` (``KIROCREW_OS_HOME``) so the
+    overrides refuse the same targets.
     """
     if p == p.parent:
         return True
     if p.parts[:2] in _UNSAFE_HOME_PREFIXES:
         return True
-    return p.parts[:3] in _UNSAFE_RESOLVED_PREFIXES
+    if p.parts[:3] in _UNSAFE_RESOLVED_PREFIXES:
+        return True
+    return sys.platform == "win32" and _is_windows_system_folder(p)
+
+
+def _windows_system_root() -> str:
+    """``%SystemRoot%`` (else ``%WINDIR%``), defaulting to ``C:\\Windows``."""
+    return os.environ.get("SystemRoot") or os.environ.get("WINDIR") or "C:\\Windows"
 
 
 def _windows_system_dirs() -> list[Path]:
-    """The Windows system directories a relocated scratch root must never be, or sit under.
+    """The Windows system directories no relocated home or scratch root may be.
 
     Read from the environment with the standard defaults as fallback: ``%SystemRoot%`` /
     ``%WINDIR%`` (``C:\\Windows``), ``%ProgramData%`` (``C:\\ProgramData``), ``%ProgramFiles%``
     (``C:\\Program Files``) and ``%ProgramFiles(x86)%`` (``C:\\Program Files (x86)``). These are
     owned by ``SYSTEM`` / ``Administrators`` / ``TrustedInstaller``, so the owner trust check
     would accept one under an elevated gateway and the owner-only lock would then REWRITE its
-    ACL -- stripping ordinary users' access to shared application data. The POSIX-shaped
-    :func:`_is_unsafe_home` predicate does not know these paths, so this is the Windows arm of
-    the same "never adopt a system directory" rule, applied only to the scratch override.
+    ACL -- stripping ordinary users' access to shared application data. This is the Windows
+    arm of the "never adopt a system directory" rule: the scratch override refuses each of them
+    and everything under them (:func:`_is_windows_system_dir`), while the data-home overrides
+    refuse each folder itself (:func:`_is_windows_system_folder`).
     """
     raw = [
-        os.environ.get("SystemRoot") or os.environ.get("WINDIR") or "C:\\Windows",
+        _windows_system_root(),
         os.environ.get("ProgramData") or "C:\\ProgramData",
         os.environ.get("ProgramFiles") or "C:\\Program Files",
         os.environ.get("ProgramFiles(x86)") or "C:\\Program Files (x86)",
@@ -263,15 +273,43 @@ def _windows_system_dirs() -> list[Path]:
     return dirs
 
 
+def _windows_path_parts(
+    value: "str | os.PathLike[str]", *, resolve: bool = True
+) -> list[str] | None:
+    """*value*'s ``\\``-delimited components, lowered, for comparing Windows paths.
+
+    Case-insensitive (Windows paths are case-insensitive, so a lowercase
+    ``c:\\programdata`` must match ``C:\\ProgramData``): the text is run through
+    :func:`os.path.normcase` AND lowered, since ``normcase`` only lowercases on Windows and
+    the predicates are exercised by tests that pin ``sys.platform`` on a POSIX runner.
+    ``resolve=False`` keeps the spelling as given. Returns ``None`` when *value* cannot be
+    read.
+    """
+    try:
+        path = Path(os.fspath(value)).expanduser()
+        if resolve:
+            path = path.resolve()
+        text = os.path.normcase(str(path)).lower().replace("/", "\\")
+        # Strip the Windows extended-length namespace prefix before splitting. On real
+        # Windows ``resolve()`` can keep a ``\\?\`` (or ``\\?\unc\``) prefix, which would
+        # otherwise leave ``?`` as the leading component so ``\\?\c:\programdata\...`` never
+        # matches the protected ``c:\programdata`` list and its ACL rewrite is not refused.
+        # Normalising both sides the same way keeps the comparison exact.
+        if text.startswith("\\\\?\\unc\\"):
+            text = "\\\\" + text[len("\\\\?\\unc\\") :]
+        elif text.startswith("\\\\?\\"):
+            text = text[len("\\\\?\\") :]
+        text = text.rstrip("\\")
+    except Exception:  # pragma: no cover - defensive
+        return None
+    return [part for part in text.split("\\") if part]
+
+
 def _is_windows_system_dir(p: Path) -> bool:
     """Whether *p* equals, or sits inside, any Windows system directory.
 
-    Case-insensitive (Windows paths are case-insensitive, so a lowercase
-    ``c:\\programdata`` must match ``C:\\ProgramData``): both sides are run through
-    :func:`os.path.normcase` AND lowered, since ``normcase`` only lowercases on Windows and
-    this predicate is exercised by tests that pin ``sys.platform`` on a POSIX runner. Prefix
-    match on the ``\\``-delimited components, so everything under a system directory is refused
-    with it.
+    Prefix match on the components :func:`_windows_path_parts` gives, so everything under a
+    system directory is refused with it.
 
     *p* arrives already ``resolve()``-d (the validator resolves the override once). The
     system directories are resolved the SAME way before comparing, so on a POSIX runner --
@@ -280,33 +318,31 @@ def _is_windows_system_dir(p: Path) -> bool:
     holds, while on real Windows ``resolve()`` is a no-op on an absolute ``C:\\`` path and the
     comparison is exact. Returns ``False`` when *p* cannot be compared.
     """
-
-    def _norm_parts(value: "str | os.PathLike[str]") -> list[str] | None:
-        try:
-            resolved = Path(os.fspath(value)).expanduser().resolve()
-            text = os.path.normcase(str(resolved)).lower().replace("/", "\\")
-            # Strip the Windows extended-length namespace prefix before splitting. On real
-            # Windows ``resolve()`` can keep a ``\\?\`` (or ``\\?\unc\``) prefix, which would
-            # otherwise leave ``?`` as the leading component so ``\\?\c:\programdata\...`` never
-            # matches the protected ``c:\programdata`` list and its ACL rewrite is not refused.
-            # Normalising both sides the same way keeps the suffix comparison exact.
-            if text.startswith("\\\\?\\unc\\"):
-                text = "\\\\" + text[len("\\\\?\\unc\\") :]
-            elif text.startswith("\\\\?\\"):
-                text = text[len("\\\\?\\") :]
-            text = text.rstrip("\\")
-        except Exception:  # pragma: no cover - defensive
-            return None
-        return [part for part in text.split("\\") if part]
-
-    target = _norm_parts(p)
+    target = _windows_path_parts(p)
     if target is None:
         return False
     for system_dir in _windows_system_dirs():
-        base = _norm_parts(system_dir)
+        base = _windows_path_parts(system_dir)
         if base and target[: len(base)] == base:
             return True
     return False
+
+
+def _is_windows_system_folder(p: Path) -> bool:
+    """Whether *p* IS a Windows system folder: one :func:`_windows_system_dirs` lists, or
+    ``%SystemRoot%\\System32``.
+
+    Exact, unlike :func:`_is_windows_system_dir`: a folder inside one stays a valid data home
+    (``C:\\ProgramData\\<app>``, or the SYSTEM account's own profile and temp folder, which
+    sit under ``%SystemRoot%``), since refusing it would move an existing home to another one.
+    Lexical: *p* arrives resolved, and the listed folders are compared as the environment
+    spells them, since :func:`kiro_home` asks on every call.
+    """
+    target = _windows_path_parts(p, resolve=False)
+    if not target:
+        return False
+    folders = [*_windows_system_dirs(), Path(_windows_system_root()) / "System32"]
+    return any(_windows_path_parts(folder, resolve=False) == target for folder in folders)
 
 
 #: Process-lifetime pin for :func:`_valid_override_home`: ``(raw KIROCREW_HOME,
@@ -344,8 +380,9 @@ def run_with_data_home(home: Path, target: Callable[..., object], *args: object)
 def _valid_override_home() -> Path | None:
     """Return the resolved ``KIROCREW_HOME`` override iff it is set AND valid.
 
-    A filesystem/drive root (``/`` on POSIX, ``C:\\`` on Windows) or a known
-    POSIX system directory (``/usr``, ``/System``, ``/etc``) is refused —
+    A filesystem/drive root (``/`` on POSIX, ``C:\\`` on Windows), a known
+    POSIX system directory (``/usr``, ``/System``, ``/etc``) or a Windows system
+    folder itself (``C:\\Windows``, ``C:\\ProgramData``, ...) is refused —
     ``config_dir()`` ignores it and falls back to the default home. Shared by
     ``config_dir()`` and ``data_home()`` so both agree on when an override is
     actually selected. Resolved once per distinct raw value; see
@@ -640,8 +677,8 @@ def _validate_scratch_root_override() -> tuple[Path | None, str | None]:
     # %ProgramFiles(x86)%) are owned by SYSTEM / Administrators / TrustedInstaller, which the
     # owner trust check accepts -- so without this an elevated gateway pointed at e.g.
     # C:\ProgramData would adopt it and the owner-only lock would rewrite its ACL, stripping
-    # ordinary users' access to shared application data. _is_unsafe_home is POSIX-shaped and
-    # does not know these paths, so refuse them here, BEFORE any adopt or lock.
+    # ordinary users' access to shared application data. _is_unsafe_home refuses only each
+    # folder itself, so refuse everything under them here, BEFORE any adopt or lock.
     if _is_windows_system_dir(p):
         return None, "a system directory"
     # Refuse a SYMLINKED or JUNCTIONED override NAME. The override is used AS the managed
@@ -898,6 +935,20 @@ def peek_data_home() -> Path:
     if override is not None:
         return override
     return _resolved_home if _resolved_home is not None else _default_home()
+
+
+def data_home_display(*parts: str) -> str:
+    """A path under the data home, as an operator would type it (``~`` for home).
+
+    Read through :func:`peek_data_home`, so it follows ``KIROCREW_HOME`` and creates
+    nothing: a message that tells an operator which file to edit or read must name the
+    one that is used. With the default home this is ``~/.kiro/crew/<parts>``.
+    """
+    path = peek_data_home().joinpath(*parts)
+    try:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    except (ValueError, RuntimeError):
+        return str(path)
 
 
 def ensure_data_home() -> Path:
@@ -1197,9 +1248,9 @@ def kiro_home() -> Path:
     the remaining readers through this resolver is the prerequisite.
 
     Rejects the same unsafe targets as :func:`_valid_override_home` (a
-    filesystem/drive root, or a known POSIX system directory) so a malformed
-    override degrades to the default rather than scattering agent JSON across
-    ``/`` or ``/usr``.
+    filesystem/drive root, a known POSIX system directory, or a Windows system
+    folder itself) so a malformed override degrades to the default rather than
+    scattering agent JSON across ``/`` or ``/usr``.
     """
     override = os.environ.get("KIRO_HOME")
     if not override:
@@ -1275,9 +1326,9 @@ def kiro_oauth_cache_home() -> Path:
     paired gate costs nothing and removes the asymmetry.
 
     Rejects the same unsafe targets as :func:`kiro_home` (a filesystem/drive
-    root, or a known POSIX system directory), degrading to :func:`Path.home` so
-    a malformed override cannot scatter OAuth artifacts across ``/`` or
-    ``/usr``.
+    root, a known POSIX system directory, or a Windows system folder itself),
+    degrading to :func:`Path.home` so a malformed override cannot scatter OAuth
+    artifacts across ``/`` or ``/usr``.
     """
     if os.environ.get("KIROCREW_POD") != "1":
         return Path.home()

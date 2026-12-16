@@ -169,21 +169,21 @@ def steer_version_issue(backend: str, agent_version: str) -> str:
 
 
 #: The goose release Crew's goose contract was recorded on: the goose capture README
-#: (``test/fixtures/acp_frames/goose/README.md``) names 1.61.1 for every capture,
+#: (``test/fixtures/acp_frames/goose/README.md``) names 1.62.0 for every capture,
 #: ``handshake-live.jsonl`` reports it, and ``agent_sdk/backends.py`` declares the
-#: VERIFIED RANGE 1.61.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
+#: VERIFIED RANGE 1.62.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
 #: Lower bound inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds
 #: every goose capture to the lane pin.
-GOOSE_TESTED_VERSION = "1.61.1"
-GOOSE_TESTED_RANGE = ((1, 61, 0), (1, 62, 0))
+GOOSE_TESTED_VERSION = "1.62.0"
+GOOSE_TESTED_RANGE = ((1, 62, 0), (1, 63, 0))
 
 #: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
 #: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
 #: it. codex-acp numbers its releases by semver, so the tested range is its major.
-CODEX_ACP_TESTED_VERSION = "2.12.1"
+CODEX_ACP_TESTED_VERSION = "2.13.0"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
-#: The pi-acp release the same lane pins (spawning pi 1.7.0), which the live pi captures
+#: The pi-acp release the same lane pins (spawning pi 1.8.0), which the live pi captures
 #: report. It is 0.0.x, where each patch can break, so the range is that release.
 PI_ACP_TESTED_VERSION = "0.0.35"
 PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
@@ -252,7 +252,7 @@ _NOTICE_NAMES: dict[str, str] = {ACP_BACKEND_KIRO: "kiro-cli"}
 
 def _tested_range_label(low: tuple[int, int, int], high: tuple[int, int, int]) -> str:
     """``2.x`` for a whole major, ``0.0.35`` for one release, ``2.27.0 to 3.x`` from a
-    release up to a major's end, else ``1.61.x`` for a minor line."""
+    release up to a major's end, else ``1.62.x`` for a minor line."""
     if low[1:] == (0, 0) and high == (low[0] + 1, 0, 0):
         return f"{low[0]}.x"
     if high == (low[0], low[1], low[2] + 1):
@@ -351,6 +351,36 @@ def untested_startup_hint(client: object, *, scheduled: bool) -> str:
         f"{'To go back' if newer else 'To update'}, run '{fix}' and "
         f"{'run the job again' if scheduled else 'start a new chat'}."
     )
+
+
+#: What Claude Code prints when it is started with the adapter's stdin delivery of a
+#: session's settings (``--initialize-fields=settings``) beside a ``--settings`` flag
+#: of its launcher's own.
+_CLAUDE_SETTINGS_FLAG_CONFLICT = "--initialize-fields=settings cannot be used with --settings"
+
+
+def startup_failure_hint(client: object, error: BaseException, *, scheduled: bool) -> str:
+    """What a person reads first when *client*'s session could not start, else ``""``.
+
+    A claude that refused the adapter's settings beside its own ``--settings`` is named
+    as that, whatever the adapter's release: the release is not what failed it.
+    Otherwise :func:`untested_startup_hint`.
+    """
+    release = _client_harness_release(client)
+    if (
+        release
+        and release[0] == ACP_BACKEND_CLAUDE
+        and _CLAUDE_SETTINGS_FLAG_CONFLICT in str(error)
+    ):
+        return (
+            f"This {'job' if scheduled else 'chat'} couldn't start. The claude program "
+            "Crew runs adds a --settings of its own, so Claude Code refused the "
+            f"settings the Claude adapter {release[1]} sent it at startup. Run a claude "
+            "that adds no --settings, or remove most of the permission rules in this "
+            "folder's .claude settings files, then "
+            f"{'run the job again' if scheduled else 'start a new chat'}."
+        )
+    return untested_startup_hint(client, scheduled=scheduled)
 
 
 def steer_unadvertised_issue(backend: str, init: object) -> str:

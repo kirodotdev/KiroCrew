@@ -72,7 +72,7 @@ omit the policy.
 | `denied_rules` | adapter | `DefaultDeniedRuleProvider` (`denied_rules()` → `[]`) | edition denied-command rules that are default-on but USER-DISABLEABLE (distinct from `security`, the un-weakenable overlay floor) |
 | `import_sources` | adapter | `DefaultImportSourceProvider` (`import_sources()` → `[]`) | edition onboarding-import sources |
 | `capability_manager` | adapter | `DefaultCapabilityManager` (`available()` → `False`) | operations-based external package manager: MCP servers, skills, agent packages, and client plugins |
-| `external_access` | adapter | `DefaultExternalAccessPolicy` (`admits_registry()` / `admits_cloud_deployment()` → `True`) | allowlist installable content to an internal registry; withhold cloud deployment |
+| `external_access` | adapter | `DefaultExternalAccessPolicy` (`admits_registry()` → `True`; `admits_cloud_deployment()` → `True` except on native Windows, where deploy, pending confirm and verify already answered 400 "use WSL"; there `_cloud_gated` answers 403 `cloud_deployment_denied` on those routes and on the deploy config save and profile add, edit and delete routes) | allowlist installable content to an internal registry; withhold cloud deployment |
 | `registry` | adapter | `DefaultAppRegistryPolicy` (public-forge baseline) | internal git hosts |
 | `apps_loader` | adapter | `DefaultAppsLoader` (OSS builtins, found by scanning `apps/builtins/`; `bundled_app_names()` is `[]`, so the core names no app) | internal app sources (code-reviewer; team_manager/mimir follow-on) |
 | `package_manager` | adapter | **RESERVED** — `DefaultPackageManager`; install hints are inline in `doctor_checks/features.py` (use `CapabilityManager`) | — (slot inert) |
@@ -144,7 +144,9 @@ omit the policy.
 > failing per request and no later install path is left to gate.
 > `admits_cloud_deployment(target)` is consulted by `deploy/handlers.py`: the read
 > at `GET /api/deploy/config` reports `cloudDeploymentEnabled` so the frontend hides
-> the console instead of rendering one whose every button 403s, and every mutating
+> the console instead of rendering one whose every button 403s (and, when it is
+> false, `cloudDeploymentDisabledReason`: `native_windows` or `policy`, which picks
+> the banner's explanation), and every mutating
 > route is wrapped at registration so a new endpoint is gated by being listed rather
 > than by remembering an in-handler check. Read endpoints stay open deliberately —
 > a 403 on `config` would leave the page unable to explain itself. The publish
@@ -1127,7 +1129,16 @@ Wired sites:
   `slack/gateway_runtime/heartbeat_turns.py` (`"heartbeat"`),
   `slack/gateway_runtime/runtime_charge.py` (`"subagent_report"`, the parent turn
   that reads a sub-agent's report), `telegram/dispatch/turn_engine.py`
-  (`"telegram"`) and `messaging/dispatch.py` (the channel name).
+  (`"telegram"`) and `messaging/dispatch.py` (the channel name). The two background
+  channels in `llm_helpers_parts/background_turns.py` report `"background"`, so an
+  edition provider counts the unattended calls the model backend also serves:
+  `run_bg_oneliner` once its drive returned an answer, under `sel_session_key`
+  (default `_bg`), and `background_turn` once the caller's block exited without
+  raising and the turn billed (a block that sent nothing reports nothing), under
+  the turn's session key. A call refused while host memory is critical, refused by
+  the background spec check, cut by a timeout or failed emits nothing; neither
+  channel calls the other, so a call is counted once. The Default provider's
+  `record_event` is the only core consumer, so core itself counts nothing twice.
   `test/test_interaction_telemetry_surfaces.py` pins the list and fails on a new
   module that books a landed turn without reporting or a recorded reason.
   **The interaction payload is strictly metadata — `session_key`, `surface`, and
@@ -1585,7 +1596,9 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   fail-safe `safe_context_call`. OBSERVER only. Default no-op.
 - `McpToolingProvider.extra_skills()` — WIRED: `SkillsLoader.__init__`
   appends returned paths as lowest-precedence extra skill roots (sensitivity- +
-  existence-checked). Default `[]`.
+  existence-checked), and the loader asks again before each catalog walk
+  (`_refresh_edition_paths`): a changed answer replaces those roots, a failed
+  lookup keeps them. Default `[]`.
 - `AgentCatalogProvider.builtin_agents() -> List[Dict[str, Any]]` — ADD-only
   agent-catalog rows merged by `agent_discovery.list_agents()` AFTER the on-disk
   scan of `~/.kiro/agents` and, when the caller supplies a `project_dir`,
@@ -1852,6 +1865,22 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   it in each chat until the person turns its Share switch on (spec:
   `mcp-shareability.md`, "Folder use gates routing"). Default empty set; no
   `CONTRACT_VERSION` bump.
+- `McpToolingProvider.extra_mcp_body_fields() -> Tuple[Tuple[str, str, str], ...]`
+  — WIRED: `security.mcp_body_fields.reviewed_rows` adds each `(server, tool,
+  field)` row that passes `is_valid_row` (no `kirocrew-*` server, no field a
+  server runs) to `DEFAULT_BODY_FIELDS`, so the tool_input gate reads that field
+  of an MCP server the edition ships as a message body, not a command line, and
+  the dashboard's Message body fields section lists it with the defaults
+  (security.md). Read through `getattr`, so an edition provider that predates it
+  adds none. Default `()`; no `CONTRACT_VERSION` bump.
+- `McpToolingProvider.per_chat_mcp_servers() -> FrozenSet[str]` — WIRED:
+  `mcp_gateway.folder_use.edition_per_chat` reads it through `getattr`, so the
+  gateway start never shares a listed server and keeps it in each chat even where
+  `stub_overrides` already says `true`, and MCP Management reports it as not
+  shareable. A name in `ssh_auth_sock_consent.json` `mcp_gateway_backends`, or
+  with a `secret://` reference in any declaration, is shared as before (spec:
+  `mcp-shareability.md`, "Auto-share at gateway start").
+  Default empty set; no `CONTRACT_VERSION` bump.
 - `McpToolingProvider.extra_mcp_scopes() -> List[McpScope]` — provider-specific
   GLOBAL MCP config scopes. `/api/mcp/apply` and the MCP uninstall path write
   each returned scope's `global_json` (and strip its `agent_mcp_file`) IN
@@ -2076,6 +2105,17 @@ representative rather than exhaustive.
   filtered spec (`worker_agent.dashboard_author_ownership_digest`), so an injected
   identifier that changes per launch never enters the record. The public core
   registers none.
+- `background_backend.register_background_backend_policy(name, policy)` — lets an
+  edition run `kirocrew-lite` background turns (consolidation, titles, the `_bg`
+  one-liners) on another harness than its chats. A policy gets the chats' backend
+  and the `agent` section and answers a backend or `None`; the first answer wins,
+  and it counts only when `selectable_backends()` holds it and it serves background
+  work the same way as the chats' backend (both on a shared runtime, or neither), so
+  a policy never starts a harness the selection gate would refuse. A policy must be
+  cheap and pure: it is asked on every background acquire. A factory-built background
+  session carries the answer through that gate as its `backend_override`. The
+  public core registers none, so background turns follow chats
+  ([session](session.md), "The background backend").
 - `config.overlay_owners.register_overlay_owner(key_path, owner)`: claims a
   `config.local.json` key the edition enforces, such as an `overnight_update` value it
   writes back on every boot. When the overlay sets the key, `overlay_pin(*key_path)`
@@ -2116,7 +2156,10 @@ representative rather than exhaustive.
   enum = `PROCESS | REDIRECTED | DROPPED`):
   - `SlackEnterpriseGate.intercept_message(orch, *, channel, sender_id,
     clean_text, thread_ts, msg_ts) -> InterceptDecision` — wired in
-    `slack/events.py::_route_message`. Default `PROCESS` (inline, OSS-identical).
+    `slack/events.py::_route_message`, and through
+    `slack/message_gate.py::turn_admitted` at the entry points that start a turn
+    listed under "Other entry points" below. Default `PROCESS` (inline,
+    OSS-identical).
     **Ordering is security-critical:** the call site is placed after the
     user-allowlist check and the two activation drops that record nothing
     (`activation=off` without a `!channel` command; an unmentioned message in a
@@ -2164,6 +2207,33 @@ representative rather than exhaustive.
   `sel().log_api_access(operation="slack.message.intercept")` audit event — the
   interceptor is a permission decision distinct from the allowlist check, so its
   verdict reaches the SEL trail.
+
+  Other entry points (`slack/message_gate.py::turn_admitted`): five other paths that
+  hand new text to an agent turn ask the same seam, synchronously, through
+  `safe_context_call(..., fallback=DROPPED)`, and start the turn only on `PROCESS`:
+  `/kirocrew conductor <goal>` (after `conductor_thread.refusal`, before the
+  `Conductor: <goal>` parent post), an `action::` button on a card or the Home tab
+  (`_route_action_to_session`, the Home tab judged on the DM it posts into; before
+  the card edit and the label post), an OPTIONS answer, one click or "Choose
+  several..." (`_answer_options`, before the claim and the card edit, so a refused
+  card stays answerable), a review-mode revision (before the draft pop, so the draft
+  is kept) and the Forward to Agent shortcut (judged on the DM, before the thread
+  post). A code channel's commands ask it too: `/summarize`, `/wrap-up` and
+  `/create-pr`, and the context bar's Create PR button, which runs `/create-pr`
+  (`code_channels/commands.run_command`, after its origin, archive, PR-capability and
+  policy checks, before the wrap-up is armed and the reply is sent), and so does each
+  commenter's batch of new plan-canvas comments (`code_channels/comments._deliver`,
+  after the live fences, before the route; a refused batch is marked read, as an
+  unauthorized commenter's is, so the minute poll does not ask again). Each asks
+  after its own sender and channel checks and before its first side effect, so a
+  refused action leaves nothing behind and can be repeated once the edition's step
+  is done. It passes `clean_text=""` and `msg_ts=""` (a gate must not
+  replay a button answer or a slash command as a chat prompt) and the thread the turn
+  runs in, `None` for a new thread, and keeps no dedup key, so a repeated delivery
+  asks again. A non-`PROCESS` answer writes
+  the same `slack.message.intercept` denied row, its `error` naming the entry point.
+  Control actions never ask: Stop, approve/deny of a pending tool call, resume, and
+  the other slash subcommands.
 - `apps/routes_art.py` — `_fetch_git_blob`'s per-URL clone-sandbox-mode decision
   routes through `_context_clone_sandbox_mode` (same as the registry's clone
   sites in `apps/registry_pipeline/`), so a companion's extended trusted-host set

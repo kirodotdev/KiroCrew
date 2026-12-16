@@ -8,6 +8,7 @@ and pull-latest answer a provider failure with ``_sync_error_response``.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -15,7 +16,10 @@ from aiohttp import web
 
 from kiro_crew import publish_sync
 from kiro_crew.artifacts import ArtifactNotFoundError, ArtifactValidationError, get_default_store
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
     _SERIALIZE_REDACTED_KEYS,
     _redact_remote_response,
@@ -227,7 +231,7 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "visibility": visibility, "provider": effective_provider},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_update_sharing(request: web.Request) -> web.Response:
@@ -290,7 +294,7 @@ async def api_artifact_update_sharing(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "visibility": visibility},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_unpublish(request: web.Request) -> web.Response:
@@ -325,7 +329,7 @@ async def api_artifact_unpublish(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_refresh_sharing(request: web.Request) -> web.Response:
@@ -380,7 +384,7 @@ async def api_artifact_refresh_sharing(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_reprobe_notice(request: web.Request) -> web.Response:
@@ -437,7 +441,7 @@ async def api_artifact_reprobe_notice(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_pull_latest(request: web.Request) -> web.Response:
@@ -513,7 +517,8 @@ async def api_artifact_pull_latest(request: web.Request) -> web.Response:
     # and the other LLM-originated fields, so don't rescan ``content`` — that
     # double pass is a redundant multi-second regex scan on the event loop.
     payload = _redact_remote_response(
-        _serialize(art, include_content=True), already_redacted=_SERIALIZE_REDACTED_KEYS
+        await asyncio.to_thread(_serialize, art, include_content=True),
+        already_redacted=_SERIALIZE_REDACTED_KEYS,
     )
     payload["pull_result"] = _redact_remote_response(result)
     return _json_response(payload)
@@ -525,6 +530,9 @@ async def api_artifact_upstream_status(request: web.Request) -> web.Response:
     detail page's non-blocking pull-available / conflict banner. Best-effort —
     a provider failure reports ``tracked`` with ahead/conflict defaulted False
     so opening an artifact never blocks on the network."""
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_upstream_status")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     state = request.app.get("state")
     if state is None or _is_restricted_session(state, request):
@@ -657,7 +665,8 @@ async def api_artifact_overwrite_remote(request: web.Request) -> web.Response:
         extra={"slug": slug, "overwritten": bool(result.get("overwritten"))},
     )
     payload = _redact_remote_response(
-        _serialize(art, include_content=True), already_redacted=_SERIALIZE_REDACTED_KEYS
+        await asyncio.to_thread(_serialize, art, include_content=True),
+        already_redacted=_SERIALIZE_REDACTED_KEYS,
     )
     payload["overwrite_result"] = _redact_remote_response(result)
     return _json_response(payload)

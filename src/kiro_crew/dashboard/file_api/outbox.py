@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         _parse_range_header,
         _PathProbeBusy,
         _probe_busy_response,
+        _refuse_if_unverified,
         _resolve_session_target,
         _run_path_probe,
         _sel,
@@ -46,7 +47,8 @@ def _read_outbox_file(raw_path: str, relative: bool = False) -> tuple[Path | Non
     """Resolve, authorize, read and close on one bounded transfer worker.
 
     Only bytes and a path leave the worker, so cancelling its waiter never
-    transfers descriptor cleanup to a cancelled coroutine.
+    transfers descriptor cleanup to a cancelled coroutine. A refusal the path gate
+    could not verify raises :class:`_PathProbeBusy` (:func:`_refuse_if_unverified`).
     """
     from kiro_crew.hooks import safe_read_file_bytes  # noqa: F811
 
@@ -54,7 +56,10 @@ def _read_outbox_file(raw_path: str, relative: bool = False) -> tuple[Path | Non
     path = ((outbox / raw_path) if relative else Path(raw_path)).resolve()
     if not path.is_relative_to(outbox.resolve()):
         return None, None
-    return path, safe_read_file_bytes(str(path))
+    data = safe_read_file_bytes(str(path))
+    if data is None:
+        _refuse_if_unverified(str(path))
+    return path, data
 
 
 async def api_outbox_notify(request: web.Request) -> web.Response:

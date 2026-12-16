@@ -468,10 +468,10 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # unnamed row is ungoverned and permitted regardless of this default — see the
     # CAPABILITY-DEFAULT CONTRACT above.) An enterprise that wants no vendor fetch
     # says so, and unlike the config switches this row is read from the trust-root
-    # ``security_policy.json``, which the agent cannot REWRITE from any surface:
-    # its file tools refuse the path (``security._SENSITIVE_HOME_DIRS``, the
-    # read+write fence, so those tools cannot read it either) and the OS sandbox
-    # mounts the keystone read-only in every mode. A shell READ of it is permitted
+    # ``security_policy.json``, which the agent cannot REWRITE through its file
+    # tools (``security._SENSITIVE_HOME_DIRS``, the read+write fence, so those
+    # tools cannot read it either) or from a shell the OS sandbox confines, which
+    # mounts the keystone read-only. A shell READ of it is permitted
     # by design (see ``security/paths.py``) — the ceiling is not a secret, it is a
     # bound — and ``kirocrew policy show`` prints the same posture summary.
     # Consulted at THREE chokepoints, because any one alone is a half-control:

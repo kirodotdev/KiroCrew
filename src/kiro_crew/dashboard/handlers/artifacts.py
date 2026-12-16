@@ -99,7 +99,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         api_artifact_set_pinned,
     )
     from kiro_crew.dashboard.handlers.artifacts_parts.canvas_assets import (  # noqa: F401
-        _read_capped_body,
         api_canvas_asset_read,
         api_canvas_asset_upload,
     )
@@ -308,8 +307,12 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.handlers._shared import bounded_json_error_as_exception  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import bounded_json_error_code  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_bounded_json  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import read_capped_body  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import string_field_error  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
+        require_owner_for_dashboard_caller,
+    )
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
     from kiro_crew.executors import discovery_executor  # noqa: F401
     from kiro_crew.executors import subprocess_executor  # noqa: F401

@@ -80,6 +80,7 @@ claim that a hostile in-process agent is fully contained.
 | `iam.py` | Least-privilege launcher policy generator (applied by the user, never by KiroCrew) + read-only reachability check + the **content-fixed instance permissions-boundary document** (`boundary_policy_document`/`boundary_arn`) and its constants (`BOUNDARY_NAME`). |
 | `host_policy.py` | Reads and validates the edition's `cloud_instance_policy` seam (managed policies for the EC2 instance role, plus the boundary statements they need). The one reader for the boundary document, the second launcher policy (`iam.host_policy_document`) and the template's `ExtraManagedPolicyArns`; also checks before the deploy that the launch account holds each of those policies (`require_managed_policies`); see Security model. |
 | `ssm.py` | SSM `send-command` run-and-poll (base64-wrapped remote scripts) + `start-session` port-forward; `open_port_forward()` directly spawns the streaming `aws ssm start-session` child because `run_aws` captures output, calls `aws.assert_human_action()` before doing so, and passes the same `env=` that `run_aws` does (`aws_spawn_env` without the gateway's Python interpreter settings); `port_is_free` / `wait_for_local_port`. The local plugin installer (`install_session_manager_plugin()`) and the copy-paste command the dashboard shows (`session_manager_plugin_install_command()`, except its Homebrew line, which Homebrew checks against its own cask) fetch the plugin release pinned in `_SSM_PLUGIN_VERSION` and check the package's sha256 before any `sudo` step (the dashboard's command runs in a subshell and exits with the status of the step that ended it, so a failed `sudo` reads as a failure); the pins are a copy of `packaging/pins/aws-tools.env`, which the wheel does not ship, kept equal by `test/test_installer_tool_pins.py`. |
+| `ssm_forward_stdout.py` | The stdout drain of the forward `open_port_forward()` spawns with `capture_stdout=True`: it reads the child's stdout for its whole life (`read1`, so a line is seen when the plugin writes it), keeps the last 8 KiB for the close notice, and sets `port_opened` once a whole line starts with `Port <local port> opened for sessionId `, the line session-manager-plugin prints after it binds the port. `port_opened(proc)` gives a never-set event for a forward without a drain. |
 | `login.py` | Device-code / social sign-in on the box over SSM -- `kiro-cli`'s, or Crew's own vault's on the KAS bundle route (every remote script asks the box which, see `login_vault.py`) -- plus `cancel_device_login` — which stops a login this crew started and removes the files holding its code, WITHOUT dropping the box's session, because a cancelled attempt must not sign the crew in later and must not take an older valid session with it — and `logout` — the account switch. `login` short-circuits on an existing session, so `logout` is what makes a different Kiro account reachable without a hand-run SSM command. It kills any still-polling background `kiro-cli login` **and** any live `kiro-cli acp` runtime **before** signing out (otherwise the login re-authenticates the old account, and an ACP runtime keeps serving the old account's in-memory credential until its next 401), removes the login log/PID/FIFO (they hold the previous device-code URL + code, which must never be re-shown as a fresh prompt), and confirms the result with `is_logged_in` rather than the exit code — `kiro-cli logout` exits non-zero when there was no session to drop, which is still the requested state. That confirmation fails CLOSED: it requires a positive signed-out sentinel (`__NOAUTH__`), so an SSM timeout or transport error — where the session may still be active — reports failure rather than a false "signed out". The same fail-closed applies to the cleanup command itself: if that SSM invocation doesn't return `Success`, the kills it was meant to do can't be trusted and logout reports failure without probing. The CLI warns the operator that in-flight chats/cron sessions are stopped (their runtimes are killed). Every kiro-cli target starts as one plain background `kiro-cli login --use-device-flow` with stdin on `/dev/null` and no terminal: an Identity Center target adds `--identity-provider <start URL> --region <r>` and never `--license`, because kiro-cli (the `packaging/kiro-cli-version` pin) takes those two as answers without a terminal only when `--license` is left out, and the start URL alone makes the sign-in Identity Center. |
 | `login_vault.py` | The on-box half of the sign-in when Crew's own vault owns the credential. The local `kirocrew cloud` command cannot read the instance's `config.json`, so **the box decides**: every remote script (`login.py`'s check / whoami / login / logout / callback / cancel) splices in `route_prelude()`, which resolves the box's `kirocrew` and runs its `kirocrew kas route`; only the exact answer `kas-bundle` (`agent.acp_backend == "kas"` AND `agent.kas_bundle` on, the positive shape `kiro_prerequisite_service._kas_bundle_route` uses) takes the vault branch -- an empty answer (a box whose Kiro Crew predates the verb, or no `kirocrew` at all) and every other answer take the kiro-cli branch, whose `kiro-cli` invocations are the ones the scripts always ran. Before either branch, `require_sign_in_program()` refuses readably in two cases. First, when the probe RAN and could not decide -- `kas route` exited `ROUTE_UNKNOWN_EXIT` (1: unreadable config, or a crash) -- it echoes `__KIROCREW_ROUTE_UNKNOWN__`, the probe's output and the remedy, and touches NEITHER program whether or not kiro-cli is installed: a box whose config just broke may be on the bundle route, and `kiro-cli logout` there would report a sign-out while the vault credential stays usable. Argparse's 2 (a `kirocrew` too old for the verb) and the shell's 127 (no `kirocrew`) are NOT that case: they are "no route answer" and keep the kiro-cli branch. Second, when the box has NEITHER program: the route was not `kas-bundle` (the probe's exit code, its stdout and its stderr are kept apart in `$KC_ROUTE_RC` / `$KC_ROUTE_OUT` / `$KC_ROUTE_ERR`; only stdout is compared, since the config loader warns on stderr while the verb still answers `kas-bundle`) and `kiro-cli` did not resolve. It echoes `__KIROCREW_NO_SIGNIN_PROGRAM__`, the probe's output (the `kas route` error for an unreadable config, or the shell's "not found" for a missing `kirocrew`) and the remedy, so the operator never reads `kiro-cli: command not found` for what is a bundle-route box whose config broke; the local side reads either sentinel as UNKNOWN (`_auth_probe` None, `remote_identity` None, `logout` False) and as the prompt's error, never as signed out and never as a reason to start a flow. On the vault branch the scripts drive `kirocrew kas whoami [--format json]`, `kirocrew kas login [--provider idc --start-url U --region R]` (one background launch for every target, as on the kiro-cli branch: the verb prompts for nothing) and `kirocrew kas logout` ([kas-auth.md](kas-auth.md) § Sign-in from a shell); their output is read by the SAME capture loop, `parse_login_output` and `parse_whoami_output`, because the verbs print kiro-cli's vocabulary (`https://…user_code=…`, `code: XXXX-XXXX`, the `accountType`/`startUrl` document) and use its exit codes. The device-login script echoes `__KIROCREW_VAULT_ROUTE__` on that branch so `start_device_login` never degrades a failed vault sign-in into the kiro-cli social-callback flow (there is no kiro-cli on that box); the callback script itself refuses with `__KIROCREW_VAULT_NO_CALLBACK__`. Cancel and replace `pkill` both command-line patterns (`kiro-cli login`, `kirocrew kas login`) and confirm the stop only when both are gone. The vault logout kills no engine process: the vault is part of the gateway's identity fingerprint and its pre-turn identity-change check retires the agent processes on the next turn. Nothing crosses SSM but the prompt the user must open; the device code and the token stay between the box's `kirocrew` and the issuer. |
 | `login_target.py` | `KiroLoginTarget`, the durable identity a managed launch signs in as (Builder ID default, or an Identity Center start URL + region; a refused start URL's `LoginTargetError.reason` names the broken rule), the `whoami` parser both routes share, `identity_matches_target`, and `discover_local_identity` -- the launching machine's own sign-in, inherited by `cloud launch` / `setup`. On a local KAS bundle route that reading comes from Crew's own vault (`local_vault_identity`, rendered through `auth/whoami.whoami_document` and read back through the same parser), with the same three answers as the kiro-cli reading: an identity, `{}` for none to inherit, `None` for unknown. A stored entry that can no longer produce a token is `{}`; for an Identity Center one `cloud launch` then prints why (`lapsed_local_vault_sign_in`). An explicitly supplied `kiro_bin` still asks kiro-cli. |
@@ -689,8 +690,8 @@ wheel and DMG carry the image's build context and not its test suite.
 `test_crew_runtime_payload.py` pins both directions.
 
 The image's two review-sensitive fetches are pinned to what was reviewed: the
-base image by manifest-list digest on the explicit `-bookworm` tag (a bare tag
-can move -- `3.12-slim` follows newer Debian releases;
+base image, `public.ecr.aws/amazonlinux/amazonlinux:2023` like the gateway's
+`docker/Dockerfile`, by manifest-list digest in every stage (a tag can move;
 the digest names the multi-arch index, from which the builder's platform
 selects the per-arch manifest) and the kiro-cli tarball by a per-arch sha256
 recorded in the Dockerfile. The host publishes checksums beside the tarballs,
@@ -702,8 +703,11 @@ fetches are bounded but not content-addressed:
 entries (pip's hash-checking mode is all-or-nothing per invocation and the same
 install includes the locally built `vendor/*.whl`, whose hash cannot be
 recorded ahead of the build -- transitive resolution can therefore still
-drift), and apt packages are unpinned, since bookworm point releases drop
-superseded versions and a pin would break on every security update.
+drift), and dnf packages are unpinned, resolved from the AL2023 repositories
+at build time. `test_docker_base_image_contract.py` holds every recipe in
+`crew_image/runtime/` to that base (`Dockerfile.crew` keeps its digest-pinned
+`FROM ${BASE}`) and to no `apt-get` or `dpkg` step; the MicroVM layer unpacks
+its pinned SSM agent rpm with `rpm2cpio`.
 
 ### Four processes, one task
 
@@ -1608,10 +1612,14 @@ all matter more to the operator than a pointer -- and those flags reach the stac
 - **No unverified remote scripts in bootstrap.** Node.js comes from the AL2023
   `dnf` repo when that meets the `NODE_MIN` floor (22.12.0, the build's
   compatibility floor). Otherwise the bootstrap installs a pinned official
-  nodejs.org tarball (`NODE_V`, currently v22.23.5) over pinned TLS and checks
+  nodejs.org tarball (`NODE_V`, currently v22.24.0) over pinned TLS and checks
   its per-arch SHA-256 before extracting it as root. `NODE_V` tracks the newest
   security release of the 22.x line, because host vulnerability scanners flag
-  an older patch release (for example v22.12.0) as an outdated Node.js. kiro-cli is the musl zip of the
+  an older patch release (for example v22.12.0) as an outdated Node.js. The
+  weekly `.github/workflows/kas-node-watch.yml` keeps one issue open while
+  nodejs.org lists a newer 22.x release than `NODE_V`; a person moves the pin
+  and both sums, after the release's `SHASUMS256.txt.asc` verifies against the
+  Node release keys. kiro-cli is the musl zip of the
   `packaging/kiro-cli-version` release, fetched from `prod.download.cli.kiro.dev`
   over `--proto '=https' --tlsv1.2` and checked against its
   `packaging/kiro-cli-sha256` SHA-256 before it is unzipped; the binary presence
@@ -1920,9 +1928,10 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   by short TTL, loopback-only use (needs a tunnel = `StartSession`), the
   `ListCommandInvocations`-denied grant above, and the agent-session chokepoint
   denying `GetCommandInvocation`. `connect()` mints the token **only after** the
-  tunnel is confirmed ready (`wait_for_local_port` + the ownership recheck), so a
-  failed connect attempt never leaves an unused token sitting in SSM history for
-  its TTL. If the mint then fails on a ready tunnel, `connect()` tears the tunnel
+  tunnel is confirmed ready (the forward's own plugin reported that it opened the
+  local port, the port answers, and the child is still running), so a failed
+  connect attempt never leaves an unused token sitting in SSM history for its
+  TTL. If the mint then fails on a ready tunnel, `connect()` tears the tunnel
   down (`_terminate`) and returns `ready=False` rather than a ready-but-URL-less
   connection that would orphan the SSM child or hang the wizard.
   The on-box `kiro-cli login` log + FIFO under `/tmp` (device-code
@@ -1931,12 +1940,21 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   than /16 (use your own IP/32). EBS is encrypted; the source bucket blocks
   public access.
 - **Port-forward safety.** `connect()` and `login`'s callback refuse if the local
-  port is already occupied (`port_is_free`) and pass `proc=` to
-  `wait_for_local_port`, so a dashboard token / OAuth code can never be routed to
-  a foreign local listener. A final ownership recheck closes the residual
-  free-check→bind race: because only one process can bind the port, a listener
-  answering while our SSM child has already exited is a foreign process that won
-  the bind — so both paths refuse in that case rather than send the token/code.
+  port is already occupied (`port_is_free`), so a dashboard token / OAuth code can
+  never be routed to a foreign local listener. Both capture the forward's stdout
+  and count it as ready only once its own session-manager-plugin printed
+  `Port <local port> opened for sessionId <id>.` (an exact port match, recorded
+  for good by the stdout drain, see `ssm_forward_stdout.py`) **and** the port
+  answers (`wait_for_local_port` with `opened=`). The plugin binds the port only
+  after its session handshake, so during the handshake a running child does not
+  show that the listener answering the port is the plugin's; a listener another
+  process bound first makes the plugin's own bind fail, so that line never comes.
+  The wait also passes `proc=` and ends when the child exits, and a final recheck
+  closes the residual free-check→bind race: because only one process can bind the
+  port, a listener answering while our SSM child has already exited is a foreign
+  process that won the bind — so both paths refuse in that case rather than send
+  the token/code. A forward that never reports the port, or whose wait times out
+  (30 s), fails like any other unready forward, and nothing is minted or sent.
   Teardown kills the whole **process tree** (`killpg`, since `open_port_forward`
   uses `start_new_session=True`): `proc.terminate()` alone would signal only the
   `aws` wrapper and leave the `session-manager-plugin` child — which actually

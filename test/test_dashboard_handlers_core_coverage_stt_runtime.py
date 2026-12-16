@@ -13,6 +13,7 @@ import platform
 import re
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -207,6 +208,38 @@ class TestSttStatus:
             "kiro_crew.stt.engine.shared_engine", lambda *a, **k: SimpleNamespace(loaded=True)
         )
         assert json.loads((await core_mod.api_stt_status(_req())).body)["engine_loaded"] is True
+
+    @pytest.mark.asyncio
+    async def test_timings_show_no_decode_of_a_model_other_than_the_selected_one(
+        self, seeded_config, monkeypatch, model_store
+    ) -> None:
+        """A Settings switch writes `stt.model` and loads nothing, so right after it
+        `last_load` still names the old model and its decodes are not shown under the
+        new name. The model that ran them, selected here by its alias, reads exactly as
+        the plain snapshot."""
+        from kiro_crew.stt import telemetry
+
+        recorder = telemetry.Recorder()
+        monkeypatch.setattr(telemetry, "_recorder", recorder)
+        recorder.record_load("large-v3-turbo", 1_624_555_275, 540.0)
+        recorder.record_decode(
+            telemetry.DecodeSample(
+                kind=telemetry.KIND_FINAL, audio_ms=11_000.0, wall_ms=12_000.0, rtf=1.09
+            )
+        )
+        _seed_stt(seeded_config, model="turbo")
+        unchanged = json.loads((await core_mod.api_stt_status(_req())).body)["timings"]
+        assert unchanged == recorder.snapshot()
+        assert unchanged["last_final"]["wall_ms"] == 12_000.0
+
+        _seed_stt(seeded_config, model="base")
+        switched = json.loads((await core_mod.api_stt_status(_req())).body)["timings"]
+        assert (switched["last_final"], switched["last_decode"], switched["decodes"]) == (
+            None,
+            None,
+            [],
+        )
+        assert switched["last_load"] == unchanged["last_load"]
 
     @pytest.mark.asyncio
     async def test_status_republishes_the_live_download_block(
@@ -640,14 +673,22 @@ class TestSttPrewarm:
         The fake stays blocked until after the response is asserted. Non-default config
         values prove the warm-up targets the operator's selection.
         """
-        _seed_stt(seeded_config, model="small", language_code="fr-FR", threads=32)
+        _seed_stt(
+            seeded_config,
+            model="small",
+            language_code="fr-FR",
+            threads=32,
+            idle_evict_secs=0,
+            timeout_secs=900,  # flake-ok: a setting the handler forwards, not a wait
+        )
         seen: dict = {}
         release = asyncio.Event()
 
         async def _fake_prewarm(
-            *, model_name: str = "", language: str = "", threads: int | None = None
+            *, model_name: str = "", language: str = "", threads: int | None = None, **bounds
         ):
             seen.update({"model_name": model_name, "language": language, "threads": threads})
+            seen.update(bounds)
             await release.wait()
             return _availability(True)
 
@@ -664,6 +705,51 @@ class TestSttPrewarm:
         # The configured count, so a warm-up after a settings change loads the
         # context the next session will use instead of one it would rebuild.
         assert seen["threads"] == 32
+        # And the configured idle window and load ceiling.
+        assert (seen["idle_evict_secs"], seen["timeout_secs"]) == (0, 900)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("setting", "built_before", "ceiling", "released"),
+        [
+            ({"idle_evict_secs": 0, "timeout_secs": 900}, False, 900, True),
+            ({"idle_evict_secs": 0, "timeout_secs": 900}, True, 900, True),
+            ({}, False, 300, False),
+        ],
+        ids=["first-caller", "after-a-settings-change", "no-setting"],
+    )
+    async def test_the_warmed_model_is_held_under_the_configured_window(
+        self, seeded_config, monkeypatch, setting, built_before, ceiling, released
+    ) -> None:
+        """The dashboard leaves a press with no recording to the gateway's idle timer.
+
+        So the warm holds the model under ``stt.idle_evict_secs`` and loads it under
+        ``stt.timeout_secs``, whether it builds the recogniser (the boot warm skipped)
+        or an earlier dictation built it with the previous window. With no setting
+        both stay at the package defaults (600 s, 300 s).
+        """
+        from kiro_crew.stt import engine as engine_mod
+
+        monkeypatch.setattr(engine_mod, "_engine", None)
+        if built_before:
+            engine_mod.shared_engine(
+                idle_evict_secs=engine_mod.DEFAULT_IDLE_EVICT_SECS,
+                timeout_secs=engine_mod.DEFAULT_TIMEOUT_SECS,  # flake-ok: a setting, not a wait
+            )
+        ceilings: list[int] = []
+
+        async def _load(eng, _model_name: str, _language: str):
+            ceilings.append(eng._timeout_secs)
+            eng._model, eng._last_used = object(), time.monotonic()
+            return engine_mod.Availability(True)
+
+        monkeypatch.setattr(engine_mod.WhisperEngine, "prewarm", _load)
+        _seed_stt(seeded_config, provider="local", **setting)
+        assert (await core_mod.api_stt_prewarm(_req())).status == 202
+        assert [o for o in await _drain_stt_background() if isinstance(o, BaseException)] == []
+        assert ceilings == [ceiling]
+        # The idle sweep's own check, one tick after the press.
+        assert await engine_mod.shared_engine().maybe_evict() is released
 
     @pytest.mark.asyncio
     async def test_prewarm_failure_does_not_fail_the_request(

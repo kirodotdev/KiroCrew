@@ -810,6 +810,13 @@ async def _on_permission_prompt(
                 crew_log_session=_crew_log_sid,
                 turn=_crew_log_turn_no,
             )
+            # The chat's own Crew API stream: ``approval.requested`` once the request
+            # has its ``apr_`` id, and ``approval.decided`` once the index stored its
+            # end. Only a prompt that waits is announced: one declined or answered
+            # above is unregistered before its record could be read.
+            from kiro_crew.dashboard import crew_api_chat_events
+
+            crew_api_chat_events.approval_raised(state, slot, str(event.request_id), fut)
             outcome = await asyncio.wait_for(fut, timeout=_approval_window)
     except asyncio.TimeoutError:
         outcome = "rejected"
@@ -1129,7 +1136,12 @@ async def _on_permission_prompt(
         # runs, so those calls fire them here.
         pre_hook_results: list[str] = []
         if not turn._pre_tool_hooks_fired:
-            _parsed_input = hook_tool_input(event.raw_tool_params, event.tool_input)
+            _parsed_input = hook_tool_input(
+                event.raw_tool_params,
+                event.tool_input,
+                mcp_server=event.mcp_server_name,
+                tool_identity=event.tool_name,
+            )
             try:
                 pre_hook_results = await _fire(
                     turn,
@@ -1211,9 +1223,7 @@ async def _on_permission_prompt(
                 )
             approval_sent = await client.approve_tool(event.request_id, **_floor_waivers)
             if approval_sent is False:
-                _audit_approve_refused(
-                    client, sel, session_key=session_key, agent=slot.agent, event=event
-                )
+                _audit_approve_refused(turn, sel, event)
                 return _Flow.CONTINUE
             _wt_note_approved(turn, event)
             if _override_offer is not None:

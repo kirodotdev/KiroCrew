@@ -268,6 +268,7 @@ async def _handle_conductor(
     from kiro_crew.slack import conductor_thread, slash_context  # local: see its docstring
     from kiro_crew.slack.code_channels.binding import live_config, thread_conductor_on
     from kiro_crew.slack.features import conductor_mode_offered
+    from kiro_crew.slack.message_gate import turn_admitted
 
     goal = args.strip()
     channel, team = slash_context.room.get()
@@ -294,6 +295,10 @@ async def _handle_conductor(
     if why:
         conductor_thread._audit(caller_id, "denied", f"channel={channel}", why)
         await respond(f"❌ {why}")
+        return
+    if not turn_admitted(
+        orch, channel=channel, sender_id=caller_id, thread_ts=None, entry="conductor"
+    ):
         return
     try:
         parent = await slack.post_message(channel, f"Conductor: {published_goal(goal)}")

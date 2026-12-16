@@ -105,7 +105,7 @@ from kiro_crew.messaging.outbound_files import (
     strip_url_syntax,
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.platform_compat import remove_with_retry
+from kiro_crew.platform_compat import remove_with_retry, strip_extended_length_prefix
 from kiro_crew.span_rewrite import rewrite_spans
 
 logger = logging.getLogger(__name__)
@@ -189,10 +189,14 @@ _DEST_NEEDS_ANGLES = frozenset(" \t()<>#?%")
 _WIN_SEPARATOR_PATH_RE = re.compile(r"^(?:[A-Za-z]:|\\\\[^\\/]+)[\\/]")
 
 #: Windows extended-length prefix. The leading ``\\?\`` is a namespace marker, not
-#: a separator, and Windows does not accept it spelled with forward slashes -- so
-#: such a destination is left exactly as it is. (``_store_one`` builds its path
-#: from ``Path`` joins and never produces one; this is a guard, not a case.)
+#: a separator. A data home given as ``KIROCREW_HOME=\\?\D:\crew`` keeps it through
+#: ``resolve()``, so attachment and screenshot paths carry it (:func:`_posix_separators`).
 _EXTENDED_LENGTH_PREFIX = "\\\\?\\"
+
+#: The two extended-length shapes :func:`_posix_separators` rewrites: a drive path
+#: (``\\?\C:\...``) and a share (``\\?\UNC\host\...``).
+_EXTENDED_DRIVE_RE = re.compile(r"^\\\\\?\\(?=[A-Za-z]:\\)")
+_EXTENDED_SHARE_RE = re.compile(r"^\\\\\?\\UNC\\[^\\/]+\\", re.IGNORECASE)
 
 
 def attachments_dir(sessions_dir: Path, stem: str) -> Path:
@@ -615,10 +619,17 @@ def _sits_in(raw_dest: str, dirs: Collection[Path]) -> bool:
 
 
 def _same_dir(left: Path, right: Path) -> bool:
-    """Whether two directory paths name the same place, case-insensitively."""
-    return os.path.normcase(os.path.normpath(str(left))) == os.path.normcase(
-        os.path.normpath(str(right))
-    )
+    """Whether two directory paths name the same place, case-insensitively.
+
+    The extended-length prefix is folded off both sides first: a stored
+    destination is written without it (:func:`_posix_separators`), while the
+    directory it is compared with keeps whatever spelling the data home has.
+    """
+
+    def folded(path: Path) -> str:
+        return os.path.normcase(os.path.normpath(strip_extended_length_prefix(str(path))))
+
+    return folded(left) == folded(right)
 
 
 def _safe_name(name: str) -> str:
@@ -732,11 +743,30 @@ def _posix_separators(new_dest: str) -> str:
 
     The Python-side readers are unaffected: ``is_unc_shape`` accepts either
     separator, ``Path`` treats them alike on Windows, and ``_same_dir`` compares
-    through ``os.path.normpath``. A POSIX path matches nothing here and is
-    returned by identity.
+    through ``os.path.normpath`` with the extended-length prefix folded off. A
+    POSIX path matches nothing here and is returned by identity.
+
+    A markdown reader unescapes an extended-length prefix's leading ``\\`` to
+    ``\``, so the backslash spelling of the prefix never survives the parse. An
+    extended-length drive path (``\\?\C:\...``) is written in its plain drive
+    form, the one the dashboard admits, matching ``_fold_extended_length_local``.
+    An extended-length share (``\\?\UNC\host\...``) keeps its prefix and is
+    written ``//?/UNC/host/...``, as ``normalizeWindowsPath`` writes it: the UNC
+    gate (``unc_probe_allowed``) compares text against a data home that keeps
+    the ``\\?\UNC\`` spelling, so the plain ``//host/...`` form is refused there.
+    Any other ``\\?\`` path (a volume GUID, ``GLOBALROOT``) is left as written.
+
+    shortcut: the plain drive spelling names the same file only when no component
+    ends in a dot or space or is a device name, which Windows rewrites outside the
+    prefix; stored basenames pass ``_safe_name``, so only a data home spelled that
+    way is affected. Leave such a path prefixed if one is ever reported.
     """
     if new_dest.startswith(_EXTENDED_LENGTH_PREFIX):
-        return new_dest
+        if _EXTENDED_SHARE_RE.match(new_dest):
+            return new_dest.replace("\\", "/")
+        if not _EXTENDED_DRIVE_RE.match(new_dest):
+            return new_dest
+        new_dest = new_dest[len(_EXTENDED_LENGTH_PREFIX) :]
     if not _WIN_SEPARATOR_PATH_RE.match(new_dest):
         return new_dest
     return new_dest.replace("\\", "/")

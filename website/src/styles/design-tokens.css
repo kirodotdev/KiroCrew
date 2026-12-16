@@ -306,5 +306,6 @@ html:lang(ko) {
   --wrapped-glass:rgba(255,255,255,.12);--wrapped-glass-strong:rgba(255,255,255,.18);
   --wrapped-line:rgba(255,255,255,.22);--wrapped-tint:rgba(46,16,101,.12);
   --wrapped-scrim:rgba(8,6,14,.92);--wrapped-backdrop:rgba(0,0,0,.55);
+  --wrapped-night:#0e0a1a;
   --wrapped-shadow:0 10px 30px rgba(0,0,0,.35);
 }

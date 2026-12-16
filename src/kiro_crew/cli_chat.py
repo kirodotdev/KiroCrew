@@ -87,7 +87,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.shell_audit_log import rotate_shell_audit_log
 from kiro_crew.start_priority import StartPriority
-from kiro_crew.terminal_safe import safe_terminal_line
+from kiro_crew.terminal_safe import _is_invisible, safe_terminal_line, streamed_terminal_text
 
 if TYPE_CHECKING:
     from kiro_crew.cli_chat_context import CliSessionContext
@@ -237,12 +237,25 @@ def _for_audit(text: str) -> str:
 _TERMINAL_CONTROLS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
+def _hidden_as_markers(text: str) -> str:
+    """Show each format or default-ignorable character as a ``[U+XXXX]`` marker.
+
+    A bidi control reorders the text drawn around it and a zero-width character
+    draws as nothing, so either makes the line read other than what it holds.
+    """
+    if text.isascii():
+        return text
+    marks = {ord(ch): f"[U+{ord(ch):04X}]" for ch in set(text) if _is_invisible(ch)}
+    return text.translate(marks) if marks else text
+
+
 #: Emitted immediately before the permission prompt. Ordered, and every part is
 #: load-bearing:
 #:
 #: 1. ``CAN`` (``\x18``) ABORTS any OSC/DCS/APC/PM string the previous output
-#:    left OPEN. Ordinary streamed model output is printed raw, so a turn can end
-#:    mid-sequence -- and while a string is open the terminal consumes everything
+#:    left OPEN. Streamed model text reaches the terminal without its control
+#:    codes (``streamed_terminal_text``), and this reset does not rely on that:
+#:    while a string is open the terminal consumes everything
 #:    that follows as its payload, which would swallow the rest of this reset AND
 #:    the prompt itself. Resetting modes first would therefore reset nothing.
 #:    Aborting is required rather than merely closing: a String Terminator
@@ -254,8 +267,7 @@ _TERMINAL_CONTROLS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 #: 2. SGR reset undoes concealed, inverted or colour-matched text.
 #: 3. Show-cursor undoes a hidden cursor.
 #:
-#: This stays scoped to the authorization boundary rather than becoming a
-#: rendering policy for all streamed output: it makes the question visible
+#: This stays scoped to the authorization boundary: it makes the question visible
 #: without changing how anything else is displayed.
 _PROMPT_TERMINAL_RESET = "\x18\x1b[0m\x1b[?25h"
 
@@ -289,16 +301,19 @@ def _for_consent(text: str, *, stream: object | None = None) -> str:
     Each control or lone surrogate becomes a space, then whitespace collapses,
     so the result is always a single line: a prompt is a question, and a title
     that spans lines can push it off screen just as an escape sequence can redraw
-    it. The final text is round-tripped through the destination stream's codec
-    with ``backslashreplace``. That preserves ordinary Unicode on UTF-8 terminals
+    it. Each format or default-ignorable character, such as a bidi override or a
+    zero-width space, becomes a visible ``[U+XXXX]`` marker after redaction, so
+    none of them can reorder or hide part of the line unseen. The final text is
+    round-tripped through the destination stream's codec with
+    ``backslashreplace``. That preserves ordinary Unicode on UTF-8 terminals
     and renders unrepresentable characters as inert ASCII escapes on cp1252 and
     other legacy Windows codepages, even when the stream itself is strict.
 
-    This is the authorization surface only. Ordinary streamed model output is
-    printed raw by ``_send_and_print`` and is unchanged here -- that is a
-    surface-wide rendering question, not part of answering a permission request.
+    This is the authorization surface only. ``_send_and_print`` prints streamed
+    model output through ``streamed_terminal_text``, which keeps its lines and colour.
     """
-    rendered = " ".join(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)).split())
+    shown = _hidden_as_markers(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)))
+    rendered = " ".join(shown.split())
     destination = stream if stream is not None else sys.stdout
     try:
         encoding_value = getattr(destination, "encoding", None)
@@ -632,6 +647,20 @@ def _can_prompt(interactive: bool) -> bool:
     return interactive and sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def _discard_typed_ahead(fd: int) -> None:
+    """Drop what is already waiting on the terminal *fd*, so a line queued before
+    the question is drawn (the rest of a paste, type-ahead) does not answer it."""
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+
+        ctypes.windll.kernel32.FlushConsoleInputBuffer(msvcrt.get_osfhandle(fd))
+    else:
+        import termios
+
+        termios.tcflush(fd, termios.TCIFLUSH)
+
+
 def _read_line_blocking(prompt: str) -> str:
     """Read one line from the controlling terminal. Blocks the calling thread.
 
@@ -642,10 +671,12 @@ def _read_line_blocking(prompt: str) -> str:
     interpreter must acquire to finalize it, aborting the process when it
     cannot. A private buffer is nobody else's to finalize.
     """
+    fd = sys.stdin.fileno()
+    _discard_typed_ahead(fd)
     sys.stdout.write(prompt)
     sys.stdout.flush()
     with open(
-        os.dup(sys.stdin.fileno()),
+        os.dup(fd),
         "r",
         encoding=sys.stdin.encoding or "utf-8",
         errors="replace",
@@ -1261,6 +1292,9 @@ async def _answer_permission(
     # computation, and this coroutine shares its loop with the ACP reader and
     # drain tasks -- on slow or network storage a synchronous call here stalls the
     # whole session, not just this prompt.
+    # Deferred: the agent_sdk package reaches acp.client.
+    from kiro_crew.agent_sdk import is_claude_file_write
+
     try:
         decision = await asyncio.to_thread(
             gate.hooks.on_tool_call,
@@ -1282,6 +1316,8 @@ async def _answer_permission(
             spec_shell_allowlist=getattr(event, "spec_shell_allowlist", None),
             spec_write_allowlist=getattr(event, "spec_write_allowlist", None),
             spec_write_cwd=getattr(event, "spec_write_cwd", "") or "",
+            # Puts a claude NotebookEdit before that write allowlist.
+            stated_file_write=is_claude_file_write(getattr(event, "harness_tool_id", "") or ""),
             # Lifts the shell allowlist only for a read-only command, as above.
             spec_shell_readonly=getattr(event, "spec_shell_readonly", False) is True,
             # A Bot worker's denies nobody judges: a refusal too.
@@ -1580,10 +1616,16 @@ async def _send_and_print(
     undelivered: list[str] = []
     # A quoted directive marker line is protocol: held to its newline, then dropped.
     quoted = QuotedDirectiveFilter()
+    # Printed, the reply goes without its control codes; ``--json`` gets it as written.
+    # A code a chunk leaves running is held for the next one (``streamed_terminal_text``).
+    held = ""
 
-    def emit(text: str) -> None:
+    def emit(text: str, *, end: bool = False) -> None:
+        """Print *text*, or collect it for ``--json``; *end* drops a code still unfinished."""
+        nonlocal held
         if result is None:
-            print(text, end="", flush=True)
+            shown, held = streamed_terminal_text(held, text, end=end)
+            print(shown, end="", flush=True)
         else:
             result.parts.append(text)
 
@@ -1602,7 +1644,7 @@ async def _send_and_print(
                     quoted = _restream(result, reply)
                 elif event.kind == EVENT_MODEL_FALLBACK:
                     # Printed already, so it is ended where it stands and called out.
-                    print(quoted.flush(), flush=True)
+                    emit(quoted.flush() + "\n", end=True)
                     print(REFUSAL_HOP_NOTE, file=sys.stderr)
                 else:
                     print(REFUSAL_KEPT_NOTE, file=sys.stderr)
@@ -1621,7 +1663,7 @@ async def _send_and_print(
                 # A native sub-agent's finished call: its PostToolUse, as for the turn's own.
                 await hooks.on_child_result(event)
             elif event.kind == EVENT_PERMISSION_REQUEST:
-                emit(quoted.flush())  # the held text goes above the prompt
+                emit(quoted.flush(), end=True)  # the held text goes above the prompt
                 # The backend holds the turn open until this is answered, so an
                 # unhandled request is not a missed prompt -- it is a turn that
                 # never ends.
@@ -1634,7 +1676,7 @@ async def _send_and_print(
                     hooks=hooks,
                 )
             elif event.kind == EVENT_COMPLETE:
-                emit(quoted.flush())
+                emit(quoted.flush(), end=True)
                 if result is not None:
                     result.completion = event
                 # The text was printed as it streamed, so the error carries
@@ -1646,12 +1688,14 @@ async def _send_and_print(
                     await stop(hooks, reply, str(event.stop_reason or ""))
                 break
         if result is None:
-            print(quoted.flush())  # a stream that ended without a complete event, and the newline
+            # A stream that ended without a complete event, and the newline.
+            emit(quoted.flush() + "\n", end=True)
         else:
             result.end_turn()
     except AcpTimeoutError as e:
         if e.partial_output and result is None:
-            print(e.partial_output)
+            held = ""  # a code the stream left unfinished must not run into this text
+            emit(e.partial_output + "\n", end=True)
         print("\n⏱️  Response timed out.", file=sys.stderr)
         if result is not None:
             raise result.fail(TIMEOUT, str(e)) from None

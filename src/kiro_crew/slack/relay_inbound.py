@@ -23,6 +23,7 @@ Slack client, or an update restart holds new work).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Optional
@@ -285,7 +286,9 @@ def connect_relay_door(orch: GatewayOrchestrator, permitted: bool) -> bool:
         orch._slack_relay_door = None
         return False
     register_service_handler(SLACK_SOURCE, door)
-    print("👻 Kiro Crew gateway takes Slack events from the Kiro relay")
+    # Best-effort: a closed terminal must not end the boot that opened the door.
+    with contextlib.suppress(Exception):
+        print("👻 Kiro Crew gateway takes Slack events from the Kiro relay")
     return True
 
 

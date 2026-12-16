@@ -46,6 +46,7 @@ import { usePaneLayoutState, usePanelLayout } from './chat/page/paneLayout'
 import { usePageSelectionActions, useMessageActions } from './chat/page/messageActions'
 import { useTranscriptPins } from './chat/page/transcriptPins'
 import { useTranscriptRendering } from './chat/page/transcriptRendering'
+import { useReplyUnreadMark } from './chat/page/replyUnreadMark'
 import { useSessionsDrawer } from './chat/page/sessionsDrawer'
 import { useWelcomeState } from './chat/page/welcomeState'
 import { useSessionRosters } from './chat/page/sessionRosters'
@@ -197,13 +198,13 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const draftStores = useComposerDraftStores()
   const { drafts, fileDrafts, pasteDrafts, sessionRefDrafts, saveDrafts, saveDraftsDebounced } = draftStores
   const {
-    prevSlot, activeSlotRef, composerSlotRef, composerMountedRef, composerDraft, setInput, insertDashboardReply, inputNonBlank, inputRef, sendingRef,
+    prevSlot, activeSlotRef, composerSlotRef, composerMountedRef, composerDraft, setInput, insertDashboardReply, inputRef, sendingRef,
   } = useComposerDraftState({
     activeSlot, drafts,
   })
-  // The empty-transcript welcome screen and its "Continue a previous chat?" suggestions.
-  const { updateHistoryQuery, historySuggestions, isWelcomeState, showHistorySuggestions } = useWelcomeState({
-    messages, slotRunning, slotLoading, sendingRef, knowledgeFetch, pendingQuestion, history,
+  // The empty-transcript welcome screen.
+  const { isWelcomeState } = useWelcomeState({
+    messages, slotRunning, slotLoading, sendingRef, knowledgeFetch, pendingQuestion,
   })
   const pendingInput = useAppSelector(s => s.chat.pendingInput)
   const pendingInputSend = useAppSelector(s => s.chat.pendingInputSend)
@@ -376,7 +377,6 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     raisePrefillHint,
     setPrefillHint,
     setActionError,
-    updateHistoryQuery,
   })
   const { rect: agentBtnRect, anchorTo: anchorAgentBtn } = useAnchoredTriggerRect(agentDropdown)
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
@@ -551,15 +551,11 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     activeSlotRef,
     connected,
     dispatch,
-    drafts,
     embedMode,
     embedded,
-    fileDrafts,
     filteredSlots,
     filteredSlotsRef,
-    history,
     createdChatOpensTab: chatConfig.sidebarClickOpensTab,
-    inputNonBlank,
     isMobile,
     locationKey: location.key,
     locationPathname: location.pathname,
@@ -569,10 +565,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     navigationType,
     newSessionRef,
     noUrlSync,
-    pasteDrafts,
     popout,
-    prevSlot,
-    saveDrafts,
     searchParams,
     slots,
     splitMode,
@@ -585,7 +578,6 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     closeSessionTab,
     drawerPopRef,
     ensureSlotTab,
-    handleResumeSession,
     highlightTs,
     landedTs,
     launchedDraftInteracted,
@@ -1064,7 +1056,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     [jumpTarget, jumpMid, jumpSeq, cancelNavScroll, revealScrollerEl],
   )
   const {
-    messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
+    messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, turnStepActive, turnRailDrawn, setTurnRailDrawn, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
     handleJumpToPin, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
   } = useTranscriptPins({
     embedded, dispatch, isMobile, activeSlot, messages, messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
@@ -1108,9 +1100,11 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
       return opened
     },
   }), [activeSlot, pageOwnsComposer, messageQuote.quoteMessage, embedded, popout, handleFork, closeHistorySearch])
+  const replyUnread = useReplyUnreadMark(activeSlot)
   const {
     activeSlotTitle, renderMessage, renderTurnItem, renderFarmItem,
   } = useTranscriptRendering({
+    ...replyUnread,
     embedded, mode, popout, filteredSlots, connected, activeSlot, voiceRecoverySlot, appToolCallIds, mcpAppPanel, messages, messagesRef, slotRunning, toolDisclosure, setToolDisclosureFor,
     activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, chatConfig, activeSlotRemoteBound, automationId, setAutomationOpen, handleArtifactOpen, handleFileOpen,
     handleFolderOpen, handleOpenDiff, handleSubagentPanelOpen, sessionTitles, handleFork, forkDirectionChoice, highlightTs, landedTs, jumpMid, selectSessionTab, linkPreviewsOn, socialShareOn, connectionsUiOn, planTaskId, showRefusedPress, handleOpenCrewTab,
@@ -1338,7 +1332,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               footerToolsReturned={footerToolsReturned}
               liveFoot={<EngineSubagentLiveCard slot={activeSlot} running={slotRunning} turnMark={`${currentSlot?.turn_gen ?? ''}:${currentSlot?.turn ?? ''}`} />}
               toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier}
-              spinnerNearTop={spinnerNearTop} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
+              spinnerNearTop={spinnerNearTop} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} onTurnRailDrawnChange={setTurnRailDrawn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
               renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem}
             />
             {/* An app's ChatPanel reports the rows this transcript drew, from the committed snapshot. */}
@@ -1349,7 +1343,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               embedded={embedded} forkUnavailable={forkUnavailable} mode={mode} activeSlot={activeSlot} connected={connected} dispatch={dispatch} navigate={navigate} provider={provider}
               activityOpen={activityOpen} composerBusy={composerBusy} contextPct={contextPct} contextTokens={contextTokens} knowledgeFetch={knowledgeFetch} messages={messages}
               pendingFollowup={pendingFollowup} pendingQuestion={pendingQuestion} projectLocked={projectLocked} restoredQuestionNotice={restoredQuestionNotice} sentMessages={sentMessages}
-              slotRunning={slotRunning} slotStopping={slotStopping} composerDraft={composerDraft} historySuggestions={historySuggestions} showHistorySuggestions={showHistorySuggestions}
+              slotRunning={slotRunning} slotStopping={slotStopping} composerDraft={composerDraft}
               closeSidePanel={toggleAct}
               chatConfig={chatConfig} agentDropdown={agentDropdown} agentDropdownRef={agentDropdownRef} agentFilter={agentFilter} agentInputRef={agentInputRef} defaultAgent={defaultAgent}
               defaultAgentFailed={defaultAgentFailed} effectiveAgents={effectiveAgents} filteredAgents={pickerAgents} installedAgents={installedAgents} setAgentDropdown={setAgentDropdown}
@@ -1365,7 +1359,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               anchorAgentBtn={anchorAgentBtn} projectPickerOpen={projectPickerOpen} setProjectPickerOpen={setProjectPickerOpen} anchorProjectBtn={anchorProjectBtn} projectBtnRect={projectBtnRect}
               pendingDirs={pendingDirs} composerRef={composerRef} composerVoiceOptions={composerVoiceOptions} isMac={isMac} composerUploadFiles={composerUploadFiles}
               dropTargetProps={dropTargetProps} handleCapture={handleCapture} handleFileOpen={handleFileOpen} handleOptimizeResult={handleOptimizeResult} tabsCtl={tabsCtl}
-              sendHeld={sendHeld} composerBandRef={composerBandRef} scrollBottom={scrollBottom} handleResumeSession={handleResumeSession}
+              sendHeld={sendHeld} composerBandRef={composerBandRef} scrollBottom={scrollBottom}
               composerRootChange={composerRootChange} composerUserEdit={composerUserEdit} followUpMulti={followUpMulti} followUpOptions={followUpOptions} followUpPicked={followUpPicked}
               followUpPickedRef={followUpPickedRef} followUpSourceKey={followUpSourceKey} followUpNotes={followUpNotes} toggleFollowUpOption={toggleFollowUpOption} dashCfg={dashCfg} jevAutoConsented={jevAutoConsented}
               refusedPress={refusedPress} setRefusedPress={setRefusedPress} send={send} composerSend={composerSend} pickModel={pickModel} setProject={setProject} projectSwitching={projectSwitching} switchAgent={pickAgent} currentSlot={currentSlot}
@@ -1379,6 +1373,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               pinModelToAgentMut={pinModelToAgentMut} projectBranch={projectBranch} projectGit={projectGit} projectGitError={projectGitError} shownModel={shownModel}
               cardOwnsRecovery={cardOwnsRecovery} resumeAfterSignIn={resumeAfterSignIn} continuable={continuable} continuing={continuing} handleContinue={handleContinue} interrupted={interrupted} dockGutter={dockGutter} dockRef={dockRef}
               endQuoteFlight={endQuoteFlight} flyingQuote={flyingQuote} inputAreaRef={inputAreaRef} isAtBottom={isAtBottom} answerQuestionCard={answerQuestionCard}
+              nextPrompt={{ active: turnStepActive, turns: chatNav.sections, scrollerRef, railDrawn: turnRailDrawn }}
               handleCancelQueued={handleCancelQueued} handleCancelAllQueued={handleCancelAllQueued} handleEditQueued={handleEditQueued} handleEditOpenQueued={handleEditOpenQueued} handleInterruptQueued={handleInterruptQueued} handleReorderQueued={handleReorderQueued}
               keepQuestionAnswer={keepQuestionAnswer} queuedMessages={queuedMessages} queuePendingIds={queuePendingIds} steer={steer} stopTurn={stopTurn} systemDeliveryCount={systemDeliveryCount}
               handleEditLastRequest={handleEditLastRequest} composerOptimizing={composerOptimizing} handleOptimizingChange={handleOptimizingChange} memorySwitching={memorySwitching}

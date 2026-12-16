@@ -404,9 +404,16 @@ Kiro-family apps share a single directory a user can secure. `config_dir()`
 is the single accessor and resolves to:
 
 1. `$KIROCREW_HOME` when set (expanded and resolved; refuses any filesystem or
-   drive root and system directories such as `/usr`, `/System`, `/etc` and the
-   macOS-resolved `/private/etc`), else
+   drive root, system directories such as `/usr`, `/System`, `/etc` and the
+   macOS-resolved `/private/etc` with everything under them, and on Windows a
+   system folder itself), else
 2. `~/.kiro/crew` (the default).
+
+The Windows system folders refused are `%SystemRoot%`, `%SystemRoot%\System32`,
+`%ProgramData%`, `%ProgramFiles%` and `%ProgramFiles(x86)%`; a folder inside one
+stays valid. `KIRO_HOME` and `KIROCREW_OS_HOME` refuse the same values, and the
+desktop app's resolver applies the same Windows rule to `KIROCREW_HOME`, without
+following links.
 
 The override is resolved and validated once per distinct raw value
 (`_override_home_pin`, keyed on the env string): a changed value is resolved
@@ -1024,6 +1031,7 @@ names that test; every other report-only row gives its plain reason:
 | `telemetry.max_total_mb` | 0 -> 100, #22397 | reports | 0 is the documented "no size limit"; adopting prunes the oldest metric shards past 100 MB, which cannot be undone (carries a `note`) |
 | `instances.enabled` | false -> true, #39300 | reports | false is the owner's way to keep this gateway from opening SSH or SSM tunnels to remote crews; adopting would open them without consent. Its `note` says what the setting does and how to turn it on |
 | `memory.index.mode` | "off" -> "on", 0.16.0 | adopts | -- (only in a `config.json` whose `meta.lastTouchedVersion` stamp (`applies`) names a build before 0.16.0, its dev, rc, insider and nightly pre-releases included: those builds materialized the old default (main said 0.16.0 and still shipped `off`), and holding it makes every recall on a large store read the whole store. An `off` that a 0.16.0 release or later wrote, a hand-written one with no stamp, one that `config set`, a Settings save or `kirocrew config defaults --keep` acknowledged, and one set after the one-shot adoption are kept. `config defaults` holds every load it makes before it runs, so they adopt nothing and write nothing back, and `--keep` reaches the stored value. The gateway's stamp refresh keeps the old stamp while the adoption is due; a delta writer or a `save()` that lands between a deferred load and the adoption still restamps the file, and its `off` is then kept. The ledger is written before the config, so a failure after the ledger write (a disk error between the two writes) is not retried; `doctor` and `kirocrew config defaults` still list the drift and `--adopt` applies it. Replaced once, with the restore command in the load-path warning: a pre-0.16 owner's deliberate `off` (the same bytes as the materialized default); a hand edit to `off` on a file still stamped pre-0.16, made before the first load; and, on a pre-release built after this change, an `off` nobody acknowledged. The base `off` is removed even where `config.local.json` supplies `off`; the overlay still runs. A stable 0.16.0 promoted from a candidate's rc-stamped bytes (`release.yml` `promote_mode`) carries the same pre-release limit) |
+| `memory.lesson_origin_gate` | "off" -> "enforce", #48470 | reports | `off` is the gate's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test: `refresh_config_meta_stamp` restamps `config.json` on every gateway start and holds only for an auto-adopting row, so a stamp-gated report would end before anyone answered it. A stored `off` is reported until `--keep` acknowledges it or the value changes. Its `note` names the rollback and what `off` lets through |
 
 A row whose old value is a supported configuration is not stale noise, whatever
 its type. `test_only_unpinned_broken_budgets_adopt_themselves` pins both sets by
@@ -1510,7 +1518,10 @@ The other `_TEXT_CHECKS` keys and `--file` documents are not checked here.
 
 A list-typed key (`agent.apps_trusted`, `slack.allowed_users`, ...) takes a JSON array with
 no control character in its items (`kirocrew config set agent.apps_trusted '["a","b"]'`);
-anything else is refused with nothing written. Details: [cli](cli.md) (`config set`).
+anything else is refused with nothing written. Any other value that JSON reads (an object,
+or a quoted string) is refused the same way when one of its strings holds a control
+character, which only a JSON escape such as the `\t` of a typed `C:\temp` puts there.
+Details: [cli](cli.md) (`config set`).
 
 A `--local` dotted-leaf write keeps an overlay section's other keys; a whole-object
 write replaces the section and prints a stderr hint naming the keys it dropped (same
@@ -2042,8 +2053,11 @@ has two shapes: `{key: value}` for a dataclass-backed section, and
 `{record_name: {key: value}}` for the maps of named records (`agents`,
 `workspaces`, `memory_stores`), whose records are parsed field-by-field and
 re-emitted with `asdict` and so lose unmodelled keys the same way a section
-does. `hooks` needs neither: it is emitted raw and round-trips whole. A record
-deleted in memory stays deleted — restore fills into existing records only.
+does. A record map nested inside a section, `slack.channels.<id>` (rebuilt from
+`slack_channels` with `asdict`), takes the record shape under its dotted path:
+`{"slack.channels": {<id>: {key: value}}}` (`_NESTED_RECORD_MAPS`). `hooks`
+needs neither: it is emitted raw and round-trips whole. A record deleted in
+memory stays deleted — restore fills into existing records only.
 
 A top-level key the core does not model is captured into `_extra_sections` and
 round-tripped, and by default also reported as `Config: unrecognized top-level
@@ -2309,7 +2323,14 @@ it lists before the builders run, so those reach their builders in range, and
 clears. So do `_coerced_section`'s notice that a whole section is not a JSON object, the
 loader's checks of `publish.allowed_destinations`, `workspaces`, the `memory_stores`
 names and `default_memory_store`, and its notice that a degraded load skips the
-write-back.
+write-back. Readers the build calls from outside the section owners use the same set,
+each on its own logger: `resolve_selected_backend` (an `agent.acp_backend` that is not
+selectable), `coerce_spec_pins`, `coerce_branch_prefix` (`agent.member_branch_prefix`),
+`coerce_project_profiles` and the `session_environments` `load_*` readers.
+`resolve_selected_backend`, `coerce_spec_pins` and the `session_environments` readers
+also run outside a load (a run-time backend pick, an `AgentConfig` built directly, a
+dashboard config write), and the set covers those calls too: a line already logged
+since the last disk read is not logged again, and a line with different text is.
 A channel's `soft_threshold_pct`/`hard_threshold_pct` report through `read` as well,
 the soft read bounded by the hard value (`_threshold_pair`); the `agent` start widths
 (`session_start_concurrency` and its two siblings) through `read`'s bounds; and
@@ -2383,7 +2404,8 @@ reader:
 
 - An omitted key that does not read the field default:
   - `agent.sandbox_allow_unsandboxed_exec` folds in the platform default
-    (`unsandboxed_exec_platform_default`).
+    (`unsandboxed_exec_platform_default`), except while a present config file
+    could not be read: that file may hold the declaration, so it reads `false`.
   - `agent.kas_bundle` reads `False` when omitted, but is still a resolved key:
     a packaged build PREFERS Kiro Crew's own engine for an unset key, per spawn,
     never by folding a value into the field (`acp/kas_build_default`, `kas_route`
@@ -3084,8 +3106,10 @@ typed an explicit command and sees the result on stdout. Pinned by
 ### `config_dir() -> Path`
 Returns `~/.kiro/crew/` (nested under kiro-cli's `~/.kiro/` base). Overridden by
 `KIROCREW_HOME` env var (refuses system directories like `/`, `/usr`, `/System`,
-`/etc`). It creates the selected home and, on the default path, refreshes the
-recovery breadcrumb; it never reads or migrates a leftover `~/.kirocrew` tree.
+`/etc`, and on Windows a system folder itself such as `C:\Windows` or
+`C:\ProgramData`). It creates the selected home and, on the default path,
+refreshes the recovery breadcrumb; it never reads or migrates a leftover
+`~/.kirocrew` tree.
 Inside `run_with_data_home(home, ...)` it returns *home* on that thread (see above).
 
 ### `config_path() -> Path`
@@ -4174,6 +4198,7 @@ class MemoryConfig:
     member_lesson_dedup: str = "enforce"  # off | enforce (default enforce since 2026-12-15): whether a private store folds a consolidation lesson into a live copy of the same rule (memory_item_identity.same_item); off writes every lesson, enforce skips a textual copy and retires a new near-copy with a revision before a dashboard turn receipt names it, and off restores those rows on the next backfill sweep; user_explicit rows are never folded; unknown values, including the removed shadow, read as enforce, and config validation maps a stored shadow to enforce before its enum check (memory_lesson_dedup.py)
     relevance_rule: str = "enforce"  # off | enforce: which word matches admit session-start findings, task facts and activity sections; enforce counts only 3+ character words and CJK pairs and gives task facts on both stores the private store's relevance_evidence gate, off keeps the old per-block tests; rule block unchanged; unknown values, a stored shadow included, read as enforce (memory_relevance_rule.py)
     dream: str = "off"               # off | propose: Dreaming, an offline pass over stored lesson and project.* rows while no chat turn runs; off schedules and reads nothing, propose writes an approval list and run receipts to memory_meta and applies nothing; L1 (user_explicit) and L2 (user_quote) rows are never proposed for change; unknown values read as off (memory_dream.py)
+    consolidation_selection: str = "newest"  # newest | relevance: which semantic rows an over-cap consolidation table shows; newest keeps the newest-first cut and reads no score or rotation cursor, relevance fills the block from the rotation, lessons, newest and relevant pools; unknown values read as newest (history_consolidation_selection.py)
     inject_memory: bool = True       # inject the stored memory block (preferences, activity index, recent-session snippets) into new-session context
     inject_lessons: bool = True      # inject the [Learned corrections] + [USER PROFILE] blocks into new-session context
     inject_lessons_per_turn: str = "off"  # off | shadow | enforce; enforce: on follow-up messages, add up to 3 matching lessons the session was not shown; shadow: add none, record them in the injection receipt; a stored true/false reads as enforce/off; requires inject_lessons
@@ -4288,7 +4313,7 @@ class DashboardConfig:
     update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the update popup, the desktop app's system notification and the top-bar update pill; a required update is shown either way. See "Update reminders" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed
     import_onboarded: bool = False  # whether foreign-agent import was completed or skipped
-    terminal: dict                  # the built-in Terminal tab: shell ("" = $SHELL), max_sessions (12, server-wide ceiling), orphan_timeout_s (43200 = 12 h a shell runs with no browser attached before it and its processes are ended; floor 60), cwd ("" = $HOME), reuse_current (false; true = Run-in-terminal focuses the selected terminal and copies the command, never runs it), external_app ("" = none; one of EXTERNAL_TERMINAL_APPS, desktop app only), completion.enabled (true), plus enabled (true; false hides the panel). PATCH-able via /api/config/kirocrew
+    terminal: dict                  # the built-in Terminal tab: shell ("" = $SHELL on macOS and Linux, Windows PowerShell on Windows), max_sessions (12, server-wide ceiling), orphan_timeout_s (43200 = 12 h a shell runs with no browser attached before it and its processes are ended; floor 60), cwd ("" = the home folder), reuse_current (false; true = Run-in-terminal focuses the selected terminal and copies the command, never runs it), external_app ("" = none; one of EXTERNAL_TERMINAL_APPS, desktop app only), completion.enabled (true), plus enabled (true; false hides the panel). PATCH-able via /api/config/kirocrew
     crewmates_onboarded: bool = False  # legacy record of the retired Meet Mates flow; nothing reads it
     tips_enabled: bool = True      # feature-discovery tips (GET /api/tips/next); live-read
     tips_cadence_hours: float = 6.0    # min hours between surfaced tips (server-side gate; clamped >= 0)
@@ -4323,7 +4348,7 @@ class KiroCrewConfig:
     stt: SttConfig
     computer_use: ComputerUseConfig
     aws: AwsConfig
-    hooks: dict                    # raw hooks from config.json; schema-declares hooks.confirm_tools, hooks.batch_write_guard (bool, default on) and hooks.batch_write_guard_commands (list, default empty) so each is a recognized config entry with a default
+    hooks: dict                    # raw hooks from config.json; schema-declares hooks.confirm_tools, hooks.batch_write_guard (bool, default on), hooks.batch_write_guard_commands (list, default empty) and hooks.fail_closed_unattended (bool, default off; read on each workflow step and on each sub-agent report turn of a parent no dashboard tab shows by unattended_fail_closed.py, no restart mark, no applier) so each is a recognized config entry with a default
     dashboard: DashboardConfig     # dashboard.url, e.g. "http://my-host.example.com:8080"
     auto_update: bool = True       # retired: read by nothing; an old false does not carry over
     overnight_update: bool = True  # build beside, restart onto it after local midnight
@@ -4510,12 +4535,21 @@ lifted.
 - **`allowed_apps` / `extra_denied_apps`** — the operator's own narrowing. These
   are the ONLY keys `PolicyConfig.from_state` reads; `enabled` is read by
   `computer_use.enable_state`.
+- **`virtual_desktop`**: turns on the private desktop of a Linux gateway with no
+  desktop session ([computer-use](computer-use.md)). Off by default and read with the
+  same strict `is True` test (`enable_state.virtual_desktop`). Only the dashboard's
+  Start and Stop setup actions write it; the config PUT refuses it
+  (`virtual_desktop_read_only`). The apps Computer Use opens there run outside the
+  agent's sandbox, so it is a security key of the keystone
+  (`loosening_provenance._SECURITY_KEYS`): the Settings review of a hand edit lists it
+  first, and Apply refuses that edit.
 
 **There is no `allow_pointer_move` key, and writing one has no effect.** There is no
 second consent switch for `click_method: "global"` (the one path that warps the real
 mouse pointer) and no `capabilities.computer_use_pointer` governance row: there are no `computer_use.*` governance scopes at all, and
-the state file's only other keys read are `allowed_apps`, `extra_denied_apps` and
-`keep_screen_awake` (the screen hold, which grants nothing), so a hand-written
+the state file's only other keys read are `allowed_apps`, `extra_denied_apps`,
+`keep_screen_awake` (the screen hold, which grants nothing) and `virtual_desktop`
+(the private desktop, above), so a hand-written
 `{"enabled": true, "allow_pointer_move": false}` silently grants the pointer path —
 the operator would believe they had withheld consent. What actually contains that
 path is that the model must NAME the method (`auto` never resolves onto it) and every

@@ -383,7 +383,16 @@ async def test_first_known_model_or_window_is_not_a_switch(env, models, windows,
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure",
-    ["exception", "hard_cancel", "cancel", "empty", "synthetic", "notice", "compaction", "clear"],
+    [
+        "exception",
+        "hard_cancel",
+        "silent_cancel",
+        "empty",
+        "synthetic",
+        "notice",
+        "compaction",
+        "clear",
+    ],
 )
 async def test_failed_or_compacted_delivery_retransmits(env, failure):
     target = provider(env.project)
@@ -391,10 +400,8 @@ async def test_failed_or_compacted_delivery_retransmits(env, failure):
     bad = {
         "exception": [RuntimeError("transport failed")],
         "hard_cancel": [asyncio.CancelledError()],
-        "cancel": [
-            AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
-            AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED),
-        ],
+        # Cancelled before the model answered: nothing shows the prompt was read.
+        "silent_cancel": [AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)],
         "empty": [good[-1]],
         "synthetic": [
             good[0],
@@ -418,6 +425,59 @@ async def test_failed_or_compacted_delivery_retransmits(env, failure):
     await send(target, build(env, target))
     await send(target, build(env, target))
     assert [m.count(HEADER) for m in target.client.messages] == [1, 1, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_cancel_after_output_holds_what_it_carried(env):
+    """A cancel the harness keeps (``keeps_history_on_cancel``) leaves the answered
+    prompt in the conversation, so the snapshot it carried is not sent again: the
+    cancel a Bot's responsive steer sends after its grace is one of these."""
+    target = provider(env.project)
+    good = target.client.events
+    target.client.events = [
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
+        AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED),
+    ]
+    await send(target, build(env, target, fresh=True))
+    target.client.events = good
+    await send(target, build(env, target))
+    assert [m.count(HEADER) for m in target.client.messages] == [1, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["error_stop", "exception"])
+@pytest.mark.parametrize(
+    ("backend", "resent"),
+    [
+        # kiro-cli logs a prompt only once it is answered; KAS rewinds an unanswered one.
+        (ACP_BACKEND_KIRO, 0),
+        (ACP_BACKEND_KAS, 0),
+        # Nothing shows this harness keeps the conversation: the failure voids them.
+        (ACP_BACKEND_CLAUDE, 1),
+    ],
+)
+async def test_a_turn_that_fails_before_any_output_keeps_earlier_receipts(
+    env, failure, backend, resent
+):
+    """A failure before the first token (a throttle, a dropped connection) never
+    reached the model. Where the harness keeps the conversation across it
+    (``keeps_history_on_unanswered_failure``), the conversation still holds what
+    earlier turns gave it and the next turn carries no second copy; elsewhere the
+    next turn sends the snapshot again."""
+    target = provider(env.project, backend)
+    good = target.client.events
+    await send(target, build(env, target, fresh=True))
+    target.client.events = {
+        "error_stop": [AcpEvent(kind=EVENT_COMPLETE, stop_reason="error: ModelThrottleError")],
+        "exception": [RuntimeError("connection reset before the first byte")],
+    }[failure]
+    try:
+        await send(target, build(env, target))
+    except RuntimeError:
+        assert failure == "exception"
+    target.client.events = good
+    await send(target, build(env, target))
+    assert [m.count(HEADER) for m in target.client.messages] == [1, 0, resent]
 
 
 @pytest.mark.asyncio
@@ -464,6 +524,26 @@ async def test_native_inputs_and_manual_payload_contain_each_body_once(env, back
     assert "MANUAL_SECRET" not in combined
     assert "MATCH_SECRET" not in combined
     assert "AUTO_SECRET" not in combined
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "backend, carried",
+    [(ACP_BACKEND_KIRO, True), (ACP_BACKEND_CLAUDE, True), (ACP_BACKEND_KAS, False)],
+)
+async def test_global_steering_reaches_kas_only_through_its_own_load(env, backend, carried):
+    """KAS loads ``~/.kiro/steering`` itself, so the essentials send no second copy."""
+    guide = Path.home() / ".kiro" / "steering" / "global.md"
+    guide.parent.mkdir(parents=True, exist_ok=True)
+    guide.write_text("Global guide: GLOBAL_STEERING_BODY", encoding="utf-8")
+    target = provider(env.project, backend)
+    await send(target, build(env, target, fresh=True))
+    sent = target.client.messages[-1]
+    assert HEADER in sent
+    assert (f"[Essential source: {guide}]" in sent) is carried
+    assert ("GLOBAL_STEERING_BODY" in sent) is carried
+    # Only the global tree is the harness's own: the project's guides still ride along.
+    assert "Always guide: explain assumptions." in sent
 
 
 @pytest.mark.asyncio

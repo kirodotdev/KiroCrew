@@ -49,10 +49,21 @@ import shutil
 import subprocess  # nosec B404 - running the sync's own steps is this module's purpose
 import sys
 import threading
+import time
 
 #: Suffix appended to a stash path to name its backup. A ``node_modules`` moved
 #: aside for the duration of a step lands at ``<stash>`` + this.
 _BACKUP_SUFFIX = ".kirocrew-sync-backup"
+
+#: The retry window for moving ``node_modules`` aside on Windows: the attempt
+#: count and the pause between attempts, about 0.45 s in all. The values are
+#: ``atomic_write.rename_with_retry``'s, repeated here because this module
+#: cannot import it (the stdlib-only rule at the top of this file).
+_RENAME_MAX_ATTEMPTS = 10
+_RENAME_BACKOFF_SECONDS = 0.05
+
+#: True on Windows, the one platform whose rename is retried.
+_IS_WINDOWS = os.name == "nt"
 
 #: How many trailing stderr lines of a FAILED step are re-emitted as
 #: ``::steperr::`` markers. Four covers the shape git and pip use -- a headline,
@@ -99,6 +110,27 @@ _STEPERR_READ_CAP = (_GATEWAY_LINE_BYTES - 1) // 4
 #: in a one-notice banner, not in a log, so a cap-sized piece has no business
 #: being rendered whole. The full piece still reaches the log.
 _STEPERR_LINE_CHARS = 500
+
+
+def rename_with_retry(src: str, dst: str) -> None:
+    """``os.rename(src, dst)``, retried on Windows while another process holds a file.
+
+    On Windows a directory rename fails with ``PermissionError`` (WinError 5)
+    while any handle is open on a file inside the directory. A virus scanner or
+    the search indexer holds one for a fraction of a second, so the rename is
+    tried up to ``_RENAME_MAX_ATTEMPTS`` times, ``_RENAME_BACKOFF_SECONDS``
+    apart. A hold that outlasts the window raises the last ``PermissionError``
+    with *src* still in place. Any other error is raised at once, and on POSIX
+    this is one plain rename.
+    """
+    for attempt in range(1, _RENAME_MAX_ATTEMPTS + 1):
+        try:
+            os.rename(src, dst)
+            return
+        except PermissionError:
+            if not _IS_WINDOWS or attempt == _RENAME_MAX_ATTEMPTS:
+                raise
+            time.sleep(_RENAME_BACKOFF_SECONDS)
 
 
 def is_junction(path: str) -> bool:
@@ -163,7 +195,9 @@ def gone(path: str) -> bool:
     return not os.path.lexists(path)
 
 
-def reconcile_leftovers(steps: list[dict], exit_tree_ambiguous: int) -> None:
+def reconcile_leftovers(
+    steps: list[dict], exit_tree_ambiguous: int, exit_restore_failed: int
+) -> None:
     """Reconcile any leftover stash/backup state from an earlier run.
 
     Runs BEFORE any step, because both of its decisions are knowable from disk
@@ -180,7 +214,10 @@ def reconcile_leftovers(steps: list[dict], exit_tree_ambiguous: int) -> None:
       destroys the good copy in one case. Touch NEITHER and exit
       ``exit_tree_ambiguous`` (the gateway-passed diagnosis code), naming both
       paths so the operator can act.
-    * Backup only is unambiguous recovery: claim it now with a rename.
+    * Backup only is unambiguous recovery: claim it now with a rename. A rename
+      the OS refuses (on Windows, a file in the backup another process holds)
+      leaves the backup where it is, names it, and exits
+      ``exit_restore_failed``; the next run tries again.
 
     ``lexists`` for every presence gate, never ``isdir``: ``isdir`` FOLLOWS a
     symlink, so a DANGLING ``node_modules`` reads as absent and the backup-only
@@ -203,7 +240,11 @@ def reconcile_leftovers(steps: list[dict], exit_tree_ambiguous: int) -> None:
             sys.exit(exit_tree_ambiguous)
         if have_backup:
             emit("restoring a dependency tree left stashed by an earlier run")
-            os.rename(backup, stash)
+            try:
+                os.rename(backup, stash)
+            except OSError:
+                emit("backup: %s" % backup)
+                sys.exit(exit_restore_failed)
 
 
 class NodeModulesTransaction:
@@ -219,7 +260,9 @@ class NodeModulesTransaction:
       run's both-exist branch handles the leftover -- so this is a note, not a
       failure.
     * step failed and the (now clean) stash slot can be cleared: the backup is
-      renamed back and the failure becomes a no-op.
+      renamed back and the failure becomes a no-op. If the OS refuses that
+      rename, the backup stays, is named, and the exit code becomes the
+      restore-failed code, as below.
     * step failed but the partial tree at the stash slot will NOT clear: forcing
       the rename is how a partial tree ends up installed over a good backup.
       Leave BOTH, name them, and REPLACE the exit code with
@@ -247,7 +290,7 @@ class NodeModulesTransaction:
 
     def __enter__(self) -> "NodeModulesTransaction":
         if self.stash and self.backup and os.path.lexists(self.stash):
-            os.rename(self.stash, self.backup)
+            rename_with_retry(self.stash, self.backup)
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -262,8 +305,16 @@ class NodeModulesTransaction:
                     "was left at %s" % backup
                 )
         elif gone(stash):
-            os.rename(backup, stash)
-            emit("restored %s after a failed step" % stash)
+            try:
+                os.rename(backup, stash)
+            except OSError:
+                # The slot is clear but the rename back was refused (on Windows,
+                # a file in the backup another process holds). The backup is
+                # intact where it is, so this is the same restore failure.
+                emit("backup: %s" % backup)
+                self.rc = self.exit_restore_failed
+            else:
+                emit("restored %s after a failed step" % stash)
         else:
             emit("partial: %s" % stash)
             emit("backup: %s" % backup)
@@ -608,7 +659,7 @@ def main(argv: list[str] | None = None) -> int:
     reserved = frozenset(int(c) for c in args.reserved.split(",") if c.strip())
     frontend_labels = frozenset(s for s in args.frontend_labels.split(",") if s.strip())
 
-    reconcile_leftovers(steps, args.exit_tree_ambiguous)
+    reconcile_leftovers(steps, args.exit_tree_ambiguous, args.exit_restore_failed)
     return run_steps(
         steps,
         args.cwd,

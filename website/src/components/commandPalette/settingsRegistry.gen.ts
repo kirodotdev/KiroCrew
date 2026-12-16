@@ -2668,6 +2668,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1
   },
   {
+    "id": "computer-use.private-desktop",
+    "label": "Private desktop",
+    "labelKey": "pages.settings.computerUsePrivateDesktop.label",
+    "tab": "computer-use",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
     "id": "computer-use.screenshot-width",
     "label": "Screenshot width",
     "labelKey": "pages.settings.computerUsePanel.screenshot_width",
@@ -3050,6 +3058,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "decisions.nudge_wake.llm_model"
   },
   {
+    "id": "developer.pages-read-through-the-crew-api",
+    "label": "Pages read through the Crew API",
+    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
+    "hint": "An artifact's version list is read through the Crew API. It shows the same versions as before. Off: every page reads as it does today.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.phone-widgets",
     "label": "Phone widgets",
     "labelKey": "pages.developer.featurePreviewsTab.widgets",
@@ -3141,6 +3161,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Shared Crew",
     "labelKey": "sharedCrew.preview_title",
     "hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
+    "id": "developer.usage-limit-windows",
+    "label": "Usage limit windows",
+    "labelKey": "pages.developer.featurePreviewsTab.usage_limit_windows",
+    "hint": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3322,7 +3354,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "display.default-shell",
     "label": "Default shell",
     "labelKey": "pages.settings.displayPanel.terminal_shell",
-    "hint": "The shell the built-in terminal starts: an absolute path or a command on PATH. Empty uses the system default ($SHELL).",
+    "hint": "The shell the built-in terminal starts: an absolute path or a command on PATH. Empty uses $SHELL on macOS and Linux, and Windows PowerShell on Windows.",
     "tab": "display",
     "type": "input",
     "occurrence": 1,
@@ -3617,6 +3649,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "dashboard.milestones_enabled"
+  },
+  {
+    "id": "general.hide-pets-from-screen-capture",
+    "label": "Hide pets from screen capture",
+    "labelKey": "pages.settings.displayPanel.hide_pets_from_screen_capture",
+    "hint": "Keeps Crew Companion and Mochi out of screenshots, recordings and screen sharing. Turn this off if a pet does not appear on your display.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "settingId": "general.hide-pets-from-screen-capture"
   },
   {
     "id": "general.keep-running-in-the-background-after-closing-the-window",

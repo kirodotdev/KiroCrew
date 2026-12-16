@@ -98,6 +98,7 @@ def _specs(
 
     # Through the facade: this module is not one of the split ``mcp_*`` owners.
     from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+    from kiro_crew.mcp_gateway.folder_use import edition_per_chat
     from kiro_crew.mcp_gateway.rewriter import (
         UNPOOLABLE_SERVERS,
         _withheld_env_count,
@@ -122,8 +123,13 @@ def _specs(
         have["env_ids"] = set(have.get("env_ids", ())) | row["env_ids"]
         have["env_names"] = set(have.get("env_names", ())) | row["env_names"]
     out: dict[str, footprint.ServerSpec] = {}
+    edition_kept = edition_per_chat(tuple(rows))
     for name, row in rows.items():
-        can_stub = row["transport"] == "stdio" and name not in UNPOOLABLE_SERVERS
+        can_stub = (
+            row["transport"] == "stdio"
+            and name not in UNPOOLABLE_SERVERS
+            and name not in edition_kept
+        )
         # The same withheld-env test the servers endpoint applies, asked as
         # "would it pool once sharing is on", whatever the switch reads now.
         env_blocks = bool(

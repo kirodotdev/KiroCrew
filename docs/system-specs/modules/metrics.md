@@ -895,7 +895,7 @@ not PATCH-writable; the config view masks it).
 | `kirocrew.crew.export.lag` | histogram (ms) | — | Same module, `on_fold_advanced`; one observation per delivery an `_EXPORTERS` row actually handled, so the session-scoped deliveries for other folds that reach the same callback are not timed. Self-timing, so "the export is not slow" is read rather than asserted. SDK default boundaries for now — this instrument is deliberately absent from `_HISTOGRAM_BUCKETS_MS` until a real install's deliveries are measured. |
 | `kirocrew.crew.session.tree.depth` | counter | `depth` (closed: `0`, `1`, `2`, `3+`) | Same module, from the crew log's `otel_session_tree` fold; one add per session this process can prove is new to it, bucketed by that session's BIRTH depth as `session/opened.depth` recorded it (`crew_log/otel_session_tree_fold.py::depth_observation` / `depth_bucket`). A counter per bucket label rather than a histogram, so the distribution survives backends that do not keep explicit histogram buckets. A session whose depth could not be established (the tree unseeded, the reading `incomplete`, a creator cited with no log, a cycle) carries no `depth` and is left OUT of the distribution rather than defaulted to 0, roots included, so it is never censored on one side only. |
 | `kirocrew.crew.session.tree.child` | counter | `parent_kind` (the creator session's `agent_kind`, same closed set as `kirocrew.crew.session.started`), `nth` (closed: `1`, `2`, `3`, `4-7`, `8+`) | Same module and fold; one add per child session a creator makes, read from the `session/spawned` entries on the creator's own log. `nth` is the child's ordinal among its creator's children (`otel_session_tree_fold.py::nth_bucket_counts`). Creators with at least `k` children = the sum of adds at `nth >= k`, so the width distribution is read without waiting for a creator to end. Same never-over-count rule: a creator not provably new to this process is baselined on first sight. |
-| `kirocrew.crew.session.tree.roots` | gauge | — | `crew_log/otel_session_tree_roots.py::register_session_tree_gauge`, registered from `provider.py` beside `register_inventory_gauges` / `register_process_gauges` and so collected on the reader's own thread. How many roots in the folded session tree have at least one child — the count of trees that actually branch, read by folding the in-memory tree once per collection (bounded by `TREE_UNIT_CAP`). A reading the tree cannot give yields a gap, never a `0`, on the same condition the depth counter withholds an add. |
+| `kirocrew.crew.session.tree.roots` | gauge | — | `crew_log/otel_session_tree_roots.py::register_session_tree_gauge`, registered from `provider.py` beside `register_inventory_gauges` / `register_process_gauges` and so collected on the reader's own thread. How many roots in the folded session tree have at least one child — the count of trees that actually branch, read by folding the in-memory tree once per collection (bounded by `TREE_UNIT_CAP`). A child counts while it holds a log of its own or a child with a log hangs under it: the node a creator's `session/spawned` places for a child with no log (its first turn not run yet, or its history deleted) does not count on its own, so a conductor drops out once no session the folded tree places under it still has a log. A reading the tree cannot give yields a gap, never a `0`, on the same condition the depth counter withholds an add. |
 | `kirocrew.process.threads.python` | gauge | — | `metrics/process_gauges.py::register_process_gauges`, callbacks run only at reader collection (no polling threads). `threading.active_count()`. |
 | `kirocrew.process.threads.os` | gauge | — | Same module; `platform_compat.process_thread_count(os.getpid())` — OS-level count that catches native pools (ggml, grpc) invisible to `threading`. Linux-only; None elsewhere (gap, not zero). |
 | `kirocrew.process.open_fds` | gauge | — | Same module; delegates to `platform_compat.count_open_fds` (shared with gatewayd's zombie-diagnostic `fd_count`): `/proc/self/fd` or `/dev/fd` entry count minus the enumeration fd; Windows reports the kernel handle count (platform-dependent semantics). |
@@ -1107,9 +1107,10 @@ through a catch-all `View(instrument_type=Histogram)` has a ceiling sized for
 session startup, so a `kirocrew.turn.duration` sample (227589ms — an agent turn is a whole agent loop including tool
 round-trips and any wait on an interactive approval) lands in the `+Inf`
 overflow bucket. Since `_pct_from_buckets` can only report an overflow bucket's
-LOWER bound, the aggregator returns `p50 == p90 == 60000` — a ceiling artifact
+LOWER bound, the aggregator returns `p50 == p90`: both `60000`, or both the
+group's smallest sample once clipped into its exact `min`/`max` — an artifact
 presented as a real latency, while `mean`/`max` (exact, from `sum`/`max`) stay
-correct beside it. `p50 == p90` is the signature of this failure. Instruments in
+correct beside it. `p50 == p90` at or past the last bound is its signature. Instruments in
 this system span six orders of magnitude (sub-ms pooled acquires to multi-minute
 agent turns), so one array must sacrifice either fast-end resolution or slow-end
 truth.
@@ -1268,10 +1269,21 @@ coercion helper; gauges emit `kind: "gauge"` with `latest` (the newest sample,
 never a sum). Gauge samples are keyed per exporting shard PID so
 concurrent processes (gateway + MCP daemons) never collapse into one series: a
 single-PID window keeps the plain shape, a multi-PID window reports the newest
-process's reading as `latest` and a `pid=`-keyed `by_attr` breakdown. Malformed
+process's reading as `latest` and a `pid=`-keyed `by_attr` breakdown. Every gauge
+is observable, so each export cycle carries all of a process's current readings:
+`by_attr` lists only the sets each process reported in its newest cycle of that gauge
+(`telemetry_gauge_cycle.newest_cycle`), so a set with no current reading (a
+dictation provider switched away from, an MCP gateway class with no backend left
+or none it could measure) is not listed beside its replacement, while `latest`
+keeps the rule above. Malformed
 shard records degrade per-point (a garbage value skips that point, a garbage
 timestamp sorts oldest) rather than failing the endpoint. Percentiles are interpolated from bucket counts (made
-meaningful by the DELTA temporality + explicit-bucket View). Security: the
+meaningful by the DELTA temporality + explicit-bucket View), then clipped into the
+reported group's exact `min` and `max` when every data point in it carried an
+ordered pair and its buckets hold a count (`telemetry_percentile_range.clipped`):
+ten turns of 125-140 s in the (120 s, 180 s] bucket read inside the range their
+row prints, not a p50 of 150 s, and an estimate already inside that range is
+unchanged. The startup `daily` rows read the same `_Hist.stats()` figures. Security: the
 user-configurable `telemetry.local_dir` and each shard pass `validate_file_path`
 (sensitive-path check) before any read. Cross-process: metrics are emitted by
 the ACP/gateway processes, so reading the durable shards is the only correct
@@ -1409,7 +1421,7 @@ Each row (`_build_token_record`) carries:
 | `transcript` | str | the key of the transcript the dashboard tab writes to (`slot_history_key(slot)`). A tab linked to another session (a task review, a workflow, a cron run) writes under a key its slot name cannot reach, and the row is the one record that outlives the tab, so this is how the Telemetry card finds a closed tab's transcript. Written by the dashboard's two write sites (the complete path and the abnormal-end seam); every other writer leaves the key off, and rows written before the field have none |
 | `harness` | str | the effective harness of the session the turn ran on, in the `kirocrew.harness` vocabulary (`metrics.harness.harness_of(model_source)`, the same value that labels the turn samples): `kiro`, `kas`, `codex`, …, or `claude_code` on the Claude Code seam. It is what tells a Codex turn from a kiro-cli one, since both record `provider: acp`; Session Activity counts sessions by it (`usage_store._SHARD_COUNTED_HARNESSES`). Written by every writer that passes `model_source`; a writer that passes none, an unresolved harness (`unknown`), and rows written before the field leave the key off |
 | `acp_session_id` | str | the ACP session the turn ran in (`crew_log.emit_state.session_id_of(model_source)`): one per conversation, where a cron job, a heartbeat or a channel thread reuses one `slot` for every run. Session Activity keys a row-counted session by it first (`usage_sessions._shard_sessions`). Written by every writer that passes `model_source`; a provider with no session yet, a writer that passes none, and rows written before the field leave the key off |
-| `tool_calls` | int | how many tool calls the turn ran (`usage.read_tool_calls(model_source)`: the length of the provider's per-turn `last_prompt_stats.tool_calls`). Session Activity adds it up per row-counted session, so a KAS session keeps its tool calls once the engine deletes its record. Written by every writer that passes `model_source`; a provider with no per-turn stats, a writer that passes none, and rows written before the field leave the key off |
+| `tool_calls` | int | how many tool calls the turn ran (`usage.read_tool_calls(model_source)`: the length of the provider's per-turn `last_prompt_stats.tool_calls`, which `AcpClient` fills and, on a shared runtime, `AcpSessionHandle`; the handle counts each call the session's own `tool_call` frames open once, so a frame repeating an id the turn counted, a native child's call, an ownerless fan-out copy and a sub-agent spawn the chat shows as the child's card add none). Session Activity adds it up per row-counted session, so a KAS session keeps its tool calls once the engine deletes its record. Written by every writer that passes `model_source`; a provider with no per-turn stats, a writer that passes none, and rows written before the field leave the key off |
 | `reasoning_effort` | str | the reasoning effort the turn's caller asked its session for, under the name the chat slot and the sub-agent run record keep it. A dashboard chat turn writes the level its allocation carried at admission (`turn_stats._turn_effort`), so a level picked while the reply streams, which the session takes at the next turn, is on the next turn's row; a sub-agent run writes its per-spawn level when it is one the gateway knows (`get_reasoning_effort_values`). It is what was asked: a level a model does not offer is not what ran, and a level that comes from configuration alone (a crew's own, the `agent.role_efforts` pin, a workspace default) is not on the row. Every other writer, a turn that named no level, and rows written before the field leave the key off. Read by `kirocrew usage --by effort` (`usage_series._row_from`), which groups a row by it only when it has a level's shape (`chat_persistence._SAFE_EFFORT_RE`); any other value is unattributed |
 
 The `surface` / `agent` / `context_used` / `context_window` / `context_sum` fields and
@@ -2591,7 +2603,13 @@ output, file paths, MCP server or tool names, exception messages, span events.
 Always on and independent of `telemetry.traces_enabled`. `watched` wraps the same
 two stream functions as `traced` and times the turn from Crew's side: start, first
 event, first model output (text, thought or tool call), the longest silence while
-no tool runs and no user ask is open, and the end. A normal turn writes nothing. A
+no tool runs and no user ask is open, and the end. A frame the shared runtime
+fanned out to every session on its process (`runtime_global`: the sub-agent
+roster, or an ownerless compaction, clear, agent-switch or steer echo) names no
+owner, so for every recipient, the session it came from included, it neither ends
+a silence nor counts as the turn's first event or in its event count. An MCP
+registration frame is read whatever that flag says, since it also marks a lone
+session's own sessionless frame. A normal turn writes nothing. A
 turn logs one WARNING line, `turn-anomaly <json>`, when its first
 output took over `FIRST_OUTPUT_SLOW_SECS` (30 s) or never came on a turn that ran
 that long, its first output came in time but its first visible output (a text chunk

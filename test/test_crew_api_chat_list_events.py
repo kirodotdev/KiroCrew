@@ -14,7 +14,6 @@ import ast
 import asyncio
 import inspect
 import json
-import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -401,6 +400,31 @@ def test_an_unreadable_grant_record_still_tells_the_owner(log, store, clock, mon
     world.put(_row("c2", 2))
     world.compare(book)
     assert [kind for kind, _d in _brief(_lines(log))] == ["chat.created"]
+
+
+@pytest.mark.parametrize("revoked", ["before_its_marker", "before_its_line"])
+def test_a_line_written_after_a_revoke_leaves_no_file_of_the_grant(
+    log, store, clock, monkeypatch, revoked
+) -> None:
+    store._instance_events = log
+    grant = _grant(store, clock)["grant_id"]
+    if revoked == "before_its_marker":
+        read = store.chat_list_readers
+
+        def read_then_revoke() -> list[str]:
+            found = read()
+            assert store.revoke_grant(grant, caller=OWNER_ID)
+            return found
+
+        monkeypatch.setattr(store, "chat_list_readers", read_then_revoke)
+    readers = list_events._readers()
+    if revoked == "before_its_line":
+        assert store.revoke_grant(grant, caller=OWNER_ID)
+    assert grant in readers.keys
+    assert list(log._dir().glob(f"{grant}.*")) == []
+    list_events._write(list_events.CHAT_CREATED, readers.keys, chat=_chat("c1"), status="idle")
+    assert list(log._dir().glob(f"{grant}.*")) == []
+    assert _brief(_lines(log))[-1] == ("chat.created", {"chat": _chat("c1"), "status": "idle"})
 
 
 # -- the sources that write a chat event -----------------------------------------------
@@ -1635,22 +1659,29 @@ _MANY = 1000
 
 
 def test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once(
-    log, tmp_path, monkeypatch
+    log,
 ) -> None:
     from kiro_crew.dashboard.crew_api_event_records import MAX_FILE_BYTES
 
     # The stream already near full: what retention keeps is the newest half of it.
-    # Filling it takes some 35,000 appends. Each syncs to disk, which on a busy
-    # disk is slow enough to pass the test timeout, so the filling skips the sync.
-    # The burst under test below syncs every event as the product does.
+    # It takes some 35,000 filler lines. One announce gives the line's shape; the
+    # filler lines are built from it and written in one store, which replaces that
+    # line. An announce per line opens the growing file each time, and where
+    # Windows Defender scans each open that filling alone passes the test timeout.
+    # The burst under test below appends and syncs every event as the product does.
     filler = {"chat": "chat_" + "f" * 32, "turn": 1, "result": "completed"}
+    log.announce("chat.turn.completed", None, keys=(OWNER_STREAM,), **filler)
+    [shape] = log._lines(OWNER_STREAM)
+    lines, size = [], 0
+    while size < MAX_FILE_BYTES - 64 * 1024:
+        line = {**shape, "seq": len(lines) + 1, "event_id": f"evt_{len(lines) + 1:032x}"}
+        lines.append(line)
+        size += len((json.dumps(line) + "\n").encode("utf-8"))
+    log._store(OWNER_STREAM, lines)
     path = log.directory / f"{OWNER_STREAM}.jsonl"
-    with monkeypatch.context() as unsynced:
-        unsynced.setattr(os, "fsync", lambda _fd: None)
-        while not path.exists() or path.stat().st_size < MAX_FILE_BYTES - 64 * 1024:
-            for _ in range(500):
-                log.announce("chat.turn.completed", None, keys=(OWNER_STREAM,), **filler)
+    assert path.stat().st_size == size
     recent = log.events_after(OWNER_STREAM, None, 0)["latest_seq"]
+    assert recent == len(lines)  # every filler line was read back as an event
     before = path.stat().st_size
 
     world = _World(*(_row(f"m{i}", i % 60) for i in range(_MANY)))
@@ -1658,6 +1689,7 @@ def test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once(
     world.compare(book)
 
     page = log.events_after(OWNER_STREAM, recent, 1000)  # no Resync: the cursor holds
+    assert page["oldest_seq"] > 1  # retention dropped the oldest filler lines
     burst = [line for line in page["events"] if line["type"] == "chat.created"]
     assert len(burst) == _MANY
     sizes = [len((json.dumps(line) + "\n").encode("utf-8")) for line in burst]

@@ -136,6 +136,60 @@ class TestTimedDecorator:
         assert "coroutine" in str(exc.value)
 
 
+class TestVectorStoreSearchTiming:
+    @pytest.mark.parametrize("resident", [True, False], ids=["resident", "per-call-scan"])
+    def test_an_episodic_search_is_one_observation_not_one_per_candidate(
+        self, rec, tmp_path, monkeypatch, resident
+    ):
+        """The relevance gate runs once per candidate row on the per-call scan. Timing
+        the gate recorded one observation per row, each paying the attribute redaction
+        under the GIL, so concurrent session-start builds of a large store queued
+        behind each other for minutes."""
+        from kiro_crew import vector_memory as vm
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        if not resident:
+            monkeypatch.setattr(vm, "_EPISODIC_SCORING_MAX_BYTES", 16)
+        store = VectorMemoryStore(db_path=tmp_path / "memory.db", embedding_dim=4)
+        store.init()
+        try:
+            axes = ([1, 0.9, 0, 0], [1, 0, 0.9, 0], [1, 0, 0, 0.9], [1, -0.9, 0, 0])
+            for i, vector in enumerate(axes):
+                text = f"Release note {i}: ship builds from the release branch only."
+                assert store.write_episodic(text, embedding=vector)
+            rec.calls.clear()
+            hits = store.search_episodic([1.0, 0.0, 0.0, 0.0], "release", relevance_filter=True)
+            assert len(hits) == len(axes)
+            searches = [
+                c for c in rec.calls if c[2]["store"] == "vector" and c[2]["op"] == "search"
+            ]
+            assert len(searches) == 1
+        finally:
+            store.close()
+
+    def test_a_recall_search_is_one_observation(self, rec, tmp_path):
+        """A recall's search on the V1 store checks the query's space, then runs the V1
+        scan inside the same timed call; passing through the timer again would count
+        one search twice."""
+        from kiro_crew.vector_memory import VectorMemoryStore
+        from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
+
+        store = VectorMemoryStore(db_path=tmp_path / "memory.db", embedding_dim=4)
+        store.init()
+        try:
+            assert store.algorithm_version == "v1"
+            assert store.write_episodic("ship from the release branch", embedding=[1, 0, 0, 0])
+            rec.calls.clear()
+            query = _RecallQuery([1.0, 0.0, 0.0, 0.0], None, None)
+            assert store.search_episodic(query_text="release", recall_query=query)
+            searches = [
+                c for c in rec.calls if c[2]["store"] == "vector" and c[2]["op"] == "search"
+            ]
+            assert len(searches) == 1
+        finally:
+            store.close()
+
+
 class TestBucketRegistration:
     def test_the_histogram_has_explicit_buckets(self):
         """A histogram missing from the registry silently falls back to OTEL's

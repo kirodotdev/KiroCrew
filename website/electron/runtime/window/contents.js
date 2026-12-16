@@ -59,6 +59,9 @@ function setupWindowContents(deps, win, windowBackendUrl) {
     // A replaced renderer reads the font size captured in webPreferences above,
     // which predates any pick the user has made since. Re-push it per load.
     (0, deps.trackFontSizeChrome)(view);
+    // A remote-crew pane that fails to load a document cannot say so itself;
+    // the dashboard hears it from here (pane-load-failure.js).
+    (0, deps.relayPaneLoadFailures)(view.webContents);
 
     // Teardown order is load-bearing: no embedded view may outlive the page it
     // is composited over. Close the dashboard WebContents only after releasing

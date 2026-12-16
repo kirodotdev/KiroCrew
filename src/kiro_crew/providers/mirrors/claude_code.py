@@ -93,7 +93,11 @@ class ClaudeCodeMirror(AgentConfigMirror):
                 "`mcpServers.<name>.disabledTools` becomes permissions.deny rules "
                 "(`mcp__<server>__<tool>`) in settings.local.json. It cannot ride "
                 "along in the mcpServers array, and dropping a restriction while "
-                "still forwarding the server it narrows would widen the surface",
+                "still forwarding the server it narrows would widen the surface. "
+                "An `excludedTools` entry `@builtin/<Name>` naming a Claude Code "
+                "built-in as Claude Code spells it (a plain name starting with a "
+                "capital letter) becomes a bare "
+                "`<Name>` rule there",
             ),
             Concern.AUTO_APPROVE: Ruling(
                 _D.WITHHELD,

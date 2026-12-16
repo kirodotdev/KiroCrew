@@ -645,9 +645,11 @@ async def apply_terminal_enabled(
     new shell. An attached socket gets the shell-exited close, so its tab closes
     rather than redials. A reservation (``None``) has no shell yet and is skipped: its
     opener reads the switch again once it publishes a shell or puts back one it displaced.
+    The answer is stored too: a re-read that cannot read the file keeps it.
     """
+    _enabled_cache[0] = _terminal_enabled(terminal_cfg)
     _enabled_cache[1] = float("-inf")
-    if _terminal_enabled(terminal_cfg):
+    if _enabled_cache[0]:
         return
     for sid, sess in list(registry.items()):
         # Earlier teardown can yield to DELETE, the sweep, or a shell exit.

@@ -104,8 +104,9 @@ class TestTheMeasurement:
         resp = _bundle_session_new()
         assert "models" not in resp
         assert "availableModels" not in resp
-        # From 0.66.157 the response carries the same select the update does.
-        assert [r["model_name"] for r in catalog.catalog_rows_from_session(resp)] == ["auto"]
+        # On 0.66.173, as on 0.66.117 and 0.66.127, only the update carries the
+        # select (0.66.157 put it in the response as well).
+        assert catalog.catalog_rows_from_session(resp) == []
         select = _bundle_model_select()
         assert "models" not in select
         rows = catalog.catalog_rows_from_session(select)

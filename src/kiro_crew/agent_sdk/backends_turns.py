@@ -160,7 +160,7 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``injected``; the model's next request carried the tool result and then the steered
 # text, and the turn ended ``end_turn``.
 #
-# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.7.0, driven through
+# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.8.0, driven through
 # Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
 # has no steer verb, and a second ``session/prompt`` lands in its turn queue as a new
 # turn after the running one, so no request reaches the turn; the steer bypasses the
@@ -296,22 +296,22 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # lane's pin): without it a session held at 50k tokens over three turns never
 # compacted.
 #
-# goose is a member on a LIVE capture, measured on goose 1.61.1. Driven over four turns,
-# its ``usage_update.used`` climbed 1172 -> 1248 -> 1324 -> 1400. A ``/compact`` prompt then
-# answered ``Compaction complete`` inside the turn, read ``used: 69``, and returned
+# goose is a member on a LIVE capture, measured on goose 1.62.0. Driven over four turns,
+# its ``usage_update.used`` climbed 1167 -> 1241 -> 1315 -> 1390. A ``/compact`` prompt then
+# answered ``Compaction complete`` inside the turn, read ``used: 68``, and returned
 # ``stopReason: end_turn`` with no status frame after it. The next ORDINARY turn read
-# 1274, below the pre-compact peak. The drive is committed as evidence:
+# 1265, below the pre-compact peak. The drive is committed as evidence:
 # ``test/fixtures/acp_frames/goose/compact-live.jsonl``. Its source agreed before the
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
 #
-# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.7.0, taken with
+# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.8.0, taken with
 # ``scripts/capture_acp_compaction.py`` and a locally served model named in pi's own
 # ``models.json``. Over four ordinary turns its ``usage_update.used`` climbed
-# 13435 -> 25475 -> 37515 -> 49555. A ``/compact`` prompt then answered pi's own
+# 13388 -> 25408 -> 37428 -> 49449. A ``/compact`` prompt then answered pi's own
 # ``Compaction completed`` chunk and returned ``stopReason: end_turn`` with no
 # ``usage_update`` and no status frame after it, and the next ORDINARY turn -- which
-# added another ~12k-token prompt -- read 13497, below the pre-compact peak. The
+# added another ~12k-token prompt -- read 13450, below the pre-compact peak. The
 # drive is committed as evidence: ``test/fixtures/acp_frames/pi/compact-live.jsonl``.
 # The source agrees: pi-acp intercepts ``/compact`` in ``prompt()``, awaits
 # ``session.proc.compact(...)`` and returns ``{ stopReason: "end_turn" }``.
@@ -477,7 +477,7 @@ ACP_BACKENDS_INLINE_COMPACTION = frozenset(
 
 # Inline-compaction members whose compaction pair may arrive UNMARKED, and so are
 # read by ``_dispatch.CODEX_COMPACTION_TITLE`` on a ``think`` call plus the start's
-# ``toolCallId``. codex is the member: codex-acp 2.12.1 sends the pair with no
+# ``toolCallId``. codex is the member: codex-acp 2.13.0 sends the pair with no
 # ``_meta``, captured in ``test/fixtures/acp_frames/codex/compact-live.jsonl``.
 # Every other member is read by the marker alone, so its own ``think`` call with
 # that title is never taken for a compaction.
@@ -1061,7 +1061,7 @@ ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR = frozenset({ACP_BACKEND_CLAUDE})
 # claude, opencode, goose, codex and antigravity as token counts on the ``session/prompt``
 # result's ``usage`` (acp_frames/claude/session.jsonl, acp_frames/opencode/session-live.jsonl,
 # acp_frames/goose/turn-live.jsonl, acp_frames/codex/session-live.jsonl,
-# acp_frames/antigravity/turn-live-tools.jsonl). codex-acp 2.12.1
+# acp_frames/antigravity/turn-live-tools.jsonl). codex-acp 2.13.0
 # answers ``usage: null`` on a turn the provider refused (acp_frames/codex/turn-usage-null-live.jsonl,
 # an HTTP 503), which ``parse_prompt_token_usage`` reads as no counts.
 ACP_BACKENDS_REPORT_USAGE = frozenset(

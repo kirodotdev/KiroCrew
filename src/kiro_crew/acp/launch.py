@@ -64,6 +64,7 @@ from kiro_crew.env import (
     append_mcp_path_dirs,
     describe_search_path,
     mise_data_dir,
+    mise_data_dirs,
 )
 from kiro_crew.mcp_gateway.runtime_confinement import stricter_tier
 from kiro_crew.platform.interfaces import SpawnIdentity
@@ -215,28 +216,52 @@ def _mise_node_installs_dir() -> Path:
     return Path(mise_data_dir(str(Path.home()))) / "installs" / "node"
 
 
+def _mise_node_installs_dirs() -> tuple[Path, ...]:
+    """Every mise Node installs dir, :func:`_mise_node_installs_dir` first.
+
+    The others come from :func:`kiro_crew.env.mise_data_dirs`: on Windows without
+    ``MISE_DATA_DIR`` / ``XDG_DATA_HOME``, the folder mise used there before
+    ``%LOCALAPPDATA%\\mise``.
+    """
+    older = mise_data_dirs(str(Path.home()))[1:]
+    return (_mise_node_installs_dir(), *(Path(d) / "installs" / "node" for d in older))
+
+
 def _resolve_node_for_script(script_path: str) -> str | None:
     """Derive the correct node binary for a script installed under mise.
 
-    If *script_path* lives under mise's Node installs dir (see
-    :func:`_mise_node_installs_dir` — honours ``MISE_DATA_DIR`` /
-    ``XDG_DATA_HOME``), return the co-located ``bin/node``.  This avoids
-    reliance on shim resolution which requires mise global config and a
-    cooperative cwd.
+    If *script_path* lives under one of mise's Node installs dirs (see
+    :func:`_mise_node_installs_dirs` — honours ``MISE_DATA_DIR`` /
+    ``XDG_DATA_HOME``), return the co-located ``bin/node``, or on Windows the
+    version folder's own ``node.exe``.  This avoids reliance on shim
+    resolution which requires mise global config and a cooperative cwd.
+
+    On Windows a file there with a runnable suffix (a ``.cmd`` launcher, say;
+    see ``platform_compat.is_executable_file``) gets ``None``: node cannot run it.
 
     Resolves both $HOME and the script path to real paths to handle
     a home directory reached through a symlink (a home under a mounted volume).
     """
     resolved = Path(script_path).resolve()
-    mise_installs = _mise_node_installs_dir().resolve()
-    try:
-        rel = resolved.relative_to(mise_installs)
-        version_dir = mise_installs / rel.parts[0]
-        node_bin = version_dir / "bin" / "node"
-        if platform_compat.is_executable_file(node_bin):
-            return str(node_bin)
-    except (ValueError, IndexError):
-        pass
+    for installs in _mise_node_installs_dirs():
+        mise_installs = installs.resolve()
+        try:
+            version_dir = mise_installs / resolved.relative_to(mise_installs).parts[0]
+            break
+        except (ValueError, IndexError):
+            continue
+    else:
+        return None
+    if platform_compat.IS_WINDOWS:
+        if platform_compat.is_executable_file(resolved, platform_name="win32"):
+            return None
+        node_exe = version_dir / "node.exe"
+        if platform_compat.is_executable_file(node_exe, platform_name="win32"):
+            return str(node_exe)
+        return None
+    node_bin = version_dir / "bin" / "node"
+    if platform_compat.is_executable_file(node_bin):
+        return str(node_bin)
     return None
 
 
@@ -306,13 +331,15 @@ def _resolve_node_adapter_argv(
     bin_name: str,
     override_env: str,
     vendored_entry: Callable[[], str | None],
+    package_entry: Path,
 ) -> tuple[list[str] | None, str]:
     """Find a Node stdio adapter's entry and the PATH searched for it.
 
     ONE ladder for every adapter published as an npm package -- claude-agent-acp,
     codex-acp and pi-acp today -- so an operator debugging one is debugging all of
-    them, and a harness added later is one call with three arguments rather than a
-    fourth copy. The first item is argv suitable for subprocess use
+    them, and a harness added later is one call with four arguments rather than a
+    fourth copy. *package_entry* is the adapter's entry script inside its package
+    (``<package>/dist/index.js``). The first item is argv suitable for subprocess use
     (``["node", "script.js"]`` or ``["/path/to/binary"]``), or ``None`` when nothing
     was found; the second is the PATH searched at the last rung. Node is resolved
     explicitly rather than left to a ``#!/usr/bin/env node`` shebang, which fails
@@ -332,6 +359,12 @@ def _resolve_node_adapter_argv(
       4. Direct glob under mise installs (fallback if mise exec fails), the
          highest numbered Node version first.
       5. Augmented PATH (includes mise shims, nvm, fnm, volta, npm -g).
+
+    On Windows a candidate that is the ``.cmd`` shim ``npm i -g`` wrote for the
+    adapter (:func:`_npm_windows_shim_target`) is never returned: the argv is the
+    script it launches under the ``node.exe`` beside it, as the shim itself would
+    pick, else under the ``node`` Crew finds on PATH. With no node, the candidate is
+    skipped.
     """
     # Read through the client at call time: its unit tests rebind
     # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``, and that rebind has
@@ -361,9 +394,10 @@ def _resolve_node_adapter_argv(
     # Fallback: search mise installs directory directly (handles case where
     # `mise which` fails due to missing global config in daemon context).
     # Highest numbered version first (``env._node_version_key``), an alias
-    # folder such as ``lts-iron`` below every numbered one.
-    mise_installs = _mise_node_installs_dir()
-    if mise_installs.is_dir():
+    # folder such as ``lts-iron`` below every numbered one; one per installs dir.
+    for mise_installs in _mise_node_installs_dirs():
+        if not mise_installs.is_dir():
+            continue
         for bin_path in sorted(
             mise_installs.glob("*/bin/" + bin_name),
             key=lambda p: _node_version_key(p.parent.parent.name),
@@ -381,6 +415,17 @@ def _resolve_node_adapter_argv(
         candidates.append(on_path)
 
     for script in candidates:
+        shim_target = (
+            _npm_windows_shim_target(script, bin_name, package_entry)
+            if platform_compat.IS_WINDOWS and Path(script).suffix.casefold() in (".cmd", ".bat")
+            else None
+        )
+        if shim_target:
+            beside = Path(script).parent / "node.exe"
+            shim_node = str(beside) if beside.is_file() else shutil.which("node", path=search_path)
+            if shim_node:
+                return [shim_node, str(Path(shim_target).resolve())], search_path
+            continue
         resolved = str(Path(script).resolve())
         node = _resolve_node_for_script(resolved)
         if node:

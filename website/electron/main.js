@@ -62,6 +62,7 @@ const { createInstallSplash } = require("./runtime/update/install-splash");
 const { reregisterBundleIfManaged } = require("./mac-launch-services");
 const { initNativeLogging } = require("./native-logging");
 const { watchSessionLock } = require("./session-lock");
+const { watchDisplayJournal } = require("./display-journal");
 const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
@@ -70,7 +71,7 @@ const { isRelaunching, watchRelaunch } = require("./relaunch-intent");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
 const { exitImmersiveModes } = require("./blocking-prompt");
 const { createMetricsRecorder } = require("./perf-metrics");
-const { initMochi, shutdownMochi } = require("./mochi/index");
+const { initMochi, shutdownMochi, setMochiContentProtection } = require("./mochi/index");
 const { borrowSessionToken, sessionCookieHeader } = require("./mochi-session-token");
 const { createAppWindowHost } = require("./app-window-host");
 const { clearCacheOnUpgrade } = require("./upgrade-cache");
@@ -79,6 +80,7 @@ const {
   shutdownCrewCompanion,
   suspendCrewCompanion,
   resumeCrewCompanion,
+  setCrewCompanionContentProtection,
 } = require("./crew-companion/index");
 const { hostsDashboard, openDashboardSession } = require("./dashboard-session");
 // A session opened from outside the dashboard (a Crew Companion notification, an
@@ -119,6 +121,7 @@ const {
 } = require("./shell-bundle-watch");
 const { createWindowLifecycle } = require("./window-lifecycle");
 const { createIpcRegistrar } = require("./ipc-registrar");
+const { createPetContentProtection } = require("./pet-content-protection");
 const { registerSignInAgain } = require("./sign-in-again");
 const { registerComputerUseGrant } = require("./computer-use-grant");
 const { createDownloadExpectations } = require("./download-expectations");
@@ -178,6 +181,8 @@ const store = new Store({
     // Only true hides a minimized window, and only while a tray icon can bring
     // it back. See minimize-to-tray.js.
     minimizeToTray: false,
+    // Only false lets screen capture see the desktop pets. See pet-content-protection.js.
+    petContentProtection: true,
     linuxFrameless: null,
     // Written by gpu-crash-fallback.js when the GPU process dies at startup;
     // read before Chromium initializes on the next launch.
@@ -327,7 +332,8 @@ let isQuitting = false;
 // and chat trust it keeps across every other exit. An update's quit and the OS
 // ending the session are not one. On macOS and Linux powerMonitor's `shutdown` says
 // the OS is ending it (watched once the app is ready); on Windows `before-quit` is
-// not emitted for a shutdown, restart or log off at all.
+// not emitted for a shutdown, restart or log off at all. The managed update lane
+// reads `osSessionEnding` too: a session end's quit runs no update command.
 let quittingForUpdate = false;
 let osSessionEnding = false;
 // A relaunch (GPU fallback, update Restart now, the dashboard relaunch, a managed
@@ -506,7 +512,8 @@ if (!app.requestSingleInstanceLock()) {
 
   // Chromium reads the integrated-auth allowlist at network-service start, so
   // an edition's baked allowlist must reach the command line before app ready.
-  // The public build bakes none and this appends nothing.
+  // The public build bakes none and this appends nothing; Windows then follows
+  // its security-zone policy (see auth-allowlist.js).
   applyAuthServerAllowlist({
     appendSwitch: (name, value) => app.commandLine.appendSwitch(name, value),
     log: glog,
@@ -690,6 +697,17 @@ windows = createWindowLifecycle({
   desktopSharing,
 });
 
+// Read before any pet overlay opens, so the first ones already follow the setting.
+const petContentProtection = createPetContentProtection({
+  store,
+  apply: (on) => {
+    setCrewCompanionContentProtection(on);
+    setMochiContentProtection(on);
+    appWindowHost?.setOverlayContentProtection(on);
+  },
+  log: glog,
+});
+
 const ipcRegistrar = createIpcRegistrar({
   electron,
   store,
@@ -706,6 +724,8 @@ const ipcRegistrar = createIpcRegistrar({
   readInternalSecret,
   fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
   cookieHeader: sessionCookieHeader,
+  petContentProtection,
+  isOsSessionEnding: () => osSessionEnding,
 });
 
 /**
@@ -843,6 +863,21 @@ app.whenReady().then(async () => {
     watchSessionLock(electron.powerMonitor, () => electron.BaseWindow.getAllWindows(), glog);
   } catch (error) {
     glog("power: could not watch for screen lock: " + (error && error.message));
+  }
+
+  // Which displays existed and where the main window was at each sleep, wake,
+  // lock and display change: without it a window left blank by a wake on
+  // other displays leaves nothing in the log to read.
+  try {
+    watchDisplayJournal({
+      platform: process.platform,
+      powerMonitor: electron.powerMonitor,
+      screen: electron.screen,
+      getMainWindow: () => windows.getMainWindow(),
+      log: glog,
+    });
+  } catch (error) {
+    glog("display: could not watch power and display events: " + (error && error.message));
   }
 
   // Chromium has opened `--log-file` by now, so this is the moment the live log's
@@ -1055,6 +1090,9 @@ app.whenReady().then(async () => {
     hostStores: { gatewayStore: store, prefsStore: appWindowPrefsStore },
   });
   const appWindowDisplays = path.join(app.getPath("userData"), "app-window-displays.json");
+  // Both app-list pollers keep every 5 s tick while a shell window is focused, so an
+  // app turned on from the dashboard shows at once, and slow down otherwise.
+  const shellWindowFocused = () => electron.BaseWindow.getFocusedWindow() !== null;
   try {
     initCrewCompanion({
       backendUrl: BACKEND_URL,
@@ -1068,6 +1106,7 @@ app.whenReady().then(async () => {
       surfaceApp: SURFACE_APP,
       userDataDir: app.getPath("userData"),
       displayMemoryPath: appWindowDisplays,
+      userActive: shellWindowFocused,
     });
   } catch (error) {
     glog("crew-companion: init failed — " + (error && error.message));
@@ -1088,6 +1127,8 @@ app.whenReady().then(async () => {
       // Which crew each app's windows show is this computer's choice, kept by the shell.
       gatewayStore: store,
       prefsStore: appWindowPrefsStore,
+      userActive: shellWindowFocused,
+      overlayContentProtection: petContentProtection.get(),
     });
     appWindowHost.start();
   } catch (error) {

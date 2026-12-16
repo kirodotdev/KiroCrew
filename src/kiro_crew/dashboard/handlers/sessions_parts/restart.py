@@ -159,8 +159,8 @@ async def _restart_mcp_broker(request: web.Request) -> tuple[bool | None, list[s
     sharing switch requires: an app token or an internal caller relaunches the
     chats and leaves the broker alone. Unlike the session reset, this does cut
     work in flight: a busy chat's open call to a shared server fails, and its
-    stub reconnects to the new daemon for the next call (the confirm already
-    says a reply in progress stops).
+    stub reconnects to the new daemon for the next call (the confirm says
+    in-flight shared MCP calls fail).
 
     A broker that failed to start (``_mcp_gateway_down``: shared servers are
     served and no manager is up, whether its start is retried or the rewriter

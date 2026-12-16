@@ -217,8 +217,104 @@ def write_json_atomic(path: Path, payload: Any) -> None:
 
 
 def read_json(path: Path, default: Any = None) -> Any:
-    """Read JSON, returning ``default`` on a missing or corrupt file."""
-    return read_json_or(path, default, logger=logger, what="auto-improvement record")
+    """Read JSON, returning ``default`` on a missing or corrupt file.
+
+    A dict ``default`` also means "an object is expected": a well-formed file holding
+    a list or scalar reads as ``default``, not as something callers would ``.get()`` on.
+    """
+    data = read_json_or(path, default, logger=logger, what="auto-improvement record")
+    if isinstance(default, dict) and not isinstance(data, dict):
+        return default
+    return data
+
+
+class RecordUnreadable(Exception):
+    """A record that exists but cannot be read as a JSON object.
+
+    ``damaged`` is True when the bytes were read but are not a JSON object
+    (safe to copy aside); False when the file could not be opened at all.
+    """
+
+    def __init__(self, path: Path, reason: str, *, damaged: bool) -> None:
+        super().__init__(f"{path.name} is unreadable: {reason}")
+        self.path = path
+        self.damaged = damaged
+
+
+def read_json_for_update(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+    """Read the base of a read-modify-write: only an absent file gives ``default``.
+
+    ``read_json`` answers the default for a damaged or unreadable file, which is right
+    for display but wrong as the base of a rewrite: the save would replace the file
+    with only the keys it sends. Raises ``RecordUnreadable`` for any other failure.
+    """
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return dict(default)
+    except OSError as exc:
+        raise RecordUnreadable(path, type(exc).__name__, damaged=False) from exc
+    except ValueError as exc:
+        raise RecordUnreadable(path, "not UTF-8 text", damaged=True) from exc
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise RecordUnreadable(path, "not valid JSON", damaged=True) from exc
+    if not isinstance(value, dict):
+        raise RecordUnreadable(path, "not a JSON object", damaged=True)
+    return value
+
+
+def read_json_for_rewrite(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+    """``read_json_for_update``, but a DAMAGED file is first copied aside and then
+    read as ``default``, so the rewrite that follows cannot destroy its only copy.
+
+    A file that cannot be opened at all still raises: there is nothing safe to copy.
+    """
+    try:
+        return read_json_for_update(path, default)
+    except RecordUnreadable as exc:
+        if not exc.damaged:
+            raise
+        try:
+            kept = keep_unreadable_copy(path)
+        except OSError as copy_exc:
+            raise RecordUnreadable(path, "could not copy it aside", damaged=False) from copy_exc
+        logger.warning("%s was damaged; its bytes are kept in %s", path.name, kept.name)
+        return dict(default)
+
+
+def keep_unreadable_copy(path: Path) -> Path:
+    """Copy ``path``'s bytes to the first free ``<name>.unreadable[.N]`` beside it.
+
+    The destination is created exclusively, so a planted file or symlink there is
+    never followed or overwritten: that name is skipped.
+    """
+    # Never copy through a symlink: it could point at a file the owner never meant
+    # to duplicate. O_NOFOLLOW covers POSIX; is_symlink also covers Windows.
+    if path.is_symlink():
+        raise OSError(f"{path.name} is a symlink")
+    src = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(src, "rb") as handle:
+        data = handle.read()
+    # O_BINARY: on Windows a text-mode descriptor would rewrite every LF as CRLF.
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    for n in range(100):
+        dest = path.with_name(path.name + (".unreadable" if n == 0 else f".unreadable.{n}"))
+        try:
+            fd = os.open(dest, flags, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        return dest
+    raise FileExistsError(f"no free {path.name}.unreadable name")
 
 
 # ── chat-session records (requirement 3) ─────────────────────────────────────
@@ -248,7 +344,8 @@ def save_session(key: str, patch: dict[str, Any]) -> dict[str, Any]:
     A merge rather than a write so a caller can touch one field (e.g. bump
     ``updated_at`` on resume) without having to resend the whole record.
     """
-    current = load_session(key) or {"key": key}
+    # A damaged record is kept aside, never silently rebuilt over.
+    current = read_json_for_rewrite(session_path(key), {"key": key})
     current.update({k: v for k, v in patch.items() if v is not None})
     write_json_atomic(session_path(key), current)
     return current

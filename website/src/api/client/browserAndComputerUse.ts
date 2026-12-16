@@ -131,8 +131,38 @@ export type ComputerUseSetupState =
   | 'error'
 
 /** Actions `POST /api/computer-use/setup` accepts. None of them turns the feature
- *  on: that stays the keystone enable behind `PUT /api/computer-use/config`. */
-export type ComputerUseSetupAction = 'install' | 'verify' | 'restart_driver' | 'reset' | 'use_builtin_driver'
+ *  on: that stays the keystone enable behind `PUT /api/computer-use/config`. The
+ *  private desktop's Start and Stop write only its own keystone key. */
+export type ComputerUseSetupAction =
+  | 'install'
+  | 'verify'
+  | 'restart_driver'
+  | 'reset'
+  | 'use_builtin_driver'
+  | 'start_private_desktop'
+  | 'stop_private_desktop'
+
+/** The private desktop of a Linux gateway with no desktop session, as the setup
+ *  document's `private_desktop` block carries it. `state` is `off` while its
+ *  keystone key is off, else what its owner is doing. */
+export interface ComputerUsePrivateDesktop {
+  /** Start is offered: no desktop session was found and the host allows a start. */
+  offered: boolean
+  state: 'off' | 'unavailable' | 'idle' | 'starting' | 'running' | 'failed' | 'latched' | 'stuck'
+  /** `:<n>` and `<w>x<h>` while it runs, else empty. */
+  display: string
+  size: string
+  /** Programs it still needs, and the line that installs them. */
+  missing: string[]
+  install_hint: string
+  /** Apps open on it while it runs. */
+  apps: number
+  reason: string
+  /** The restart the host check's refusal waits on: the gateway's (an agent process
+   *  that started while the agent sandbox was off still runs, or its folder was
+   *  removed while it ran), or none. */
+  restart: '' | 'gateway'
+}
 
 export interface ComputerUseSetupStep {
   id: 'install' | 'session' | 'verify' | 'ready'
@@ -170,6 +200,8 @@ export interface ComputerUseSetupDoc {
   problem?: { code: string; message: string; recoverable: boolean } | null
   /** How the system stopped the upstream driver at launch ("" when it did not). */
   blocked?: string
+  /** Present only on a Linux gateway where the private desktop applies. */
+  private_desktop?: ComputerUsePrivateDesktop
 }
 
 export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: ClientTransport) {

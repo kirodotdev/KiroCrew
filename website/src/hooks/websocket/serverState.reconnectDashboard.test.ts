@@ -75,6 +75,14 @@ describe('refreshServerStateAfterReconnect', () => {
     expect(queryFn).toHaveBeenCalledTimes(1)
   })
 
+  it('re-reads the Bot editor webhook pane, since a turn may have registered a hook while the socket was down', async () => {
+    const editor = ['webhooks', 'crew-editor']
+    const { reads } = await open([editor])
+    refreshServerStateAfterReconnect(qc)
+    await settle()
+    expect(reads[editor.join('/')]).toBe(1)
+  })
+
   it('re-reads an open crewmate dashboard and an open session dashboard', async () => {
     const member = [MEMBER_DASHBOARD_QUERY_PREFIX, 'atlas', 'Atlas', 'en', 'live']
     const session = [SESSION_DASHBOARD_QUERY_PREFIX, 'chat-1', 'en', 'live']

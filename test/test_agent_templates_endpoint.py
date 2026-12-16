@@ -1099,7 +1099,7 @@ async def test_delete_refuses_read_only_specs(agents_dir, filename, reason):
 def test_tombstone_keeps_the_older_grave_when_the_rename_is_refused(agents_dir, monkeypatch):
     """The rename to the fresh grave comes first and the older tombstone goes
     only after it succeeded: a refused rename (a sharing lock on Windows) must
-    leave the live file AND the previous recovery copy exactly as they were."""
+    leave the live file in place AND the previous recovery copy exactly as it was."""
     spec = agents_dir / "reviewer.json"
     spec.write_text("{}", encoding="utf-8")
     older = agents_dir / "reviewer.json.bak.1"

@@ -28,6 +28,7 @@ from kiro_crew.config.memory_sections import relevance_rule_mode_from
 from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_INTERACTIVE, stop_if_abandoned
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_relevance
 from kiro_crew.memory_index import recall_rows as _index_rows
+from kiro_crew.memory_item_identity import unit_vector
 from kiro_crew.user_json import strict_json_equal
 from kiro_crew.validation import ALLOWED_LESSON_CATEGORIES
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
@@ -991,12 +992,8 @@ def semantic_candidates_v1(
             key_words = hits.matched(2 * i)
             val_words = hits.matched(2 * i + 1)
         else:
-            key_words = row_tokens(key_text)
+            key_words = _text_scoring._semantic_key_words(label, row_tokens)
             val_words = row_tokens(_scoring_value_text(raw["value_json"]))
-        key_overlap = len(query_words & key_words)
-        val_overlap = len(query_words & val_words)
-        kw_raw = key_overlap * 3 + val_overlap
-        kw_score = _text_scoring._keyword_score(kw_raw)
 
         # Vector score (when a stored vector is present). The mixed
         # population is real — legacy rows stay NULL until the backfill
@@ -1008,7 +1005,9 @@ def semantic_candidates_v1(
         # keyword-only floor a merely-dissimilar row should get.
         vec_score = max(0.0, cosines[i] if cosines is not None else similarity(raw))
 
-        score = _text_scoring._hybrid_score(kw_score, vec_score, query_has_vector=query_has_vector)
+        score = _text_scoring._semantic_row_score(
+            query_words, key_words, val_words, vec_score, query_has_vector=query_has_vector
+        )
 
         if score > 0:
             # Copy only the rows returned: a resident row is shared state.
@@ -1535,8 +1534,17 @@ def publish_committed_write(
     else:
         embed_generation = store._space_generation
         vec = None
-    if vec and not already_embedded:
-        blob = struct.pack(f"{len(vec)}f", *vec)
+    blob = struct.pack(f"{len(vec)}f", *vec) if vec and not already_embedded else None
+    # The lesson readers' rule: a NaN, an infinity or all zeros reads as no vector, and
+    # stored it would read as embedded for good. Left NULL, the row stays pending and the
+    # repair sweep embeds it again.
+    if blob is not None and unit_vector(blob, len(blob) // 4) is None:
+        logger.warning(
+            "Semantic embedding for %s is unusable (a NaN, an infinity or all zeros); left NULL",
+            key,
+        )
+        blob = None
+    if blob is not None:
         with store._vector_commit(vec, best_effort=True) as current:
             if current and store._space_generation == embed_generation:
                 store.db.execute(

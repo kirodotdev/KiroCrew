@@ -722,6 +722,9 @@ in an oss build). One fetch is the Kiro control plane's
   `standard` set none, the same as no entry, because Crew's default already runs at
   `standard` and the sandbox enforcer treats any floor as a governed host (the
   first-party no-backend carve-out and the unsandboxed-exec allowance both close).
+  It does not refuse a kiro-cli spawn handed to kiro-cli's own sandbox (Windows, and
+  macOS with that sandbox on): that spawn is not a no-backend run, so its `delegated`
+  SEL record names the floor instead (`security.md`).
   Any other value is not a level the organisation picked, so it sets no floor and
   logs a warning (Crew adds no strictness of its own). The floor is part of the cached
   document, so `UNCHANGED`, a refresh and a cache-only child keep it, and a local
@@ -1925,12 +1928,13 @@ pre-signed object URL, and even unsigned it names the control plane that the SEL
 viewer and `RefreshOutcome.detail` all deliberately withhold.
 
 They are listed as **concrete names, not a `KIROCREW_POLICY_` prefix**, because that
-list has consumers with two different matching rules: the spawn scrubs use
-`startswith`, but `cron_script._CRON_ENV_DENY` tests exact membership and `mcp_cron`
-builds `\b`-anchored regexes from it — so a prefix entry silently matches nothing in
-either, which is how a bearer token reaches an agent-authored cron script. A test pins
-the list against `POLICY_DISTRIBUTION_ENV_VARS` (which owns the set) and separately
-drives `_clean_cron_env` to prove the exact-match consumer really drops them.
+list has consumers with different matching rules: the spawn scrubs use `startswith`,
+and `cron_script._clean_cron_env` drops the exact `_CRON_ENV_DENY` names plus any name
+that starts with a trailing-underscore entry (`JIRA_TOKEN_`, the per-host Jira tokens),
+but the other readers of `_CRON_ENV_DENY` test exact membership and `mcp_cron` builds
+`\b`-anchored regexes from it — so a prefix entry silently matches nothing there. A
+test pins the list against `POLICY_DISTRIBUTION_ENV_VARS` (which owns the set) and
+separately drives `_clean_cron_env` to prove the cron scrub really drops them.
 
 `apps/backend.py`, the shared ACP launch tail, managed MCP entries, and the script-cron launcher put child processes in **cache-only mode** (`KIROCREW_POLICY_CACHE_ONLY`)
 rather than forwarding the source at all. That resolves a real tension instead of picking
@@ -2205,6 +2209,17 @@ profile without re-applying the surface default; its callers are a Bot stub's
 app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
 (`kas_workflows/policy.py`).
 
+`capabilities.messaging` at the gateway's send and edit routes combines the two
+differently. The first ask resolves the caller's app or surface profile as above;
+then each agent the caller's key runs as that has a `task` profile is asked again
+under that profile alone, with no `app`, so an app's own profile does not answer
+for it (`channel_delivery._vet_caller_messaging`). Both must permit, so an
+agent's task profile can turn messaging off for that agent but cannot turn it on
+where the surface or app profile turns it off. The agent comes from the gateway:
+`_spawning_agents` for a `subagent:` or `cron:` key, else the agent of the open tab
+whose turns run on the key (`_displaying_slot`). A key with neither, such as a Slack
+thread's with no tab open, gets no second ask.
+
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
 resolves to `None` (policy-ceiling-only), **not** `deny_all_profile`; only `_bg`
@@ -2233,6 +2248,18 @@ closed on an unattended turn, failed open otherwise, with the traceback logged)
 and then refuses the call on an unattended turn; on an attended turn it keeps
 "no governance opinion", so a transient fault never refuses an ordinary user
 action.
+
+A native workflow step (both executors, `workflows/agent_exec.build_agent_fn` and
+`workflows/agent_pool._run_step`) and a sub-agent's report injected into a parent's
+session that no dashboard tab shows (`slack/gateway_runtime/runtime_charge._inject_with_retry`;
+a report routed to an open tab runs as that tab's own turn) also run with
+`AUTO_APPROVE` and nobody approving their calls, but pass the marker only under the
+opt-in `hooks.fail_closed_unattended` (off by default; `unattended_fail_closed.py`,
+read on each turn, so a saved change applies to the next one). With it off, a governance
+evaluation that raises on such a turn keeps "no governance opinion", as on an attended
+turn; with it on, `stream_and_collect(unattended=True)` refuses the call and the
+degrade audit records it failed closed. A Kiro Agent workflow step needs no switch:
+`kas_workflows/policy._gate_refusal` always judges under the marker.
 
 There is no feature-local unattended refusal in `computer_use.gate` and no shipped
 `cu-off` profile bound to the unattended surfaces. Computer use has
@@ -2350,7 +2377,9 @@ Profiles hot-reload via an mtime fingerprint (`ProfileStore`); a schema-invalid
 profile falls back to deny-all (Validation rule 5), **not** the ceiling — unless
 the policy declares a top-level `fallback` profile (see *Configurable fallback*
 below), which is substituted instead. `extends` is monotonic narrowing
-(`compose_profiles`). The substitute carries why it was substituted
+(`compose_profiles`), one level deep: a profile may extend only a profile that
+extends nothing, and a profile whose parent is missing or itself extends one is
+substituted like an invalid file. The substitute carries why it was substituted
 (`Profile.fallback_reason`: the file, and that it could not be read, is not a valid
 profile, or `extends` a parent that is missing or itself extends one), and a refusal
 it makes reads `profile denies: <that reason>` instead of the empty allow-set's
@@ -2370,7 +2399,16 @@ three unusable-file sites instead of deny-all. Intersected with the ceiling like
 any profile, it can only narrow it: it lets an operator keep the basic operational
 planes available (subagent/cron/heartbeat/taskrunner) while still denying the
 sensitive ones (for example `channels`/`apps`) when a profile file cannot be
-loaded. Absent the key the fallback stays deny-all (the default is unchanged). A
+loaded. Absent the key the fallback stays deny-all (the default is unchanged).
+Because the declared fallback is looser than deny-all, a reload that substitutes it
+says so: a warning naming the substituted stems, then `audit_governance_degraded`
+records a governance-health incident, so the dashboard's governance indicator
+reads Degraded, and a `governance_degraded` SEL record (chokepoint
+`fallback_profile`, the stems as its scope). Each process records a set of stems
+once (`_note_declared_fallback`): a reload that substitutes the same files again, such
+as the one every context install starts, records nothing new, and a set that changes
+or clears and comes back is recorded again. It refuses nothing; the deny-all
+default records none of the three. A
 profile may NOT declare `fallback` (policy-only, rejected at parse). The chosen
 fallback is resolved against the composed ceiling, and the profile-store freshness
 key folds in whether a fallback is declared, so a store first-touched before the

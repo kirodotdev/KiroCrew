@@ -44,17 +44,28 @@ def _path_denied(target: str, patterns: Sequence[str], cwd: str) -> bool | None:
     resolved through a link. A relative target with no session directory, or a
     resolution that stalls or fails, is unknown. On Windows a local-drive alias
     (``\\?\C:\...``) is also judged as its plain spelling where Win32 opens one file
-    for both (:func:`paths_resolver._fold_same_file_alias`).
+    for both (:func:`paths_resolver._fold_same_file_alias`), and a spelling outside a
+    verbatim ``\\?\`` or ``\??`` prefix also with its names' trailing dots and spaces
+    dropped, as Win32 opens it (:func:`paths_resolver._trim_windows_name_ends`).
     """
     from kiro_crew.security.paths_resolver import (
         PathResolutionStalled,
         _fold_same_file_alias,
         _resolved_forms_bounded,
+        _trim_windows_name_ends,
     )
 
     expanded = os.path.expanduser(target)
     plain = _fold_same_file_alias(expanded)
     if plain != expanded and _path_denied(plain, patterns, cwd) is True:
+        return True
+    normal = os.path.normpath(expanded)  # Win32 resolves ``..`` before it trims
+    trimmed = _trim_windows_name_ends(normal)
+    if (
+        trimmed != normal
+        and not expanded.startswith(("\\\\?\\", "\\??"))
+        and _path_denied(trimmed, patterns, cwd) is True
+    ):
         return True
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
@@ -491,6 +502,26 @@ def _canonical_prefix_holds(literal: str, canonical: str, collapse: str = "") ->
     return form is not None and canonical.startswith(form)
 
 
+def _asked_may_cover(grant: SpecDeniedGrant, command: object) -> bool:
+    """Whether a scoped shell rule *grant* lifted may cover *command*: one of its
+    ``match`` patterns may match it (``denied_match``; unknown counts) and, for a
+    rule with an ``exclude``, none of those patterns matches the plain command whole.
+    A command that is not plain may be covered by any of them."""
+    rules = grant.asked_rules
+    if grant.asked_commands:
+        rules = ((grant.asked_commands, ()), *rules)
+    for match, exclude in rules:
+        if allowed_commands.denied_match(match, command) is False:
+            continue
+        if not (
+            isinstance(command, str)
+            and allowed_commands.plain_command(command)
+            and allowed_commands.matches_any(exclude, command)
+        ):
+            return True
+    return False
+
+
 def denied_grant_applies(call: ToolCall, names: tuple[str, ...]) -> bool:
     """Whether *call*'s ``spec_denied_grant`` grants it: a name it lifted (or a
     command one of its ``allowedCommands`` matches), and every deny that applies to
@@ -521,12 +552,10 @@ def denied_grant_applies(call: ToolCall, names: tuple[str, ...]) -> bool:
     if shell and grant.denied_commands:
         if allowed_commands.denied_match(grant.denied_commands, call.command) is not False:
             return False
-    if shell and grant.asked_commands:
+    if shell and (grant.asked_commands or grant.asked_rules):
         # A scoped shell ask: only a command KAS matched to no rule on this request,
-        # and none of the asked globs may match, is answered; the rest keep the prompt.
-        if call.command != grant.kas_unmatched or (
-            allowed_commands.denied_match(grant.asked_commands, call.command) is not False
-        ):
+        # and none of the asked rules may cover, is answered; the rest keep the prompt.
+        if call.command != grant.kas_unmatched or _asked_may_cover(grant, call.command):
             return False
     if _is_write(call, names) and grant.denied_write_paths:
         if _write_denied(call, grant) is not False:

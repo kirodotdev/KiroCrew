@@ -4,6 +4,8 @@ and in the chip's status read (``_fetch_check_status``)."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from source_providers_helpers import _clear_shared_fetch_state  # noqa: F401
 from source_providers_helpers import _mock_source_sel_fixture  # noqa: F401
@@ -535,6 +537,96 @@ async def test_fetch_github_normalizes_commits_checks_comments_and_files(monkeyp
         next(limit for command, limit in limits.items() if "statusCheckRollup" in command)
         == source._CHECKS_OUTPUT_BYTES
     )
+
+
+@pytest.mark.asyncio
+async def test_fetch_github_keeps_every_reply_of_a_long_review_thread_in_it(monkeypatch) -> None:
+    """A reply past the thread read's page of comments still joins its thread.
+
+    The review-thread read lists only each thread's first ``comments(first:N)``
+    ids, while the inline comments come from the REST listing, where every reply
+    names its thread's root comment in ``in_reply_to_id``. A reply past that page,
+    in a resolved thread, must carry the thread and its state, not read as a loose
+    open comment with no Reply or Resolve, and the pull request costs the same
+    reads as one whose comments all sit in the thread read's page.
+    """
+    match = re.search(r"comments\(first:(\d+)\)", source._GITHUB_REVIEW_THREADS_QUERY)
+    assert match, source._GITHUB_REVIEW_THREADS_QUERY
+    page = int(match.group(1))
+    long_ids = list(range(1000, 1000 + page + 2))  # a resolved thread two past the page
+    short_ids = [2000, 2001]  # an open two-comment thread
+    orphan_id = 3001  # a reply whose root is in no thread the read returned
+
+    def _row(comment_id: int, root: int | None) -> dict[str, object]:
+        row: dict[str, object] = {
+            "id": comment_id,
+            "user": {"login": "reviewer"},
+            "body": f"note {comment_id}",
+            "path": "a.py",
+            "line": 3,
+        }
+        if root is not None:
+            row["in_reply_to_id"] = root
+        return row
+
+    async def _fetch(thread_ids: list[int], *loose: dict[str, object]) -> tuple[dict, list[str]]:
+        commands: list[str] = []
+
+        async def fake_run(*argv: str, **_kwargs: int):
+            command = " ".join(argv)
+            commands.append(command)
+            if "pr view" in command:
+                return {"number": 12, "state": "OPEN", "headRefOid": "abc123", "changedFiles": 1}
+            if "/files?" in command:
+                return [{"filename": "a.py", "status": "modified"}]
+            if "/comments?" in command:
+                root = thread_ids[0]
+                return [
+                    *(_row(cid, None if cid == root else root) for cid in thread_ids),
+                    _row(short_ids[0], None),
+                    _row(short_ids[1], short_ids[0]),
+                    *loose,
+                ]
+            if "statusCheckRollup" in command:
+                return _rollup_reply([])
+            if "reviewThreads" in command:
+                # GitHub returns at most the query's own page of each thread's comments.
+                asked = re.search(r"comments\(first:(\d+)\)", command)
+                assert asked, command
+                shown = int(asked.group(1))
+                threads = [("PRRT_long", True, thread_ids), ("PRRT_short", False, short_ids)]
+                nodes = [
+                    {
+                        "id": thread_id,
+                        "isResolved": resolved,
+                        "comments": {"nodes": [{"databaseId": cid} for cid in ids[:shown]]},
+                    }
+                    for thread_id, resolved, ids in threads
+                ]
+                return {
+                    "data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": nodes}}}}
+                }
+            raise AssertionError(command)
+
+        monkeypatch.setattr(source, "_run_json", fake_run)
+        data = await source._fetch_github(
+            source.parse_source_url("https://github.com/acme/repo/pull/12")
+        )
+        return data, commands
+
+    data, commands = await _fetch(long_ids, _row(orphan_id, 3000))
+    # Every comment of this one sits in the thread read's page.
+    _fitting, fitting_commands = await _fetch(long_ids[:page])
+
+    thread_of = {
+        comment["id"]: (comment["threadId"], comment["resolved"], comment["resolvable"])
+        for comment in data["comments"]
+        if comment["kind"] == "inline"
+    }
+    assert {thread_of[str(cid)] for cid in long_ids} == {("PRRT_long", True, True)}
+    assert {thread_of[str(cid)] for cid in short_ids} == {("PRRT_short", False, True)}
+    assert thread_of[str(orphan_id)] == ("", False, False)
+    assert commands == fitting_commands
 
 
 @pytest.mark.asyncio

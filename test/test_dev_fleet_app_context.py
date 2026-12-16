@@ -13,22 +13,29 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import gateway_cutover_facade as cutover_mod
 import pytest
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
+from dev_fleet_host_fixtures import backend_pointer_fixture  # noqa: F401 - fixture
+from dev_fleet_pod_cli_helpers import _pod_cli_reads_the_runtime  # noqa: F401 - fixture
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
 from kiro_crew import platform_compat
+from kiro_crew.apps import backend_sdk
 from kiro_crew.apps.builtins.dev_fleet import fleet_state as fleet_state_mod
 from kiro_crew.apps.builtins.dev_fleet import live as live_mod
+from kiro_crew.apps.builtins.dev_fleet import pod_cli as pod_cli_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
-from kiro_crew.pod import windows as pod_windows
+from kiro_crew.pod import runtime as pinned_rt
 from kiro_crew.testing.module_table import load_private_copy
 from kiro_crew.testing.synthetic_credentials import github_classic
+
+# The fleet payload is the backend's: its pointer read goes to Kiro Crew's route.
+pytestmark = pytest.mark.usefixtures("backend_pointer")
 
 # Per-worktree context: issue/ticket links + purpose one-liner
 
@@ -253,9 +260,6 @@ async def test_build_fleet_payload_has_context_fields():
         patch.object(
             fleet_state_mod, "_context_cached", new_callable=AsyncMock, return_value=sentinel
         ),
-        patch.object(
-            live_mod, "_gateway_service_active", new_callable=AsyncMock, return_value=False
-        ),
     ):
         fleet = await mod._build_fleet()
     rows = {w["name"]: w for w in fleet["worktrees"]}
@@ -288,7 +292,8 @@ async def _fleet_with(worktrees, **patches):
         "_pr_status_cached": AsyncMock(return_value=None),
         "_git_ahead": AsyncMock(return_value=0),
         "_context_cached": AsyncMock(return_value={"issues": [], "tickets": [], "summary": None}),
-        "_gateway_service_active": AsyncMock(return_value=False),
+        # No test here starts a real pod CLI: a listing must be given to be read.
+        "listing": AsyncMock(side_effect=pod_cli_mod.PodCliError("no pod CLI in this test")),
     }
     owners = {
         "_live_worktree_path": live_mod,
@@ -297,13 +302,11 @@ async def _fleet_with(worktrees, **patches):
         "_pr_status_cached": fleet_state_mod,
         "_git_ahead": repository_mod,
         "_context_cached": fleet_state_mod,
-        "_gateway_service_active": live_mod,
         "_POD_AVAILABLE": runtime_mod,
         "_POD_IMPORTED": runtime_mod,
         "_POD_ERROR": runtime_mod,
         "_load_cfg": runtime_mod,
-        "_staged_target": live_mod,
-        "_staged_cancel_available": live_mod,
+        "listing": pod_cli_mod,
     }
     with ExitStack() as stack:
         for attr, repl in defaults.items():
@@ -313,46 +316,74 @@ async def _fleet_with(worktrees, **patches):
         return await mod._build_fleet()
 
 
+def _pod_row(name: str, port: int, health: int) -> dict:
+    """One ``pod ls --json`` row, as the pinned CLI prints it."""
+    return {"name": name, "port": port, "health": health, "unit": f"u-{name}", "home": f"/h/{name}"}
+
+
 @pytest.mark.asyncio
 async def test_fleet_pod_health_is_identity_gated_not_a_bare_port_probe():
     """A squatter's 200 must not paint this worktree's row healthy.
 
     A pod's port (derived across 199 slots, or pinned by hand) is often held by
     another pod or the live gateway, so the row reads health from the identity-gated
-    probe, which needs the pod NAME as well as the port.
+    probe, which needs the pod NAME as well as the port: the ``pod ls --json`` row of
+    that name (``test_the_pod_listing_health_is_the_identity_gated_probe`` pins the
+    CLI's side). The app never probes the port itself.
     """
-    seen: list[tuple] = []
-
-    def _health(cfg, name, port, timeout=3):
-        seen.append((name, port, timeout))
-        return runtime_mod.rt.HEALTH_FOREIGN
-
-    fake_cfg = SimpleNamespace()
-    with (
-        patch.object(runtime_mod.rt, "health", _health),
-        patch.object(runtime_mod.rt, "active_names", lambda cfg: {"repo-wt-x"}),
-        patch.object(runtime_mod.rt, "derive_port", lambda cfg, name: 7811),
-    ):
+    foreign = pinned_rt.HEALTH_FOREIGN
+    rows = {"repo-wt-x": _pod_row("repo-wt-x", 7811, foreign)}
+    listing = AsyncMock(return_value=pod_cli_mod.PodListing(rows, ()))
+    bare_probe = MagicMock()
+    with patch.object(pinned_rt, "health", bare_probe):
         fleet = await _fleet_with(
             [{"path": "/repo-wt-x", "branch": "feat/x", "is_main": False}],
             _POD_AVAILABLE=True,
             _POD_IMPORTED=True,
-            _load_cfg=lambda: fake_cfg,
+            listing=listing,
         )
 
     row = {w["name"]: w for w in fleet["worktrees"]}["repo-wt-x"]
-    assert seen == [("repo-wt-x", 7811, 2)]
+    bare_probe.assert_not_called()
+    assert (row["running"], row["port"]) == (True, 7811)
     # Not a 2xx/401/403, so the frontend's `health >= 200` test renders this row
     # as unhealthy rather than as an open pod.
-    assert row["health"] == runtime_mod.rt.HEALTH_FOREIGN
+    assert row["health"] == foreign
     assert row["health"] < 200
+
+
+def test_the_pod_listing_health_is_the_identity_gated_probe(monkeypatch, capsys):
+    """The pinned CLI's ``pod ls --json`` health is ``rt.health`` given the pod's NAME."""
+    import argparse
+
+    from kiro_crew.pod import cli as pod_cli_host
+
+    seen: list[tuple] = []
+
+    def _health(cfg, name, port, timeout=3):
+        seen.append((name, port))
+        return pod_cli_host.rt.HEALTH_FOREIGN
+
+    monkeypatch.setattr(pod_cli_host.rt, "active_names", lambda cfg: {"repo-wt-x"})
+    monkeypatch.setattr(pod_cli_host.rt, "derive_port", lambda cfg, name: 7811)
+    monkeypatch.setattr(pod_cli_host.rt, "health", _health)
+    monkeypatch.setattr(
+        pod_cli_host, "_limits_of", lambda cfg, name: SimpleNamespace(as_json=lambda: {})
+    )
+    monkeypatch.setattr(pod_cli_host.read_json, "identity", lambda cfg, name: {})
+    monkeypatch.setattr(pod_cli_host.read_json, "provisioned", lambda cfg, name: None)
+    pod_cli_host._ls(SimpleNamespace(), argparse.Namespace(json=True, orphans=False))
+
+    assert seen == [("repo-wt-x", 7811)]
+    [row] = json.loads(capsys.readouterr().out)
+    assert (row["name"], row["port"]) == ("repo-wt-x", 7811)
+    assert row["health"] == pod_cli_host.rt.HEALTH_FOREIGN
 
 
 @pytest.mark.asyncio
 async def test_fleet_enumerates_active_pods_once_for_all_worktrees():
     """Fleet polling must not run one full service-manager query per row."""
-    active_names = MagicMock(return_value=set())
-    fake_cfg = SimpleNamespace()
+    listing = AsyncMock(return_value=pod_cli_mod.PodListing({}, ()))
     worktrees = [
         {"path": "/repo", "branch": "main", "is_main": True},
         *[
@@ -360,15 +391,14 @@ async def test_fleet_enumerates_active_pods_once_for_all_worktrees():
             for idx in range(4)
         ],
     ]
-    with patch.object(runtime_mod.rt, "active_names", active_names):
-        fleet = await _fleet_with(
-            worktrees,
-            _POD_AVAILABLE=True,
-            _POD_IMPORTED=True,
-            _load_cfg=lambda: fake_cfg,
-        )
+    fleet = await _fleet_with(
+        worktrees,
+        _POD_AVAILABLE=True,
+        _POD_IMPORTED=True,
+        listing=listing,
+    )
 
-    active_names.assert_called_once_with(fake_cfg)
+    listing.assert_awaited_once_with(orphans=True, usage=True)
     assert all(not row["running"] for row in fleet["worktrees"])
 
 
@@ -429,11 +459,14 @@ async def test_fleet_payload_reports_no_reason_when_pods_work():
 
 @pytest.mark.parametrize("schtasks", [r"C:\Windows\System32\schtasks.exe", None])
 def test_pod_gate_admits_windows_when_task_scheduler_resolves(monkeypatch, schtasks):
-    """Windows pods are Task Scheduler tasks. With the gate false, ``_load_cfg`` is
-    None and the pod identity and removal checks are skipped. The gate runs at
-    import, so the test loads a private copy of the module."""
+    """Windows pods are Task Scheduler tasks, and ``schtasks.exe`` is looked up the way the
+    pod CLI looks it up: the backend SDK's fixed-folder ``trusted_system_bin``. With the
+    gate false, ``_load_cfg`` is None and the pod identity and removal checks are
+    skipped. The gate runs at import, so the test loads a private copy of the module."""
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(pod_windows, "schtasks_bin", lambda: schtasks)
+    monkeypatch.setattr(
+        backend_sdk, "trusted_system_bin", lambda name: schtasks if name == "schtasks" else None
+    )
     probe = load_private_copy(
         runtime_mod.__name__, f"_dev_fleet_runtime_gate_{uuid.uuid4().hex}", monkeypatch
     )
@@ -506,60 +539,158 @@ async def test_fleet_payload_live_verified_says_whether_the_live_row_is_confirme
     assert fleet["worktrees"][0]["is_live"] is (live_path is not None)
 
 
-# staged_cancel_available: the payload must mirror the cutover's cancel
-# branch's own precondition (not can_restart), NOT _gateway_service_active
-# (which also goes true for the foreground last resort, where the pointer-only
-# cancel still works). Otherwise the dashboard offers a cancel that /make-live
-# refuses with staged_cutover_pending.
+# Kiro Crew's own answer (``cutover._staged_cancel_available``) mirrors the cutover's
+# cancel branch's own precondition (not can_restart), NOT _gateway_service_active
+# (which also goes true for the foreground last resort, where the pointer-only cancel
+# still works). Otherwise the dashboard offers a cancel that /make-live refuses with
+# staged_cutover_pending.
 @pytest.mark.asyncio
-async def test_staged_cancel_available_truth_table():
+async def test_staged_cancel_available_truth_table(monkeypatch):
+    # The gateway's own probe: no pointer provider, so this process asks its manager.
+    monkeypatch.setattr(cutover_mod, "_POINTER_PROVIDER", None)
     # No service backend at all: nothing to drive, cancel accepted.
-    with patch.object(live_mod, "_gateway_backend", return_value=None):
-        assert await mod._staged_cancel_available() is True
+    with patch.object(cutover_mod, "_gateway_backend", return_value=None):
+        assert await cutover_mod._staged_cancel_available() is True
     # Drivable manager (unit status ok): the cutover refuses the pointer-only
     # cancel, so the payload must say unavailable.
     with (
-        patch.object(live_mod, "_gateway_backend", return_value=object()),
-        patch.object(live_mod, "_live_user_unit_status", new_callable=AsyncMock, return_value="ok"),
+        patch.object(cutover_mod, "_gateway_backend", return_value=object()),
+        patch.object(
+            cutover_mod, "_live_user_unit_status", new_callable=AsyncMock, return_value="ok"
+        ),
     ):
-        assert await mod._staged_cancel_available() is False
-    # Manager present but not drivable (e.g. system unit): cancel accepted —
+        assert await cutover_mod._staged_cancel_available() is False
+    # Manager present but not drivable (e.g. system unit): cancel accepted,
     # including the foreground-eligible codes, where _gateway_service_active
     # would report True but can_restart stays False.
     with (
-        patch.object(live_mod, "_gateway_backend", return_value=object()),
+        patch.object(cutover_mod, "_gateway_backend", return_value=object()),
         patch.object(
-            live_mod, "_live_user_unit_status", new_callable=AsyncMock, return_value="no_user_unit"
+            cutover_mod,
+            "_live_user_unit_status",
+            new_callable=AsyncMock,
+            return_value="no_user_unit",
         ),
     ):
-        assert await mod._staged_cancel_available() is True
+        assert await cutover_mod._staged_cancel_available() is True
 
 
+# staged_cancel_available: the payload carries Kiro Crew's own answer for the
+# pointer-only cancel (its route computes it against the cutover's precondition),
+# and only while a stage is pending, so the dashboard never offers a cancel the
+# cutover refuses with staged_cutover_pending.
 @pytest.mark.asyncio
-async def test_fleet_payload_reports_staged_cancel_available_with_stage():
+async def test_fleet_payload_reports_staged_cancel_available_with_stage(backend_pointer):
+    backend_pointer.state = live_mod.PointerState(
+        live=None, staged="/w/other", staged_cancel_available=True
+    )
     fleet = await _fleet_with(
         [{"path": "/repo", "branch": "main", "is_main": True}],
         _load_cfg=lambda: None,
-        _staged_target=lambda: "/w/other",
-        _staged_cancel_available=AsyncMock(return_value=True),
     )
     assert fleet["staged_cancel_available"] is True
 
 
 @pytest.mark.asyncio
-async def test_fleet_payload_staged_cancel_false_without_stage():
-    """No stage pending: the field is False and the host is NOT probed — the
-    fleet endpoint is polled, so an unconditional service-manager probe would
-    add a subprocess per poll for a control that cannot render anyway."""
-    probe = AsyncMock(return_value=True)
+async def test_fleet_payload_staged_cancel_false_without_stage(backend_pointer):
+    """No stage pending: the field is False whatever the route says, and it comes
+    from the one pointer read the payload takes, so the polled fleet endpoint asks
+    nothing more for a control that cannot render anyway."""
+    backend_pointer.state = live_mod.PointerState(
+        live=None, staged=None, staged_cancel_available=True
+    )
     fleet = await _fleet_with(
         [{"path": "/repo", "branch": "main", "is_main": True}],
         _load_cfg=lambda: None,
-        _staged_target=lambda: None,
-        _staged_cancel_available=probe,
     )
     assert fleet["staged_cancel_available"] is False
-    probe.assert_not_awaited()
+    assert backend_pointer.reads == [False]
+
+
+# The service facts: whether Restart shows, why not, and the manual command all come
+# from the service object of the same pointer read as the rows (Kiro Crew's own
+# restart check), never from a probe of the backend's own.
+def _gateway_service(**fields) -> "live_mod.GatewayService":
+    base = {
+        "manager": None,
+        "active": False,
+        "start_id": None,
+        "reason": "the gateway does not run as a systemd --user service",
+        "manual_restart_command": "kirocrew restart",
+    }
+    return live_mod.GatewayService(**{**base, **fields})
+
+
+_HINT = (
+    ". The running gateway does not belong to any known worktree, so "
+    "restarting it would not apply a Pull+Build of the main checkout"
+)
+_UNKNOWN = "the gateway's service state could not be read, so Dev Fleet cannot restart it for you"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("live_path", "service", "expected"),
+    [
+        pytest.param(
+            "/repo",
+            _gateway_service(manager="foreground", active=True, start_id="4242", reason=None),
+            (True, None, "kirocrew restart"),
+            id="active",
+        ),
+        pytest.param(
+            "/repo",
+            _gateway_service(),
+            (False, "the gateway does not run as a systemd --user service", "kirocrew restart"),
+            id="manual-live-known",
+        ),
+        pytest.param(
+            None,
+            _gateway_service(),
+            (
+                False,
+                "the gateway does not run as a systemd --user service" + _HINT,
+                "kirocrew restart",
+            ),
+            id="manual-nothing-live",
+        ),
+        pytest.param("/repo", None, (False, _UNKNOWN, None), id="unread-service"),
+    ],
+)
+async def test_fleet_service_fields_come_from_the_pointer_read(
+    backend_pointer, live_path, service, expected
+):
+    backend_pointer.state = live_mod.PointerState(
+        live=live_path, staged=None, staged_cancel_available=False, service=service
+    )
+    fleet = await _fleet_with(
+        [{"path": "/repo", "branch": "main", "is_main": True}],
+        _load_cfg=lambda: None,
+    )
+    assert (
+        fleet["gateway_service_active"],
+        fleet["gateway_service_reason"],
+        fleet["manual_restart"],
+    ) == expected
+    # One pointer read for the whole payload: the service facts ride on it.
+    assert backend_pointer.reads == [False]
+
+
+@pytest.mark.asyncio
+async def test_fleet_service_fields_while_the_pointer_read_fails():
+    async def _outage(*, fresh=False):
+        raise live_mod.PointerUnavailable("gateway live-target route unreachable")
+
+    with patch.object(live_mod, "pointer_state", _outage):
+        fleet = await _fleet_with(
+            [{"path": "/repo", "branch": "main", "is_main": True}],
+            _load_cfg=lambda: None,
+        )
+    assert fleet["live_state_known"] is False
+    assert fleet["gateway_service_active"] is False
+    # Unknown, not "nothing is live": no worktree hint.
+    assert fleet["gateway_service_reason"] == _UNKNOWN
+    assert fleet["manual_restart"] is None
 
 
 @pytest.mark.asyncio
@@ -695,10 +826,24 @@ def test_kiro_crew_module_entry_actually_runs():
 
 
 # _pod_down post-stop verification
-@pytest.mark.asyncio
-async def test_pod_down_fails_closed_when_still_active():
-    """A CLI exit 0 must NOT be reported as success if the unit is still up."""
-    with (
+def _down_answer(outcome, *, pin="pinned", refused=None, error=None):
+    """What ``kirocrew pod down --json`` prints and exits with for one *outcome*."""
+    doc = {
+        "name": "kirocrew-wt-x",
+        "outcome": outcome,
+        "pin": pin,
+        "checkout": "/worktrees/kirocrew-wt-x" if pin == "pinned" else None,
+        "was_up": None,
+        "had_home": None,
+        "refused": refused,
+        "error": error,
+    }
+    return (0 if outcome in ("stopped", "reclaimed") else 1), json.dumps(doc), ""
+
+
+def _pod_down_stubs(answer, **active):
+    """The worktree, its guard and one ``pod down`` answer; *active* is ``active_names``."""
+    return [
         patch.object(
             repository_mod,
             "_find_worktree",
@@ -708,79 +853,102 @@ async def test_pod_down_fails_closed_when_still_active():
         patch.object(
             worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
         ),
-        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "", "")),
+        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=answer),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "active_names", return_value={"kirocrew-wt-x"}),
-    ):
+        patch.object(pinned_rt, "active_names", **active),
+    ]
+
+
+async def _pod_down_with(answer, **active):
+    with ExitStack() as stack:
+        for cm in _pod_down_stubs(answer, **active):
+            stack.enter_context(cm)
         result = await mod._pod_down("kirocrew-wt-x")
+        return result, runtime_mod._run_cmd.await_args_list
+
+
+@pytest.mark.asyncio
+async def test_pod_down_fails_closed_when_still_active():
+    """A stop the CLI reports must NOT be reported as success if the unit is still up."""
+    result, _ = await _pod_down_with(_down_answer("stopped"), return_value={"kirocrew-wt-x"})
     assert result["ok"] is False
     assert "still active" in result["error"]
 
 
 @pytest.mark.asyncio
 async def test_pod_down_ok_when_unit_gone():
-    """rc 0 AND the unit not active -> genuine success."""
-    with (
-        patch.object(
-            repository_mod,
-            "_find_worktree",
-            new_callable=AsyncMock,
-            return_value=({"path": "/worktrees/kirocrew-wt-x"}, None),
-        ),
-        patch.object(
-            worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
-        ),
-        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "", "")),
-        patch.object(runtime_mod, "_load_cfg", return_value=object()),
-        patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "active_names", return_value=set()),
-    ):
-        result = await mod._pod_down("kirocrew-wt-x")
-    assert result["ok"] is True
-    assert result["error"] is None
+    """``stopped`` AND the unit not active -> genuine success, from one pinned stop."""
+    result, calls = await _pod_down_with(_down_answer("stopped"), return_value=set())
+    assert result == {"ok": True, "error": None}
+    [call] = calls
+    assert call.args[0][-6:] == [
+        "pod",
+        "down",
+        "kirocrew-wt-x",
+        "--json",
+        "--expect-checkout",
+        "/worktrees/kirocrew-wt-x",
+    ]
 
 
 @pytest.mark.asyncio
 async def test_pod_down_fails_closed_when_verify_raises():
     """If the post-stop active-state check errors, fail closed (never claim ok)."""
-    with (
-        patch.object(
-            repository_mod,
-            "_find_worktree",
-            new_callable=AsyncMock,
-            return_value=({"path": "/worktrees/kirocrew-wt-x"}, None),
-        ),
-        patch.object(
-            worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
-        ),
-        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "", "")),
-        patch.object(runtime_mod, "_load_cfg", return_value=object()),
-        patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "active_names", side_effect=RuntimeError("boom")),
-    ):
-        result = await mod._pod_down("kirocrew-wt-x")
+    result, _ = await _pod_down_with(_down_answer("stopped"), side_effect=RuntimeError("boom"))
     assert result["ok"] is False
     assert "cannot verify pod shutdown" in result["error"]
 
 
 @pytest.mark.asyncio
+async def test_pod_down_leaves_an_unpinned_home_to_pod_prune():
+    """No pin at all: nothing this checkout started is there to stop, so Stop succeeds.
+
+    The CLI refused on the pin before anything was stopped, so a HOME left behind
+    under no pin stays, for ``kirocrew pod prune``: it is attributable to no checkout.
+    """
+    answer = _down_answer("failed", pin="absent", refused="expect_checkout", error="no pin")
+    result, calls = await _pod_down_with(answer, return_value=set())
+    assert result == {"ok": True, "error": None}
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_pod_down_of_a_running_pod_with_no_pin_reports_the_failure():
+    """A RUNNING pod whose pin is absent was not stopped, and the post-stop liveness check
+    says so: Stop never reports success for it."""
+    answer = _down_answer("failed", pin="absent", refused="expect_checkout", error="no pin")
+    result, _ = await _pod_down_with(answer, return_value={"kirocrew-wt-x"})
+    assert result == {"ok": False, "error": "pod still active after shutdown"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _down_answer("failed", refused="expect_checkout", error="pinned to /elsewhere"),
+        _down_answer("failed", pin="unset", refused="expect_checkout", error="no CHECKOUT"),
+        _down_answer("failed", pin="unreadable", refused="expect_checkout", error="unreadable"),
+        _down_answer("failed", error="stop failed"),
+        _down_answer("handed_over", error="a new pod claimed the name"),
+    ],
+)
+async def test_pod_down_reports_every_other_answer_as_not_stopped(answer):
+    """Only a pin refusal with NO pin reads as nothing to stop; every other answer that is
+    not ``stopped`` or ``reclaimed`` is a failure, with the CLI's outcome and reason."""
+    result, _ = await _pod_down_with(answer, return_value=set())
+    doc = json.loads(answer[1])
+    assert result == {
+        "ok": False,
+        "error": (
+            f"pod 'kirocrew-wt-x' was not stopped: pod down ended {doc['outcome']}: "
+            f"{doc['error']}"
+        ),
+    }
+
+
+@pytest.mark.asyncio
 async def test_pod_down_nonzero_rc_is_failure():
-    """A non-zero CLI exit is surfaced as failure verbatim."""
-    with (
-        patch.object(
-            repository_mod,
-            "_find_worktree",
-            new_callable=AsyncMock,
-            return_value=({"path": "/worktrees/kirocrew-wt-x"}, None),
-        ),
-        patch.object(
-            worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
-        ),
-        patch.object(
-            runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(1, "", "stop failed")
-        ),
-    ):
-        result = await mod._pod_down("kirocrew-wt-x")
-    assert result["ok"] is False
-    assert "stop failed" in result["error"]
+    """A non-zero CLI exit with no answer is surfaced as failure, its output kept."""
+    result, _ = await _pod_down_with((1, "", "pod: stop failed"), return_value=set())
+    assert result == {"ok": False, "error": "pod: stop failed"}

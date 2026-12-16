@@ -457,8 +457,9 @@ is the failure that avoids.
 ## The `kirocrew-worker` agent
 
 A conductor names `kirocrew-worker` for a leaf item, and for a line whose
-independent parts are read-only or land in one pull request (the worker runs
-those parts side by side with `spawn_run`). That spec is a **superset**
+independent parts all land in one pull request (the worker runs those parts
+side by side with `spawn_run`). Independent read-only parts are lines of their
+own, one worker each. That spec is a **superset**
 of your default agent, not a narrowed one: everything your default agent grants,
 plus the two reporting tools. A worker writes files, runs builds and drives git,
 so anything a narrowed spec withheld would be something some item needs.

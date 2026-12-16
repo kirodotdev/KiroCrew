@@ -31,6 +31,7 @@ Files:
 | `store_events.py` | The `task_events` log: `_append_event_in_tx` (each write's own event), `append_event`, `events`, `latest_events`, `lost_owner_recoveries`. |
 | `store_waits.py` | The wait-row writes and reads behind `waits.WaitLedger`: `enter_wait`, `update_wait`, `wake_wait`, `children_of`, `waiting_rows`, `orphaned_children`. |
 | `store_reads.py` | Row reads: `get`, `state_of`, the dispatch reads (`fetch_dispatchable`, `fetch_dispatchable_fair`, `pending_lanes`, `next_eligible_at`), the pending listings (`list_pending`, `fetch_pending_by_batch`), the counts (`count_pending`, `count`, `count_by_state`, `oldest_wait_secs`), `list_rows`, `active_rows`, and `overdue_unleased_rows` (the doctor's stranded-row read). |
+| `store_wal.py` | The check that the `-wal` and `-shm` a store holds are still the files on disk (`reopen_where_wal_was_deleted`, § Journal mode and network filesystems): the files each store opened, and the checkpoint and reopen of every store on a file whose files were deleted. |
 | `migrate.py` | Schema versioning (`SCHEMA_VERSION`, `apply_schema`) and the idempotent legacy import. |
 | `reconcile.py` | `reconcile_on_boot`: settle every row a dead incarnation still owned. |
 | `__init__.py` | `open_default_store(home)`: open, import, reconcile, in that order. |
@@ -1248,6 +1249,27 @@ parent's `count_pending`, which is why its parent slot answers
 `409 slot_subagents_running`. A read the store refuses prints `not checked` and no
 issue.
 
+**A deleted `-wal` is saved and the store reopened.** When the last connection a process
+holds closes, SQLite checkpoints and deletes `-wal` and `-shm` if it can take an
+exclusive lock, and a process that closed any descriptor of the file has lost its locks
+(`sqlite_wal.keep_wal_on_close`). Another opener's close can therefore delete both under
+the gateway, whose later commits then land in a file no new connection reads, and a crash
+loses them. `open` records the path SQLite opened and the device and inode of the `-wal`
+and `-shm` beside it (none in DELETE mode); `close` drops the record. Every reaper sweep
+(60 s) runs `store_wal.reopen_where_wal_was_deleted` off the loop
+(`taskq_reopen_if_wal_deleted`, which logs a failed check and never raises). For a file whose
+`-wal` or `-shm` on disk is missing or another inode, it logs an ERROR, checkpoints
+(`TRUNCATE`) through a held connection so every commit reaches the database, closes the
+connection of every store in the process on that file without deleting anything on disk
+(the gateway's store and the Shared Crew admission store share one `-shm` mapping, so a
+store reopened while the other still maps the deleted one would write a new `-wal` under
+the old index), then opens each again (`open`, with its integrity check and quarantine).
+A busy checkpoint keeps every store open; a store that does not open stays closed, its
+calls refused as unavailable, and a store that opened while a file was still missing is
+checked again; the next sweep retries each. Pinned by
+`test_taskq_store_wal.py::test_every_store_on_a_file_whose_wal_was_deleted_reopens_and_keeps_its_commits`
+and `test_taskq_startup.py::test_the_reaper_sweep_checks_the_stores_write_ahead_log_off_the_loop`.
+
 ## Legacy import (`migrate.import_legacy`)
 
 Runs on every open before reconcile; keyed on id, so a second boot inserts
@@ -1666,7 +1688,9 @@ task reporting the same scope waits on the same schedule; scopes never share
 one.
 
 `classify_exception(exc, scope)` runs the registered adapters in order —
-`github` (headers, GraphQL `errors[]`, `gh` stderr wording), `http` (status
+`github` (headers, or, when no header names a time, the `Retry-After` the error
+text names or, for a rate limit, its `X-RateLimit-Reset`, a text reset already past
+naming none; GraphQL `errors[]`; `gh` stderr wording), `http` (status
 codes, `Retry-After` delay-seconds or HTTP-date, `X-RateLimit-Reset` epoch
 (or, below `1e9`, seconds left in the window),
 duck-typed over `urllib`/`aiohttp`/`httpx` error shapes; a retry hint that is

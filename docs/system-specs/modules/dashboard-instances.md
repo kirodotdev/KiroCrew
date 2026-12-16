@@ -306,7 +306,11 @@ and every write calls the owner gate.
 
 The page is scrubbed before it is served, in both halves of the body (the raw `html` and the
 composed `rendered_html`), by `_template_text_safe`: `redact_via_context` over the whole page,
-markup, attributes, prose and the text of every `<script>` and `<style>` element alike. The rule
+markup, attributes, prose and the text of every `<script>` and `<style>` element alike. The
+scrub costs about 200 ms of CPU on the shipped 180 KB page, so a read pays it once: when the
+record's copy is the same text as the catalog page, `_render` composes from the raw `html`'s
+scrub (its `scrubbed` argument), and any other copy leaves the catalog page to be scrubbed on
+its own. The rule
 table masks only values that are credentials by themselves, so a page's code arrives as its author
 wrote it (a long alphabet to index into, a base64 data URI) while a PEM block, a signed JWT or a
 vendor token written into that code is masked.

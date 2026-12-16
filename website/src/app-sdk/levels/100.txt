@@ -1,2 +1,2 @@
-#48821
-ChatEmbed's composerControls, host controls drawn on the left of the embed's composer row, before the draft and Send.
+#26967
+The backend SDK's checkout_has_venv and checkout_has_dist, the build checks pod up makes, for a checkout the caller names.

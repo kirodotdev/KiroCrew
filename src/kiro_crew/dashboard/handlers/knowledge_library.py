@@ -513,6 +513,21 @@ async def get_item(request: web.Request) -> web.Response:
     return web.json_response(detail)
 
 
+def _encodable(value) -> bool:
+    """True when every string in ``value`` (a list or dict walked) is valid UTF-8."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        return True
+    if isinstance(value, dict):
+        return all(_encodable(k) and _encodable(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(_encodable(v) for v in value)
+    return True
+
+
 async def update_item(request: web.Request) -> web.Response:
     """PATCH /api/knowledge/items/{id} -- update fields."""
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.item.update")
@@ -536,20 +551,17 @@ async def update_item(request: web.Request) -> web.Response:
     if not fields:
         return web.json_response({"error": "no valid fields"}, status=400)
     # JSON allows escaped lone surrogates; UTF-8 does not, and SQLite binds a
-    # string as UTF-8. A list or dict is stored as ASCII-escaped JSON, so only
-    # a plain string can fail here.
+    # string as UTF-8. A list or dict is stored as UTF-8 JSON too, so every
+    # string inside it is checked as well.
     for column, value in fields.items():
-        if isinstance(value, str):
-            try:
-                value.encode("utf-8")
-            except UnicodeEncodeError:
-                return web.json_response(
-                    {
-                        "error": f"{column} contains characters that cannot be encoded",
-                        "code": "text_not_encodable",
-                    },
-                    status=400,
-                )
+        if not _encodable(value):
+            return web.json_response(
+                {
+                    "error": f"{column} contains characters that cannot be encoded",
+                    "code": "text_not_encodable",
+                },
+                status=400,
+            )
     await _audited_write(
         partial(store.update_item, item_id, **fields),
         event="item.update",

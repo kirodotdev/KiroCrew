@@ -493,14 +493,21 @@ def _doctor_lts_sign_in(issues: list[str]) -> None:
 
     Prints nothing in an ``oss`` build. A plain read of both stores (no refresh, no
     network); a refusal is a blocking issue, because the build will not start on it.
+    A vault a sandbox hides from this shell is a skip instead (an agent's shell).
     """
     from kiro_crew import edition
 
     if not edition.is_lts():
         return
     from kiro_crew import lts_sign_in
+    from kiro_crew.doctor_checks import confinement, render
 
     line = lts_sign_in.describe()
+    hidden = confinement._crew_vault_hidden() if line.startswith("❌") else None
+    if hidden:
+        # The sandbox hides the vault from this shell: not a refusal to count.
+        render._print_confined_skip("sign-in", hidden)
+        return
     print(f"  sign-in:     {line}")
     if line.startswith("❌"):
         issues.append(f"LTS sign-in: {line[2:].strip()}")
@@ -703,8 +710,10 @@ def _doctor(
         try:
             result = diagnostics.collect_bundle(version_alignment=alignment, outside_gateway=True)
         except OSError as exc:
+            from kiro_crew.config.paths import data_home_display
+
             print(f"  ❌ could not write the diagnostics bundle: {exc}")
-            print("     Check that ~/.kiro/crew is writable and has free space.")
+            print(f"     Check that {data_home_display()} is writable and has free space.")
             sys.exit(1)
         print(f"  ✅ bundle: {result.zip_path}")
         print(

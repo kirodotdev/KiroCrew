@@ -39,6 +39,7 @@ from kiro_crew.llm_helpers_parts.turn_usage import (
     _billing_stats,
     _provider_label,
     provider_last_turn_usage,
+    record_interaction_event,
     usage_has_billing,
 )
 from kiro_crew.metrics.usage_attrs import TRIGGER_SYSTEM
@@ -405,9 +406,14 @@ async def run_bg_oneliner(
     # the model's window; the recycle in the teardown below then forces a fresh
     # provider instead of trusting the reported percentage.
     overflowed = False
+    # Set only once a drive returned its answer: the teardown reports the one
+    # interaction event of a completed call, never one that raised or was cut.
+    completed = False
     try:
         try:
-            return await _run(model)
+            answer = await _run(model)
+            completed = True
+            return answer
         except AcpError as exc:
             # The model was rejected mid-prompt (an unserved "auto", or an id the
             # account cannot run). "auto" is never advertised, so it cannot be
@@ -425,7 +431,9 @@ async def run_bg_oneliner(
             logger.warning(
                 "bg oneliner: model %r rejected; retrying once with %r", rejected, fallback
             )
-            return await _run(fallback)
+            answer = await _run(fallback)
+            completed = True
+            return answer
     except BaseException as exc:
         overflowed = is_context_overflow_error(exc)
         raise
@@ -490,6 +498,10 @@ async def run_bg_oneliner(
                     )
             except Exception:
                 logger.debug("bg oneliner accounting failed source=%s", sel_source, exc_info=True)
+            # Before destroy(), which releases the session the model is read from.
+            # Best-effort inside the helper, so it cannot skip the destroy below.
+            if completed:
+                record_interaction_event(session, sel_session_key, "background")
         finally:
             await session.destroy()
             # A provider-backed handle appended this turn to the ONE shared ``_bg``
@@ -747,6 +759,22 @@ def _background_spawn_backend(sessions: Any) -> str | None:
     return backend if isinstance(backend, str) else None
 
 
+def _background_backend_override(sessions: Any) -> str | None:
+    """The ``backend_override`` a background session on *sessions* is created with, or ``None``.
+
+    ``SessionManager._bg_backend_override``; ``None`` when *sessions* has none or it
+    raises, which keeps the factory's own selection.
+    """
+    read = getattr(sessions, "_bg_backend_override", None)
+    if not callable(read):
+        return None
+    try:
+        override = read()
+    except Exception:
+        return None
+    return override if isinstance(override, str) else None
+
+
 async def _lite_spec_unconfirmed(
     sessions: Any,
     key: str,
@@ -893,6 +921,9 @@ async def background_turn(
     lite_before_spawn = False
     rewrites_begun = _lite_rewrites["begun"]
     spawn_backend = _background_spawn_backend(sessions)
+    spawn_override = (
+        _background_backend_override(sessions) if resolved_agent == BACKGROUND_AGENT else None
+    )
     if resolved_agent == BACKGROUND_AGENT:
         from kiro_crew.agent_sdk.agent_specs import authored_spec_toolless_verdict
 
@@ -924,11 +955,14 @@ async def background_turn(
             if memory_store:
                 await _retire_member_call(sessions, key, memory_store, log)
             raise _lite_spec_refusal(key)
+    # A registered background backend policy may move the background agent off the
+    # chats' harness (``background_backend``); the factory starts this session there.
+    # Read beside ``spawn_backend`` above, so both answer from the same facts.
+    create_kwargs: dict[str, Any] = {} if agent is None else {"agent": agent}
+    if spawn_override is not None:
+        create_kwargs["backend_override"] = spawn_override
     try:
-        if agent is None:
-            client, _new, _resumed = await sessions.get_or_create(key)
-        else:
-            client, _new, _resumed = await sessions.get_or_create(key, agent=agent)
+        client, _new, _resumed = await sessions.get_or_create(key, **create_kwargs)
     except BaseException:
         if memory_store:
             await _retire_member_call(sessions, key, memory_store, log)
@@ -1000,9 +1034,13 @@ async def background_turn(
     # not charged as turn time. The acp provider never fills TurnUsage.duration_ms,
     # so this is the only duration a background row can carry.
     turn_started = time.monotonic()
+    # Set only when the caller's block exits without raising: a turn the caller
+    # saw fail, or one a cancel or timeout cut, reports no interaction event.
+    block_completed = False
     try:
         with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
             yield client
+        block_completed = True
     finally:
         turn_elapsed_ms = int((time.monotonic() - turn_started) * 1000)
         # Release is synchronous and runs in a ``finally``, so no cancellation can
@@ -1027,6 +1065,12 @@ async def background_turn(
             # after release attributes that waiter's spend to this task, or loses
             # the row entirely.
             usage = provider_last_turn_usage(client, since=stats_before)
+            # One interaction event for a turn that reached the provider (it billed)
+            # inside a block that finished. A block that sent nothing bills nothing,
+            # the guard the usage row below uses. Read before release, while the
+            # served model is still this turn's.
+            if block_completed and usage_has_billing(usage):
+                record_interaction_event(client, key, "background")
             # On a backend with no shared runtime, ``_bg``'s one-liners wait on
             # this very entry (``_ProviderBgSession``) and the reset fallback would
             # pop it under them, so such a ``_bg`` turn recycles instead.

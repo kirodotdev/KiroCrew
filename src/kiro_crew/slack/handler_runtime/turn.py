@@ -899,6 +899,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             agent=_agent,
         )
 
+        # The owner is told once that the people they share Slack access with are guests.
+        from kiro_crew.slack import roles_notice
+
+        await roles_notice.send_if_due(slack)
+
         if context_builder:
             # Thread-scoped temporary mode: blocks memory reads.
             _slack_blocks_reads = is_thread_temporary(session_key)
@@ -955,6 +960,8 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 # Commands off reaches a Slack turn only from an option tap, whose
                 # label the model wrote: a leading quick-prompt token goes as written.
                 quick_prompts=turn.interpret_commands,
+                # A Slack message opened this turn: its sender's role line and block.
+                slack_sender=user_id,
                 _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             )
         else:
@@ -1004,6 +1011,19 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             session_key,
             user_id,
             typed=turn.interpret_commands and turn.action_context is None,
+        )
+        # The same opening, for the ``permissions`` tool: it answers a card request
+        # only while this task runs a turn the owner's own typed message opened.
+        from kiro_crew.slack.permission_cards import note_slack_opener
+
+        note_slack_opener(
+            session_key,
+            user_id,
+            typed=turn.interpret_commands and turn.action_context is None,
+            channel=channel,
+            reply_ts=reply_ts,
+            post_thread_ts=reply_ts,
+            sessions=sessions,
         )
         turn._agent = _agent
         turn.spec_agent = _context_agent

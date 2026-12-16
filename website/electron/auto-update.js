@@ -52,6 +52,7 @@ const { createUpdateReporter } = require("./runtime/update/state-reporter");
 const { createManagedLane } = require("./runtime/update/managed-lane");
 const { runStartupApply: applyArmedUpdateAtStart } = require("./runtime/update/startup-apply");
 const { createFeedLane } = require("./runtime/update/feed-lane");
+const { windowsSystemRoot } = require("./find-bin");
 
 // The Linux package formats this app ships. A format is BOTH the feed
 // sub-directory a package install reads its channel file from AND the download
@@ -469,14 +470,14 @@ function canRewriteMarker(markerPath) {
 // The narrowed, non-user-writable PATH every marker command runs under: an
 // agent-writable entry on the user's own PATH cannot shadow a command. The
 // marker's commands must name ABSOLUTE binaries (a bare name will not resolve
-// here) — mirrors CommandProvider. Read per call, so it follows SystemRoot.
-const managedPath = () =>
-  process.platform === "win32"
-    ? [
-        `${process.env.SystemRoot || "C:\\Windows"}\\System32`,
-        process.env.SystemRoot || "C:\\Windows",
-      ].join(";")
-    : "/usr/bin:/bin:/usr/sbin:/sbin";
+// here) — mirrors CommandProvider. On Windows it is the directory the kernel
+// names, never `%SystemRoot%` (find-bin.js says why); `C:\Windows` stands in
+// only when the kernel's answer is not a plain `X:\Windows`.
+const managedPath = () => {
+  if (process.platform !== "win32") return "/usr/bin:/bin:/usr/sbin:/sbin";
+  const root = windowsSystemRoot(require("fs")) || "C:\\Windows";
+  return `${root}\\System32;${root}`;
+};
 
 // Can the AppImage replace itself, i.e. is the directory HOLDING the image
 // writable? AppImageUpdater stages the new image beside the old one and `mv`s it
@@ -1147,6 +1148,9 @@ function initAutoUpdate(deps) {
     gatewayArm = null,
     startupApplyError = null,
     isOwnGateway = null,
+    // Whether the OS is ending the session (main.js); the managed lane's quit
+    // runs no update command then.
+    isOsSessionEnding = () => false,
     // Linux signed-manifest check (runtime/update/linux-manifest.js); tests stub it.
     verifyLinuxUpdate = undefined,
   } = deps;
@@ -1233,6 +1237,7 @@ function initAutoUpdate(deps) {
       startupApplyError,
       isNewerVersion,
       ...(isOwnGateway ? { isOwnGateway } : {}),
+      isOsSessionEnding,
     });
   }
   // Updating requires an installed, signed bundle (macOS code signature

@@ -274,6 +274,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _delegate_to_kiro_internal_sandbox _command_log_label _first_json_value
         _kiro_settings_concat_warned _CONNECT_HELPER_WORKSPACE connect_helper_spawn
         _sandbox_value_is_on _unique_keys_object _LAUNCHER_BLANKS
+        _PROC_SELF_STATUS _SANDBOX_OFF_REMEDY _inherited_seccomp_mode
         """.split()),
     "kiro_crew.sandbox_probe": tuple("""
         _CLONE_NEWUSER _CLONE_NEWNS _PROBE_MS_REC _PROBE_MS_PRIVATE _TRANSIENT_PROBE_ERRNOS
@@ -309,6 +310,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         CRON_SCRIPT_CHILD_ENV UnauditedSpawnRefused refuse_unaudited_on_dead_fs
         SandboxUnavailableError LAUNCHER_EXIT_PREFIXES _LAUNCHER_REFUSAL_RE launcher_refusal
         _TRUSTED_LAUNCHER_TIMEOUT_SECS LAUNCHER_EXEC_FAILURE_RE launcher_exit_line
+        _CHANGED_OCCUPANT_HEAD _CHANGED_OCCUPANT_TAIL published_config_files refused_by_config_save
+        launch_refused_pipe
         """.split()),
     "kiro_crew.sandbox_wrap": tuple("""
         _INHERITED_USERNS_FAILURE_ENV _read_inherited_userns_failure

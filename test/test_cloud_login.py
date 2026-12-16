@@ -372,7 +372,7 @@ class TestStartDeviceLogin:
                 )
             raise AssertionError(command)
 
-        def fake_open_port_forward(instance_id, remote_port, local_port, profile, region):
+        def fake_open_port_forward(instance_id, remote_port, local_port, profile, region, **_kw):
             forwards.append((instance_id, remote_port, local_port, profile, region))
             return proc
 

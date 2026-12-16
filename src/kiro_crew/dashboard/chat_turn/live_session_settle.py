@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Callable, NamedTuple
 
 from kiro_crew.dashboard.chat_utils import _normalize_model, slot_history_key
+from kiro_crew.requested_start_agent import requested_start_agent
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -169,9 +170,12 @@ async def _settle_live_session(
     require_binding()
     # The conductor context cap, before the claim for the same reason as the two
     # above and after the binding check, so it reads the binding the turn runs on: a
-    # goal conductor's KAS chat over its marks is trimmed, and the turn starts a new
-    # session seeded from the transcript instead of re-sending it all.
-    await _cap_conductor_context(state, slot, session_key, cfg, is_slash=is_slash)
+    # goal conductor's or a Bot's KAS chat over its marks is trimmed, and the turn
+    # starts a new session seeded from the transcript instead of re-sending it all.
+    # *kiro_agent* names a Bot's chat whose session expired or a restart lost.
+    await _cap_conductor_context(
+        state, slot, session_key, cfg, is_slash=is_slash, kiro_agent=kiro_agent
+    )
     # A live KAS session whose registered agent batch auto-approves a capability a
     # PreToolUse hook now covers is reset: that batch withheld auto-approval only
     # for the hooks of its day, so a hook added since would never see such a call.
@@ -291,7 +295,7 @@ async def _chat_default_model(
         state.sessions,
         slot,
         session_key,
-        agent=kiro_agent or slot.agent or None,
+        agent=requested_start_agent(kiro_agent, None, slot.agent),
         crew_agent=crew_alias,
     )
 

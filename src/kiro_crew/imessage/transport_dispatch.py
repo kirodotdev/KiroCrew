@@ -266,6 +266,7 @@ class IMessageDispatcher:
         )
         if session_key is None:
             return  # folded into the running turn
+        gen = self._conv.current_gen(handle)
         conversation_id = f"imessage:{handle}"
         agent = self._resolve_agent(handle)
 
@@ -325,7 +326,7 @@ class IMessageDispatcher:
                 persist=lambda user_text, reply, is_new: self._persist_turn(
                     session_key, user_text, reply, is_new, agent
                 ),
-                notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
+                notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider, gen=gen),
                 audit_caller=f"imessage:{redact_handle(handle)}",
                 after_persist=_surface_new_session,
                 # The live roster ``authorize`` admitted this handle against.
@@ -498,7 +499,7 @@ class IMessageDispatcher:
             self.conv_log.set_title(session_key, title)
 
     async def _maybe_notice(
-        self, inbound: "IMessageInbound", session_key: str, provider: Any
+        self, inbound: "IMessageInbound", session_key: str, provider: Any, *, gen: int
     ) -> None:
         """Context-length handling, surfaced as a separate message post-turn.
 
@@ -506,15 +507,22 @@ class IMessageDispatcher:
         forces a compaction so the window never overflows. Notices go out as
         their own messages and are kept out of the persisted turn so they're
         never replayed as assistant speech.
+
+        *gen* is the chat's generation when the turn began. Once ``/new`` has moved
+        the chat on, the notices and the chat's once-per-conversation flag belong
+        to the fresh conversation, so the old turn neither speaks nor touches it.
         """
         assert self.client is not None
         handle = inbound.handle
+        current = self._conv.current_gen(handle) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft, hard = self._thresholds()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, handle, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, handle, session_key, pct
+            ):
                 await self._notify(handle, context_recycle_warning())
             return
         if pct >= soft:
@@ -526,7 +534,8 @@ class IMessageDispatcher:
                 logger.debug("imessage: context notice skipped — %s compacts itself", unsupported)
                 return
         if pct >= hard:
-            self._conv.clear_awaiting(handle)
+            if current:
+                self._conv.clear_awaiting(handle)
             self._compacting.add(session_key)
             try:
                 await start_compaction(provider)
@@ -536,17 +545,19 @@ class IMessageDispatcher:
                     timeout=self.sessions.compact_wait_budget_secs()
                 )
                 if cr["type"] == "completed":
-                    await self._notify(
-                        handle,
-                        "🗜️ Context was near its limit, so it was compacted automatically.",
-                    )
+                    # ``/new`` may have moved the chat on while the compaction ran.
+                    if self._conv.current_gen(handle) == gen:
+                        await self._notify(
+                            handle,
+                            "🗜️ Context was near its limit, so it was compacted automatically.",
+                        )
                 else:
                     logger.warning("imessage hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("imessage hard-threshold compaction failed", exc_info=True)
             finally:
                 self._compacting.discard(session_key)
-        elif pct >= soft and not self._conv.is_awaiting(handle):
+        elif pct >= soft and current and not self._conv.is_awaiting(handle):
             self._conv.set_awaiting(handle)
             await self._notify(
                 handle,

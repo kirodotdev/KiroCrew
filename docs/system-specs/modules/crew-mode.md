@@ -94,7 +94,7 @@ which restates what a member's DM session carries in its context.
 | `website/src/pages/KiroCrewAgentsPage.tsx` | The Bot roster, mounted as the **Bots** tab of `CapabilitiesPage` (Customize), and a host of the one Bot editor. The page holds the roster query, the create door (`NewCrewmateDialog`), the deep links (`?crew=`, `&avatar=1`, `&pane=capabilities`, `?new=1`), the fresh-roster admission latch the editor opens behind, and the editor's guide facts, and composes the roster cards, rows, toolbar and list (`KiroCrewAgentsPageRoster.tsx`) and mounts the binding fields every crew form shares (`components/crew/crewFields.tsx`; each consumer imports them from there, and the page re-exports each for its existing importers). Editing a Bot opens `components/crew/CrewEditorModal.tsx` (`CrewEditorNextDialog` driven by `useCrewEditor`), the same editor the Bots page opens in place; that hook re-exports `INHERIT_MODEL` from `crewFields.tsx`. The editor's General section edits the Bot's `description` in a field labelled **About** (`DescriptionField`), the text the Profile card's About section shows and whose empty state points at the card's pencil: seeded from the record on open, sent as `description` with every Save like `triggers`, and an edit counts as unsaved (`dirtyPanes`), so Save enables and closing asks before discarding it. The General section also names what the Bot's Profile card holds instead (sessions, goals, permission) and opens that card on its Profile tab (`onOpenProfile`, through the editor's `leaveGate`): from here it navigates to `/members?member=<name>` with `OpenMateSessionsState`, and on the Bots page it closes the editor and opens the card in place |
 | `website/src/components/crew/crewEditorSections.ts` | The `CrewPaneKey` names and section facts `useCrewEditor` keeps for its deep links and dirty tracking. No dashboard editor renders a Routing, template or Capabilities pane from it; `triggers` is edited on the editor's General section (`TriggersField`), and an edit there marks the `routing` key dirty |
 | `website/src/components/CrewWakeSection.tsx` | "What wakes this agent" — schedules, deliberately distinct from `triggers` |
-| `website/src/components/CrewWebhookSection.tsx` | "Webhooks that wake this agent" — the tokens whose call runs as this crew. A token pins a template, never a crew, so it is listed for every crew that runs that template or is named like it (`webhookBoundToCrew` in `components/crew/wakesCrew.ts`; the name covers an older row that stores the template's file name), a crew with its own memory included: a hook it registers keeps its memory, so the pane may over-list but never hides a token with real access |
+| `website/src/components/CrewWebhookSection.tsx` | "Webhooks that wake this agent" — the tokens whose call runs as this crew. A token pins a template, never a crew, so it is listed for every crew that runs that template or is named like it (`webhookBoundToCrew` in `components/crew/wakesCrew.ts`; the name covers an older row that stores the template's file name), a crew with its own memory included: a hook it registers keeps its memory. Once a registered hook's recorded store (`store_id` in the payload's `contexts`) is that crew's own memory store, a token pinned to any agent can deliver to it, so every pinned token is listed; the shared `default` store names no crew. The pane re-reads on the refresh frame that ends a turn and after the dashboard reconnects, since a turn can register a hook. The pane may over-list but never hides a token with real access |
 | `website/src/components/chat/crewmateBubbles.ts` | A Bot's chat: what the transcript draws (`filterCrewmateChat`) and the run / corner rule for its bubbles (`crewmateRunPosition`, `crewmateBubbleClass`) |
 | `src/kiro_crew/dashboard/warm_task_brief.py` | Owner-return trigger, the `dashboard.warm_task_brief_away_minutes` away time (default 30) from the in-memory last-on-screen time with a durable chat-history fallback, durable task-fingerprint claims, one ordinary Bot message (a fixed quiet line, or the gateway-written four-part welcome of `warm_task_brief_welcome.py` with a bounded live PR read; no model call), and stale-result suppression |
 | `website/src/pages/chat/CrewmateMessage.tsx` | One Bot message in its chat: the bubble alone, placed by its run position (no author line, no avatar gutter) |
@@ -757,7 +757,12 @@ file go only after it succeeded, so a refused rename leaves both the live file
 and the previous recovery copy in place; the sweep matches a genuine grave only,
 `<name>.bak.<digits>[.<digits>]`, never a spec — a glob's `*` crosses dots, and
 `foo.json.bak.5` is a legal template name written to `foo.json.bak.5.json`), a suffix discovery never reads and the agents-directory
-janitor already treats as an aged backup, so the tab's one irreversible action
+janitor already treats as an aged backup (swept only when `agent.sweep_agents_backups`
+is on, 14 days after the delete: a rename keeps the mtime the janitor ages a
+backup by, so `_tombstone` stamps it just before the rename, skipping a
+symlinked spec; a spec whose stamp is refused, such as another user's file we
+cannot write, is renamed untouched, so its grave keeps its last-edit age), so the tab's one
+irreversible action
 is undoable by hand; the SEL row names the tombstone. A row's `filename` is a discovery string,
 never a path: the
 delete resolves it only as a plain basename to a regular file directly under
@@ -2878,7 +2883,14 @@ thread opens in `trust` (`_seed_member_approval` seeds the slot from `mode or
 `approval_mode` (one of `MEMBER_APPROVAL_MODES`, else 400
 `invalid_approval_mode` before any write) and stores it in the create's own
 write, so a caller that must never leave a new Bot in `trust` pins it there
-instead of in a later PUT. A stored choice is applied as stored, a grant already on the slot is
+instead of in a later PUT. `kirocrew config set agents.<name>.approval_mode`,
+by the dotted key or inside an `agents.<name>` object, refuses a value outside
+`MEMBER_APPROVAL_MODES` with the same `approval_mode must be one of ...` message
+(exit 1, nothing written, on `--local` too; `cli_config_settings_checks`); unset
+(`""` or `null`, the field's default) stays writable. A
+stored value outside them (a hand edit, `config set --file`) still loads as `""`,
+so the thread opens in `trust` as before, and the loader logs one warning naming
+the Bot and the value on each disk read (#53340). A stored choice is applied as stored, a grant already on the slot is
 kept, and the seed runs once per in-memory slot (`_member_approval_seeded`).
 YOLO is never a Bot setting: it is process-global.
 The **Summarize old messages at** row is the Bot's `autocompact_pct`
@@ -3117,7 +3129,9 @@ the limit in short unit words too), "Hit its check limit" (`cycle_cap`),
 `verdict_stall`, `completion_evidence_unavailable`, `invalid_monitor_record`,
 `unsupported_monitor_version`: "It could not keep watching the way it was set
 up") is an error and renders through
-`ErrorNotice` under the row, each ending "Resume to try again"; line three then
+`ErrorNotice` under the row, each ending "Resume to try again"; a held
+`unverified_row` renders the same way and reads "Its saved record was
+changed outside the gateway. Check it, then Resume." Line three then
 carries only the open-item count. While the row is present the list's empty line
 reads "No schedules yet." (`selfWaking`), as it does with the Heartbeat on. The budget bookkeeping
 the loop record carries (check count and cap, runtime clock and budget) is
@@ -6390,7 +6404,28 @@ wrote files into stays, and its registration keeps git's own `initializing`
 lock (a killed add never clears it), so `ensure` refuses a registered folder
 locked with exactly that reason as an add that did not finish rather than
 handing the worker a partial tree; a lock with any other reason is used as it
-is. A stale registration, whether
+is. The same state follows a SIGKILL of the gateway's process group, or a host
+crash, during any add. Once git's `locked` file for that tree is older than any
+add runs (`handlers/worktree._GIT_TIMEOUT`, 120 s; `ensure` holds that path's
+lock, so only a git that outlived its gateway could still be adding there), the
+lookup removes the tree by descriptor along its own path, so a link on that path
+removes nothing, has git drop the registration with its lock, and makes the
+worktree again on the branch it was registered on, whatever
+`agent.member_branch_prefix` now says
+(`crewmate_worktree_disposable.remove_dead_add`). It removes it
+only while every file and link in it is one of HEAD's with HEAD's blob and mode,
+or for a file the start of that blob (git makes a file, then writes it, so the
+add's death can cut one short), read from the open file, offline; once git has
+written the tree's index, which it does only after its checkout, every one of
+HEAD's files must be there whole; and while its
+own git folder holds nothing else the removal would lose, as any Bot worktree
+removal asks (on a branch, an index staging nothing beyond HEAD, no commit only
+that folder reaches), its `index.lock` an empty file (git writes the index into
+it only after the checkout, so one with content is a write it did not finish).
+A build before the refusal handed such a tree to the Bot's worker, and what
+that worker wrote, changed, staged or committed there keeps the tree. A younger
+lock keeps the refusal, and so does that tree where a tree walk cannot be pinned
+(Windows); the refusal names why. A stale registration, whether
 a Bot worktree's or a run worktree's folder deleted by hand or a half-made
 add's, is dropped by path (`handlers/worktree._deregister_missing`:
 `git worktree remove <path>`, only once the folder is gone), never by
@@ -7913,7 +7948,7 @@ above each one says so. Tests: `test/test_worker_guidance.py`.
 | `test/test_agent_execution_catalog.py` | Read-only catalog, same-name member/template choices, requesting-project isolation, private-template exclusion and explicit discovery failure |
 | `test/test_agent_templates_endpoint.py` | Templates roster marks editability (a row with no spec file beneath the agents directory — empty, foreign or absent `filename` — is read-only for the runtime's reason) and references (crews, default, the conductor-mode agent, schedules by what they dispatch — sequence over dormant `agent_id`, the captured execution's template over a stale or empty `agent_id`, script jobs over neither — chat-folder pins, webhook pins, private copies) and masks package-controlled strings like the sibling rosters (the delete refusal's references too); a row whose filename is absolute, traversing or nested names nothing to delete (404, file intact); create writes a minimal runnable spec or a lineage-free copy (re-read inside the spec lock, where the source name is re-resolved and must reach exactly the probed file — a second claimant or a replacement refuses, nothing written) and refuses taken, bound (in the base or only in the overlay), reserved, ambiguous and malformed names; delete refuses read-only and referenced templates (listing the references), a name two files reach — a crossover or a same-name twin the roster would collapse (neither unlinked), a row whose file does not answer to the requested name, a second claimant that lands after the probe (ambiguity re-checked under the lock) and a row that calls a package file plain (the file re-read and classified under the lock), checks and unlinks inside one folder-store hold rather than from a snapshot, counts a binding that lives only in `config.local.json`, does not count a template that merely shares the default crew's alias, holds the schedule store's own lock from the reference walk through the rename (probed on both sides) and answers 503 `schedule_store_busy` with the file intact when another holder keeps it past the bounded wait, names a schedule written past the lock (warning + SEL row), fails closed on an unreadable cron store before the unlink (503, file intact) and only warns after it, retires the file as a one-deep tombstone (renamed before the older grave goes, so a refused rename keeps both; same-second graves stay distinct; the sweep spares a live template whose name looks like a grave), runs both mutations through the drained seam, and removes an unreferenced one; create re-scans by declared name under the lock; a successful create and delete emit operation-labelled SEL events; a create publishes its name to the dispatch snapshot before scheduling the rescan and a delete awaits the rescan before answering (a refusal touches neither); the detail PATCH writes the definition keys on an owned template, refuses them on a package one, refuses every key on an ambiguous name (neither file touched) and a claimant landing after the scan (re-checked under the write lock), classifies the targeted file rather than its name, and validates their shape; a PATCH carrying `mcpServers` or `resources` is refused by name (`400 definition_key_read_only`) with the file untouched |
 | `website/src/test/AgentTemplatesTab.test.tsx` | Grouping by origin, the two-control action row with its overflow menu (enroll hint, Delete vs Duplicate-to-edit by editability), the definition save through the detail PATCH (changed keys only — a prompt-only save never resends the model), the dirty-draft guard on row switch, on a background refetch, on Discard (asks; declined keeps the draft) and on New custom agent (a create never inherits the previous draft), a saved skill list written into the detail cache before the refetch lands, the saved confirmation in the bar's slot and the visible Add tool label, a delete naming the deleted template over the next row and, on a narrow viewport, returning to the list, every in-app link routed through the shell's leave gate with its target, `beforeunload` armed only while dirty, a rejected detail read rendering its error rather than Loading, a refused save reported inside the save bar beside Save and cleared by Discard, resources as plain rows, string-only MCP fields from a hand-edited spec, one Skills heading, the referenced-delete dialog (opened directly from the row's own holders with no confirm or request, and from the server's refusal when a holder landed later; including a chat-folder row, a private-copy row that links to its crew, and a conductor-mode row that names `agent.crew_mode_agent` with no link), a private copy's Open Bot, the usage line naming folder and webhook holders with each holder linked to where it is held, blank vs `from` create with the created row selected after the roster refetch, an enroll refetching the Bot roster, and chat-with in the template namespace (enabled while dirty, behind the discard confirm) |
-| `website/src/components/RestartButton.cov80.test.tsx` | Apply & Restart (mounted in the Connections header) asks first, naming what stays (chats and history) and what stops (a reply in progress); declined does nothing, and the confirmed paths (success, failure, in-flight, MCP reconcile) run with the ask answered yes |
+| `website/src/components/RestartButton.cov80.test.tsx` | Apply & Restart (mounted in the Connections header) asks first, naming what stays (chats and history), what finishes first (a running reply or scheduled run) and what does not wait (agents in a channel restart at once; in-flight shared MCP calls fail); declined does nothing, and the confirmed paths (success, failure, in-flight, MCP reconcile) run with the ask answered yes |
 | `test/test_chat_agent_kind.py` | `agent_kind` on local slot create and switch, and a relay-archive switch refused with `409 relay_archive_read_only`: template picks skip the member store pin, name and kind persist atomically, an unresolvable stated kind is `409 agent_choice_unavailable` refused before any slot is minted, an unknown kind is `400 invalid_agent_kind`, a member thread refuses the same-name template kind, the slot projection carries the committed kind |
 | `test/test_open_slots_persistence.py` (`test_restore_carries_the_agent_selection_namespace`) | A template-picked slot restores as a template pick; an unknown persisted kind reads as name-only |
 | `test/test_select_crew.py` | Roster excludes the default crew (triggers or not) and every triggerless crew, carries `default_agent` plus guidance; an entry and a `route_crew` match or `unavailable` entry carry `display_name` only when it differs from the key; a named crew returns its bindings; an unknown name returns `error` plus `available`, each key followed by its differing label; the schema accepts spaces and dots in a crew name |

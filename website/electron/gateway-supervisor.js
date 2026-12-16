@@ -36,7 +36,9 @@ const {
   TOKEN_MINT_MAX_RETRIES,
 } = require("./token-acquire");
 const {
+  askGatewayIdle,
   classifyPortOwner,
+  postShutdown,
   probePortBinding,
 } = require("./gateway-stop");
 const {
@@ -326,6 +328,7 @@ function createGatewaySupervisor({
     lsofHoldsFile,
     psCommand,
     psPpid,
+    psGroup,
     isLaunchdJob,
     snapshotGatewayPortPids,
     mintPortPids,
@@ -527,14 +530,23 @@ function createGatewaySupervisor({
   } = createHolderDecision({
     app, store, dialog, fs, path, processObj, port: PORT, isWindows: IS_WIN, log: glog, setTimeoutFn,
     quitting, mainWindow, sendStatus, checkBackend, waitForPortFree, probeGatewayPortBinding,
-    probeGatewayPortOwner, snapshotGatewayPortPids, psCommand, psPpid, unverifiedIncumbent, waitForIncumbentExit,
-    sameHomeGatewayPid, runGatewayStop, runPortStop, probeLockHolderPid, fetchHealthInfo, fetchGatewayReadiness,
+    probeGatewayPortOwner, snapshotGatewayPortPids, psCommand, psPpid, psGroup, unverifiedIncumbent,
+    waitForIncumbentExit, sameHomeGatewayPid, runGatewayStop, runPortStop, probeLockHolderPid, fetchHealthInfo, fetchGatewayReadiness,
     resolveFamilyConflict, getRunLocalGateway, setGatewayOwnership,
+    // It sends only the secret the gateway published for the listener
+    // BACKEND_URL dials, never the home-wide `.local_secret`.
+    askGatewayIdle: (options) => askGatewayIdle({
+      backendUrl: BACKEND_URL, kirocrewHome: KIROCREW_HOME,
+      httpMod: http, fsMod: fs, pathMod: path, ...options,
+    }),
     isLaunchdJob: IS_MAC ? isLaunchdJob : null,
     windowsCommand: IS_WIN ? (pid) => windowsProcessCommand(pid, { execFileFn: execFile }) : null,
     windowsStopPid: IS_WIN
       ? (pid, isTrustedCommand) => windowsTaskkill(pid, { execFileFn: execFile, isTrustedCommand })
       : null,
+    requestGatewayShutdown: () => postShutdown({
+      backendUrl: BACKEND_URL, kirocrewHome: KIROCREW_HOME, httpMod: http, fsMod: fs, pathMod: path,
+    }),
   });
   const {
     stopGatewayGracefully,
@@ -791,7 +803,7 @@ function createGatewaySupervisor({
         const outcome = await resolveGatewayConflict();
         if (outcome === "reuse") { resolve(true); return; }
         if (outcome && outcome.stopFailed) {
-          failStop("the gateway left running by an app that quit", outcome.stopFailed);
+          failStop("the gateway already running", outcome.stopFailed);
           return;
         }
         if (outcome?.foreignHolder) {

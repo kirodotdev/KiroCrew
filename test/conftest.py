@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import asyncio.proactor_events
 import errno
+import importlib
 import json
 import os
 import pathlib
@@ -290,6 +291,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
 
 # The thread-CPU ReDoS check and its budgets, read as ``from conftest import ...``.
 from conftest_redos import (  # noqa: E402,F401 -- bound for pytest and importers
+    REDOS_BASELINE_SPAN_SECONDS,
     REDOS_LARGE_BUDGET_SECONDS,
     REDOS_LARGE_PUMPS,
     REDOS_SCALING_FLOOR_SECONDS,
@@ -487,6 +489,8 @@ from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_cron_deny_allow import _forget_cron_deny_allow_once  # noqa: E402,F401
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_app_event_declarations,
+    _forget_chat_event_streams,
     _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
@@ -501,14 +505,21 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
+    _fresh_spawn_guard_locks,
+    _fresh_telegram_approval_nonces,
 )
 from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_dev_fleet_grant_card,
+    _dev_fleet_backend_lease_client,
+    _dev_fleet_forget_pod_relay,
+    _dev_fleet_gateway_ctx,
     _fresh_dev_fleet_inflight_begun,
 )
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
+)
+from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
+    _forget_retained_essential_receipts,
 )
 from conftest_resets_feature_days import _reset_feature_days  # noqa: E402,F401
 
@@ -522,6 +533,9 @@ from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_gh_pr_run_workflows,
+)
+from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_declared_fallback_recorded_yet,
 )
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
@@ -661,7 +675,10 @@ from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound fo
 from conftest_resets_stop_declines import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stop_declines_in_flight,
 )
-from conftest_resets_taskq import _forget_taskq_journal_choices  # noqa: E402,F401
+from conftest_resets_taskq import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_open_task_stores,
+    _forget_taskq_journal_choices,
+)
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_crew_api_chat_places,
     _forget_gateway_instance_log,
@@ -689,6 +706,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _reset_code_channel_senders,
     _reset_conductor_thread_notices,
     _reset_options_control_state,
+    _reset_permission_cards,
     _reset_thread_board,
     _reset_thread_messages,
     _reset_thread_openers,
@@ -846,6 +864,17 @@ def _fresh_host_unservable_backends(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         kas_floor_wait, "KIRO_PICK_VERDICT_RETRY_SECS", ()  # flake-ok: no ask, no wait
     )
+    # Background backend policies are process state an edition registers at boot, and
+    # an ignored answer is logged once per change. Imported here, so a test that first
+    # imports the module in its body still starts and ends empty; a tree with the
+    # production change reverted (prove.py) has no such module.
+    try:
+        background_backend = importlib.import_module("kiro_crew.background_backend")
+    except ImportError:
+        background_backend = None
+    if background_backend is not None:
+        _floor_monkeypatch.setattr(background_backend, "_POLICIES", {})
+        _floor_monkeypatch.setattr(background_backend, "_last_logged", "")
 
 
 @per_test_guard
@@ -1861,6 +1890,12 @@ _INHERITED_AGENT_MARKERS = (
     "KIROCREW_HOST_PID",
     "KIROCREW_STUB_SESSION_TOKEN",
 )
+
+# Also cleared once for the whole run: a module- or session-scoped fixture is set up
+# before the per-test guard below, and a child interpreter it starts runs the import-time
+# read of the session token in ``kiro_crew/__init__``.
+for _marker in _INHERITED_AGENT_MARKERS:
+    os.environ.pop(_marker, None)
 
 
 @per_test_guard

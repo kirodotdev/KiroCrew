@@ -327,7 +327,9 @@ async def refresh_published() -> None:
     and nothing is updated. Discover's refresh button also drops a cache that is
     still within its TTL; doing that here would throw away a good catalog on
     every check the network is down. Registries refetch and swap
-    only on success (``refresh_registries``). Either way a check with no
+    only on success (``refresh_registries``), and a row whose store-art clone
+    failed stays backed off for the rest of its window, as the listing keeps it:
+    only a person's refresh retries it sooner. Either way a check with no
     network compares against what was last seen.
     """
     from kiro_crew.apps.registry import list_catalog_apps, refresh_registries
@@ -337,7 +339,7 @@ async def refresh_published() -> None:
     except Exception:
         logger.warning("app auto-update: catalog refresh failed", exc_info=True)
     try:
-        await refresh_registries(None)
+        await refresh_registries(None, retry_clone_failures=False)
     except Exception:
         logger.warning("app auto-update: registry refresh failed", exc_info=True)
 
@@ -473,7 +475,8 @@ def read_ledger() -> dict[str, dict[str, str]]:
     """``name -> {"version", "outcome"[, "attempts"]}``, this process's records over the file's.
 
     An unreadable file reads as empty, which fails toward one repeated note,
-    never toward a silent skip.
+    never toward a silent skip. No update is decided from this read:
+    :func:`run_check` and :func:`update_one` read through :func:`_read_for_update`.
     """
     try:
         text = _ledger_path().read_text(encoding="utf-8")
@@ -518,7 +521,7 @@ def _records_over(text: str) -> dict[str, dict[str, str]]:
 
 
 def _read_for_update() -> str:
-    """The ledger file's text, for a read that decides what is written back to it.
+    """The ledger file's text, for a read that decides an update or what is written back.
 
     Retried through a Windows sharing violation. A missing or undecodable file
     reads as empty, as in :func:`read_ledger`. Any other read error raises
@@ -907,12 +910,29 @@ async def run_check(state: Any, config: Any) -> dict[str, str]:
     Returns ``name -> outcome`` for the apps it acted on (``""`` for put off).
     One at a time because each update stops and restarts an app's backend and
     may build it; running several at once would multiply that load for no gain.
+
+    Which versions are settled comes from a read of the ledger file retried
+    through a Windows sharing violation (:func:`_read_for_update`). When that
+    read still fails the check updates no app and returns ``{}``: the next check
+    reads the file again.
     """
     if not checks_wanted(config):
         return {}
     await refresh_published()
     candidates = await asyncio.to_thread(find_candidates, config)
-    ledger = await asyncio.to_thread(read_ledger)
+    try:
+        text = await asyncio.to_thread(_read_for_update)
+    except OSError:
+        # Not an empty ledger: read as one, every version settled in an earlier run
+        # would be due again, and each try stops and restarts its app.
+        logger.warning(
+            "app auto-update: could not read %s, so this check updates no app; "
+            "the next check reads it again. If this repeats, repair or remove that file.",
+            LEDGER_FILENAME,
+            exc_info=True,
+        )
+        return {}
+    ledger = _records_over(text)
     outcomes: dict[str, str] = {}
     for candidate in candidates:
         if _STOP["requested"]:

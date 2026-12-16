@@ -86,6 +86,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/aws_access.py). It confirms an
     # AWS identity only against an approval the permission gate recorded.
     ("POST", "/api/aws-access"): RouteAccess("aws.access.confirm", UNSTABLE),
+    # Strict internal path: the ``permissions`` tool's gateway leg, called with the
+    # internal secret for an attested session (handlers/permissions.py). It posts a
+    # card and stores nothing; only the owner's press in Slack stores a role or a line.
+    ("POST", "/api/slack/permissions"): RouteAccess("slack.permissions.ask", UNSTABLE),
     # Strict internal path: the ``propose_hook`` tool's gateway leg, called with the
     # internal secret for an attested session; it raises a card and writes nothing
     # (handlers/request_hook.py).
@@ -236,6 +240,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/owner/grants/{grant_id}/resume"): RouteAccess(
         "crew_api.grants.resume", PREVIEW
     ),
+    # Owner gate, then the machine owner alone (crew_api_owner_artifacts): the twin of
+    # GET /api/artifacts/{slug}/versions, same handler.
+    # Contract test: test_crew_api_owner_artifacts.py.
+    ("GET", "/v1/crew/owner/artifacts/{artifact_id}/versions"): RouteAccess(
+        "crew_api.owner_artifacts.versions.list", PREVIEW
+    ),
     # Managed-environment lane (managed_env/routes.py): owner dashboard, 403 for a
     # teammate (teammate_access), 404 while the crew_client preview is off. The list
     # calls the service's List on every read, so it is not a `.read`.
@@ -278,8 +288,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     # Gateway auth middleware: 403 without a token (tips.api_tips_exploratory); reads only.
     ("GET", "/api/tips/exploratory"): RouteAccess("tips.exploratory.read", UNSTABLE),
-    # Gateway auth middleware, as the artifact detail route (artifacts_parts/library_reads.py);
-    # builds a Word file from one artifact's shown text, writes nothing.
+    # Gateway auth middleware, then for a dashboard session the owner or a Shared Crew
+    # teammate; an app token or internal caller passes, as on the artifact detail route
+    # (artifacts_parts/library_reads.py). Builds a Word file from one artifact's shown
+    # text, writes nothing.
     ("GET", "/api/artifacts/{slug}/docx"): RouteAccess("artifacts.export_docx", UNSTABLE),
     # Owner dashboard or Shared Crew teammate only: 404 for an app token, 403 for an
     # internal caller (dashboard/handlers/member_held_limits.py).
@@ -383,7 +395,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/artifacts/{slug}/assets"): RouteAccess(
         "artifacts.canvas_asset.upload", UNSTABLE
     ),
-    # Gateway auth middleware: 403 without a token; reads one stored picture of a canvas.
+    # Gateway auth middleware, then for a dashboard session the owner or a Shared Crew
+    # teammate; an app token or internal caller passes (artifacts_parts/canvas_assets.py).
+    # Reads one stored picture of a canvas.
     ("GET", "/api/artifacts/{slug}/assets/{name}"): RouteAccess(
         "artifacts.canvas_asset.read", UNSTABLE
     ),

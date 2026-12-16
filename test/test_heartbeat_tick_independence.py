@@ -13,6 +13,7 @@ is a state the test holds, not a sleep it hopes is long enough.
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -102,6 +103,45 @@ async def test_upkeep_runs_while_a_task_is_still_running(workspace: Path) -> Non
     slow.release.set()
     assert svc._process_task is not None
     await await_until(svc._process_task, what="the task pass finishing")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["0", "false", "No"])
+async def test_tasks_switch_off_keeps_upkeep_and_starts_no_task_turn(
+    workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
+) -> None:
+    """``KIROCREW_HEARTBEAT_TASKS`` off: the tick's upkeep runs, no task turn starts."""
+    monkeypatch.setenv("KIROCREW_HEARTBEAT_TASKS", value)
+    slow = _SlowTask()
+    mem = _memory()
+    consolidator = MagicMock()
+    svc = _service(mem, slow, consolidator=consolidator, interval=3600)
+    # The gateway log's default gate: ``kiro_crew`` at WARNING drops a plain INFO line.
+    caplog.set_level(logging.INFO)
+    crew, own = logging.getLogger("kiro_crew"), logging.getLogger("kiro_crew.heartbeat")
+    saved = crew.level, own.level
+    crew.setLevel(logging.WARNING)
+    own.setLevel(logging.NOTSET)
+    try:
+        await svc.start()
+    finally:
+        crew.setLevel(saved[0])
+        own.setLevel(saved[1])
+
+    svc._tick = 15
+    await finished(svc._beat(), "tick 15 with HEARTBEAT.md tasks off")
+    svc.stop()
+    await finished(svc.wait_closed(), "heartbeat shutdown")
+
+    assert svc._process_task is None
+    assert slow.calls == 0
+    assert mem.rebuild_index.call_count == 1
+    assert consolidator.check_idle_sessions.call_count == 1
+    assert "slow zibble" in heartbeat_path().read_text(encoding="utf-8")
+    assert "HEARTBEAT.md tasks off" in caplog.text
 
 
 @pytest.mark.asyncio

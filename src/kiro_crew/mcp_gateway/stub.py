@@ -68,6 +68,7 @@ from kiro_crew.mcp_gateway.stub_link import (
     _rejection_class,
     _serve_capacity_refusal,
     _serve_refusal,
+    _serve_terminal_error,
     _split_abandoned_ids,
     handshake,
     must_degrade_nonce_blind,
@@ -308,7 +309,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
     from kiro_crew.kas_env_shim import (  # noqa: F401
         windows_bind_children_to_self,
-        windows_child_command,
+        windows_child_resolution,
     )
     from kiro_crew.mcp_caller import (  # noqa: F401
         CallerContext,
@@ -417,6 +418,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         binary_fingerprint,
         pool_binary_version,
     )
+    from kiro_crew.program_resolution import resolution_record  # noqa: F401
     from kiro_crew.start_priority import (  # noqa: F401
         START_PRIORITY_ENV,
         StartPriority,
@@ -547,6 +549,14 @@ def _attested_control_plane(args: argparse.Namespace) -> bool:
         )
     except Exception:  # noqa: BLE001 -- not attested: the closed side
         return False
+
+
+#: What the Kiro CLI harness sets on every kiro-cli it starts, so the stubs that
+#: kiro-cli starts inherit it: ``acp.types.KIRO_CLI_CLIENT_APPLICATION_ENV`` and
+#: its value, spelled out because ``acp.types`` imports the agent SDK, which a
+#: stub must not load (``test_mcp_gateway_stub_import_budget``).
+_KIRO_CLI_CLIENT_APPLICATION_ENV = "KIRO_CLI_CLIENT_APPLICATION"
+_KIRO_CLI_CLIENT_APPLICATION = "kirocrew"
 
 
 async def _amain(argv: Optional[list[str]] = None) -> int:
@@ -949,8 +959,8 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             isinstance(capabilities, list) and "bridge_ping" in capabilities
         )
 
-    # Terminal: the bridge ended for a reason no reconnect can address, or the
-    # reconnect budget ran out.
+    # Terminal: the bridge ended for a reason no reconnect can address, the
+    # reconnect was refused, or its budget ran out.
     #
     # Deliberately NOT followed by fallback_exec. The four pre-flight fallback
     # sites work because kiro-cli's ``initialize`` is still unread in fd0, so the
@@ -969,25 +979,31 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     for _held_id in session.take_pending_request_ids():
         if _held_id not in session.outstanding_ids:
             session.outstanding_ids.append(_held_id)
+    if session.server_replaced:
+        message = (
+            "This MCP server was replaced by one that answers differently, so "
+            "this session's tools for it are stale and the call was not sent. "
+            "Start a new session to load its current tools."
+        )
+    elif session.target_withdrawn:
+        message = (
+            "This MCP server stopped being shared while this call ran, so "
+            "the call was stopped. Start a new session to use the server "
+            "again; it then runs in that session."
+        )
+    else:
+        message = (
+            "Gateway stopped responding and could not be reached again; "
+            "this call was failed so it would not hang. Start a new session "
+            "to restore these tools."
+        )
     if session.outstanding_ids:
         _abandoned = session.outstanding_ids
         # Dropped as they are answered: this is the last writer, but leaving them
         # listed would let any future path here emit a second response for an id
         # kiro-cli has already been given one for.
         session.outstanding_ids = []
-        await _emit_error_frames(
-            _abandoned,
-            (
-                "This MCP server stopped being shared while this call ran, so "
-                "the call was stopped. Start a new session to use the server "
-                "again; it then runs in that session."
-                if session.target_withdrawn
-                else "Gateway stopped responding and could not be reached again; "
-                "this call was failed so it would not hang. Start a new session "
-                "to restore these tools."
-            ),
-            pool_label=pool_label,
-        )
+        await _emit_error_frames(_abandoned, message, pool_label=pool_label)
         await alog_fallback(
             f"bridge_dead_{session.reason}", stub_uuid, pool_label, args
         )
@@ -999,8 +1015,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             session.reconnects,
             pool_label,
         )
-        return 1
-    if session.reason in StubSession.RECONNECTABLE:
+    elif session.reason in StubSession.RECONNECTABLE:
         # The transport was lost with nothing in flight, so no call needs an
         # answer — but the session still loses these servers, and without this
         # record that leaves no trace at all. Record it so a degraded session is
@@ -1016,8 +1031,22 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             session.reconnects,
             pool_label,
         )
+    else:
+        return 0
+    if (
+        session.reason not in StubSession.RECONNECTABLE
+        or session.captured_init is None
+        or os.environ.get(_KIRO_CLI_CLIENT_APPLICATION_ENV) != _KIRO_CLI_CLIENT_APPLICATION
+    ):
+        # A KAS session takes the exit: its later calls fail as "Not connected",
+        # which queues the turn-start re-attempt (``acp.mcp_reattempt``).
         return 1
-    return 0
+    # A kiro-cli the Kiro CLI harness started still lists this server and goes on
+    # calling it, but never re-attempts one whose process exited, so after an
+    # exit each later call fails the whole turn as a closed transport. The stub
+    # stays up until kiro-cli closes stdin or the stub is stopped, answering every
+    # one at once with the same error and forwarding nothing.
+    return await _serve_terminal_error(session, stop_event, message=message, pool_label=pool_label)
 
 
 def _hard_exit(code: int) -> NoReturn:

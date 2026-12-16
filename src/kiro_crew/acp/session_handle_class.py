@@ -674,25 +674,28 @@ class AcpSessionHandle:
         # during the oracle await voids one verdict without restarting the
         # tool-stall window.
         self._own_ingress_seq: int = 0
-        # Consumer-park accounting, read by the idle clocks in _dispatch_events
-        # and by external observers via parked_for_secs(). `_parked_total` is
-        # cumulative for the turn; `_parked_since` is set only while suspended at
-        # a yield in prompt().
+        # Consumer-park accounting, on platform_compat.awake_now(), read by the
+        # idle clocks in _dispatch_events and by external observers via
+        # parked_for_secs(). `_parked_total` is cumulative for the turn;
+        # `_parked_since` is set only while suspended at a yield in prompt().
         self._parked_total: float = 0.0
         self._parked_since: float | None = None
-        # When this turn's prompt went out, until its first own event arrives;
-        # None otherwise. Read from outside via first_event_wait_secs().
+        # When this turn's prompt went out (on platform_compat.awake_now()), until
+        # its first own event arrives; None otherwise. Read from outside via
+        # first_event_wait_secs().
         self._first_event_due_since: float | None = None
-        # Last /api/session-keepalive touch addressed to THIS session (monotonic,
-        # 0.0 for none), and `_parked_total` when it landed. Written by
-        # note_keepalive(); folded into both idle clocks in _dispatch_events.
+        # Last /api/session-keepalive touch addressed to THIS session (on
+        # platform_compat.awake_now(), 0.0 for none), and `_parked_total` when
+        # it landed. Written by note_keepalive(); folded into both idle clocks
+        # in _dispatch_events.
         # Never reset per turn: a touch from an earlier turn is older than this
         # turn's own frames, so the fold can never pick it up.
         self._keepalive_ts: float = 0.0
         self._keepalive_parked: float = 0.0
-        # Monotonic timestamp of a `failed` compaction status seen this turn
-        # (None otherwise). Arms the post-failure budget in _dispatch_events,
-        # which ends an abandoned turn instead of draining to the ceiling.
+        # When a `failed` compaction status was seen this turn, on
+        # platform_compat.awake_now() (None otherwise). Arms the post-failure
+        # budget in _dispatch_events, which ends an abandoned turn instead of
+        # draining to the ceiling.
         self._compaction_failed_at: float | None = None
         # The request id of a prompt whose consumer left before its turn ended
         # (a cancelled or closed stream), or None. The backend may still be
@@ -1007,6 +1010,9 @@ class AcpSessionHandle:
         # this set to hand it back promptly (vs. dropping / holding to turn end).
         self._awaited_responses: set[int] = set()
         self.last_prompt_stats = AcpPromptStats()
+        # The tool_call ids ``last_prompt_stats.tool_calls`` already counts this
+        # turn; cleared with that list at the turn's start.
+        self._counted_tool_call_ids: set[str] = set()
         # State tracking (populated from session/new response via store_session_config)
         self._model: str = ""
         self.active_agent: str = ""
@@ -1124,7 +1130,7 @@ class AcpSessionHandle:
 
     @property
     def session_activity_at(self) -> float | None:
-        """Monotonic time the runtime last routed a frame for this session."""
+        """Monotonic time the runtime last routed a frame for this session, re-sent state aside."""
         return self._runtime.session_activity_at(self._session_id)
 
     @property
@@ -1188,7 +1194,7 @@ class AcpSessionHandle:
 
     @property
     def parked_since(self) -> float | None:
-        """Monotonic timestamp the current park began, or None if not parked.
+        """When the current park began (``platform_compat.awake_now()``), or None if not parked.
 
         Exposed so an observer can latch on a park's IDENTITY rather than its
         duration: a park that outlives the observer's tick would otherwise be
@@ -1198,7 +1204,7 @@ class AcpSessionHandle:
 
     @property
     def first_event_due_since(self) -> float | None:
-        """Monotonic timestamp this turn's prompt went out, until its first own event.
+        """When this turn's prompt went out (``awake_now()``), until its first own event.
 
         The identity an observer latches on, like :attr:`parked_since`.
         """

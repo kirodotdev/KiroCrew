@@ -603,7 +603,9 @@ opens the Actions tab. `scheduled-failure-watch.yml` is the one messenger for
 every scheduled workflow that does not already file its own failure issue. It
 runs on `workflow_run: completed` of each listed workflow, only when that run was
 a *scheduled* one (a manual dispatch has a human watching; a `workflow_call` run
-is surfaced by its caller) that ended `failure` or `timed_out`, or `cancelled`
+is surfaced by its caller), or a dispatch a workflow made with `GITHUB_TOKEN`
+(triggered by `github-actions[bot]`, as unattended as the schedule; the readiness
+sweep starts its next run that way), that ended `failure` or `timed_out`, or `cancelled`
 because a job reached its `timeout-minutes`. A job that reaches its limit ends
 the job and the run `cancelled`, not `failure`, and a run cut off by its clock is
 as invisible as a red one. `cancelled` is also what a by-design collapse reports:
@@ -1381,7 +1383,7 @@ yet decided: install from a committed constraints file, or set
 | `frontend-ratchets` | "Frontend Ratchets & i18n". `jscpd`, `npm run i18n:check`, the find_ui index freshness check and the find_ui goldens that need the real generator, the phantom-classes and `ui/` restyle ratchets, and `scripts/check_file_line_cap.py` on a full-history checkout (its only home on a frontend-only diff, where `backend-ratchets` is skipped). Carries `frontend-lint`'s surface condition verbatim and is NOT in `lint-gate`'s `needs:` — a failure here reds the pull request alongside the heavy matrix rather than skipping it |
 | `backend-ratchets` | "Backend Ratchets & Boundaries". The baselined ratchets that judge a CHANGE rather than a build: `scripts/check_subprocess_encoding.py` (self-test first) — no text-mode subprocess call without an explicit `encoding=`, `**UTF8_TEXT`, or a `# subprocess-encoding: locale` marker, outside `.github/subprocess-encoding-baseline.txt`, which can only shrink — and `scripts/check_sync_io_in_async.py` (self-test first) — no blocking db / subprocess / http / `time.sleep` call inside an `async def` under `src/`, outside `.github/sync-io-in-async-baseline.txt`, and no blocking fs call there (`os.stat` / `listdir` / `walk` / `access` / `open`, `os.path.realpath` / `exists` / `getsize`, bare `open()`, zero-argument `.resolve()` / `.stat()` / `.exists()` and kin, zero-argument `.read_text()` / `.read_bytes()` / `.open()`, one-argument `.write_text()` / `.write_bytes()`, and `.read_text()` / `.open()` / `.write_text()` with more positionals when the first extra one is a literal codec name or open mode, `p.read_text("utf-8")`) outside `.github/sync-io-in-async-fs-baseline.txt`; each ledger can only shrink. A stall past `dashboard.loop_stall_exit_after_secs` (25s) makes the watchdog kill the gateway and drop every in-flight turn (#3057, #1572); the escape is an offload (`await asyncio.to_thread(...)`, or a named lane from `src/kiro_crew/executors.py`) or a `# on-loop-io-ok: <why it cannot block>` marker whose reason is mandatory — and `scripts/check_file_line_cap.py` (self-test first) — no tracked code file over 2,000 lines outside `.github/file-line-cap-baseline.txt`, which can only shrink; a file the change does not touch is reported as main drift, not failed; plus `scripts/check_acp_frame_host_data.py`, `scripts/check_agent_sdk_boundary.py` and `scripts/check_lockdown_before_publish.py`. On a pull request it also runs `scripts/ci_guard_tier_membership.py`: the guard tier (`scripts/ci_test_map.py guard-tier`) of the merge commit against the tier of its first parent. A file that joins is listed in the job summary; a file that leaves while it still exists fails unless it carries a `# guard-tier: not a member -- <reason>` line of its own, and a tier member carrying that line fails too. Both sides come from the pull request and its own base, so no other change can alter the verdict. Full-history checkout, because four of them scope themselves by ancestry through `scripts/ratchet_scope.py`. Stdlib only, so no dependency install. Carries the surface condition `backend-lint` decides in its first step (`only_frontend` and `docs_only` false) as its `if:`, and is likewise NOT in `lint-gate`'s `needs:` |
 | `electron-test` | The Electron shell's own node:test suite (`website/electron`). NOT diff-gated: the test suite reads `packaging/` paths and `src/kiro_crew/` files classified as backend by the catch-all filter, so any `only_backend` gate would skip it on exactly the backend-only diffs that can break it |
-| `electron-test-windows` | Runs the native Windows port-owner identity tests against real NTFS junction and `Win32_Process` behavior, and `find-bin-real-ssh.test.js`, which resolves the in-box OpenSSH client through the kernel's real `\SystemRoot` link; no npm install is needed because the tested modules use Node's standard library only. NOT diff-gated for the same reason as `electron-test` |
+| `electron-test-windows` | Runs the native Windows port-owner identity tests against real NTFS junction and `Win32_Process` behavior, and `find-bin-real-ssh.test.js`, which resolves the in-box OpenSSH client through the kernel's real `\SystemRoot` link, `managed-exec-real-tree.test.js`, which proves a managed update timeout ends a real `cmd.exe` tree, and `gateway-stop.test.js`, whose Windows-only case checks that a SIGTERM-ignoring gateway child is gone once the graceful stop resolves; no npm install is needed because the tested modules use Node's standard library only. NOT diff-gated for the same reason as `electron-test` |
 | `frontend-test` | `vitest run --coverage`. **CodeBuild-hosted runner, `instance-size:large`** (pilot, below) except for forks. A test file a dead fork never started is run once on its own and must pass; its blob joins the merge, and only then are the worker-exit errors dropped from the shard blob. Any other failure, or a failing re-run, stays red (procedure and limits: [website/docs/testing.md, CI gates](../../website/docs/testing.md#ci-gates)). A failed or recovered shard also prints `free -m` and any kernel OOM-kill line ("Kernel log on a failed or recovered shard"), because Vitest 4's "Worker exited unexpectedly" names no signal (#23640). A clean kernel log does not rule out a native crash: Node re-raises SIGSEGV from its own handler, so the kernel logs no `segfault at` line for it |
 | `frontend-coverage-merge` | Merges the frontend coverage shards so the gate reads one report. **CodeBuild-hosted runner** (pilot, below) except for forks. Skipped on a backend-only diff (`only_backend`) |
 | `cfn-lint` | Lints the artifact-deploy templates with a pinned `cfn-lint`. **Runs on the CodeBuild-hosted runner** (pilot, below) except for fork PRs |
@@ -4185,9 +4187,9 @@ The crew layer's base is referenced by digest, and only a push produces a reposi
 digest, so the lane runs a throwaway `registry:2` on `127.0.0.1`: real digest, no
 credentials, and therefore runnable on a fork PR with no secrets. It is paths-filtered to
 the crew runtime subtree, the producers and the wheel-packaging manifests, and carries a
-weekly `schedule` because that path set cannot be complete — the build reaches Debian,
-PyPI and the pinned kiro-cli tarball. Measured cold: ~100 seconds of build for a 1.5 GB
-image. Like `docker-smoke.yml` it is absent from `pr-readiness.yml`'s lane list: that file
+weekly `schedule` because that path set cannot be complete — the build reaches the
+AL2023 repositories, PyPI and the pinned kiro-cli tarball. Measured cold: ~100 seconds of
+build for a 1.5 GB image. Like `docker-smoke.yml` it is absent from `pr-readiness.yml`'s lane list: that file
 resolves lanes by workflow file and a lane reading "(not started)" freezes the verdict at
 pending, which a paths-filtered lane would do on most PRs. Everything the lane builds and
 runs belongs to the aws-control app, so the workflow leaves the repository with that app;
@@ -4918,6 +4920,49 @@ Self-terminating: once a re-run republishes, the lane leaves the gate's
 `unpublished` set, the token clears, and the next sweep does nothing; a re-run
 still in flight carries an `in_progress` check-run that readiness scores
 `(not started)`, so the window between dispatch and republish re-fires nothing.
+
+#### A fork lane run that ended without its check-run is re-run (#51309)
+
+A fork Stage-2 lane run can complete without posting the check-run PR Readiness
+binds it by: its job hangs on a GitHub read until the job timeout, or its
+checkout fails and the publish call hangs. The run is over, the row never comes,
+and readiness reads the lane `(not started)` for good. A recompute re-derives
+the same pending, and a fork's author cannot re-run a workflow on the base
+repository.
+
+Every fork lane's run name is its workflow name followed by
+`[fast-gate <run id>-<attempt>]`, the Fast Gate run and attempt it fired from.
+GitHub sets it when the run is created, so the run can be found even when no
+step ran. When a fork lane's newest row bound to the current Fast Gate run is
+missing or not completed, `pr-readiness.yml` stamps `[fork-lane-unbound]` at the
+head of the pending description, after `[read-failed]` and
+`[verdict-unpublished]` when those are set; scoring is unchanged.
+For such a pending with no later check evidence that is younger than eight
+hours, `pr-readiness-sweep.yml` runs `.github/scripts/rerun_stranded_fork_lanes.py`.
+On a fork pull request whose current Fast Gate run (the one readiness binds) is
+green, the script takes each lane whose newest row for that run is missing or
+not completed, as readiness reads it, finds the lane's run by its exact run
+name, and re-runs its failed jobs (`POST actions/runs/<id>/rerun-failed-jobs`)
+when that run is complete and ended `failure`, `cancelled` or `timed_out`. A
+lane that posted its row, whatever its verdict, a run still in flight, and a run
+of another Fast Gate run or attempt are left alone. A run that ended any other
+way (a startup failure has no jobs to re-run) gets a line asking for a manual
+re-run; a lane with no run of that name gets a line saying none was found, and
+nothing is re-run. The re-run posts the row, which is check evidence, so the
+sweep's evidence test re-fires readiness on a later tick.
+
+Bounded like the withheld-verdict re-run: a run is re-run at most twice (three
+attempts in all, `MAX_RERUN_ATTEMPTS`), then the script prints a line asking for
+a manual re-run from the Actions tab. A maintainer's cancel also ends a run
+`cancelled`, so a lane cancelled on purpose is re-run too, up to twice; closing
+the pull request stops it for good. The eight-hour window covers the longest
+fork lane job timeout (160 minutes) and both re-runs, and bounds the script's
+REST reads (the pull request, its Fast Gate runs, the head's check-runs and one
+run listing per missing lane) for a pending that stays. Known gaps, all left
+waiting rather than passed: a lane whose run was never created (its
+`workflow_run` event was not delivered) has nothing to re-run and waits for a
+push; and a job no runner takes stays queued, so its run never completes inside
+the window and is not re-run.
 
 ### Security posture of the reviewer jobs
 
@@ -5695,6 +5740,15 @@ status plus one `readiness:` label**.
   own copy skips it) scanned nothing and stays `checking`.
 - **Labels:** `readiness: checking` (pending), `readiness: action required` (a
   blocker), `readiness: passed`. Exactly one is ever present.
+- **The status line names what blocks.** An `action required` description
+  reads `N blocking readiness item(s): <names>`, for example
+  `2 blocking readiness item(s): CI (failure), Code Review (BLOCK)`. Each
+  name is the item's text before its first colon, a name that repeats is
+  given once, and the list stops at 60 characters with `(+N more)` so the
+  whole line fits the 140-character commit-status limit; a first name longer
+  than that is cut to fit, so one is always shown. The count is every
+  blocking item; the run summary has each one in full. A fork PR into a
+  non-default base keeps its own fixed wording.
 - **A changes-requested review of the head blocks.** When a reviewer with
   write access (asked through `collaborators/{login}/permission`, as
   `sensitive_change_review.py` does) has a newest review (APPROVED,
@@ -5751,7 +5805,7 @@ status plus one `readiness:` label**.
   `issue_comment` trigger**, so correcting the offending comment fires nothing by
   itself. `pr-readiness-sweep.yml` mode 5 covers that — it treats a disposition
   record whose `updated_at` is newer than the verdict as evidence the verdict is
-  stale, and re-fires the recompute within one sweep tick (~5 minutes). Deleting the record with
+  stale, and re-fires the recompute within about two sweep runs (6-12 minutes). Deleting the record with
   no replacement leaves nothing observable and waits for a push or a manual
   dispatch. The comparison is not race-free and is not claimed to be: the gate
   reads the comments early in the readiness job while the status is published at
@@ -5893,9 +5947,14 @@ Two subtleties:
   cost -- and neither does anything a step does. The only lever on dispatch is which
   events are subscribed.
 
-  So completions are delivered by `pr-readiness-sweep.yml`, every 5 minutes (GitHub's
-  shortest schedule). It scans every open pull request over GraphQL, a pool separate
-  from the REST budget the lanes share: 12 pull requests a page, and the rollup pages
+  So completions are delivered by `pr-readiness-sweep.yml`. GitHub starts its 5-minute
+  schedule (the shortest it offers) only about every 11 minutes, so each run that succeeds
+  and reads at least one pull request dispatches the next one, which waits in the sweep's
+  concurrency group; the cadence is the run time (about 6 minutes), and the schedule is
+  the backstop when a run fails or reads nothing. A run the sweep dispatched this way is
+  unattended, so Scheduled Failure Watch files its failures as it does a scheduled run's.
+  It scans every open pull request over GraphQL, a pool separate from the REST budget
+  the lanes share: 12 pull requests a page, and the rollup pages
   past a commit's first 100 contexts ten commits a request, about 130 requests for 750
   open pull requests. It dispatches a recompute for exactly the heads on which a
   monitored check completed after the current verdict was published: 37 heads in a
@@ -5905,7 +5964,7 @@ Two subtleties:
   publication minus that same lag; binding the two to one value is what makes a rescue
   self-terminating on the next tick whatever the cadence (`test_pr_readiness_sweep.py`
   pins the pairing and the reasoning). The cost is latency in the safe direction only: a
-  verdict goes green up to one tick plus the lag later than the event made it, never
+  verdict goes green up to two sweep runs plus the lag later than the event made it, never
   earlier.
 
   Two limits keep the sweep's dispatches from draining that REST budget (#34120). A
@@ -6308,7 +6367,7 @@ verdict until the next evaluation. Before any `success` the publish step re-read
 those rows, so a stale success also needs the row to land after that second read. At
 the latest the stale verdict lasts until the rerun's own completion: that is check
 evidence newer than the verdict, so `pr-readiness-sweep.yml` re-fires the recompute
-within one sweep tick (~5 minutes), mode 2 for a stale failure and mode 4 for a stale
+within about two sweep runs (6-12 minutes), mode 2 for a stale failure and mode 4 for a stale
 success the rerun turns red. That window is the accepted bound on this race.
 CodeQL is
 the single ineligible lane, reported as a non-blocking "Not eligible" note rather
@@ -6801,7 +6860,7 @@ that start or restart validation for the same SHA, including a PR description
 edit that re-runs PR Hygiene, force the aggregate to `checking` before run
 lookup so an older successful same-SHA run cannot keep readiness green. A lane's
 completion, same-repository or `fork-*`, reaches readiness only through
-`pr-readiness-sweep.yml`, within one sweep tick (~5 minutes): `pr-readiness.yml`
+`pr-readiness-sweep.yml`, within about two sweep runs (6-12 minutes): `pr-readiness.yml`
 subscribes to `workflow_run: in_progress` only, a `workflow_run`-triggered `fork-*`
 lane cannot be listed there, and its `pull_request_target` types include no
 `labeled` or `unlabeled`, so a readiness label change starts no evaluation. See

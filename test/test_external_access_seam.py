@@ -13,14 +13,34 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 
 import pytest
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared import admits_registry as _admits
 from kiro_crew.platform import context as ctx_mod
+from kiro_crew.platform import defaults as defaults_mod
 from kiro_crew.platform.bootstrap import build_default_context
 from kiro_crew.platform.defaults import DefaultExternalAccessPolicy
+
+
+def _report_os_name(monkeypatch, name: str) -> None:
+    """Make the policy and the config read see *name*, leaving the real ``os`` alone.
+
+    A global ``os.name`` spoof breaks ``pathlib`` on the other OS (the SEL audit
+    builds a ``Path``), so only these two modules' ``os`` binding is replaced.
+    """
+    from kiro_crew.deploy import handlers as deploy_handlers
+
+    class _Os:
+        def __getattr__(self, attr):  # pragma: no cover - delegation
+            return getattr(os, attr)
+
+    proxy = _Os()
+    proxy.name = name
+    for mod in (defaults_mod, deploy_handlers):
+        monkeypatch.setattr(mod, "os", proxy)
 
 
 def _base_context():
@@ -146,8 +166,58 @@ class TestMcpProviderGating:
 
 
 class TestCloudDeploymentGating:
-    def test_default_admits_cloud_deployment(self):
+    def test_default_admits_cloud_deployment(self, monkeypatch):
+        _report_os_name(monkeypatch, "posix")
         assert DefaultExternalAccessPolicy().admits_cloud_deployment("aws") is True
+
+    def test_default_withholds_cloud_deployment_on_native_windows(self, monkeypatch):
+        """Every deploy route refuses on native Windows, so the default must not offer it."""
+        _report_os_name(monkeypatch, "nt")
+        assert DefaultExternalAccessPolicy().admits_cloud_deployment("aws") is False
+
+    def test_config_reports_the_windows_reason_on_native_windows(self, monkeypatch):
+        """The banner must say "use WSL" there, not "contact your administrator"."""
+        import asyncio as _asyncio
+
+        from kiro_crew.deploy import handlers as dh
+
+        _with_policy(monkeypatch, DefaultExternalAccessPolicy())
+        monkeypatch.setattr(dh, "_load_config", lambda: {"profile": "p", "region": "r"})
+        _report_os_name(monkeypatch, "nt")
+
+        payload = json.loads(_asyncio.run(dh._handle_get_config(_FakeRequest())).text)
+
+        assert (payload["cloudDeploymentEnabled"], payload["cloudDeploymentDisabledReason"]) == (
+            False,
+            "native_windows",
+        )
+
+    def test_config_reports_the_policy_reason_for_an_edition_denial_on_windows(self, monkeypatch):
+        """An edition's denial would hold under WSL too, so the page must not say "use WSL"."""
+        import asyncio as _asyncio
+
+        from kiro_crew.deploy import handlers as dh
+
+        _with_policy(monkeypatch, _NoCloud())
+        monkeypatch.setattr(dh, "_load_config", lambda: {"profile": "p", "region": "r"})
+        _report_os_name(monkeypatch, "nt")
+
+        payload = json.loads(_asyncio.run(dh._handle_get_config(_FakeRequest())).text)
+
+        assert payload["cloudDeploymentDisabledReason"] == "policy"
+
+    def test_config_reports_the_policy_reason_off_windows(self, monkeypatch):
+        import asyncio as _asyncio
+
+        from kiro_crew.deploy import handlers as dh
+
+        _with_policy(monkeypatch, _NoCloud())
+        monkeypatch.setattr(dh, "_load_config", lambda: {"profile": "p", "region": "r"})
+        _report_os_name(monkeypatch, "posix")
+
+        payload = json.loads(_asyncio.run(dh._handle_get_config(_FakeRequest())).text)
+
+        assert payload["cloudDeploymentDisabledReason"] == "policy"
 
     def test_denied_policy_refuses(self, monkeypatch):
         from kiro_crew.dashboard.handlers._shared import admits_cloud_deployment
@@ -231,6 +301,46 @@ class TestCloudDeploymentGating:
         assert resp.status == 403
         assert json.loads(resp.text)["code"] == "cloud_deployment_denied"
 
+    def test_the_403_says_use_wsl_on_native_windows(self, monkeypatch):
+        """The agent relays ``error`` verbatim, so it must name the fix the old 400 gave."""
+        import asyncio as _asyncio
+
+        from kiro_crew.deploy import handlers as dh
+
+        _with_policy(monkeypatch, DefaultExternalAccessPolicy())
+        _report_os_name(monkeypatch, "nt")
+
+        async def _never(_request):  # pragma: no cover - must not run
+            raise AssertionError("handler ran despite a denied policy")
+
+        resp = _asyncio.run(dh._cloud_gated(_never)(_FakeRequest()))
+
+        assert resp.status == 403
+        assert json.loads(resp.text) == {
+            "error": "Artifact Deploy requires a POSIX shell (bash) for deploy scripts. "
+            "Use WSL (Windows Subsystem for Linux) to run the Kiro Crew gateway on Windows.",
+            "code": "cloud_deployment_denied",
+        }
+
+    def test_an_edition_403_on_windows_does_not_say_use_wsl(self, monkeypatch):
+        """An edition's denial would hold under WSL too."""
+        import asyncio as _asyncio
+
+        from kiro_crew.deploy import handlers as dh
+
+        _with_policy(monkeypatch, _NoCloud())
+        _report_os_name(monkeypatch, "nt")
+
+        async def _never(_request):  # pragma: no cover - must not run
+            raise AssertionError("handler ran despite a denied policy")
+
+        body = json.loads(_asyncio.run(dh._cloud_gated(_never)(_FakeRequest())).text)
+
+        assert body == {
+            "error": "cloud deployment is disabled for this installation",
+            "code": "cloud_deployment_denied",
+        }
+
     def test_a_raising_policy_denies_deployment(self, monkeypatch):
         from kiro_crew.dashboard.handlers._shared import admits_cloud_deployment
 
@@ -265,7 +375,8 @@ class TestAdmissionIsAudited:
     def test_admission_is_audited_too(self, monkeypatch):
         """Both outcomes: a denial-only log cannot show the permitted path was used."""
         seen, _shared = self._events(monkeypatch)
-        _with_policy(monkeypatch, DefaultExternalAccessPolicy())
+        # A policy that admits on every OS: the default withholds on native Windows.
+        _with_policy(monkeypatch, _AllowOnly("https://"))
 
         _shared.admits_cloud_deployment("aws")
 

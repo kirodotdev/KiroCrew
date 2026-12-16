@@ -8,8 +8,8 @@ Each function here whose first parameter is ``self`` is an ``AcpClient`` method:
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_jsonl_pos``, ``_stale_eligible``, ``_tool_call_diff_path``,
-``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``,
+Instance fields written: ``_jsonl_pos``, ``_observed_tool_inputs``, ``_stale_eligible``,
+``_tool_call_diff_path``, ``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``,
 ``_tool_call_inputs``, ``_tool_call_is_shell``, ``_tool_call_mcp_server``,
 ``_tool_call_params``, ``_tool_call_tool_name``, ``_tool_dispatched``.
 
@@ -75,7 +75,12 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP
-from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, fire_tool_hooks, get_global_hook_store
+from kiro_crew.hooks import (
+    HOOK_EVENT_POST_TOOL_USE,
+    fire_tool_hooks,
+    get_global_hook_store,
+    hook_tool_input,
+)
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.jsonl_util import bounded_raw_records_with_offsets
 from kiro_crew.metrics.tool_calls import note_tool_call_started, record_tool_call_finished
@@ -417,6 +422,11 @@ async def _maybe_fire_pre_tool_hooks(self: AcpClient, tool_event: "AcpEvent") ->
         # The structured params, when the frame carried them, are what the
         # payload's tool_input is built from (redacted value by value in
         # hooks.hook_tool_input); the redacted string above is the fallback.
+        # The call's PostToolUse gets the same input.
+        if tool_event.tool_call_id:
+            self._observed_tool_inputs[tool_event.tool_call_id] = hook_tool_input(
+                getattr(tool_event, "raw_tool_params", None), _redacted_input
+            )
         await fire_tool_hooks(
             hook_store,
             # Fall back to 'unknown' when the event carries no title, matching
@@ -478,6 +488,7 @@ async def _maybe_fire_post_tool_hooks(self: AcpClient, tool_result_event: "AcpEv
         await hook_store.fire(
             HOOK_EVENT_POST_TOOL_USE,
             tool_name=tool_name,
+            tool_input=self._observed_tool_inputs.get(tool_result_event.tool_call_id or ""),
             tool_response=bounded_hook_output(_redacted_output),
             agent_role=self._agent or None,
             # The same key its PreToolUse fire names (scoped hooks).
@@ -917,7 +928,11 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
     )
     # The result may come in an update before an outputless terminal one: it is
     # learned from every update, and only a terminal status ends the call.
-    if update.get("status") in TERMINAL_TOOL_STATUSES:
+    if _is_native_child_frame(self, params, update):
+        # A call the adapter first sent here with no stamp is a native child's from
+        # the frame that names it so (``client_native_children._late_child_mark``).
+        batch_guard.note_child_call(getattr(self, "_batch_window", None), tool_use_id)
+    elif update.get("status") in TERMINAL_TOOL_STATUSES:
         batch_guard.note_settled(
             getattr(self, "_batch_window", None), tool_use_id, batch_guard.update_text(update)
         )

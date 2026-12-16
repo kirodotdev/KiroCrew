@@ -324,6 +324,7 @@ from kiro_crew.dashboard.handlers import kiro_usage_api, kiro_usage_api_key, pla
 from kiro_crew.dashboard.handlers._shared import (
     guard_owner_surface_routes,
 )
+from kiro_crew.dashboard.handlers.kiro_usage_fields import has_reading, names_reading
 from kiro_crew.dashboard.handlers.kiro_vault_identity import (
     vault_identity,
     vault_identity_snapshot,
@@ -591,7 +592,7 @@ def _cache_without_scrape(
     """
     global _usage_cache, _usage_cache_ts, _usage_cache_user_id
     if (
-        _usage_cache.get("credits_plan") is not None
+        has_reading(_usage_cache)
         and identity is not None
         and _same_identity(
             _usage_cache, identity, cached_user_id=_usage_cache_user_id, user_id=user_id
@@ -660,11 +661,7 @@ def _cache_vault_failure(
     of serving "sign in again", or the key, for the rest of the interval.
     """
     global _usage_cache, _usage_cache_ts, _vault_signin_marker
-    if (
-        vault_fp
-        and _usage_cache.get("credits_plan") is not None
-        and _usage_cache_vault_fp == vault_fp
-    ):
+    if vault_fp and has_reading(_usage_cache) and _usage_cache_vault_fp == vault_fp:
         _usage_cache = {**_usage_cache, "stale": True}
         _usage_cache_ts = time.time()
         return
@@ -717,10 +714,7 @@ async def _vault_fingerprint() -> str:
 
 def _names_account(payload: dict[str, object]) -> bool:
     """True for a payload about one account: a reading, or the no-limit marker."""
-    return (
-        payload.get("credits_plan") is not None
-        or payload.get("reason") == _REASON_PLAN_WITHOUT_LIMIT
-    )
+    return names_reading(payload) or payload.get("reason") == _REASON_PLAN_WITHOUT_LIMIT
 
 
 async def _cached_reading_is_foreign(payload: dict[str, object], payload_fp: str) -> bool:
@@ -839,7 +833,7 @@ async def _refresh_from_vault() -> None:
         read = await kiro_usage_api_key.read_key_usage(signin.identity)
         if read is None:
             _drop_for_account_change()
-        elif read.usage and read.usage.get("credits_plan") is not None:
+        elif has_reading(read.usage):
             key_usage = {k: _redact_strings(v) for k, v in read.usage.items()}
             key_usage.pop("_profile_arn", None)
             key_usage["account_type"] = kiro_usage_api_key.ACCOUNT_TYPE_API_KEY
@@ -913,7 +907,7 @@ async def _refresh_from_vault() -> None:
         _drop_for_account_change()
         return
     usage = result.usage
-    if usage and usage.get("credits_plan") is not None:
+    if has_reading(usage):
         usage = {k: _redact_strings(v) for k, v in usage.items()}
         usage.pop("_profile_arn", None)
         # Whose reading this is: the vault's own claims, from the read whose
@@ -988,7 +982,7 @@ def _cache_transient_failure(
     """
     global _usage_cache, _usage_cache_ts, _usage_cache_user_id
     if (
-        _usage_cache.get("credits_plan") is not None
+        has_reading(_usage_cache)
         and identity is not None
         and _same_identity(
             _usage_cache, identity, cached_user_id=_usage_cache_user_id, user_id=user_id
@@ -1265,7 +1259,7 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
             # No engine answers `/usage` (V2 retired): nothing corroborates the
             # missing credential, and `no_credential` alone never decides.
             return _REASON_ACCOUNT_UNPROVEN
-        works = _parse_usage(raw).get("credits_plan") is not None
+        works = has_reading(_parse_usage(raw))
         _record_scrape_outcome(works)
         return _REASON_ACCOUNT_UNPROVEN if works else _REASON_SIGNIN_REQUIRED
 
@@ -1399,7 +1393,7 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         # and is only ever consulted to pick the unavailable message below.
         api_usage = api_result.usage
         api_user_id = api_result.user_id
-        if api_usage and api_usage.get("credits_plan") is not None:
+        if has_reading(api_usage):
             # API output is untrusted too: redact every string leaf before caching.
             api_usage = {k: _redact_strings(v) for k, v in api_usage.items()}
             # Strip the private coupling metadata before it can reach the cache.
@@ -1438,6 +1432,9 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
                 # billed. Absent on the ARN path (it does not ask) and on a
                 # Builder ID whose service refused the e-mail.
                 api_email = api_usage.pop("email", None)
+                # The billed account's user id, held back the same way: shown
+                # only beside a name proven to be that account's.
+                api_uid = api_usage.pop("user_id", None)
                 # Attach the signed-in identity ONLY when it provably belongs to
                 # the account these credits were billed to -- the ADJACENT
                 # identity, so the fields published are the account's current
@@ -1456,8 +1453,13 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
                             if not k.startswith("_")
                         }
                     )
+                    proven = True
                 else:
-                    api_usage.update(_arnless_email_fields(api_arn, api_email, fresh_identity))
+                    tied = _arnless_email_fields(api_arn, api_email, fresh_identity)
+                    api_usage.update(tied)
+                    proven = bool(tied)
+                if proven and api_uid:
+                    api_usage["user_id"] = api_uid
                 _publish_usage(api_usage, user_id=api_user_id)
                 logger.info(
                     "Kiro usage refreshed (api): %s / %s credits",
@@ -1548,7 +1550,7 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         # every keep-or-drop decision below.
         after_user_id = await _adjacent_user_id()
         parsed = _parse_usage(raw)
-        if parsed.get("credits_plan") is not None:
+        if has_reading(parsed):
             # A parseable plan means the scrape itself works, so clear any
             # accumulated failures even on the paths below that discard the
             # value (for being overage-blind, or for an unproven account --

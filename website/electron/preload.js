@@ -74,6 +74,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   ...(REMOTE_GATEWAY ? {} : {
     clearPaneHttpCache: (origin) =>
       ipcRenderer.invoke("pane:clear-http-cache", String(origin || "")),
+    // A remote-crew pane failed to load a document; `cb` gets its URL.
+    onPaneLoadFailed: (cb) => {
+      const handler = (_e, url) => { if (typeof url === "string") cb(url); };
+      ipcRenderer.on("pane:load-failed", handler);
+      return () => ipcRenderer.removeListener("pane:load-failed", handler);
+    },
     // Memory and CPU of the remote Crews loaded in this window (Settings -> Remote Crew).
     remoteCrewUsage: (origins) =>
       ipcRenderer.invoke("remote-crew:usage", Array.isArray(origins) ? origins.map(String) : []),
@@ -406,6 +412,13 @@ contextBridge.exposeInMainWorld("trayIconAPI", {
 contextBridge.exposeInMainWorld("minimizeToTrayAPI", {
   get: () => ipcRenderer.invoke("minimize-to-tray:get"),
   set: (on) => ipcRenderer.invoke("minimize-to-tray:set", on === true),
+});
+
+// Whether the desktop pets are hidden from screen capture, as a boolean.
+// Answered only to the main window's own dashboard, like closeActionAPI.
+contextBridge.exposeInMainWorld("petContentProtectionAPI", {
+  get: () => ipcRenderer.invoke("pet-content-protection:get"),
+  set: (on) => ipcRenderer.invoke("pet-content-protection:set", on !== false),
 });
 
 // File-open bridge for the chat path chip's "Open in editor" affordance. Hands

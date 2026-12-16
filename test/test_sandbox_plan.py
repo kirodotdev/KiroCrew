@@ -799,7 +799,9 @@ def live_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     crew.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("HOME", str(home))
-    for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME"):
+    # ``XDG_DATA_HOME`` and ``ZDOTDIR`` too: a host that sets one would add its run-later
+    # folders or its zsh start files to the targets.
+    for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME", "XDG_DATA_HOME", "ZDOTDIR"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sandbox, "config_dir", lambda: crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: home / ".kiro" / "agents")
@@ -833,10 +835,28 @@ def test_the_live_adapter_reads_the_host_the_builders_always_read(live_host: Pat
     assert host.uid == os.getuid() and host.gid == os.getgid()
     assert host.tier_dirs == tuple(sandbox._sandbox_policy().strict_dirs())
     assert host.voice_runtime_roots == (str(crew / "run" / "voice-runtime"),)
+    # The run-later folders follow kiro-cli's files, under ``$HOME`` and under the
+    # suite's redirected ``$XDG_CONFIG_HOME`` (``test_sandbox_run_later_seal``).
+    xdg = os.path.normpath(os.environ["XDG_CONFIG_HOME"])
     assert host.kiro_agents_targets == (
         str(live_host / ".kiro" / "agents"),
         str(live_host / ".kiro" / "settings" / "mcp.json"),
         str(live_host / ".kiro" / "hooks"),
+        str(live_host / ".config" / "systemd"),
+        str(live_host / ".local" / "share" / "systemd"),
+        str(live_host / ".local" / "share" / "dbus-1"),
+        str(live_host / ".config" / "autostart"),
+        str(live_host / ".config" / "environment.d"),
+        str(live_host / ".config" / "user-tmpfiles.d"),
+        str(live_host / ".local" / "share" / "user-tmpfiles.d"),
+        os.path.join(xdg, "systemd"),
+        os.path.join(xdg, "autostart"),
+        os.path.join(xdg, "environment.d"),
+        os.path.join(xdg, "user-tmpfiles.d"),
+        # Flatpak's exports folder, named outright (absent here, so nothing is sealed).
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "systemd"),
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "dbus-1"),
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "user-tmpfiles.d"),
     )
     assert host.carveout_probes == (_probe(str(probe)),)
     assert host.ssh_accept_new is False

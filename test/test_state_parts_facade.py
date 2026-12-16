@@ -238,7 +238,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "_ChatSlot, str], Coroutine[Any, Any, None]]', state: "
         "'DashboardState', *, extra_meta: 'dict[str, Any] | None' = None, "
         "relay_meta: 'dict[str, Any] | None' = None, author: 'dict[str, Any] | None' = None, "
-        "gateway_prompt_kind: 'str' = '', at_head: 'bool' = False) -> 'bool'",
+        "gateway_prompt_kind: 'str' = '', at_head: 'bool' = False, "
+        "behind_waiting: 'bool' = False) -> 'bool'",
     ),
     "flush_deferred_notes": (
         "function",
@@ -424,6 +425,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     ),
     "todo_task_text": ("function", False, False, "(self, task_id: 'str') -> 'str | None'"),
     "turn_running": ("property", False, False, "(self) -> 'bool'"),
+    "turn_started_wall": ("function", False, False, "(self) -> 'float | None'"),
     "_turn_lineage_generation": ("function", False, False, "(self) -> 'int'"),
     "turn_timeout_secs": ("property", False, False, "(self) -> 'int | None'"),
     "unattended": ("property", False, False, "(self) -> 'bool'"),
@@ -761,6 +763,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_run_automation_started": ("value", "True"),
     "_task_started_at": ("value", "None"),
     "_task_started_wall": ("value", "None"),
+    "_replaced_turn_started_wall": ("value", "None"),
     "_run_started_wall": ("value", "None"),
     "_turn_owner_sent": ("value", "False"),
     "_turn_agent_started": ("value", "False"),

@@ -548,8 +548,8 @@ export function SlackSharedAccess() {
       {/* The label changes with the switch; a `key:` highlight link finds this list by its config key. */}
       <div data-setting-label={peopleLabel} data-setting-key="slack.shared_access.user_ids" className="flex flex-col gap-1.5 py-1.5">
         <span className="text-[13px] font-semibold text-text">{peopleLabel}</span>
-        {/* Stays until roles take effect: without it a guest reads as already limited. */}
-        {users.some(u => u.role) && <div className="text-[12px] text-warn-text">{i18nT('pages.settings.slackSharedAccess.roles_pending')}</div>}
+        {/* What a role decides today, beside the role controls. An older gateway sends no role. */}
+        {users.some(u => u.role) && <div className="text-[12px] text-text">{i18nT('pages.settings.slackSharedAccess.roles_note')}</div>}
         {users.length === 0
           ? <div className="text-[12px] text-muted">{i18nT('pages.settings.slackSharedAccess.people_empty')}</div>
           : (

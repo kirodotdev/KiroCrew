@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import kiro_crew.subagent_persistence as sp
+from conftest import requires_symlinks
 from kiro_crew import released_sessions, sandbox_launch_mark
 from kiro_crew.subagent import SubagentManager
 from kiro_crew.subagent_parts.run_limits import _CONVERSATION_TTL_SECS
@@ -224,3 +225,116 @@ def test_the_holder_check_reads_a_record_once_and_each_state_once_a_sweep(monkey
     _seed("sess_due4", parent="", keep=False, age=PAST_TTL, sid="sess_due4")
     _prune()
     assert not _queued("sess_due4")
+
+
+CHAIN_SID = "6f1c2a7e-0b5d-4c3e-9a8f-2d4b6c8e0a1f"  # Codex takes only a lower-case UUID
+CHAIN = ("chain_first", "chain_newest")
+
+
+def _chain(tmp_path, provider, newest_home, *, ages, newest_keep):
+    """*CHAIN* on one *provider* session, the newest in Codex home *newest_home*: each's file.
+
+    Home ``alias`` is a link to the first run's home ``one``."""
+    files = []
+    if newest_home == "alias":
+        (tmp_path / "one").mkdir()
+        (tmp_path / "alias").symlink_to(tmp_path / "one", target_is_directory=True)
+    for agent_id, parent, keep, age, home in (
+        (CHAIN[0], "", False, ages[0], "one"),
+        (CHAIN[1], CHAIN[0], newest_keep, ages[1], newest_home),
+    ):
+        store = {"codex_home": str(tmp_path / home)} if provider == "codex" else {}
+        path = sp.kiro_sessions_dir() / f"{CHAIN_SID}.jsonl"
+        if store:
+            path = tmp_path / home / "sessions" / "2026" / "12" / "15"
+            path /= f"rollout-2026-12-15T10-00-00-{CHAIN_SID}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}\n", encoding="utf-8")
+        files.append(path)
+        _seed(
+            agent_id, parent=parent, keep=keep, age=age, sid=CHAIN_SID, provider=provider, **store
+        )
+    return files
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider, newest_home, answer",
+    [
+        ("acp", "one", "not_disposed"),
+        ("codex", "one", "not_disposed"),
+        ("codex", "two", "released"),
+        pytest.param("codex", "alias", "not_disposed", marks=requires_symlinks),
+    ],
+    ids=["kiro_cli", "codex", "codex_another_home", "codex_same_home_by_link"],
+)
+async def test_a_release_keeps_the_session_a_continuation_records_in_its_store(
+    provider, newest_home, answer, tmp_path, close_subagent_managers
+):
+    first, newest = _chain(tmp_path, provider, newest_home, ages=(60, 60), newest_keep=True)
+    sessions = MagicMock(forget_conversation=MagicMock(return_value=CHAIN_SID))
+    sessions.conversation_provider = MagicMock(return_value=provider)
+    manager = SubagentManager(sessions=sessions, ctx_builder=None)  # type: ignore[arg-type]
+
+    ok, detail = await manager.release_conversation_async(CHAIN[0])
+
+    assert ok and detail.split(":")[0] == answer
+    assert [first.exists(), newest.exists()] == [answer == "not_disposed", True]
+
+
+@pytest.mark.parametrize(
+    "provider, newest_home, newest_due",
+    [
+        ("acp", "one", False),
+        ("codex", "one", False),
+        ("codex", "two", False),
+        ("acp", "one", True),
+        pytest.param("codex", "alias", False, marks=requires_symlinks),
+    ],
+    ids=["kiro_cli", "codex", "codex_another_home", "last_folder", "codex_same_home_by_link"],
+)
+def test_a_prune_keeps_the_session_a_continuation_records_in_its_store(
+    provider, newest_home, newest_due, tmp_path
+):
+    past = PAST_TTL + sp._UNREADABLE_STATE_GRACE_SECS
+    ages = (past, past if newest_due else 60)
+    first, newest = _chain(tmp_path, provider, newest_home, ages=ages, newest_keep=not newest_due)
+
+    _prune()
+
+    held = newest_home != "two" and not newest_due
+    assert [first.exists(), newest.exists()] == [held, held or newest_home == "two"]
+    assert _kept(*CHAIN) == [False, not newest_due]
+
+
+def test_a_folder_kept_for_its_scratch_parent_keeps_its_session(monkeypatch):
+    from kiro_crew import agent_scratch_trees
+
+    _seed("bf_run", parent="", keep=False, age=PAST_TTL, sid="sess_bf")
+    sp.update_state("bf_run", parent_session="dashboard:chat-1-1790000000")
+    monkeypatch.setattr(agent_scratch_trees, "backfill_parent", lambda key, parent: False)
+    _prune()
+    assert not _queued("sess_bf") and _kept("bf_run") == [True]
+
+    monkeypatch.setattr(agent_scratch_trees, "backfill_parent", lambda key, parent: True)
+    _prune()
+    assert _queued("sess_bf") and _kept("bf_run") == [False]
+
+
+@pytest.mark.parametrize("named", ["sess_now", "sess_old"], ids=["named_last", "named_first"])
+@pytest.mark.parametrize("past", [False, True], ids=["in_window", "past_window"])
+def test_a_folder_a_failed_cleanup_keeps_still_has_the_session_it_names(named, past, monkeypatch):
+    """Inside the retry window the kept folder still has it; past it every session goes."""
+    failing = "sess_old" if named == "sess_now" else "sess_now"
+    age = PAST_TTL + (sp._UNRECLAIMABLE_LOOKUP_MAX_AGE_SECS if past else 0)
+    _seed("fail_run", parent="", keep=False, age=None, sid="sess_old")
+    _seed("fail_run", parent="", keep=False, age=age, sid="sess_now", new=False)
+    sp.update_state("fail_run", session_id=named)
+    cleanup = sp._cleanup_session_files_sync
+    monkeypatch.setattr(
+        sp, "_cleanup_session_files_sync", lambda s, *a, **k: s != failing and cleanup(s, *a, **k)
+    )
+
+    _prune()
+
+    assert _queued(named) == past and _kept("fail_run") == [not past]

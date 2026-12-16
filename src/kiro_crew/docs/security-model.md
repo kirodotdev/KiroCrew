@@ -73,6 +73,25 @@ read once when Kiro Crew starts, so a change takes effect at the next restart.
 A Bot's chat and its workers follow the Bot's own **Permissions** mode instead,
 and a Bot with none set opens in Trust, which approves every call.
 
+A mode, a Bot's **Permissions** included, decides only the calls that would ask.
+On the Kiro CLI and KAS, a tool the chat's agent pre-approves in its
+`allowedTools` runs without asking in Normal, Reads and Trust alike. The default
+agent, which dashboard chats and a Bot's own chat are built from, pre-approves,
+among others, Kiro Crew's own tools (`@kirocrew-core`: sending messages, the
+browser, memory, artifacts and the rest), `web_fetch`, `web_search`, the
+schedule tools that list, pause, resume and trigger a job or remove one or all
+of them, and the guide and Bot self-service tools; a Bot's own chat also
+pre-approves its work-ledger tools. The browser's `js`, `cdp`, `http_get` and
+`upload` steps still ask on their own card unless the chat trusts all tools or
+YOLO is on ([Browser control](browser-control.md#what-the-agent-can-do-to-a-page)),
+and a governance policy that covers a pre-approved tool takes its pre-approval
+away. To make Kiro Crew's own tools ask, name one of them in
+`hooks.confirm_tools` (for example `@kirocrew-core/send_message`). From the next
+restart every agent Kiro Crew builds, a Bot's own chat included, loses the whole
+`@kirocrew-core` pre-approval, and those tools reach the approval prompt like
+any other. That covers `@kirocrew-core` only: the schedule, guide and Bot tools
+need a pattern of their own.
+
 In interactive mode you can approve a call once, trust that exact command, trust
 a command pattern, trust read-only commands, or trust everything for the
 session. An MCP tool's card can also always allow that one tool: that grant is
@@ -418,11 +437,17 @@ that should drive the host-versus-container decision at the end.
   and re-sign it could cover its own tracks. Closing this means moving those
   in-sandbox log writers behind the gateway, not tightening a mask.
 
-- **Your shell startup files are not write-protected.** Credential directories
-  and Kiro Crew's own trust root are blocked, but ordinary files like `~/.bashrc`
-  or `~/.zshrc` are not — blocking the whole home directory would make the agent
-  useless for real work. A write there is a genuine persistence vector, held back
-  only by the approval gate and the destructive-command rules.
+- **Your shell startup files are writable at the default tier.** Credential
+  directories and Kiro Crew's own trust root are blocked. At `standard`, ordinary
+  files like `~/.bashrc` or `~/.zshrc` are not, because people ask an agent to add
+  a line to them. A write there is a genuine persistence vector, held back only by
+  the approval gate and the destructive-command rules. At `cc` and `strict`, the
+  shell start files and global git files that already exist are read-only (Linux
+  and macOS); a new one can still be created. On Linux, the folders whose files a
+  program outside the sandbox runs later (systemd user units, session-bus
+  services, autostart) are read-only at every tier. The one exception is a Linux
+  spawn that keeps the session services (the pod tools): it writes its own user
+  units, so none of the files or folders above are read-only for it.
 
 - **The command gate is not a shell parser.** It normalizes aggressively and
   closes the well-known evasions, but a payload assembled at runtime leaves
@@ -513,6 +538,17 @@ Putting the layers and their limits together:
   outbound data is a concern, put the agent behind a network namespace or host
   firewall, because Kiro Crew ships no egress boundary for shell or subprocess
   traffic.
+  On a Linux host other people log in to, browser auto-open puts the sign-in
+  link in process arguments they can read, and whoever reads it in its first
+  5 minutes can sign in with it. Turn auto-open off with
+  `dashboard.auto_open_browser=false` (`kirocrew gateway --no-open` holds only
+  for that gateway: a `kirocrew restart` that starts a new one drops it), set
+  `KIROCREW_NO_BROWSER=1` for `kirocrew cloud launch` and
+  `kirocrew cloud connect` (which also takes `--no-browser`), and sign in with
+  the link `kirocrew token` prints; or ask your administrator to mount `/proc`
+  with `hidepid=2`. A gateway that `kirocrew service install` set up already
+  starts with `--no-open`. The desktop app's sign-in screen still opens the
+  browser when the app window cannot sign in by itself.
   On a managed host, the governance ceiling is what makes these
   non-optional for the agent — see your administrator.
 

@@ -52,10 +52,17 @@ these tools, the dashboard, or a pod — never from a shell.
 
 **"User denied tool execution."** On kiro-cli this is the wording for a *policy*
 refusal. The user did not cancel anything. `debug_refusals` is what separates the
-cases, into five classes: `sensitive_path_match`, `unverifiable_path`,
+cases, into six classes: `sensitive_path_match`, `unverifiable_path`,
 `denied_rule` (carrying its refusal-diagnostic id), `governance` (a profile
-ceiling) and `tool_policy_timeout`. A row that fits none of them is reported as
-`unclassified`.
+ceiling), `tool_policy_timeout` and `batch_guard`. A row that fits none of them is
+reported as `unclassified`. On Claude Code the same reject reads "User refused
+permission".
+
+**A batch-guard refusal is no policy refusal.** The batch write guard declines a
+write that quotes a value no call had returned yet when it shares a parallel batch
+with a read. Nothing ran and nothing was judged. Send the call again on its own once
+that batch's other calls have returned. `debug_refusals` lists it as `batch_guard`
+with its reason and marks it `retryable`.
 
 **A refusal is not a match.** The path gate resolves symlinks before comparing a
 path to the protected list, and that resolution has a time budget. When the budget
@@ -120,6 +127,11 @@ day. After three consecutive samples that each take over 200 ms, the cadence dro
 to one sample every 60 s. Event rows use a closed set of kinds: `gateway_start`,
 `gateway_stop`, `loop_stall`, `adaptive_cap_lowered`, `memory_posture_change`,
 `config_rewritten`, `threshold_crossed`, `proc_burst` and `orphan_appeared`.
+The dashboard's cleanup hook writes the `gateway_stop` row on an orderly stop. An
+in-place restart (Restart in the app, an applied update) and an exit after a graceful
+shutdown that ran out of time skip that hook; the pre-exec stops write it instead, and
+give up on it after 2 s. The owner's `/kirocrew restart`, which exits for the service
+manager to start a new gateway, writes none.
 
 On Windows, where `mem_available_mb`, `mem_total_mb` and the `swap_*` fields are null,
 each sample row also carries `commit_used_mb` and `commit_limit_mb`: the host's commit

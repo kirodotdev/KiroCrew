@@ -383,7 +383,10 @@ when it asked for one and the slot is running. `send_to_target` keeps its audien
 fence, cancellation shield and post-RPC re-gate around those calls. The autonudge
 fire calls it too, with its own turn start as `start_turn`
 (`_start_dashboard_wake_turn`, which keeps the fire's admission gate, completion
-hook, background-turn budget and run kwargs): an idle slot runs that starter,
+hook, background-turn budget and run kwargs): an idle slot whose queue already
+holds entries drains first, so the wake never runs ahead of an older entry, and a
+drain that starts a turn leaves the wake to the running-slot answer; an idle slot
+with nothing to drain runs that starter,
 which, once it admits the turn, writes the nudge row through
 `session_deliver.write_origin_row` (the `automation` origin, plus its `monitor`
 record), the same mapping a steered wake uses; a running slot declines it, and the
@@ -1284,9 +1287,12 @@ Such a stop is filed as `provider_<kind>` (`monitor_supplemental_stop_reason`), 
 code a failed primary read of that kind is filed as, not under the subject's own
 classification such as `checks_incomplete`.
 
-**A skip is a third outcome, and it reaches three places.** A shared `github:api`
+**A skip is a third outcome, and it reaches three places.** A shared GitHub
 cooldown makes a probe return WITHOUT calling the API, and it borrows the shape of a
-refusal to say so (`REASON_SHARED_COOLDOWN`, `is_unattempted_probe`). That is
+refusal to say so (`REASON_SHARED_COOLDOWN`, `is_unattempted_probe`). The cooldown is
+the later of the `github:api` (primary limit) and `github:secondary` (secondary limit)
+schedules still ahead of now (`shared_cooldown`), because the probe's token is refused
+while either one is spent; the summary names that scope. That is
 neither a success nor a provider error: it is no evidence about the subject at all,
 so it moves NEITHER counter — at `shadow.apply_monitor_probe` and at the production
 counting site, `AutoNudgeService.apply_monitor_probe` in
