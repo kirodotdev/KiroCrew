@@ -3690,7 +3690,10 @@ loader answers for an unparseable file (a forum activation of `always`, an
 empty allow-list, for the length of the tear). Once the file parses again the
 load is adopted as it is, still flagged, and a repair to new values diffs and
 dispatches them. A caller that loads the files itself instead of reading the
-snapshot goes through the same rule with `live.load_last_valid(prev)`: the MCP
+snapshot goes through the same rule with `live.load_last_valid(prev)`, which
+also counts the load's own per-read flags (`_base_unreadable`,
+`_overlay_unreadable`) as torn, so a save landing between the load and the
+probe cannot pass the torn read's defaults off as whole. The MCP
 broker's applies (Share / Apply, the sharing switch, Refresh) rebind
 `orch._cfg` with it, and its declaration watch reads sharing and the routed set
 with it, so a tear neither hands the channels the loader's defaults (approval

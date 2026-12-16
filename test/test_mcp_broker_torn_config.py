@@ -111,6 +111,23 @@ def test_an_unreadable_config_keeps_the_settings_in_force(cfg_file: Path) -> Non
     orch._stop_mcp_broker.assert_not_awaited()
 
 
+def test_a_save_landing_between_the_load_and_the_probe_keeps_the_settings(
+    cfg_file: Path, monkeypatch
+) -> None:
+    """The probe reads the repaired file; the load still holds the torn read's defaults."""
+    from kiro_crew.config.live import ConfigWatch
+
+    cfg_file.write_text(json.dumps(_SETTINGS))
+    orch = _orch(KiroCrewConfig.load())
+
+    cfg_file.write_bytes(b"{")
+    monkeypatch.setattr(ConfigWatch, "_document_is_torn", staticmethod(lambda: False))
+    asyncio.run(_refresh(orch))
+
+    assert _configured_approval_mode(orch) == "interactive"
+    assert orch._cfg.mcp_gateway.stub_servers == ["alpha-mcp"]
+
+
 def test_a_valid_stub_change_is_still_adopted(cfg_file: Path) -> None:
     cfg_file.write_text(json.dumps(_SETTINGS))
     orch = _orch(KiroCrewConfig.load())

@@ -398,9 +398,14 @@ def load_last_valid(prev: "KiroCrewConfig | None") -> "KiroCrewConfig":
     :func:`snapshot` (the MCP broker's applies, which must see a stub change
     saved a moment ago): the watcher's own reload rule, :func:`_keep_last_valid`,
     so a torn file never hands such a caller the loader's defaults. BLOCKING.
+
+    The load's own per-read flags count as torn too: a save that lands between
+    the load and the probe leaves the probe reading a whole file while the load
+    holds the defaults it answered for the torn one.
     """
     cfg = ConfigWatch._load()
-    return _keep_last_valid(prev, cfg, torn_now=ConfigWatch._document_is_torn())
+    torn = cfg._base_unreadable or cfg._overlay_unreadable or ConfigWatch._document_is_torn()
+    return _keep_last_valid(prev, cfg, torn_now=torn)
 
 
 class ConfigWatch:
