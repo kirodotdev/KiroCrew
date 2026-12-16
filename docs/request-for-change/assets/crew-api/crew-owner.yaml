@@ -3093,7 +3093,7 @@ components:
           additionalProperties:
             type: string
           description: 'What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list,
-            knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits
+            knowledge:read, memory:read and chats:write when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits
             for the owner''s answer, that the Bot replies and does not act when nobody answers, and what each memory
             setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the
             app sees each chat''s title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a
@@ -3109,7 +3109,10 @@ components:
             that it never reads a Bot''s private memory, the lessons or the memory files, and changes nothing; that
             the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16,
             proposed); and that the app can search at most 600 times a minute, its grant''s request limit (RFC
-            section 4.3, request limit, proposed 2026-12-18).'
+            section 4.3, request limit, proposed 2026-12-18). The chats:write text says the app opens, files, tags and
+            closes chats in the sidebar that show its name, that it reads everything said in them, what the owner types
+            included, and that tool calls in them wait for the owner, except calls the owner lets this app run unattended
+            (amendment, 2026-12-15, proposed).'
         granted_memory:
           enum:
           - read

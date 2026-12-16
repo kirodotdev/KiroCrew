@@ -264,6 +264,10 @@ class _Turn:
     #: The ids of the gateway's own result calls it holds nothing of
     #: (:func:`_gateway_result_call`); at most :data:`MAX_PARTS` of them.
     own_calls: set[str] = field(default_factory=set)
+    #: The slot's lineage generation when the record opened
+    #: (``ChatSlot._turn_lineage_generation``): the same for a turn and its own
+    #: recoveries, new for every later turn. ``None`` when the slot has none.
+    lineage: int | None = None
 
     def add(self, kind: str, text: Any = "", size: int | None = None) -> None:
         cost = (len(text) or 1) if size is None else size
@@ -433,6 +437,8 @@ def open_turn(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
             created_at=int(time.time()),
             model=agent if isinstance(agent, str) else "",
         )
+        lineage = getattr(slot, "_turn_lineage_generation", None)
+        record.lineage = lineage() if callable(lineage) else None
         if slot.key in records.watched:
             kept = records.watched[slot.key]
             if kept:

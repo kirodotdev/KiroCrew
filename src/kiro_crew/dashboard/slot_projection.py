@@ -847,6 +847,9 @@ class SlotProjection:
             # resumes by this key.
             "history_key": _history_key(slot),
             "app": slot._app,
+            # Which app opened the chat on the Crew API (``crew_api_chat_conversations``):
+            # ``{"id", "name"}``, shown on the sidebar row and the chat header.
+            "crew_chat_app": getattr(slot, "_crew_chat_app", None),
             "origin": slot._origin,
             # Creator attribution: the slot key of the session that asked for
             # this one via the session-control create verb ("" for a person's

@@ -25,6 +25,7 @@ from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
 from kiro_crew.dashboard import crew_api_structured_output as structured
 from kiro_crew.dashboard.chat_handlers import stop_slot_turn, write_sse_or_abort
+from kiro_crew.dashboard.chat_utils import TURN_END_WIRE_CLS
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
     REQUEST_ID_HEADER,
@@ -32,9 +33,11 @@ from kiro_crew.dashboard.crew_api_errors import (
     request_id_for,
 )
 from kiro_crew.dashboard.crew_api_response_feed import Feed, Part, feed_events
+from kiro_crew.dashboard.crew_api_response_records import turn_task
 from kiro_crew.dashboard.crew_api_response_stream import ASK, CALL, RESULT, Events, encode
 from kiro_crew.dashboard.openai_compat import _redact, _TurnOutcome
-from kiro_crew.dashboard.state import DashboardState, is_stop_event_row, parse_cls_meta
+from kiro_crew.dashboard.slot_buffers import stream_frames, stream_wait
+from kiro_crew.dashboard.state import DashboardState, is_stop_event_row, parse_cls_meta, row_mid
 from kiro_crew.dashboard.turn_dispatch import TurnTimeoutError, native_cancel_ack_timeout_secs
 
 if TYPE_CHECKING:
@@ -196,12 +199,16 @@ async def _settled(task: "asyncio.Task[Any]") -> BaseException | None:
 
 
 def _stop_took_effect(slot: Any) -> bool:
+    """Stop evidence for a private request or wake session, which has no successor."""
+    return _stop_evidence(slot._last_stop_reason, slot.messages)
+
+
+def _stop_evidence(reason: str, rows: list[dict[str, Any]]) -> bool:
     """Whether a Stop cut this turn short, by the turn's own account.
 
-    The whole rule is :data:`_STOPPED`: the engine's last word on the slot, crossed
-    with the Stop card in the turn's rows.
+    The whole rule is :data:`_STOPPED`: the captured ending, crossed with the
+    Stop card in the supplied turn rows.
     """
-    reason = slot._last_stop_reason
     if reason == TURN_STOP_REASON_CANCELLED:
         ending = _ENDED_CANCELLED
     elif reason in ("", STOP_REASON_CANCEL_UNACKED):
@@ -209,7 +216,7 @@ def _stop_took_effect(slot: Any) -> bool:
     else:
         ending = _ENDED_ITSELF
     card = _CARD_NONE
-    for row in slot.messages:
+    for row in rows:
         if is_stop_event_row(row):
             state = (parse_cls_meta(row.get("cls") or "") or {}).get("state")
             if state != _STOP_DECLINED:
@@ -223,10 +230,12 @@ async def _answer(
     request: web.Request | None,
     state: DashboardState,
     slot: Any,
-    task: "asyncio.Task[Any]",
+    task: "asyncio.Task[Any] | None",
     answering: _Answering,
     said: "Callable[[Part | None], Awaitable[None]] | None" = None,
     turn_stream: "_TurnStream | None" = None,
+    epoch: int | None = None,
+    turn: int | None = None,
 ) -> dict[str, Any]:
     """Read the turn until it ends, and build the ``Response`` it is answered with.
 
@@ -239,8 +248,19 @@ async def _answer(
     conversation stream, which is told of each tool prompt as its row is read.
     *request* is ``None`` for a turn no caller waits on (a schedule's run,
     ``crew_api_schedule_runs``): there is no reader to lose.
+
+    *epoch* and *turn* are set for a turn in a chat an app opened, a session the owner
+    types in too (``crew_api_chat_conversations``): the turn reads only its own epoch's
+    frames (``slot_buffers.stream_frames``), so an owner's send that starts a new
+    epoch never feeds this answer, and it ends at its own turn's boundary row. It
+    follows only the tasks that run *turn* (``turn_task``), its own recoveries, never
+    a later turn in the session.
     """
-    feed = Feed(state, slot, app=answering.app, collected=answering.collected)
+    if task is None:  # Stop landed while the chat was reserved, before dispatch.
+        answering.kept.clear()
+        answering.kept.update(answering.reply("cancelled"))
+        return answering.response("cancelled")
+    feed = Feed(state, slot, app=answering.app, collected=answering.collected, turn=turn)
     outcome = _TurnOutcome()
 
     async def _tell(parts: list[Part]) -> None:
@@ -248,37 +268,56 @@ async def _answer(
             for part in parts:
                 await said(part)
 
+    stop_rows: list[dict[str, Any]] = []
+    stop_reason = ""
     ended = False
     while not ended:
         # Recovery hands the cycle to a new task. Keep its ending, not the
         # predecessor's; the terminal done row clears slot.task before settling.
-        task = slot.task or task
+        task = turn_task(slot, turn) or task
         # Read before the drain: a turn that ended meanwhile has written its last row.
         finished = task.done()
         # Taken before the record is read: a part added after the read sets it.
         changed = feed.changed()
-        asked = False
-        for row in slot.drain():
+        asked: set[tuple[str, str]] = set()
+        rows = slot.drain() if epoch is None else stream_frames(slot, epoch)
+        for row in rows:
+            if epoch is not None and row.get("cls") == TURN_END_WIRE_CLS:
+                # This turn is over: what follows is a turn the session queued after
+                # it (in a chat an app opened, the owner's), never a recovery of it.
+                stop_reason = row.get("content") or ""
+                ended = True
+                break
+            if epoch is not None and is_stop_event_row(row):
+                stop_rows.append(row)
             outcome.observe(row)
             if row.get("cls") == "done":
                 ended = True
                 break
-            # The prompt's future is registered in the step that wrote its row.
-            asked = asked or row.get("role") == "permission"
+            # Capture the exact request before any await can replace it in this slot.
+            if row.get("role") == "permission":
+                request_id = (parse_cls_meta(row.get("cls") or "") or {}).get("approval_id")
+                instance = row_mid(row)
+                if isinstance(request_id, str) and instance is not None:
+                    asked.add((request_id, instance))
             await _tell(feed.from_row(row))
         # Never final here: an approval whose id is still read waits for the read below.
         await _tell(feed.from_record(final=False))
         if ended or finished:
             break
         if asked and turn_stream is not None:
-            await turn_stream.approvals_raised(state, slot.key)
+            await turn_stream.approvals_raised(state, slot.key, asked)
         if request is not None and _client_gone(request):
-            await stop_slot_turn(state, slot, source="crew_api", escalate=False)
+            if turn is None or turn_task(slot, turn) is not None:
+                # Only while this turn holds the session: a later one is not the caller's.
+                await stop_slot_turn(state, slot, source="crew_api", escalate=False)
             await _settled(task)
             raise CallerGone(500, "internal_error", "the caller closed the connection")
         # A new row or the turn's end, whichever comes first: a turn that dies
         # without a row sets no event.
-        row_written = asyncio.ensure_future(slot.event.wait())
+        row_written = asyncio.ensure_future(
+            slot.event.wait() if epoch is None else stream_wait(slot, epoch)
+        )
         waits: set[asyncio.Future[Any]] = {row_written, task}
         if changed is not None:
             waits.add(asyncio.ensure_future(changed.wait()))
@@ -291,6 +330,7 @@ async def _answer(
                 waiting.cancel()
         if not woke and said is not None:
             await said(None)
+    stopped = _stop_evidence(stop_reason, stop_rows) if epoch is not None else False
     failure = await _settled(task)
     # An approval whose id is still being read gets it: bounded by the reader's own wake.
     reads = feed.pending()
@@ -323,7 +363,9 @@ async def _answer(
         raise Refusal(500, "internal_error", "the turn could not be run")
     # The owner can stop this session from another client: the turn absorbs the
     # cancel and still ends its cycle.
-    if cancelled or _stop_took_effect(slot):
+    if epoch is None:
+        stopped = _stop_took_effect(slot)
+    if cancelled or stopped:
         return respond("cancelled", output("cancelled"))
     if not ended:
         # It ended without the row that closes a turn's cycle.
@@ -378,11 +420,13 @@ async def _answer_turn(
     request: web.Request,
     state: DashboardState,
     slot: Any,
-    task: "asyncio.Task[Any]",
+    task: "asyncio.Task[Any] | None",
     answering: _Answering,
     said: "Callable[[Part | None], Awaitable[None]] | None",
     turn_stream: "_TurnStream | None",
     result: _ResultRun | None,
+    epoch: int | None = None,
+    turn: int | None = None,
 ) -> dict[str, Any]:
     """The ``Response`` the turn is answered with: :func:`_answer`'s for a text answer.
 
@@ -392,9 +436,10 @@ async def _answer_turn(
     did not complete keeps its own status and has no result. Each answer gives the
     turn's tool calls and approvals before the result (:func:`_as_data`); whether the
     turn completed is its own outcome, the status its record keeps
-    (:attr:`_Answering.kept`).
+    (:attr:`_Answering.kept`). *epoch* and *turn* are :func:`_answer`'s, for a turn in
+    a chat an app opened; such a turn never wants its answer as data.
     """
-    final = await _answer(request, state, slot, task, answering, said, turn_stream)
+    final = await _answer(request, state, slot, task, answering, said, turn_stream, epoch, turn)
     if result is None:
         return final
     if answering.kept["status"] == "completed" and result.turn.result is None:
@@ -416,11 +461,13 @@ async def _stream(
     request: web.Request,
     state: DashboardState,
     slot: Any,
-    task: "asyncio.Task[Any]",
+    task: "asyncio.Task[Any] | None",
     answering: _Answering,
     keep: "Callable[[dict[str, Any], dict[str, Any] | None], Awaitable[None]]",
     turn_stream: "_TurnStream | None",
     result: _ResultRun | None = None,
+    epoch: int | None = None,
+    turn: int | None = None,
 ) -> web.StreamResponse:
     """Answer the turn as Responses stream events, and *keep* how it ended.
 
@@ -479,13 +526,15 @@ async def _stream(
         return sent
 
     kept = False
+    answered = False
     try:
         await resp.prepare(request)
         await _write(events.start(answering.response("in_progress")))
         try:
             final = await _answer_turn(
-                request, state, slot, task, answering, _said, turn_stream, result
+                request, state, slot, task, answering, _said, turn_stream, result, epoch, turn
             )
+            answered = True
         except CallerGone:
             # Stopped for a reader that left: the ending the write path below keeps.
             raise ConnectionResetError from None
@@ -517,9 +566,15 @@ async def _stream(
         await _write(batch)
     except ConnectionResetError:
         # The reader is gone: nobody is left to read this turn. A recovery may have
-        # handed it to a new task meanwhile.
-        task = slot.task or task
-        if not task.done():
+        # handed it to a new task meanwhile. In a chat's session the turn that holds
+        # it may be the owner's, and once the answer is read this turn has ended.
+        own = turn_task(slot, turn) if task is not None else None
+        task = own or task
+        if (
+            task is not None
+            and not task.done()
+            and (turn is None or (not answered and own is task))
+        ):
             await stop_slot_turn(state, slot, source="crew_api", escalate=False)
             await _settled(task)
         if not kept:

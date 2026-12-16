@@ -290,7 +290,7 @@ def archived_session_names_in_folders(
 
 
 def note_folder_filed(state: DashboardState, folder_id: str) -> None:
-    """Record that a session was durably filed into *folder_id* by hand.
+    """Record a durable folder placement by a person or a committed app chat.
 
     Occupancy evidence for :func:`arrival_folders.discard_arrival_folders`, whose
     own guard reads LIVE slots: a person files a session into a folder, the tab
@@ -299,7 +299,9 @@ def note_folder_filed(state: DashboardState, folder_id: str) -> None:
     row moments earlier, so the rollback would delete a placement an archived
     session still names, leaving a dangling ``folder_id``. This set is what the
     rollback consults instead, and it is written HERE -- past the durable save, so
-    a placement that was refused records nothing.
+    a placement that was refused records nothing. App-chat creation records adoption
+    after its conversation commits, before the next await or publication. Its rollback
+    checks this same evidence under the folder lock.
 
     Held in memory on *state* rather than stamped on the folder. An arrival row is
     deliberately indistinguishable from a hand-made one, so a flag on the row
@@ -626,6 +628,7 @@ async def create_folder_record(
     require_resolved_project_dir: bool = False,
     project_dir_resolved: bool = False,
     refuse_duplicate_name: bool = False,
+    reuse_own_name: bool = False,
     home_slot: Any = None,
     created_by_session: str = "",
     claim_parent_for_person: bool = False,
@@ -654,7 +657,9 @@ async def create_folder_record(
     trimmed and case-folded, as the MCP path walk does; a name collision with a
     folder the caller's own principal owns returns that folder with
     ``"reused": True``. Both are off by default because a person may hold two
-    folders on one directory or with one name.
+    folders on one directory or with one name. ``reuse_own_name`` returns, the same
+    way, the first folder under ``parent_id`` that ``request_app`` owns with this name,
+    and appends one only when there is none; other principals' folders are ignored.
 
     ``require_resolved_project_dir`` refuses a ``project_dir`` that resolves
     elsewhere than named (``folder_project_dir_moved``): for the scaffold, a moved
@@ -782,6 +787,23 @@ async def create_folder_record(
         # under the lock, where the parent's place in the tree is current.
         if parent is not None and refuses_write_into(folders, parent_id, request_app):
             return False, "mate_home_locked"
+        # Before the ceiling: a folder the caller already has costs no new row. Under
+        # the lock, so two callers naming the same absent folder make it once.
+        if reuse_own_name:
+            folded = name.casefold()
+            own = next(
+                (
+                    f
+                    for f in folders
+                    if str(f.get("parent_id") or "") == parent_id
+                    and _folder_owner_app(f) == request_app
+                    and str(f.get("name") or "").strip().casefold() == folded
+                ),
+                None,
+            )
+            if own is not None:
+                reused.append(dict(own, reused=True))
+                return False, "reused"
         # The ceiling is tested here, under the lock, for the same reason the parent
         # is re-checked here: `len(folders)` is only authoritative while the lock is
         # held, so a pre-lock test lets concurrent creators each pass a cap that is

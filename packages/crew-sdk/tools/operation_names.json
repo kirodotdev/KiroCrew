@@ -8,6 +8,7 @@
   "get_v1_conversations_conversation_id": "getConversation",
   "post_v1_conversations_conversation_id": "updateConversation",
   "delete_v1_conversations_conversation_id": "deleteConversation",
+  "post_v1_conversations_conversation_id_archive": "archiveConversation",
   "get_v1_conversations_conversation_id_items": "listConversationItems",
   "get_v1_models": "listModels",
   "get_v1_crew_capabilities": "getCapabilities",

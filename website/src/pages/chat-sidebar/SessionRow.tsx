@@ -71,6 +71,7 @@ import { SessionCreatorByline } from './SessionCreatorByline'
 import { CODE_CHANNEL_AGENT_FIT } from '../../components/CodeChannelBadge'
 import { CodeChannelCrewLine, CodeChannelRowMarks } from './CodeChannelCrewRow'
 import { CrewRootSummaryLine } from './CrewRootSummaryLine'
+import CrewChatAppChip from '../../components/CrewChatAppChip'
 import { COMPACT_WIDE_ACTION_CLS, CompactCrewMarks, CompactMarkView, CompactSessionStateMarks, CompactTitleRow, compactAttentionMark } from './compactTitleMarks'
 import { ExecutorCrewChip } from './ExecutorCrewChip'
 
@@ -1299,6 +1300,25 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         <SessionActionsMenu variant="context" {...rowMenuProps} onDuplicate={() => onDuplicate(rowKey)} />
       </ContextMenuContent>
     ) : null), [foreignRow, onMenuCloseAutoFocus, rowMenuProps, onDuplicate, rowKey, langGen])
+    const titleMarkers = (
+      <>
+        {/* The live dot leads the name, where the eye lands when
+            scanning a long list. It carries the row's working state
+            on its own (the status line below may be truncated or
+            read separately), so it keeps a real accessible name.
+            The Manual drag handle's box ends at the content column's
+            edge, so on a row that shows it the dot takes a 4px left
+            margin and the grip and the dot read as two marks. */}
+        {showLiveDot && (
+          <span className={`session-live-dot animate-pulse${manualHandle ? ' ml-1' : ''}`} role="img" aria-label={i18nT('pages.chatSidebar.running_marker')} title={i18nT('pages.chatSidebar.running_marker')} data-testid="session-live-dot" />
+        )}
+        {/* A menu-started Regenerate title closes its menu at once, so
+            the row itself says the model call is running. */}
+        {titleGenerating && (
+          <Loader size={ROW_ICON_PX} className="lucide-inline mr-1 shrink-0 text-accent animate-spin" role="img" aria-label={i18nT('pages.chatPage.regenerating_title')} data-testid="row-title-generating" />
+        )}
+      </>
+    )
     return (
       // A drop target in its own order: a pinned row takes pinned drags (the
       // pinned order), an unpinned row unpinned ones (the manual order, in any
@@ -1817,7 +1837,11 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 is the user's opt-in (Title Lines on Session Cards). The full
                 string stays reachable through the `title` attribute, and the
                 rename box below shows it in full. */}
-            <CompactTitleRow on={compactSessionCards && !renamingHere} actions={!foreignRow && !isMobile} forced={guideTarget} pending={isForking} marks={<>
+            <CompactTitleRow on={compactSessionCards && !renamingHere} actions={!foreignRow && !isMobile} forced={guideTarget} pending={isForking} leading={!renamingHere && s.crew_chat_app ? (
+              <span className={`${ROW_TITLE_CLS} mr-1 inline-flex h-5 min-w-0 shrink self-start items-center overflow-x-clip font-semibold align-text-bottom`}>
+                {titleMarkers}<CrewChatAppChip app={s.crew_chat_app} />
+              </span>
+            ) : undefined} marks={<>
               {crewRoot && (
                 <CompactCrewMarks root={s.key} work={s.crew_work} own={compactAttention} iconPx={ROW_ICON_PX}
                   ownOwed={!!rowStateEntry && (OWED_ROW_STATE_KEYS.has(rowStateEntry.key) || rowStateEntry.key === 'code_channel_crew')}
@@ -1864,21 +1888,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 <textarea dir="auto" style={{ unicodeBidi: 'plaintext' }} ref={renameInputRef} rows={1} className={`w-full bg-bg-elevated border border-accent rounded px-1 py-0 ${ROW_TITLE_CLS} text-text-strong outline-hidden select-text resize-none block overflow-hidden focus-ring`} value={renameValue} onChange={e => onRenameChange(e.target.value)} {...ime.bindEnter<HTMLTextAreaElement>({ onEnter: () => { slotRenameEnterRef.current = true; (document.activeElement as HTMLTextAreaElement)?.blur() }, onEscape: onRenameCancel, onBlur: () => onRenameCommit(s.key, renameValue) })} onMouseDown={e => e.stopPropagation()} />
               ) : (
                 <>
-                  {/* The live dot leads the name, where the eye lands when
-                      scanning a long list. It carries the row's working state
-                      on its own (the status line below may be truncated or
-                      read separately), so it keeps a real accessible name.
-                      The Manual drag handle's box ends at the content column's
-                      edge, so on a row that shows it the dot takes a 4px left
-                      margin and the grip and the dot read as two marks. */}
-                  {showLiveDot && (
-                    <span className={`session-live-dot animate-pulse${manualHandle ? ' ml-1' : ''}`} role="img" aria-label={i18nT('pages.chatSidebar.running_marker')} title={i18nT('pages.chatSidebar.running_marker')} data-testid="session-live-dot" />
-                  )}
-                  {/* A menu-started Regenerate title closes its menu at once, so
-                      the row itself says the model call is running. */}
-                  {titleGenerating && (
-                    <Loader size={ROW_ICON_PX} className="lucide-inline mr-1 shrink-0 text-accent animate-spin" role="img" aria-label={i18nT('pages.chatPage.regenerating_title')} data-testid="row-title-generating" />
-                  )}
+                  {!s.crew_chat_app && titleMarkers}
                   <bdi dir="auto">{shownTitle}</bdi>
                 </>
               )}

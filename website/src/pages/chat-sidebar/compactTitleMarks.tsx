@@ -168,15 +168,19 @@ export const COMPACT_WIDE_ACTION_CLS = '[@media(hover:hover)]:@max-[192px]/sessi
  *  `pr-7` beside the More options a narrow pointer card keeps.
  *  All of this only where the row draws that absolute strip (`actions`). Off
  *  (a full card, or a rename in progress), it renders the title element alone,
- *  unchanged. */
-export function CompactTitleRow({ on, actions, forced, pending = false, marks, children }: { on: boolean; actions: boolean; forced: string | undefined; pending?: boolean; marks: ReactNode; children: ReactNode }) {
-  if (!on) return <>{children}</>
+ *  unless an app badge needs the same line. `leading` stays outside the title
+ *  so it cannot trigger rename or enter the scroll peek's title text. */
+export function CompactTitleRow({ on, actions, forced, pending = false, marks, leading, children }: { on: boolean; actions: boolean; forced: string | undefined; pending?: boolean; marks: ReactNode; leading?: ReactNode; children: ReactNode }) {
+  if (!on) return leading
+    ? <div className="flex items-center min-w-0 [&>[data-session-title]]:flex-1 [&>[data-session-title]]:min-w-0">{leading}{children}</div>
+    : <>{children}</>
   return (
     <div className={'flex items-center min-w-0 [&>[data-session-title]]:flex-1 [&>[data-session-title]]:min-w-[50%]'
       + (actions && forced ? ' pr-20' + (forced === 'sessions.row-menu' ? ' [@media(hover:hover)]:@max-[192px]/sessionrow:pr-7' : ' [@media(hover:hover)]:@max-[192px]/sessionrow:pr-14') : '')
       + (actions && !forced && pending ? ' pr-20 [@media(hover:hover)]:@max-[192px]/sessionrow:pr-7' : '')
       + (actions && !forced && !pending ? ' group-hover:pr-20 group-focus-visible:pr-20 group-has-[:focus-visible]:pr-20'
       + ' @max-[192px]/sessionrow:group-hover:pr-7 [@media(hover:hover)]:@max-[192px]/sessionrow:group-focus-visible:pr-7 [@media(hover:hover)]:@max-[192px]/sessionrow:group-has-[:focus-visible]:pr-7' : '')}>
+      {leading}
       {children}
       <span className="inline-flex min-w-0 overflow-x-clip items-center gap-1.5 pl-1.5" data-testid="session-compact-marks">{marks}</span>
     </div>

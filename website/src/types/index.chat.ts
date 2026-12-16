@@ -8,6 +8,9 @@ import type { WebAppMetadata } from './index.artifacts'
 import type { PublicPrincipal, SessionAttribution } from './index.sharedCrew'
 import type { SourceProviderId } from './index.sources'
 
+/** Which app opened a chat on the Crew API: its grant id and the name the owner sees. */
+export interface CrewChatApp { id: string; name: string }
+
 /** One open ledger item that does not name a person (`crew_work.items`). */
 export interface CrewWorkItemFacts {
   /** The bound worker's slot key; `''` for a remote or unbound worker. */
@@ -384,6 +387,8 @@ export interface ChatSlot extends TurnIdentityFields {
   /** The installed app that owns this session, or null/absent for a person's own
    *  chat. Lets the model chip ask for that app's own model setting. */
   app?: string | null
+  /** The app that opened this chat on the Crew API, named on its row and header. */
+  crew_chat_app?: CrewChatApp | null
   /** Slot key of the session that asked for this one via the session-control
    * create verb; "" / absent for a person's own tab, a fork, a restore. Durable
    * (written at birth, rehydrated), so it is the one link from a crew member's

@@ -56,7 +56,12 @@ from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
-from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY, WORKSPACE_FIELD, Caller
+from kiro_crew.dashboard.crew_api_conversations import (
+    CHAT_FIELD,
+    CONVERSATIONS_KEY,
+    WORKSPACE_FIELD,
+    Caller,
+)
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
@@ -469,14 +474,19 @@ async def _create(request: web.Request) -> web.StreamResponse:
             return await _refused(
                 request, op, 400, "invalid_request", "no such conversation", param="conversation"
             )
-        if WORKSPACE_FIELD in record:
-            # A scheduled run does not bind the conversation's working directory.
+        if WORKSPACE_FIELD in record or CHAT_FIELD in record:
+            # A scheduled run does not bind the conversation's working directory, and
+            # runs in a session of its own, never the chat an app opened.
             return await _refused(
                 request,
                 op,
                 400,
                 "invalid_request",
-                "a conversation made with crew cannot run on a schedule",
+                (
+                    "a chat an app opened cannot run on a schedule"
+                    if CHAT_FIELD in record
+                    else "a conversation made with crew cannot run on a schedule"
+                ),
                 param="conversation",
             )
     fields = {

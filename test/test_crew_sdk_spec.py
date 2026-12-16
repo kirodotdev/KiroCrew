@@ -9,6 +9,7 @@ compares them byte for byte; this test is the part that runs in every PR.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -56,3 +57,24 @@ def test_only_available_operations_are_bundled() -> None:
     assert ops, "the bundled spec holds no operation"
     assert {op["x-crew-status"] for op in ops} == {"available"}
     assert all(build_spec.NAME_RULE.match(op["operationId"]) for op in ops)
+
+
+def test_chat_creation_keeps_existing_python_crew_model_names() -> None:
+    models = _SDK.parent / "kirocrew-client-py" / "kirocrew_client" / "_generated" / "models.py"
+    classes = {
+        node.name: {
+            field.target.id
+            for field in node.body
+            if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)
+        }
+        for node in ast.parse(models.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.ClassDef)
+    }
+    # These names already ship. An anonymous request object must not renumber them.
+    assert classes["Crew1"] == {"description", "kind", "name"}
+    assert classes["Crew2"] == {"ignored_parameters", "omitted_tool_items"}
+    assert classes["ConversationWorkspace"] == {"chat", "workdir"}
+    schemas = _build_spec().build()["components"]["schemas"]
+    assert schemas["CreateConversationRequest"]["properties"]["crew"] == {
+        "$ref": "#/components/schemas/ConversationWorkspace"
+    }

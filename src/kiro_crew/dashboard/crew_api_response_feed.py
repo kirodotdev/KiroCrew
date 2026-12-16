@@ -11,6 +11,9 @@ Text the record holds that no row holds is left out, and a row's text the record
 not take (past its bounds) is given where the read reached. A drop in the record
 withdraws nothing. A turn with no record, one that never reached its engine, is read
 from its rows alone. The source is chosen once, when the turn first says something.
+In a chat an app opened, the records read are those of the response's own turn and
+its recoveries only: a turn the session runs after it, the owner's, keeps a record
+under the same slot that this answer never reads.
 
 What a caller is given of a call or an approval:
 
@@ -130,15 +133,25 @@ class Feed:
     """The parts of one turn of *slot*, read as the turn goes. Event-loop only.
 
     *app* when the turn is an app credential's: its calls and approvals are given as
-    an app sees them.
+    an app sees them. *turn* is the turn's lineage generation in a session other turns
+    run in too (``crew_api_response_records.turn_task``): only the records of that turn
+    and its own recoveries are read, never a later turn's, such as the owner's next
+    turn in a chat an app opened. ``None`` reads every record kept for the slot.
     """
 
     def __init__(
-        self, state: Any, slot: Any, *, app: bool, collected: list[str] | None = None
+        self,
+        state: Any,
+        slot: Any,
+        *,
+        app: bool,
+        collected: list[str] | None = None,
+        turn: int | None = None,
     ) -> None:
         self._state = state
         self._slot = slot
         self._app = app
+        self._turn = turn
         #: The reply text of the turn's rows, as they were read: each ``chunk`` row's,
         #: or the first ``assistant`` row's while none came before it. It is the
         #: reply: text the record holds that no row holds is left out.
@@ -170,10 +183,18 @@ class Feed:
         #: Every part so far, in order.
         self.parts: list[Part] = []
 
-    def _found(self) -> Any:
-        """The first record kept for this slot (``crew_api_chat_stream.watch``), or
-        ``None``: a cycle's later turns have records of their own after it."""
+    def _kept(self) -> list[Any]:
+        """The records kept for this slot (``crew_api_chat_stream.watch``) that are this
+        turn's, oldest first: all of them unless the feed names its turn."""
         kept = live.watched(self._state, self._slot.key)
+        if self._turn is None:
+            return kept
+        return [record for record in kept if record.lineage == self._turn]
+
+    def _found(self) -> Any:
+        """The first record of this turn, or ``None``: a cycle's later turns have
+        records of their own after it."""
+        kept = self._kept()
         return kept[0] if kept else None
 
     def _bind(self) -> None:
@@ -193,7 +214,7 @@ class Feed:
             self._bind()
         if self._source != _RECORD:
             return None
-        kept = live.watched(self._state, self._slot.key)
+        kept = self._kept()
         return (kept[-1] if kept else self._record).changed
 
     def from_row(self, row: dict[str, Any]) -> list[Part]:
@@ -258,7 +279,7 @@ class Feed:
             # A later turn of the same cycle (a sub-agent's synthesis, a queued
             # continuation) opened a record of its own once this one ended: read it
             # next, its text after a cut.
-            kept = live.watched(self._state, self._slot.key)
+            kept = self._kept()
             if self._turns + 1 >= len(kept) or record.result is None:
                 break
             self._turns += 1
@@ -274,7 +295,7 @@ class Feed:
     def _read_records(self) -> list[Any]:
         if self._source != _RECORD:
             return []
-        return live.watched(self._state, self._slot.key)[: self._turns + 1]
+        return self._kept()[: self._turns + 1]
 
     def _records_bounded(self) -> str | None:
         return next((r.bounded for r in self._read_records() if r.bounded), None)
@@ -301,7 +322,7 @@ class Feed:
         """The id reads still under way of the approvals in this turn's records."""
         return [
             payload.task
-            for record in live.watched(self._state, self._slot.key)
+            for record in self._kept()
             for kind, payload in record.parts
             if kind == live._ASK and payload.task is not None and not payload.task.done()
         ]

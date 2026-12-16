@@ -45,7 +45,6 @@ from kiro_crew.dashboard.crew_api_errors import (
     request_id_for,
 )
 from kiro_crew.dashboard.crew_api_public_approvals import _approval as public_view
-from kiro_crew.dashboard.crew_api_public_approvals import _turn_of
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.shared_crew.identity import publish_actor
 
@@ -152,7 +151,7 @@ async def api_embed_decision(request: web.Request) -> web.Response:
         # answer() audits a refusal of a record it read; with no record it wrote none.
         return respond(*refusal) if record else await error(*refusal)
     # The credential stands for the owner, so the owner's reading of the Approval.
-    view = public_view(record, _turn_of(record) or "", binding.conversation_id, Caller(None))
+    view = public_view(record, found[3], binding.conversation_id, Caller(None))
     return web.json_response(
         view, headers={REQUEST_ID_HEADER: request_id, VERSION_HEADER: CREW_API_VERSION}
     )

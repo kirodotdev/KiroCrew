@@ -123,7 +123,7 @@ def _prefetch_rehydrate_inputs(
     open-tab restore keeps the readability signal it needs: ``get_metadata``
     reports ``{}`` for both "never persisted" and "could not be read after
     retries", and treating the second as the first is what silently discards a
-    live tab.
+    live tab. An unreadable pending conversation record has the same status.
 
     Returns ``(meta, readable, messages, model_map, member_identity, agent,
     effort_marker)``. The marker check is filesystem work too, so it belongs
@@ -142,10 +142,16 @@ def _prefetch_rehydrate_inputs(
     (dm.json is file IO too, and the apply half is loop-affine); it is resolved
     only when there is something to build.
     """
+    from kiro_crew.dashboard.crew_api_chat_conversations import restored_line
+
     if with_status:
         meta, readable = conv_log.get_metadata_status(history_key)
     else:
         meta, readable = conv_log.get_metadata(history_key), True
+    restored = restored_line(meta, history_key.removeprefix("dashboard:"), history_key)
+    if restored is None:
+        return {}, False, None, None, None, None, False
+    meta = restored
     if not readable or not meta or (meta.get("closed") and not adopt_closed):
         return meta or {}, readable, None, None, None, None, False
     _seed_session_tree(meta)
@@ -546,10 +552,12 @@ def _rehydrate_slot_from_history(
     # loop-affine: it broadcasts through ``asyncio.Queue.put_nowait`` and
     # ``Event.set``, neither of which is thread-safe. Omit them and the reads
     # happen inline, which is what the synchronous callers want.
+    from kiro_crew.dashboard.crew_api_chat_conversations import restored_line
+
     meta = (
         _prefetched_meta
         if _prefetched_meta is not None
-        else (state.conversation_log.get_metadata(history_key))
+        else restored_line(state.conversation_log.get_metadata(history_key), slot_name, history_key)
     )
     # No metadata → session was never persisted. Don't create a phantom slot.
     if not meta:
@@ -1039,7 +1047,9 @@ def _prefetch_recent_session(
     function is safe in ``asyncio.to_thread`` while the loop-affine apply half
     stays on the loop.
     """
-    meta = conv_log.get_metadata(key)
+    from kiro_crew.dashboard.crew_api_chat_conversations import restored_line
+
+    meta = restored_line(conv_log.get_metadata(key), _recent_session_slot_name(key) or "", key)
     if not meta:
         # No metadata line at all. ``list_sessions()`` is a SNAPSHOT taken one
         # thread hop before this read, so a session can be

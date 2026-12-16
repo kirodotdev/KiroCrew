@@ -223,8 +223,14 @@ def _prefetch_open_slot_inputs(
     in its ancestors still shows what it says.
     """
     if lazy:
+        from kiro_crew.dashboard.crew_api_chat_conversations import restored_line
+
         slot_name = history_key.removeprefix("dashboard:")
         meta, readable = conv_log.get_metadata_status(history_key)
+        restored = restored_line(meta, slot_name, history_key)
+        if restored is None:
+            return {}, False, None, None, None, None, False, None
+        meta = restored
         if (
             readable
             and meta
