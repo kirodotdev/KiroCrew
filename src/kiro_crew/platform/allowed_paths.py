@@ -219,15 +219,20 @@ def ntfs_fold(text: str) -> str:
     """*text* with each non-ASCII letter replaced by its simple upper case.
 
     NTFS compares names by simple upper-casing, so ``ä`` and ``Ä`` name one file.
-    A character whose upper case is ASCII (``ſ``, ``ı``) or more than one code
-    point (``ß``) is kept, because NTFS keeps those apart from ``s``, ``i``, ``ss``.
-    A character outside the Basic Multilingual Plane is kept too: NTFS upper-cases
-    UTF-16 code units, so a surrogate pair (``𐐨``, ``𐐀``) never folds. ASCII is
-    kept as is: :func:`to_glob_path` already folds it.
+    ``str.upper`` is the FULL mapping, so where it gives more than one code point
+    the title case stands in for the simple one: ``ᾀ`` and ``ᾈ`` both fold to
+    ``ᾈ``, as NTFS folds them. A character whose upper case is ASCII (``ſ``,
+    ``ı``) or still more than one code point (``ß``) is kept, because NTFS keeps
+    those apart from ``s``, ``i``, ``ss``. A character outside the Basic
+    Multilingual Plane is kept too: NTFS upper-cases UTF-16 code units, so a
+    surrogate pair (``𐐨``, ``𐐀``) never folds. ASCII is kept as is:
+    :func:`to_glob_path` already folds it.
     """
     out = []
     for char in text:
         upper = char.upper()
+        if len(upper) != 1:
+            upper = char.title()
         folds = (
             not char.isascii()
             and len(upper) == 1

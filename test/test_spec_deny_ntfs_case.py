@@ -38,6 +38,9 @@ def _denied(tmp_path, deny: str, target: str) -> bool | None:
         ("Notes-Ä.txt", "NOTES-Ä.TXT"),
         ("ΑΡΧΕΙΑ/**", "αρχεια/new.txt"),
         ("plain.txt", "PLAIN.TXT"),
+        # The full upper case of these is two letters; NTFS's simple one is one.
+        ("\u1f88.txt", "\u1f80.txt"),
+        ("\u1fb3.txt", "\u1fbc.txt"),
     ],
 )
 def test_a_windows_deny_covers_a_non_ascii_case_variant(windows_reading, tmp_path, deny, target):
