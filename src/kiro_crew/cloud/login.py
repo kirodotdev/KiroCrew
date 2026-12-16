@@ -49,6 +49,7 @@ from kiro_crew.cloud.login_target import (
     identity_matches_target,
     parse_whoami_output,
 )
+from kiro_crew.cloud.ssm_forward_stdout import port_opened
 from kiro_crew.platform_compat import browser_open_with_user_lookup
 
 logger = logging.getLogger(__name__)
@@ -992,10 +993,10 @@ def _start_callback_login(
 
     port = prompt.ports[0]
     proc: Optional[subprocess.Popen] = None
-    # Refuse if the callback port is already taken: otherwise the SSM child
-    # fails to bind, wait_for_local_port succeeds against the FOREIGN listener,
-    # and kiro-cli's social-login callback (carrying the OAuth authorization
-    # code) is routed to that stranger process. Same guard as connect.connect().
+    # Refuse if the callback port is already taken: the SSM child cannot bind it,
+    # so the forward could never become ready, and kiro-cli's social-login
+    # callback (carrying the OAuth authorization code) must never reach the
+    # stranger listening there. Same guard as connect.connect().
     if not ssm.port_is_free(port):
         prompt.error = (
             f"local callback port {port} is already in use — close whatever is "
@@ -1003,14 +1004,16 @@ def _start_callback_login(
         )
         return prompt
     try:
-        proc = ssm.open_port_forward(instance_id, port, port, profile, region)
-        # Pass proc so the wait bails if the SSM child dies rather than latching
-        # onto an unrelated listener that later appears on the same port.
-        ready = ssm.wait_for_local_port(port, proc=proc)
-        # Final ownership recheck (same rationale as connect.connect): only one
-        # process can bind the port, so a listener answering while our SSM child
-        # has exited is a foreign process that won the free-check->bind race —
-        # refuse rather than route the OAuth authorization code to it.
+        proc = ssm.open_port_forward(instance_id, port, port, profile, region, capture_stdout=True)
+        # Same rule as connect.connect: ready only once the forward's own plugin
+        # printed that it opened the port AND the port answers, since the plugin
+        # binds after its session handshake. Passing proc also bails the wait if
+        # the SSM child dies.
+        ready = ssm.wait_for_local_port(port, proc=proc, opened=port_opened(proc))
+        # Final recheck (same rationale as connect.connect): only one process can
+        # bind the port, so a listener answering while our SSM child has exited is
+        # a foreign process that won the free-check->bind race — refuse rather
+        # than route the OAuth authorization code to it.
         if ready and proc.poll() is not None:
             ready = False
         if not ready:
