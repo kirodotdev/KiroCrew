@@ -1,36 +1,29 @@
 """Deterministic benchmark of what the session-start lesson budget leaves out.
 
-``bench lesson-recall`` scores how lessons are ranked. This harness measures the
-budget around that ranking: on a seeded synthetic store it counts the standing
-rules and the findings the session-start block carries, the characters that
-block holds, and, for questions that each name one standing rule the block left
-out, which recovery path brings that rule back.
+``bench lesson-recall`` scores how lessons are ranked. This harness measures the budget around that
+ranking: on a seeded synthetic store it counts the standing rules and the findings the session-start
+block carries, the characters that block holds, and, for questions that each name one standing rule
+the block left out, which recovery path brings that rule back.
 
-The store is a throwaway ``VectorMemoryStore`` filled through ``write_lesson``,
-each row dated by ``lesson_recall._store_clock_at``. No embedder is set, so every
-row is stored without a vector, ranking is keyword-only, the topic index groups
-rules by category and is read outside any recall pool child, and a seed gives the same numbers.
-The production functions it drives:
+The store is a throwaway ``VectorMemoryStore`` filled through ``write_lesson``, each row dated by
+``lesson_recall._store_clock_at``. No embedder is set, so every row is stored without a vector,
+ranking is keyword-only, the topic index groups rules by category and is read outside any recall
+pool child, and a seed gives the same numbers. The production functions it drives:
 
-* the session-start block: ``VectorMemoryStore.get_lessons_context`` with
-  ``background=True`` and the caps ``context_assembly.budget`` resolves (``lessons``,
-  ``lessons_startup``, ``lesson_experience``; ``protected_context`` as the hard cap),
-  under the shipped defaults of ``memory.rule_authority_order``,
-  ``memory.lesson_fold`` and ``memory.relevance_rule``, with an empty first message;
+* the session-start block: ``VectorMemoryStore.get_lessons_context`` with ``background=True``, the
+  ``context_assembly.budget`` caps (``lessons``, ``lessons_startup``, ``lesson_experience``;
+  ``protected_context`` as the hard cap), the shipped defaults of ``memory.rule_authority_order``,
+  ``memory.lesson_fold`` and ``memory.relevance_rule``, and an empty first message;
 * the first message: the same call with the question as ``query_text``;
-* the per-message read (``memory.inject_lessons_per_turn`` on):
-  ``VectorMemoryStore.turn_lessons`` with ``store_admission``'s row and character
-  bounds, its turn-lesson scrub, and a ``_ShownLessons`` record holding the
-  session-start block;
-* the topic index (``memory.lesson_topic_index`` set to ``enforce``): the
-  session-start call again; a rule counts when a topic the index names holds it,
-  read from what ``memory_lesson_topic_index.render`` returns;
-* the recall call: ``VectorMemoryStore.recall`` with the ``memory_recall`` cap of
-  3,000 characters.
+* the per-message read (``memory.inject_lessons_per_turn`` on): ``VectorMemoryStore.turn_lessons``
+  with ``store_admission``'s row and character bounds, its turn-lesson scrub, and a
+  ``_ShownLessons`` record holding the session-start block;
+* the topic index (``memory.lesson_topic_index`` set to ``enforce``): the session-start call again;
+  a rule counts when a topic that ``memory_lesson_topic_index.render`` returns holds it;
+* the recall call: ``VectorMemoryStore.recall`` with the ``memory_recall`` cap of 3,000 characters.
 
-A rule counts as present in a text when its unique tag word is. Findings are
-the ``on_topic`` tier; a user-taught rule has ``source`` ``user_explicit`` and an
-inferred one ``consolidation``.
+A rule counts as present in a text when its unique tag word is. Findings are the ``on_topic`` tier;
+a user-taught rule has ``source`` ``user_explicit`` and an inferred one ``consolidation``.
 """
 
 from __future__ import annotations
@@ -59,12 +52,9 @@ from kiro_crew.vector_memory import LessonWriteOutcome, VectorMemoryStore
 
 DEFAULT_SIZES: tuple[int, ...] = (200, 2000)
 DEFAULT_QUESTIONS = 20
-#: The ``memory_recall`` tool's default cap.
-RECALL_CAP = 3000
-#: The window the caps are resolved for; only ``protected_context`` reads it.
-_WINDOW_TOKENS = 200_000
-#: Share of lessons that are standing rules, and of those the share user-taught.
-_STANDING_SHARE, _USER_TAUGHT_SHARE = 0.5, 0.6
+RECALL_CAP = 3000  #: the ``memory_recall`` tool's default cap
+_WINDOW_TOKENS = 200_000  #: the caps are resolved for it; only ``protected_context`` reads it
+_STANDING_SHARE, _USER_TAUGHT_SHARE = 0.5, 0.6  #: standing among lessons; user-taught among those
 _FILLER_WORDS = 20
 PATHS: tuple[str, ...] = ("first_message", "per_message", "topic_index", "recall")
 
@@ -151,12 +141,9 @@ def _shown_and_total(lessons: list[_Lesson], text: str) -> tuple[int, int]:
 
 @contextmanager
 def _reads_in_process() -> Iterator[None]:
-    """Keep every read of the temporary store in this process.
-
-    A recall pool child would open the store's database and keep it open: the
-    ``render`` observed below would not be the one that ran, and the temporary
-    folder could not be removed while the child holds the file.
-    """
+    """Keep every read of the temporary store in this process: a recall pool child would open the
+    store's database and keep it open, so the ``render`` observed below would not be the one that
+    ran, and the temporary folder could not be removed while the child holds the file."""
     offload = _recall_pool.offload
     _recall_pool.offload = lambda *_args, **_kwargs: None
     try:

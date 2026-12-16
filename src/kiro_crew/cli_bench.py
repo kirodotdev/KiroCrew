@@ -730,15 +730,12 @@ def _lesson_recall(args: argparse.Namespace) -> int:
 
 
 def _lesson_budget(args: argparse.Namespace) -> int:
-    """Run the lesson budget bench; lazy imports, like ``_lesson_recall``."""
-    from kiro_crew.eval.bench.lesson_budget import (
-        DEFAULT_SIZES,
-        format_lesson_budget_report,
-        run_lesson_budget,
-    )
+    """Run the lesson budget bench; a lazy import, like ``_lesson_recall``."""
+    from kiro_crew.eval.bench import lesson_budget as bench
 
-    reports = [run_lesson_budget(size, seed=args.seed) for size in args.size or DEFAULT_SIZES]
-    print(format_lesson_budget_report(reports))
+    sizes = args.size or bench.DEFAULT_SIZES
+    reports = [bench.run_lesson_budget(size, seed=args.seed) for size in sizes]
+    print(bench.format_lesson_budget_report(reports))
     return 0
 
 
