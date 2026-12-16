@@ -1107,6 +1107,32 @@ async def test_app_is_refused_the_whole_history_routes(state, method, path):
         assert state.conversation_log.has_log(key)
 
 
+@pytest.mark.asyncio
+async def test_app_is_refused_the_owner_preview_even_of_its_own_transcript(state, monkeypatch):
+    """The Older Sessions preview is the owner's dashboard read, so no app token reaches it.
+
+    The refusal is the uniform 404 a missing key gets, for a transcript the app
+    owns as much as for one it does not, and the reason goes to the audit log.
+    """
+    audit = MagicMock()
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: audit)
+    _seed_transcripts(state)
+    keys = ["dashboard:plain-chat", "dashboard:other-chat", "dashboard:none"]
+    async with _serve(state) as client:
+        for key in keys:
+            resp = await client.get(f"/api/sessions/{key}/preview", params=_q(_PLAIN))
+            assert (resp.status, await resp.json()) == (404, _NOT_FOUND)
+        resp = await client.get("/api/sessions/dashboard:plain-chat/preview", params=_q())
+        assert resp.status == 200
+        body = await resp.json()
+    assert [m["content"] for m in body["messages"]] == ["plain needle note", "noted"]
+    assert [
+        (c.kwargs["operation"], c.kwargs["outcome"], c.kwargs["resources"], c.kwargs["error"])
+        for c in audit.log_api_access.call_args_list
+        if c.kwargs.get("source") == "app_isolation"
+    ] == [("session_preview", "denied", f"session={key}", "owner-only route") for key in keys]
+
+
 @pytest.fixture
 def summaries(monkeypatch):
     """Stand in for the LLM summary so the test sees which transcripts were read."""

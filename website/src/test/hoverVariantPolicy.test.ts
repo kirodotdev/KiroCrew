@@ -230,7 +230,7 @@ describe('hidden-until-hover controls stay reachable on touch', () => {
     ['pages/overview/TokenDailyChart.tsx', 'hidden [.group:hover_&]:block'],
     // Every notification dismiss rests at the same weight on touch.
     ['components/notifications/NotificationFeed.tsx', 'group-hover:opacity-40 [@media(hover:none)]:opacity-60'],
-    ['pages/chat-sidebar/HistoryPane.tsx', "${remoteInstanceId ? '' : '[@media(hover:none)]:pr-10 '}"],
+    ['pages/chat-sidebar/HistoryPane.tsx', "${remoteInstanceId ? '' : '[@media(hover:none)]:pr-[4.5rem] '}"],
     // A session row on any touch screen (an iPad too) gets the single ⋯ menu, not the overlay cluster.
     ['pages/ChatSidebar.tsx', 'isMobile: isMobile || isTouchDevice'],
     // On touch a non-empty folder row's cluster sits inline, the shape an empty folder row already uses.

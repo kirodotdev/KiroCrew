@@ -487,6 +487,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/sessions/history-access"): RouteAccess(
         "sessions.history_access.check", UNSTABLE
     ),
+    # The owner's dashboard only (handlers/sessions_parts/history_reads.py); an app
+    # token gets the uniform 404. Reads the newest page of a stored session and
+    # writes nothing: the Older Sessions preview.
+    ("GET", "/api/sessions/{key}/preview"): RouteAccess("sessions.preview.read", UNSTABLE),
     # Owner gate (crew_api_owner.owner_route); Crew API phase 1a, no preview marking.
     # Contract test: test_crew_api_models.py.
     ("GET", "/v1/models"): RouteAccess("crew_api.models.list", STABLE),

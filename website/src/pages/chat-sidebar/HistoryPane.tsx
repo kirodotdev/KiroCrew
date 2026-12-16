@@ -3,16 +3,16 @@
  *  and load-more row. */
 import { Fragment } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { X, Monitor, EyeOff, VenetianMask, MessageSquare, Folder, Clock } from 'lucide-react'
+import { X, Monitor, EyeOff, VenetianMask, MessageSquare, Folder, Clock, ArchiveRestore } from 'lucide-react'
 import FolderGlyph from '../../components/FolderGlyph'
 import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import { offlineProps } from '../../utils/offline'
-import { fetchHistory, resumeFromHistory, switchSlot } from '../../store/chatSlice'
+import { fetchHistory, switchSlot } from '../../store/chatSlice'
 import { SEARCH_MIN_CHARS } from '../../api/client'
 import { groupHistoryByFolder } from '../../utils/groupHistoryByFolder'
 import { slotChannelLabel, slotChannelNamespace } from '../../utils/channelOrigin'
-import { SearchInput } from '../../components/ui'
+import { Btn, SearchInput } from '../../components/ui'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { RemoteCrewChip } from '../../components/RemoteCrewChip'
 import { compareBySort, fmtRelativeTime, liftsRows } from '../chat/sessionOrder'
@@ -26,6 +26,7 @@ import { isMeaningRow } from './search'
 import { RelatedLabel, SemanticCoverageNote } from './searchHits'
 import { DisclosureChevron, dateSegment } from './chrome'
 import { HISTORY_SEARCH_SCOPE_CHIP_ID, SearchScopeChip, historySearchPlaceholder, noSessionsMatchText, searchScanNoteText } from './searchScope'
+import HistoryPreviewModal from './HistoryPreviewModal'
 import type { SidebarScope } from './scope'
 
 /** The splitter, the footer and the pane, as the sidebar root draws them. */
@@ -34,7 +35,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
     deleteHistorySessionWithConfirm, dispatch, folderSortMode, allFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
     historySearchScan, historySearchSemantic, onSelectSlot, openHistoryPane, openHitSlot, searchScope, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
-    tintAgents } = shell
+    tintAgents, historyPreview, setHistoryPreview, resumeHistoryRow } = shell
   // Older sessions have no place in the manual order (it orders the open ones),
   // and none is running or unread, so under Manual, "In progress, then newest" and
   // "Unread, then newest" this pane keeps its own newest-first order and date groups.
@@ -265,27 +266,28 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                   // the Sessions list hides included. A crew's row is never open here.
                   const openKey = searchActive && !remoteInstanceId ? openHitSlot(s.key) : null
                   const activateRow = () => {
-                    // A remote row never resumes here, so it can never produce the
-                    // unresumable notice above — the pane switch IS its outcome.
+                    // A remote row never previews here: its transcript is on the
+                    // other gateway, so the pane switch IS its outcome.
                     if (remoteInstanceId) { selectInstance(remoteInstanceId); return }
                     // An open hit goes to its tab, as a Sessions row and the tab strip do. A hit
-                    // with no tab here resumes like any other row.
+                    // with no tab here previews like any other row.
                     if (openKey) {
                       dispatch(switchSlot({ key: openKey, announceOnMissing: true, gesture: true }))
                       onSelectSlot?.(openKey)
                       return
                     }
-                    // No post-resolve check here: `resumeFromHistory` itself
-                    // records an undisplayable-surface answer on the slice
-                    // (#5925), which is what the notice above renders. Keeping
-                    // a second copy of that predicate per call site is how the
-                    // four sibling entry points ended up giving no feedback at
-                    // all while this one did.
-                    dispatch(resumeFromHistory({ key: s.key, title: s.title || s.key }))
+                    // The row's Resume control takes this same switch for an open hit, so
+                    // a page that does not follow the active slot still gets `onSelectSlot`.
+                    // Activating a row PREVIEWS it. A resume clears the
+                    // transcript's `closed` flag and publishes a live tab, so
+                    // looking at an old session must not resume it. Reopening is
+                    // the preview's Resume session button or the row's own
+                    // Resume control (`resumeHistoryRow`).
+                    setHistoryPreview({ key: s.key, title: s.title || s.key })
                   }
                   return (
-                    <div className={`group relative flex items-start gap-2.5 pr-4 py-2 rounded-md text-sm transition-all select-none ${remoteInstanceId ? '' : '[@media(hover:none)]:pr-10 '}${!connected ? 'text-muted opacity-50 cursor-not-allowed' : 'text-muted hover:text-text hover:bg-bg-hover cursor-pointer'}`} style={{ paddingLeft: '10px' }} title={sessionDisplayTitle(s)} {...offlineProps(connected, i18nT('utils.offline.resume_sessions'), undefined, gatewayConnecting)} role="button" tabIndex={0} aria-disabled={!connected} onKeyDown={e => {
-                      // WCAG 2.1.1: history rows must be resumable via keyboard.
+                    <div className={`group relative flex items-start gap-2.5 pr-4 py-2 rounded-md text-sm transition-all select-none ${remoteInstanceId ? '' : '[@media(hover:none)]:pr-[4.5rem] '}${!connected ? 'text-muted opacity-50 cursor-not-allowed' : 'text-muted hover:text-text hover:bg-bg-hover cursor-pointer'}`} style={{ paddingLeft: '10px' }} title={sessionDisplayTitle(s)} {...offlineProps(connected, i18nT('utils.offline.resume_sessions'), undefined, gatewayConnecting)} role="button" tabIndex={0} aria-disabled={!connected} onKeyDown={e => {
+                      // WCAG 2.1.1: history rows must be previewable via keyboard.
                       if (e.key !== 'Enter' && e.key !== ' ') return
                       if ((e.target as HTMLElement) !== e.currentTarget) return
                       e.preventDefault()
@@ -360,6 +362,9 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                           LOCAL session file, which for a remote row is at best a
                           same-keyed unrelated conversation. */}
                       {!remoteInstanceId && <div className="absolute top-1/2 -translate-y-1/2 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 transition-all flex items-center gap-0.5 rounded-md p-1 bg-card border border-border shadow-sm">
+                        <Btn type="button" title={i18nT('pages.chatSidebar.resume_session')} aria-label={i18nT('pages.chatSidebar.resume_session')} disabled={!connected} className="gap-1 text-[11px] font-medium text-muted px-1.5 py-[3px] rounded border-transparent hover:border-transparent hover:text-text hover:bg-bg-hover disabled:opacity-50" onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); if (!connected) return; if (openKey) activateRow(); else resumeHistoryRow({ key: s.key, title: s.title || s.key }) }}><ArchiveRestore size={12} aria-hidden="true" /><span className="[@media(hover:none)]:hidden">{i18nT('pages.chatSidebar.resume_short')}</span></Btn>
+                        {/* Sets Delete apart from Resume, so a pointer aimed at one does not land on the other. */}
+                        <span aria-hidden="true" className="w-px h-3 bg-border mx-1" />
                         <button type="button" title={i18nT('pages.chatSidebar.delete_history_session')} aria-label={i18nT('pages.chatSidebar.delete_history_session')} className="text-[12px] text-muted cursor-pointer p-[4px] rounded hover:text-danger-text hover:bg-danger-subtle transition-all bg-transparent border-none" onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); deleteHistorySessionWithConfirm(s.key) }}><X size={12} /></button>
                       </div>}
                     </div>
@@ -436,6 +441,17 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
           </motion.div>
         )}
       </AnimatePresence>
+      {/* Outside the pane, so collapsing the pane does not tear down an open
+          preview, and mounted only while a row is previewed, so its read never
+          runs for a sidebar nobody is reading. */}
+      {historyPreview && (
+        <HistoryPreviewModal
+          target={historyPreview}
+          onClose={() => setHistoryPreview(null)}
+          onResume={resumeHistoryRow}
+          resumeDisabled={!connected}
+        />
+      )}
     </>
   )
 }
