@@ -47,7 +47,7 @@ async def test_undecodable_file_does_not_skip_the_rest_of_the_tick(
     await _tick(svc)
 
     on_task.assert_not_called()
-    consolidator.check_idle_sessions.assert_called_once_with()
+    consolidator.check_idle_sessions.assert_called_once_with(persistence_disabled=False)
     assert target.read_bytes() == _LATIN1_TASKS, "an unreadable file must be left as it is"
 
 
@@ -73,5 +73,5 @@ async def test_file_turning_undecodable_mid_cycle_is_left_untouched(
 
     await _tick(svc)
 
-    consolidator.check_idle_sessions.assert_called_once_with()
+    consolidator.check_idle_sessions.assert_called_once_with(persistence_disabled=False)
     assert target.read_bytes() == _LATIN1_TASKS
