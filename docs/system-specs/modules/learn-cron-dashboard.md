@@ -1800,6 +1800,13 @@ state the alert exists to prevent.
   of a run waiting for the host sign-in (`awaiting_sign_in`). `silent` suppresses
   a run's noise, and a job whose schedule just ended for every future run, or
   that runs nothing until its owner signs in again, is not run noise.
+- **A spent usage limit that names its reset holds an agent job, uncharged.**
+  With the `usage_limit_pause` preview on, `_cron_single_failure` hands such a
+  run to `usage_limit_cron_hold.hold_for_usage_limit` before any alert or
+  charge: no `record_failure`, `limit_hold_until` set to the reset (persisted,
+  cleared by a success) and honoured through `failure_backoff_until`, one tab row,
+  and one bell per window rather than per job (`error-handling.md`, "Usage limit
+  mid-turn").
 - **A recurring job that pauses itself is announced on every surface, silent
   included.** The notice has ONE owner: the store save's rising-edge detector
   (`store_sync._save`), which announces when a save writes `auto_paused` True
@@ -3314,6 +3321,20 @@ After onboarding, Settings → General → Agent data can launch the same fresh 
 flow again. Replay remains merge-only and idempotent.
 
 ## Dashboard (`dashboard/`)
+
+Chat content direction is local to the rendered text, independent of the dashboard
+language. Hebrew and mixed-script prose, reasoning, session titles and drafts use
+automatic direction while the English shell and controls remain LTR. Expanded
+reasoning applies paragraph direction to the text node’s append-only container.
+The collapsed live ticker keeps its LTR scrolling base. The shared Markdown
+renderer preserves authored direction and language attributes and isolates
+technical text. Prose with no strong character inherits its surrounding direction.
+Native Markdown previews share that behavior. Composers, paste
+mirrors and edit fields keep matching paragraph layout without rewriting text.
+Default table columns keep source order inside RTL prose. Crew Notes retains
+its compact list indentation on each item's inline start.
+Rendering and input details are owned by
+[`website/docs/frontend-conventions.md`](../../../website/docs/frontend-conventions.md).
 
 `responsive_chat.py` coordinates owner-authenticated Bot human priority on
 the existing send, steer and queue paths. Its prompt guidance and raw-to-wire
@@ -9665,8 +9686,8 @@ stays open.
 **Guide links** ([rfc-guide-links](../../request-for-change/rfc-guide-links.md),
 Phase 1). A link `/go/setting/<id>` or `/go/place/<id>` names a registered place by
 its id. `GoLink` (`website/src/guide/GoLink.tsx`) renders it, and chat markdown's
-anchor hands every `/go/` href to it before any file probe or unfurl. Rendering
-sends nothing; a plain press calls `openLink` in `GuideContext`, which checks the
+anchor hands every `/go/` href to it before any file probe or unfurl, preserving
+the label's direction and language. Rendering sends nothing; a plain press calls `openLink` in `GuideContext`, which checks the
 link in the tab (`guideLinks.ts`: `settings.show` of a setting `guideLinkRule.ts`
 allows, or `ui.show` of a curated, non-ceiling, non-removal
 location, never `auto:`) and then `POST /api/guide/open`

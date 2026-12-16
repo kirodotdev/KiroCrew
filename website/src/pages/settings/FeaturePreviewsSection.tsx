@@ -14,7 +14,7 @@ import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
 import { guidanceDirs, rulesDirs, WORKER_GUIDANCE_DOC } from '../../lib/workerGuidance'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_RUNTIME_FABRIC, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_RUNTIME_FABRIC, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_PAUSE, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -141,6 +141,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_POD_HOST_SIGN_IN: return i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')
     case PREVIEW_WORKER_GRILL: return i18nT('pages.developer.featurePreviewsTab.worker_grill')
     case PREVIEW_USAGE_LIMIT_WINDOWS: return i18nT('pages.developer.featurePreviewsTab.usage_limit_windows')
+    case PREVIEW_USAGE_LIMIT_PAUSE: return i18nT('pages.developer.featurePreviewsTab.usage_limit_pause')
     case PREVIEW_CONDUCTOR_WORKER_GUIDANCE: return i18nT('pages.developer.featurePreviewsTab.conductor_worker_guidance')
     case PREVIEW_CREW_REPLY_STATUS: return i18nT('pages.developer.featurePreviewsTab.crew_reply_status')
     case PREVIEW_CREW_API_DATA: return i18nT('pages.developer.featurePreviewsTab.crew_api_data')
@@ -212,6 +213,7 @@ export function FeaturePreviewsSection() {
   const podHostSignIn = usePreviewFlag(PREVIEW_POD_HOST_SIGN_IN)
   const workerGrill = usePreviewFlag(PREVIEW_WORKER_GRILL)
   const usageLimitWindows = usePreviewFlag(PREVIEW_USAGE_LIMIT_WINDOWS)
+  const usageLimitPause = usePreviewFlag(PREVIEW_USAGE_LIMIT_PAUSE)
   const workerGuidance = usePreviewFlag(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
   const crewReplyStatus = usePreviewFlag(PREVIEW_CREW_REPLY_STATUS)
   const crewApiData = usePreviewFlag(PREVIEW_CREW_API_DATA)
@@ -638,6 +640,18 @@ export function FeaturePreviewsSection() {
             hint={i18nT('pages.developer.featurePreviewsTab.usage_limit_windows_desc')}
             checked={usageLimitWindows}
             onChange={v => setPreviewFlag(PREVIEW_USAGE_LIMIT_WINDOWS, v)}
+          />
+        )}
+        {/* Pause agent work until your usage limit resets (`usage_limit_pause`): a gateway switch
+            (`usage_limit_pause.usage_limit_pause_on`). NO ingress button: the wait shows
+            on the sub-agent's row, the job's tab and one notice. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
+            label={i18nT('pages.developer.featurePreviewsTab.usage_limit_pause')}
+            hint={i18nT('pages.developer.featurePreviewsTab.usage_limit_pause_desc')}
+            checked={usageLimitPause}
+            onChange={v => setPreviewFlag(PREVIEW_USAGE_LIMIT_PAUSE, v)}
           />
         )}
         {/* App tools in a Bot's chat (`bot_chat_app_tools`): a gateway switch read at

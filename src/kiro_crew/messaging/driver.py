@@ -51,6 +51,7 @@ from kiro_crew.acp.types import (
     TERMINAL_TOOL_STATUSES,
     classify_stop_reason,
 )
+from kiro_crew.channel_spec_hooks import spec_agent
 from kiro_crew.constants import (
     _STEERING_TAIL_PREFIX_RE,
     DENY_CAUSE_APPROVAL_TIMEOUT,
@@ -110,7 +111,6 @@ from kiro_crew.tool_call_title import derive_tool_call_title
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
 from kiro_crew.tracing import steps as trace_steps
 from kiro_crew.tracing import surfaces as trace_surfaces
-from kiro_crew.wrapper_chain import effective_agent
 
 logger = logging.getLogger(__name__)
 
@@ -624,7 +624,8 @@ class TurnDriver:
         The agent the channel resolved for this turn, whose spec's own ``hooks``
         Crew fires on a backend whose harness never receives them
         (:mod:`kiro_crew.messaging.tool_hooks`). The agent the provider's session
-        was started with wins when it names one, and a KAS batch's recorded
+        was started with wins when it names one, a Crew Bot's name read as its
+        template (``channel_spec_hooks.spec_agent``); a KAS batch's recorded
         agent wins over both.
     is_new_session:
         This attempt opened a new session, so ``AgentSpawn`` hooks fire.
@@ -1120,7 +1121,7 @@ class TurnDriver:
         # check refuses, or a turn the closing gate refuses, has still fired it.
         hooks = await ChannelTurnHooks.prepare(
             self.provider,
-            effective_agent(self.provider) or self.hook_agent,
+            await spec_agent(self.provider, self.hook_agent),
             self.script_hooks or ScriptHookTurn(self.audit_session_key, message, store_hooks=False),
             admits_tools=not self.deny_all_tools,
         )

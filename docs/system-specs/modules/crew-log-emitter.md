@@ -1731,7 +1731,10 @@ wedged filesystem delays the exit rather than hanging it. If the writer pool is 
 by then, the drain finishes the work in its own thread instead of losing it. Two
 registrations cover the two ways a gateway ends: the dashboard's `on_cleanup` hook for a
 graceful stop, which runs the drain off the loop, and an `atexit` handler for every other
-exit -- a CLI run, a cron subprocess, a signal the server never sees.
+exit -- a CLI run, a cron subprocess, a signal the server never sees. The gateway's exit
+path, its in-place restart and the owner's `/kirocrew restart` end in `os._exit` or an exec,
+which run neither, so each calls the drain itself through
+`pre_exec_stops.drain_queued_writes()`.
 
 The `atexit` handler is registered on the FIRST drain pass, not at import: the emitter's
 executor adapter registers it immediately before the writer pool is first asked for work.

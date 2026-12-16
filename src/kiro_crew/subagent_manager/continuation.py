@@ -1430,8 +1430,11 @@ class ContinuationCoordinator(ManagerComponent):
         # needs no capture to dispatch.
         while info.timeout_secs == 0 and not info.done and self._manager._default_timeout > 0:
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
-        deadline = time.monotonic() + (info.timeout_secs or self._manager._default_timeout) + 300
-        while time.monotonic() < deadline:
+        # Re-read each poll: a wait for a usage limit's reset moves ``timeout_secs`` out.
+        started = time.monotonic()
+        while (
+            time.monotonic() < started + (info.timeout_secs or self._manager._default_timeout) + 300
+        ):
             if info.done and info.id not in self._manager._tasks:
                 break
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)

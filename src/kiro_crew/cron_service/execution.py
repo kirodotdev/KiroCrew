@@ -370,6 +370,7 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # reload unless copied here explicitly. A cancelled run never
     # reached the stamp in `_execute`, so on it these still hold the
     # last completed run's values and the copy changes nothing.
+    target.limit_hold_until = run.limit_hold_until
     target.last_retry_count = run.last_retry_count
     target.last_retry_run_ts = run.last_retry_run_ts
 

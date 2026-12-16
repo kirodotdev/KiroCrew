@@ -717,6 +717,7 @@ _NUMERIC_FIELD_DEFAULTS = {
     "user_pause_generation": 0,
     "consecutive_dupes": 0,
     "consecutive_failures": 0,
+    "limit_hold_until": 0.0,
     "last_retry_count": 0,
     "timeout_secs": 1800,  # _JOB_TIMEOUT_SECS
     "auto_pause_after_failures": 5,  # _AUTO_PAUSE_THRESHOLD
