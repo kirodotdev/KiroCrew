@@ -17,4 +17,4 @@ the turn-done toast is turned on from Settings > Notifications.
 
 ## Evidence
 
-- PR_URL -- the maintainer's decision, restated on the pull request that removes the chip.
+- https://github.com/kirodotdev/KiroCrew/pull/53908 -- the maintainer's decision, restated in a comment on the pull request that removes the chip.
