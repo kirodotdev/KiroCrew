@@ -17,7 +17,10 @@ const SERVER_COPY: readonly { key: string; params: readonly string[] }[] = [
     key: 'components.kiroPrerequisiteGate.server_copy_antigravity_install',
     params: ['url', 'server', 'helper', 'version'],
   },
-  { key: 'components.kiroPrerequisiteGate.server_copy_antigravity_install_any_host', params: ['version'] },
+  {
+    key: 'components.kiroPrerequisiteGate.server_copy_antigravity_install_any_host',
+    params: ['versions', 'version'],
+  },
   { key: 'components.kiroPrerequisiteGate.server_copy_antigravity_sign_in', params: ['version'] },
 ]
 
