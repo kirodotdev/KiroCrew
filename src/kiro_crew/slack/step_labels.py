@@ -54,14 +54,16 @@ _ASSIGNMENTS = re.compile(
     # would read as an unclosed quote in ``X=1`` and hide the command after.
     # PowerShell escapes with backtick, POSIX with backslash: combining them
     # would let a PowerShell backslash hide a backtick-escaped quote.
+    # Each escape reads what follows one way only (CRLF whole, never CR then
+    # LF), so an unclosed quote fails in linear time, not 2**n.
     r"(?:(?:(?i:\$env:)[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*"
-    r"(?:\"(?:[^\"`]|`(?:\r\n|[\s\S]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))?"
-    r"(?:\"(?:[^\"`]|`(?:\r\n|[\s\S]|\Z))*\""
-    r"|'[^']*'|`(?:\r\n|[\s\S]|\Z)|[^\s;&|\"'`])*"
+    r"(?:\"(?:[^\"`]|`(?:\r\n|\r(?!\n)|[^\r]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))?"
+    r"(?:\"(?:[^\"`]|`(?:\r\n|\r(?!\n)|[^\r]|\Z))*\""
+    r"|'[^']*'|`(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'`])*"
     r"|[A-Za-z_][A-Za-z0-9_]*="
-    r"(?:\"(?:[^\"\\]|\\(?:\r\n|[\s\S]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))?"
-    r"(?:\"(?:[^\"\\]|\\(?:\r\n|[\s\S]|\Z))*\""
-    r"|'[^']*'|\\(?:\r\n|[\s\S]|\Z)|[^\s;&|\"'\\])*)[ \t]*)+"
+    r"(?:\"(?:[^\"\\]|\\(?:\r\n|\r(?!\n)|[^\r]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))?"
+    r"(?:\"(?:[^\"\\]|\\(?:\r\n|\r(?!\n)|[^\r]|\Z))*\""
+    r"|'[^']*'|\\(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'\\])*)[ \t]*)+"
     # cmd values stop only at unquoted, unescaped operators. A backslash is
     # ordinary here, including before a quote; only caret escapes outside it.
     # ``set "X=a ""b"" c"`` opens a quote before the name, and cmd toggles
@@ -74,7 +76,7 @@ _ASSIGNMENTS = re.compile(
     # cmd's own ``PATH=C:\a;C:\b`` lists put no space there.
     r"|(?:set|SET)[ \t]+(?:\"[A-Za-z_][A-Za-z0-9_]*=[^\"\n]*(?:\"|(?=\n|$))"
     r"|[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*(?:\"|(?=\n|$)))?)"
-    r"(?:\"[^\"\n]*\"|\^(?:\r?\n|[^\n])?|;(?=[^ \t\r\n])|[^\"^&|<>;\n])*"
+    r"(?:\"[^\"\n]*\"|\^(?:\r\n|\r(?!\n)|[^\r]|\Z)|;(?=[^ \t\r\n])|[^\"^&|<>;\n])*"
     r"[ \t]*)",
     re.MULTILINE,
 )

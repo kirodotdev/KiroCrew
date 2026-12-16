@@ -253,6 +253,16 @@ class TestSlackStepLabel:
         assert slack_step_label("A=1 " * 32000 + "make", "") == FALLBACK_LABEL
         assert seen == [step_labels.MAX_LABEL_INPUT_CHARS]
 
+    def test_escaped_line_breaks_in_an_unclosed_quote_are_linear(self):
+        # Cheap by bound, not by a clock: an escape that could read CRLF whole
+        # or as CR then LF made a failed closing quote try 2**n parses, so this
+        # hung. Each escape now reads one way; the value stops before the quote.
+        for head, esc in (('A=x"', "\\"), ('$env:A=x"', "`"), ('set A=x"', "^")):
+            crlf = slack_step_label(head + (esc + "\r\n") * 60 + " make", "")
+            assert crlf == '"' + "\n".join([esc] * 60 + ["make"]), head
+            mixed = slack_step_label(head + (esc + "\r" + esc + "\n") * 60 + " make", "")
+            assert mixed == '"' + "\n".join([f"{esc} {esc}"] * 60 + ["make"]), head
+
     def test_humanized_titles_pass_through(self):
         assert slack_step_label("Read config/loader.py", WORKTREE) == "Read config/loader.py"
         assert slack_step_label("Git status", WORKTREE) == "Git status"
