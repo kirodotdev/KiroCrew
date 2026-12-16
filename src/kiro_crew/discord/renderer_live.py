@@ -24,7 +24,11 @@ from kiro_crew.discord.renderer_text import (
 from kiro_crew.messaging.renderer import split_options_trailer, take_back_buffered
 from kiro_crew.messaging.status_reactions import PHASE_THINKING
 from kiro_crew.messaging.steer_ack import find_steering_acks
-from kiro_crew.messaging.tables import TABLE_POLICY_CARDS, trailing_run_stays_open
+from kiro_crew.messaging.tables import (
+    TABLE_POLICY_CARDS,
+    growth_touches_no_run,
+    trailing_run_stays_open,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.discord.renderer import DiscordRenderer
@@ -43,10 +47,17 @@ async def on_text_chunk(self: DiscordRenderer, text: str) -> None:
     self._materialize_chip()
     # A pending segment shows nothing, and a chunk that adds only table rows keeps
     # it pending (an over-cap segment only grows), so the whole buffer is
-    # re-rendered only for a chunk that can end the run.
+    # re-rendered only for a chunk that can end the run. Over the cap the segment
+    # stays pending until a seal, and text that touches no run leaves its
+    # conversion as it was.
     if self._table_pending:
         canonical = "".join(self._buf)
-        if trailing_run_stays_open(canonical, len(canonical) - len(text)):
+        start = len(canonical) - len(text)
+        if trailing_run_stays_open(canonical, start):
+            return
+        held = self._delivery_text
+        over_cap = held is not None and len(held) > self._limit()
+        if over_cap and growth_touches_no_run(canonical, start):
             return
     # 1c) Convert finished tables before anything measures the segment.
     await self._convert_tables(final=False)

@@ -273,6 +273,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'computer-use.live-view-of-the-agent-s-window': ['watch the agent work', 'stream the desktop', 'live desktop stream', 'see what the agent clicks', 'watch my screen live'],
   'computer-use.max-frame-rate': ['desktop fps', 'desktop stream frame rate', 'live desktop fps', 'smoother desktop stream'],
   'computer-use.max-tree-nodes': ['accessibility tree size', 'ui tree limit', 'element limit'],
+  'computer-use.private-desktop': ['virtual display', 'hidden desktop', 'headless desktop', 'xvfb', 'computer use on a server', 'desktop without a monitor'],
   'computer-use.screenshot-width': ['screenshot size', 'screenshot resolution', 'image width'],
   'computer-use.show-cursor-motion': ['show the mouse', 'cursor animation', 'pointer movement'],
   'computer-use.keep-the-screen-awake-while-computer-use-runs': ['display sleep', 'screen lock', 'caffeinate'],

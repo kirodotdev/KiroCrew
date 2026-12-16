@@ -17710,6 +17710,22 @@
         "live_view": "Visão ao vivo da janela do agente",
         "live_view_summary": "Seus colegas nunca a veem."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Área de trabalho privada",
+        "offer_title": "Iniciar uma área de trabalho privada",
+        "offer_what": "Uma tela oculta neste computador onde o agente abre apps.",
+        "offer_risk": "Só esta conta do computador consegue acessá-la. Os apps que o agente abre nela podem usar os arquivos e a rede desta conta até você desativar Área de trabalho privada em Configurações › Uso do computador.",
+        "start_action": "Iniciar área de trabalho privada",
+        "missing_title": "Instale os programas que faltam",
+        "unavailable_title": "A área de trabalho privada não pode rodar aqui",
+        "failed_title": "A área de trabalho privada não está rodando",
+        "stuck_title": "Reinicie o {{productName}}",
+        "status_running": "Rodando.",
+        "row_idle": "Inicia na próxima ação do agente no Computer Use.",
+        "row_computer_use_off": "Inicia quando o Computer Use estiver ativado.",
+        "row_starting": "Iniciando.",
+        "status_not_running": "Ativada, mas não está rodando."
+      },
       "computerUseSetup": {
         "dialog_title": "Configurar o Computer Use",
         "loading": "Lendo o status da configuração…",
@@ -18615,6 +18631,7 @@
           "hint_deny_all_off": "Desativa todas as regras integradas que bloqueiam comandos.",
           "hint_deny_rules": "Muda quais regras de bloqueio de comandos se aplicam.",
           "hint_computer_use_on": "Permite que os agentes controlem a tela, o teclado e o mouse deste computador.",
+          "hint_private_desktop_on": "Permite que os agentes executem apps em uma área de trabalho privada, fora do sandbox.",
           "hint_section": "Esta parte do arquivo contém configurações de segurança.",
           "no_key_changes": "Nenhuma configuração mudou. Só a formatação do arquivo é diferente.",
           "truncated": "Mais chaves mudaram do que as listadas aqui.",

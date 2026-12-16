@@ -4600,12 +4600,21 @@ lifted.
 - **`allowed_apps` / `extra_denied_apps`** — the operator's own narrowing. These
   are the ONLY keys `PolicyConfig.from_state` reads; `enabled` is read by
   `computer_use.enable_state`.
+- **`virtual_desktop`**: turns on the private desktop of a Linux gateway with no
+  desktop session ([computer-use](computer-use.md)). Off by default and read with the
+  same strict `is True` test (`enable_state.virtual_desktop`). Only the dashboard's
+  Start and Stop setup actions write it; the config PUT refuses it
+  (`virtual_desktop_read_only`). The apps Computer Use opens there run outside the
+  agent's sandbox, so it is a security key of the keystone
+  (`loosening_provenance._SECURITY_KEYS`): the Settings review of a hand edit lists it
+  first, and Apply refuses that edit.
 
 **There is no `allow_pointer_move` key, and writing one has no effect.** There is no
 second consent switch for `click_method: "global"` (the one path that warps the real
 mouse pointer) and no `capabilities.computer_use_pointer` governance row: there are no `computer_use.*` governance scopes at all, and
-the state file's only other keys read are `allowed_apps`, `extra_denied_apps` and
-`keep_screen_awake` (the screen hold, which grants nothing), so a hand-written
+the state file's only other keys read are `allowed_apps`, `extra_denied_apps`,
+`keep_screen_awake` (the screen hold, which grants nothing) and `virtual_desktop`
+(the private desktop, above), so a hand-written
 `{"enabled": true, "allow_pointer_move": false}` silently grants the pointer path —
 the operator would believe they had withheld consent. What actually contains that
 path is that the model must NAME the method (`auto` never resolves onto it) and every

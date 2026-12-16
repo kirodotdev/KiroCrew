@@ -449,15 +449,11 @@ from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for p
 from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_browser_windows,
 )
-from conftest_resets_chat_sharing import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_isolated_people_warning,
-)
+from conftest_resets_chat_sharing import _fresh_isolated_people_warning  # noqa: E402,F401
 from conftest_resets_chat_slot_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_chat_slot_crew_log_budgets,
 )
-from conftest_resets_cold_start import (  # noqa: E402,F401 -- bound for pytest and importers
-    _reset_unshared_cold_start_permits,
-)
+from conftest_resets_cold_start import _reset_unshared_cold_start_permits  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
     _fresh_command_line_unread_warnings,
 )
@@ -530,6 +526,9 @@ from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
+)
+from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
+    _forget_retained_essential_receipts,
 )
 from conftest_resets_feature_days import _reset_feature_days  # noqa: E402,F401
 

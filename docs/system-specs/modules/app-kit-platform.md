@@ -4819,7 +4819,10 @@ Four properties keep the tier from becoming a hole, and none is optional:
   every registry git spawn carries `-c lfs.url=<endpoint derived from the clone
   URL>` (`git_targets._lfs_endpoint_pin_argv`), which outranks a repository's
   committed `.lfsconfig`, so its `lfs.url` or `remote.<name>.lfsurl` cannot send
-  the checkout's smudge step to another address.
+  the checkout's smudge step to another address. That includes the rollback of a
+  refused checkout (`_unpoison_rejected_checkout`): its `git reset --keep` and
+  manifest `git checkout` carry the hooks/fsmonitor neutralizer and the pin for
+  the URL the checkout came from.
 - **It is never index-supplied.** `_registry_trust_tier` reads the
   build-pinned registry row. A `trust` key on an index ENTRY
   is ignored — otherwise a hostile index would grant itself credentials. The
@@ -11210,11 +11213,19 @@ rollback gets one is a maintainer decision. Pinned by
 `TestDowngradeGateRefusesAnOlderVersionBeforeTheBuild`.
 
 **Security residual (recorded, not fenced).** Before adoption the app's in-process
-Python lived in the read-only installed package; after it, it lives in
-`apps/<name>/` and `app-sources/<name>/`, like every trusted registry app. The
-checkout under `app-sources/<name>/` is sealed read-only for a sandboxed shell
-(`sandbox._CREW_READONLY_LEAVES`) as well as fenced by the tool gate; the installed
-copy under `apps/<name>/` is protected by the tool gate only (tracked in #51361).
+Python lived in the read-only installed package; after it, the gateway loads it from
+the installed copy under `apps/<name>/`, like every trusted registry app, and
+`app-sources/<name>/` holds the checkout an install or update builds and copies from.
+The checkout is sealed read-only for a sandboxed shell
+(`sandbox._CREW_READONLY_LEAVES`) as well as fenced by the tool gate. The installed
+copy is not sealed apart from its `app.json` and declared fences: there the file-edit
+tools refuse only its `app.json` (`app_manifest_files.app_manifest_write`), the
+directories its `agentReadOnlyDirs` declares, its declared credential masks, an app
+data leaf the core tables list and, while it holds one of those fences, its retained
+record. The rest of `apps/<name>/`
+is held only by the tool approval prompt and is writable from a
+sandboxed shell, and the gateway loads the former built-in's in-process code from it
+(tracked in #51361; [the security deep dive's known gaps](../../architecture/security-deep-dive.md#known-gaps)).
 
 Not covered: the headless `start_api_server` registers no built-in routes and does
 not adopt. A host without git adopts from the verified pin archive, but every later

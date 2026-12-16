@@ -16,6 +16,7 @@ import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from config_loader_helpers import _load_from_dict
 from llm_pool_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     FakeWorker,
     _config_dir_tracks_patched_home,
@@ -75,12 +76,11 @@ class TestIdleTtlConfig:
         with patch("pathlib.Path.home", return_value=tmp_path):
             assert _get_idle_ttl() == DEFAULT_IDLE_TTL_SECS
 
-    def test_string_falls_back_to_default(self, tmp_path):
-        config = tmp_path / ".kirocrew" / "config.json"
-        config.parent.mkdir(parents=True)
-        config.write_text('{"knowledge": {"pool_idle_ttl_secs": "600"}}')
-        with patch("pathlib.Path.home", return_value=tmp_path):
-            assert _get_idle_ttl() == DEFAULT_IDLE_TTL_SECS
+    @pytest.mark.parametrize("raw, ttl", [("60", 60), (2.5, 300)])
+    def test_reads_the_config_views_ttl(self, raw, ttl):
+        doc = {"knowledge": {"pool_idle_ttl_secs": raw}}
+        assert _load_from_dict(doc).knowledge.pool_idle_ttl_secs == ttl
+        assert _get_idle_ttl(doc) == ttl
 
 
 # Tests: idle-TTL reaper (scale-to-zero)

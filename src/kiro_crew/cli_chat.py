@@ -87,7 +87,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.shell_audit_log import rotate_shell_audit_log
 from kiro_crew.start_priority import StartPriority
-from kiro_crew.terminal_safe import safe_terminal_line, streamed_terminal_text
+from kiro_crew.terminal_safe import _is_invisible, safe_terminal_line, streamed_terminal_text
 
 if TYPE_CHECKING:
     from kiro_crew.cli_chat_context import CliSessionContext
@@ -237,6 +237,18 @@ def _for_audit(text: str) -> str:
 _TERMINAL_CONTROLS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
+def _hidden_as_markers(text: str) -> str:
+    """Show each format or default-ignorable character as a ``[U+XXXX]`` marker.
+
+    A bidi control reorders the text drawn around it and a zero-width character
+    draws as nothing, so either makes the line read other than what it holds.
+    """
+    if text.isascii():
+        return text
+    marks = {ord(ch): f"[U+{ord(ch):04X}]" for ch in set(text) if _is_invisible(ch)}
+    return text.translate(marks) if marks else text
+
+
 #: Emitted immediately before the permission prompt. Ordered, and every part is
 #: load-bearing:
 #:
@@ -289,15 +301,19 @@ def _for_consent(text: str, *, stream: object | None = None) -> str:
     Each control or lone surrogate becomes a space, then whitespace collapses,
     so the result is always a single line: a prompt is a question, and a title
     that spans lines can push it off screen just as an escape sequence can redraw
-    it. The final text is round-tripped through the destination stream's codec
-    with ``backslashreplace``. That preserves ordinary Unicode on UTF-8 terminals
+    it. Each format or default-ignorable character, such as a bidi override or a
+    zero-width space, becomes a visible ``[U+XXXX]`` marker after redaction, so
+    none of them can reorder or hide part of the line unseen. The final text is
+    round-tripped through the destination stream's codec with
+    ``backslashreplace``. That preserves ordinary Unicode on UTF-8 terminals
     and renders unrepresentable characters as inert ASCII escapes on cp1252 and
     other legacy Windows codepages, even when the stream itself is strict.
 
     This is the authorization surface only. ``_send_and_print`` prints streamed
     model output through ``streamed_terminal_text``, which keeps its lines and colour.
     """
-    rendered = " ".join(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)).split())
+    shown = _hidden_as_markers(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)))
+    rendered = " ".join(shown.split())
     destination = stream if stream is not None else sys.stdout
     try:
         encoding_value = getattr(destination, "encoding", None)

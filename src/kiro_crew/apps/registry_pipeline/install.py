@@ -878,6 +878,8 @@ async def install_from_registry(
         # cleanup state for later gates (_checkout_preexisted /
         # _pre_pull_commit) rides on build_result — it describes the ACTIVE
         # checkout, accounting for a move-aside re-clone.
+        # The credential-free URL the clone below runs against; every rollback pins to it.
+        clone_git_url = _strip_git_target_userinfo(owner_designated_target or git_url)
         build_result = await _clone_build_app(
             owner_designated_target or git_url,
             name,
@@ -957,6 +959,7 @@ async def install_from_registry(
                         name,
                         app_source_dir(name),
                         log_lines,
+                        git_url=clone_git_url,
                         checkout_preexisted=False,
                         pre_pull_commit="",
                         restore_from=_restorable_or_none(
@@ -1011,6 +1014,7 @@ async def install_from_registry(
                 _strip_git_target_userinfo(repo),
                 clone_root,
                 log_lines,
+                git_url=clone_git_url,
                 created_this_run=not bool(build_result.get("_checkout_preexisted")),
                 pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
                 manifest_relpath=(f"{subdirectory}/app.json" if subdirectory else "app.json"),
@@ -1057,6 +1061,7 @@ async def install_from_registry(
                 name,
                 app_source_dir(name),
                 log_lines,
+                git_url=clone_git_url,
                 checkout_preexisted=bool(build_result.get("_checkout_preexisted")),
                 pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
                 manifest_relpath=(f"{subdirectory}/app.json" if subdirectory else "app.json"),
@@ -1286,6 +1291,7 @@ async def install_from_registry(
                     _strip_git_target_userinfo(repo),
                     clone_root,
                     log_lines,
+                    git_url=clone_git_url,
                     created_this_run=not bool(build_result.get("_checkout_preexisted")),
                     pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
                     manifest_relpath=(f"{subdirectory}/app.json" if subdirectory else "app.json"),
@@ -1333,6 +1339,7 @@ async def install_from_registry(
                     app_source,
                     app_source_dir(name),
                     log_lines,
+                    git_url=clone_git_url,
                     layout_before=layout_before,
                     checkout_preexisted=bool(build_result.get("_checkout_preexisted")),
                     pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
@@ -1404,6 +1411,7 @@ async def install_from_registry(
                 app_source,
                 app_source_dir(name),
                 log_lines,
+                git_url=clone_git_url,
                 layout_before=layout_before,
                 checkout_preexisted=bool(build_result.get("_checkout_preexisted")),
                 pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
@@ -1438,6 +1446,7 @@ async def install_from_registry(
                 app_source,
                 app_source_dir(name),
                 log_lines,
+                git_url=clone_git_url,
                 layout_before=layout_before,
                 checkout_preexisted=bool(build_result.get("_checkout_preexisted")),
                 pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
@@ -1503,6 +1512,7 @@ async def install_from_registry(
                 app_source,
                 app_source_dir(name),
                 log_lines,
+                git_url=clone_git_url,
                 layout_before=layout_before,
                 checkout_preexisted=bool(build_result.get("_checkout_preexisted")),
                 pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),

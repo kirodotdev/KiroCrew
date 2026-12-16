@@ -17710,6 +17710,22 @@
         "live_view": "Vista en vivo de la ventana del agente",
         "live_view_summary": "Tus compañeros nunca la ven."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Escritorio privado",
+        "offer_title": "Iniciar un escritorio privado",
+        "offer_what": "Una pantalla oculta en este equipo donde el agente abre apps.",
+        "offer_risk": "Solo esta cuenta del equipo puede acceder a él. Las apps que el agente abre allí pueden usar los archivos y la red de esta cuenta hasta que desactives Escritorio privado en Configuración › Uso del ordenador.",
+        "start_action": "Iniciar escritorio privado",
+        "missing_title": "Instala los programas que faltan",
+        "unavailable_title": "El escritorio privado no puede ejecutarse aquí",
+        "failed_title": "El escritorio privado no está en marcha",
+        "stuck_title": "Reinicia {{productName}}",
+        "status_running": "En marcha.",
+        "row_idle": "Se inicia con la próxima acción de Computer Use del agente.",
+        "row_computer_use_off": "Se inicia cuando Computer Use esté activado.",
+        "row_starting": "Iniciando.",
+        "status_not_running": "Activado, pero no está en marcha."
+      },
       "computerUseSetup": {
         "dialog_title": "Configurar Computer Use",
         "loading": "Leyendo el estado de la configuración…",
@@ -18615,6 +18631,7 @@
           "hint_deny_all_off": "Desactiva todas las reglas integradas que bloquean comandos.",
           "hint_deny_rules": "Cambia qué reglas de bloqueo de comandos se aplican.",
           "hint_computer_use_on": "Permite que los agentes controlen la pantalla, el teclado y el ratón de este equipo.",
+          "hint_private_desktop_on": "Permite que los agentes ejecuten aplicaciones en un escritorio privado, fuera de su sandbox.",
           "hint_section": "Esta parte del archivo contiene ajustes de seguridad.",
           "no_key_changes": "No cambió ningún ajuste. Solo es distinto el formato del archivo.",
           "truncated": "Cambiaron más claves de las que se muestran aquí.",

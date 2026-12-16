@@ -937,6 +937,20 @@ def peek_data_home() -> Path:
     return _resolved_home if _resolved_home is not None else _default_home()
 
 
+def data_home_display(*parts: str) -> str:
+    """A path under the data home, as an operator would type it (``~`` for home).
+
+    Read through :func:`peek_data_home`, so it follows ``KIROCREW_HOME`` and creates
+    nothing: a message that tells an operator which file to edit or read must name the
+    one that is used. With the default home this is ``~/.kiro/crew/<parts>``.
+    """
+    path = peek_data_home().joinpath(*parts)
+    try:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    except (ValueError, RuntimeError):
+        return str(path)
+
+
 def ensure_data_home() -> Path:
     """Eagerly resolve and create the data home — call BEFORE the loop.
 
