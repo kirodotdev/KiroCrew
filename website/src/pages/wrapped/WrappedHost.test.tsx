@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
-import WrappedHost, { WrappedBanner, WrappedUsageCard } from './WrappedHost'
+import { WrappedUsageCard } from './WrappedHost'
+import { LazyWrappedHost, WrappedBanner } from './WrappedBanner'
 import type { WrappedData } from './wrappedData'
 import { sendErrorToChat } from '../../utils/errorReport'
 
@@ -60,9 +61,10 @@ vi.mock('../../utils/errorReport', async (orig) => {
 /** A stand-in for the tab `window.open` reserves inside the tap. */
 const fakeTab = () => ({ close: vi.fn(), opener: {} as unknown, location: { href: '' } })
 
+// The host as the shell mounts it: loaded on the first open, which it then shows.
 const renderAll = () => renderWithProviders(
   <>
-    <WrappedHost />
+    <LazyWrappedHost />
     <WrappedBanner />
     <WrappedUsageCard />
   </>,

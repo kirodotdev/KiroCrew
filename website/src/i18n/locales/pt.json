@@ -21655,7 +21655,8 @@
       "toast_saved_zip_other": "{{count}} cartões salvos ({{name}})",
       "toast_site_saved_one": "Salvo. {{site}} aberto: adicione a imagem à sua publicação.",
       "toast_site_saved_many": "Salvo. {{site}} aberto: adicione as imagens à sua publicação.",
-      "toast_site_saved_other": "Salvo. {{site}} aberto: adicione as imagens à sua publicação."
+      "toast_site_saved_other": "Salvo. {{site}} aberto: adicione as imagens à sua publicação.",
+      "load_failed": "Não foi possível abrir a {{productName}} Retrospectiva."
     }
   },
   "privacyDisclosure": {

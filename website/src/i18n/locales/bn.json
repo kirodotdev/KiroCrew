@@ -21148,7 +21148,8 @@
       "toast_failed": "ছবি বানানো যায়নি: {{reason}}",
       "usage_title": "তোমার {{year}} সালের রিক্যাপ",
       "share_text_plain": "{{productName}}-এর সঙ্গে আমার {{year}}। তুমিও তোমার ক্রু বানাও: {{url}}",
-      "usage_open": "খোলো"
+      "usage_open": "খোলো",
+      "load_failed": "{{productName}} বছরের রিক্যাপ খোলা যায়নি।"
     }
   },
   "privacyDisclosure": {

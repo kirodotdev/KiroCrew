@@ -20641,7 +20641,8 @@
       "toast_failed": "이미지를 만들지 못했습니다: {{reason}}",
       "usage_title": "{{year}}년 연말 결산",
       "share_text_plain": "{{productName}}와(과) 함께한 나의 {{year}}년. 나만의 크루 만들기: {{url}}",
-      "usage_open": "열기"
+      "usage_open": "열기",
+      "load_failed": "{{productName}} 연말 결산을 열 수 없습니다."
     }
   },
   "privacyDisclosure": {

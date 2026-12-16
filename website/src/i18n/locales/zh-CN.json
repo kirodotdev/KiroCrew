@@ -20641,7 +20641,8 @@
       "toast_failed": "无法生成图片：{{reason}}",
       "usage_title": "你的 {{year}} 年度回顾",
       "share_text_plain": "我与 {{productName}} 一起度过的 {{year}} 年。组建你的团队：{{url}}",
-      "usage_open": "打开"
+      "usage_open": "打开",
+      "load_failed": "无法打开{{productName}} 年度回顾。"
     }
   },
   "privacyDisclosure": {
