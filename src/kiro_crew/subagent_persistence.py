@@ -1073,7 +1073,7 @@ def prune_stale_tombstones(
                     from kiro_crew.subagent_worktree import remove_recorded_worktree
 
                     remove_recorded_worktree(
-                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE)
+                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE, unmade=True)
                     )
                     # The record is the last place a scratch binding's spawn parent
                     # is read from; carry it into the parent row before it goes.
