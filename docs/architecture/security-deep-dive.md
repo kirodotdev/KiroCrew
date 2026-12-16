@@ -875,10 +875,11 @@ directories its manifest declares in `agentReadOnlyDirs`, and hides the files
 it declares in `credentialMasks` and the few app data paths Kiro Crew's own
 tables hide; the agent's file-edit tools refuse those and a few more app data
 files the core tables list (with the app's record while it holds such a fence). The registry checkouts
-under `app-sources/` are sealed whole, but the gateway does not run an app from
-its checkout: installs and updates copy it into `apps/<name>/`, and the rest of
-that tree (the backend, `ui/`, `dist/`, skills and agents) is writable from a
-sandboxed shell. The gateway runs code from it later. In-process hooks and
+under `app-sources/` are sealed whole, but the gateway starts an app's backend
+and loads its hooks and seams from the copy installs and updates make under
+`apps/<name>/`, not from its checkout, and the rest of that tree (the backend,
+`ui/`, `dist/`, skills and agents) is writable from a sandboxed shell. The
+gateway runs code from it later. In-process hooks and
 route handlers run inside the gateway with its privileges, and the hook
 reconciler reloads them when their files change on disk, with no restart. A
 file backend runs the changed code on its next start, under the `standard`

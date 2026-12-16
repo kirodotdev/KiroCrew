@@ -533,7 +533,12 @@ async def test_the_exit_path_runs_every_drain_and_exits_once(
     orch._sign_in_refresher_task = None
     orch._shutdown = AsyncMock(side_effect=RuntimeError("teardown wedged"))
 
-    with caplog.at_level("DEBUG", logger="kiro_crew.slack.gateway"):
+    # The session's log and the member event log drain in the helper the in-place
+    # restart shares, which logs under its own name.
+    with (
+        caplog.at_level("DEBUG", logger="kiro_crew.slack.gateway"),
+        caplog.at_level("DEBUG", logger="kiro_crew.pre_exec_stops"),
+    ):
         await orch._shutdown_and_exit()
 
     no_exit._exit.assert_called_once_with(0)

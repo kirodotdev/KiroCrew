@@ -674,14 +674,15 @@ class AcpSessionHandle:
         # during the oracle await voids one verdict without restarting the
         # tool-stall window.
         self._own_ingress_seq: int = 0
-        # Consumer-park accounting, read by the idle clocks in _dispatch_events
-        # and by external observers via parked_for_secs(). `_parked_total` is
-        # cumulative for the turn; `_parked_since` is set only while suspended at
-        # a yield in prompt().
+        # Consumer-park accounting, on platform_compat.awake_now(), read by the
+        # idle clocks in _dispatch_events and by external observers via
+        # parked_for_secs(). `_parked_total` is cumulative for the turn;
+        # `_parked_since` is set only while suspended at a yield in prompt().
         self._parked_total: float = 0.0
         self._parked_since: float | None = None
-        # When this turn's prompt went out, until its first own event arrives;
-        # None otherwise. Read from outside via first_event_wait_secs().
+        # When this turn's prompt went out (on platform_compat.awake_now()), until
+        # its first own event arrives; None otherwise. Read from outside via
+        # first_event_wait_secs().
         self._first_event_due_since: float | None = None
         # Last /api/session-keepalive touch addressed to THIS session (on
         # platform_compat.awake_now(), 0.0 for none), and `_parked_total` when
@@ -1193,7 +1194,7 @@ class AcpSessionHandle:
 
     @property
     def parked_since(self) -> float | None:
-        """Monotonic timestamp the current park began, or None if not parked.
+        """When the current park began (``platform_compat.awake_now()``), or None if not parked.
 
         Exposed so an observer can latch on a park's IDENTITY rather than its
         duration: a park that outlives the observer's tick would otherwise be
@@ -1203,7 +1204,7 @@ class AcpSessionHandle:
 
     @property
     def first_event_due_since(self) -> float | None:
-        """Monotonic timestamp this turn's prompt went out, until its first own event.
+        """When this turn's prompt went out (``awake_now()``), until its first own event.
 
         The identity an observer latches on, like :attr:`parked_since`.
         """

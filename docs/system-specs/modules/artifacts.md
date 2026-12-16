@@ -272,6 +272,14 @@ internal-secret transport (the agent `artifact_*` tools, the CLI and app
 drivers) and app tokens within their manifest grant are not dashboard subjects
 and keep their own rules. Pinned by `test/test_artifacts_owner_gate.py`.
 
+These artifact reads are owner-only for dashboard callers in the same way:
+the library list, the session documents, and an artifact's detail, asset,
+named assets, comments, Word export, events, upstream status, versions and
+app preview. A Shared Crew teammate passes as
+it does on the other owner routes. The share panel's provider list names no
+artifact and stays open. Pinned by
+`test/test_owner_or_teammate_route_gates.py`.
+
 ### Downloading a Bot's Dashboard
 
 The Bot's live Dashboard tab carries a **Download as HTML** button

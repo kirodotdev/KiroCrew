@@ -438,7 +438,7 @@ def write_env_file(cfg: PodConfig, name: str, updates: dict[str, str]) -> None:
         for key, val in data.items():
             if not env_overrides.is_single_line_env_value(val):
                 raise PodError(f"pod env value for {key!r} must be single-line")
-        cfg.pods_dir.mkdir(parents=True, exist_ok=True)
+        cfg.make_owner_only_pods_dir()
         # Keep a UTF-8 byte-order mark the file was saved with: it is what makes
         # read_env_file decode the file as UTF-8, and dropping it would leave a
         # non-ASCII value to the locale decode on the next read. Read off the base's

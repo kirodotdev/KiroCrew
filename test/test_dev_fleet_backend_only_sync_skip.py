@@ -493,6 +493,23 @@ class TestFrontendTreeComplete:
         monkeypatch.setattr(np.subprocess, "run", _git(ls_rc=1, ls_out=out))
         assert np._frontend_tree_complete("/usr/bin/npm", str(tmp_path)) is False
 
+    @pytest.mark.parametrize(
+        "out",
+        [
+            b"null",
+            b"[]",
+            b"5",
+            b'{"error": "ELSPROBLEMS"}',
+            b'{"error": {"code": "ELSPROBLEMS"}, "dependencies": {"a": "1.0.0"}}',
+            b'{"error": {"code": "ELSPROBLEMS"}, "dependencies": ["a"]}',
+            b'{"error": {"code": "ELSPROBLEMS"}, "dependencies": "a"}',
+            b'{"error": {"code": "ELSPROBLEMS"}, "dependencies": null}',
+        ],
+    )
+    def test_a_non_object_ls_answer_is_false_not_an_error(self, tmp_path, monkeypatch, out):
+        monkeypatch.setattr(np.subprocess, "run", _git(ls_rc=1, ls_out=out))
+        assert np._frontend_tree_complete("/usr/bin/npm", str(tmp_path)) is False
+
     def test_missing_npm_is_false(self, tmp_path, monkeypatch):
         monkeypatch.setattr(np.subprocess, "run", _git(boom=OSError("no npm")))
         assert np._frontend_tree_complete("/usr/bin/npm", str(tmp_path)) is False

@@ -169,6 +169,28 @@ class TestDashboardLink:
         assert op["outcome"] == "ok"
 
     @pytest.mark.asyncio
+    async def test_the_local_fallback_names_the_held_loopback_literal(self, monkeypatch) -> None:
+        """No ``dashboard.url``: the link falls back to the local port, and while
+        another process holds the loopback family the gateway could not bind, it
+        names the literal the gateway holds. The whole token arrives: the literal
+        origin is the one the redactor treats differently from ``localhost``."""
+        from kiro_crew.dashboard.urls import parse_dashboard_url
+        from kiro_crew.instances import run_marker
+
+        monkeypatch.delenv("KIROCREW_PORT", raising=False)
+        _, port = parse_dashboard_url("")
+        # ``getattr``: prove.py runs this against the base, which has no writer.
+        getattr(run_marker, "write_login_host", lambda *_a: None)(port, "127.0.0.1")
+        d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
+        d.cfg.dashboard = SimpleNamespace(url="")
+
+        with mock.patch("kiro_crew.dashboard.token_auth.generate_token", return_value=self.TOKEN):
+            with mock.patch.object(webex_dispatch, "sel"):
+                await d.handle_message(_inbound("/kirocrew dashboard"))
+
+        assert f"http://127.0.0.1:{port}/?token={self.TOKEN}" in d.client.sent[-1][1]
+
+    @pytest.mark.asyncio
     async def test_a_non_direct_room_is_refused(self) -> None:
         """A presigned link is a credential.
 

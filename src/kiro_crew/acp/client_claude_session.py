@@ -662,7 +662,8 @@ def _exclude_foreign_local_settings(
         "%s %s; leaving it untouched and out of this session's "
         "setting sources, with Crew's settings and the project's %d deny/ask rule(s) "
         "carried inline instead. The project tiers do not load otherwise, so this "
-        "session runs without the repository's env, plugins and CLAUDE.md.",
+        "session runs without the repository's env and plugins; Crew carries its "
+        "CLAUDE.md files.",
         local_settings,
         whose,
         len(project_rules),
@@ -777,6 +778,31 @@ def _claude_below_floor_refusal(
         f"{adapter} is not verified to honour settingSources or the other session "
         f"options this chat needs ({floor} or newer is), so {what}. Upgrade it, then "
         f"start a new chat: {upgrade}",
+        transient=False,
+        user_worded=True,
+    )
+
+
+def _claude_dont_ask_below_floor_refusal(client: ClaudeAcpClient) -> AcpToolGateUnroutable:
+    """The refusal of a ``dontAsk`` start on an adapter below the floor.
+
+    That mode refuses every call the gate's ask rules send, and the pin that moves
+    it is not verified below the floor. An adapter that reported no version it can
+    be compared by is named as unverified, not as older. The upgrade step is the
+    tested release's, the one the tested-version notice names.
+    """
+    floor = ".".join(str(part) for part in CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION)
+    version = getattr(client, "_agent_version", "") or ""
+    if re.match(r"\d{1,9}\.\d{1,9}\.\d{1,9}(?!\d)", version):
+        adapter = f"claude-agent-acp {_scrub_observed(version)} is older than {floor}"
+    else:
+        adapter = f"This claude-agent-acp is not verified to be {floor} or newer"
+    return AcpToolGateUnroutable(
+        f"{adapter}, so Kiro Crew can't move this chat out of the "
+        f"{_CLAUDE_ASK_REFUSING_MODE} permission mode your Claude settings start it "
+        f"in, which refuses every tool call without asking you; the chat was stopped "
+        f"before its first prompt. Upgrade it, then start a new chat: "
+        f"{CLAUDE_ACP_TESTED_INSTALL}",
         transient=False,
         user_worded=True,
     )
@@ -1428,8 +1454,10 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | 
     reports a version below it anyway, an excluded or Side Chat session is
     stopped here. A session the setting brings in keeps the mode it started
     in on such an adapter, because the pin has not been checked on an
-    adapter older than 0.84.0. A session that starts in a mode that asks
-    gains no call, and the kiro path never reaches this method
+    adapter older than 0.84.0. A ``dontAsk`` start there is stopped with an
+    upgrade step instead (:func:`_claude_dont_ask_below_floor_refusal`): that
+    mode would refuse every call with no card. A session that starts in a
+    mode that asks gains no call, and the kiro path never reaches this method
     (harness-parity H13).
 
     A session whose spec declares ``"tools": []`` is stopped below the same
@@ -1489,7 +1517,7 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | 
     # projection cache, so deriving it again here would read the spec and the
     # settings files on the event loop.
     if not depends_on_options and (
-        below_floor
+        (below_floor and not refuses_asks)
         or not pin_inherited
         or not (refuses_asks or getattr(self, "_mcp_mount_servers", None))
     ):
@@ -1507,6 +1535,11 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | 
         and (current not in _CLAUDE_GATE_ESCAPING_MODES or current == requested)
     ):
         return None
+    if below_floor:
+        # Only a ``dontAsk`` start gets here: the pin is not verified on such an
+        # adapter, and that mode refuses every call with no card, so the chat stops.
+        await self._claude_stop_session()
+        raise _claude_dont_ask_below_floor_refusal(self)
     logger.warning(
         "claude session started in mode %r, which approves or refuses calls without "
         "asking Crew's gate, or was not reported; pinning %r before the first prompt",

@@ -1234,8 +1234,16 @@ def reveal_in_file_manager(target: str) -> bool:
         # execution sink this capability exists to avoid. Unconditional, so no
         # filesystem probe of a caller-supplied path is needed to decide, and so a
         # caller cannot reach the sink by handing over a file.
-        folder = os.path.dirname(target)
-        if not folder:
+        # A trailing separator or `.` segment names the target itself, and
+        # `dirname` would hand it back, so they are folded away first. A trailing
+        # `..` names a folder only `normpath` could find, and `normpath` rewrites
+        # the separators, so it is declined instead.
+        path = target
+        folder, last = os.path.split(path)
+        while last in ("", ".") and folder != path:
+            path = folder
+            folder, last = os.path.split(path)
+        if not folder or last == "..":
             return False
         if IS_WINDOWS:
             # A literal, so the command position stays constant. The conventional

@@ -33,6 +33,7 @@ from kiro_crew.user_json import strict_json_equal
 from kiro_crew.validation import ALLOWED_LESSON_CATEGORIES
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
+from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime import term_index as _term_index
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
@@ -880,8 +881,9 @@ def delete_semantic(
 def search_semantic(store: VectorMemoryStore, prefix: str) -> list[dict]:
     """Search semantic memory by key prefix."""
     rows = store._fetch_all_locked(
-        "SELECT * FROM semantic_memory WHERE key LIKE ? AND is_deleted = 0 ORDER BY key",
-        (prefix.rstrip("*").rstrip(".") + "%",),
+        "SELECT * FROM semantic_memory WHERE key LIKE ? ESCAPE '\\' AND is_deleted = 0 "
+        "ORDER BY key",
+        (_episodic_search._like_literal(prefix.rstrip("*").rstrip(".")) + "%",),
     )
     return [dict(r) for r in rows]
 
@@ -992,12 +994,8 @@ def semantic_candidates_v1(
             key_words = hits.matched(2 * i)
             val_words = hits.matched(2 * i + 1)
         else:
-            key_words = row_tokens(key_text)
+            key_words = _text_scoring._semantic_key_words(label, row_tokens)
             val_words = row_tokens(_scoring_value_text(raw["value_json"]))
-        key_overlap = len(query_words & key_words)
-        val_overlap = len(query_words & val_words)
-        kw_raw = key_overlap * 3 + val_overlap
-        kw_score = _text_scoring._keyword_score(kw_raw)
 
         # Vector score (when a stored vector is present). The mixed
         # population is real — legacy rows stay NULL until the backfill
@@ -1009,7 +1007,9 @@ def semantic_candidates_v1(
         # keyword-only floor a merely-dissimilar row should get.
         vec_score = max(0.0, cosines[i] if cosines is not None else similarity(raw))
 
-        score = _text_scoring._hybrid_score(kw_score, vec_score, query_has_vector=query_has_vector)
+        score = _text_scoring._semantic_row_score(
+            query_words, key_words, val_words, vec_score, query_has_vector=query_has_vector
+        )
 
         if score > 0:
             # Copy only the rows returned: a resident row is shared state.

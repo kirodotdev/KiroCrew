@@ -398,9 +398,9 @@ confirmed by Slack: remove them, or fix what their row says, first.
   A person new to the list starts as a guest with no name, and removing someone
   drops their role and name. Making someone a member needs a confirm. The page
   also shows the permission lines saved for each person and for everyone on the
-  list. A role decides one thing so far, the agent's memory tools (see **Memory
-  by role** below); in everything else, everyone on the list still acts as the
-  owner, and the permission lines limit nobody yet. Names and roles are kept in the
+  list. A role decides the agent's memory tools (see **Memory by role** below)
+  and what a guest may ask for (see **What the agent is told** below); turns still
+  run as the owner. Names and roles are kept in the
   Kiro Crew data folder (`routing/slack-people.json` and
   `routing/slack-permissions.json`), not in `config.json`, and the agent's file
   tools cannot open that folder.
@@ -420,8 +420,8 @@ confirmed by Slack: remove them, or fix what their row says, first.
   person holds at most 5 lines of 120 characters, 500 in total (`everyone`: 5
   lines, 400 in total). A new line is compared with the saved ones first, so a
   line that is already covered is not saved twice and a wider line can replace
-  several. Lines are saved now and do not yet limit what a listed person can do.
-  A role decides the agent's memory tools only (see **Memory by role** below).
+  several. A guest's saved lines reach the agent as **What the agent is told**
+  below says.
 - **Moving old permission lessons.** Before roles and lines, a grant such as
   "Sam may ask to build PRs" was kept as a saved lesson. To turn those into
   roles and lines, first give each person a name on the setup page, then say
@@ -441,6 +441,25 @@ confirmed by Slack: remove them, or fix what their row says, first.
   covers at most 20 lessons and a card shows at most 8; ask again for the rest.
   The move works on Kiro Crew's own lesson store only: with a memory provider
   that keeps the lessons, nothing is moved.
+- **What the agent is told.** While someone is on the list, a turn a Slack
+  message opened names its sender with their role: `owner`, `member` or `guest`.
+  A listed person's first message in a conversation, and the first after their
+  role or lines change or the conversation is compacted or resumed, also carries
+  a block the bot writes from the two records only: their Slack ID, their role,
+  for a guest every saved line (their own and the `everyone` ones), and the rules.
+  A guest may have things answered, explained, read and drafted in the thread
+  without a line; other work that changes something needs one, and the agent
+  replies with one fixed sentence that says what to ask you for. When the lines
+  cannot be read, it replies that it can't check and to look at this page. Some
+  things no line allows: merging or approving a pull request, posting in your
+  name, deleting, force-pushing, deploying, spending money, showing secrets and
+  reading your private files. These are words to the agent, not a gate in code:
+  what code holds is memory by role, the cards and the two records. Text shaped
+  like the block inside a message, file or page is removed on every channel.
+  The first such turn sends you one Slack DM: everyone on the list starts as a
+  guest; give each a name here, then say "move my permission lessons" in the DM.
+  Nothing of this reaches a dashboard chat, a schedule, a helper agent or another
+  channel, and with nobody on the list a Slack turn reads as before.
 - **Checking with Slack.** Set `slack.shared_access.verify_with_slack` to `true`
   to have each ID checked with Slack (`users.info`, which needs `users:read`)
   before it is used: same workspace as the bot (`auth.test`), a person rather than

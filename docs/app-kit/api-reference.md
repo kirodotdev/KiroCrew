@@ -2650,8 +2650,10 @@ if await ctx.spawn.can_require(["tools_allowlist"], "player") == "ok":
 The only guarantee today is `tools_allowlist`: the model is offered only the tools the
 agent file lists, and no sub-agent tool. The manifest asks for it with
 `"permissions": {"harnessRequirements": ["tools_allowlist"]}`, which an install does not
-approve: it waits for the owner, as does a name an update adds. A name the host does not know
-is kept on disk and grants nothing.
+approve: it waits for the owner, as does a name an update adds. The install and update
+screens say what the app may ask for, and the owner approves it on the app's page, with the
+app's other waiting permissions. A name the host does not know is kept on disk and grants
+nothing.
 
 With `require`, the host checks the name, the owner's approval, and that the agent file is
 bounded: it lists its tools by literal name, with no `"*"`, no pattern (`*`, `?` or `[`
@@ -5883,6 +5885,7 @@ generic set of environment variables. No app-specific variables are ever injecte
 | Variable | Always set | Meaning |
 |---|---|---|
 | `PORT` | yes | The loopback port your backend must bind (`127.0.0.1:$PORT`). |
+| `HOST` | yes | `127.0.0.1`, the address to bind. Frameworks that read `HOST` bind loopback with no author work; a backend that ignores it must still pass `127.0.0.1` itself, because a listen on the port alone (Node's `listen(PORT)`) binds every interface. |
 | `KIROCREW_APP_NAME` | yes | This app's installed name. |
 | `KIROCREW_HOME` | yes | The gateway's resolved data home, so the backend reads the same app tree. |
 | `KIROCREW_GATEWAY_ORIGIN` | only with bound-port evidence | The gateway's own origin, `http://<bound host>:<bound port>`, for calling back to the gateway (for example `POST /api/notifications/push`). It is set ONLY from the address the gateway ACTUALLY bound: its exported `KIROCREW_BOUND_PORT` (required to be numeric and in `1..65535`), with the host `127.0.0.1` for loopback and wildcard binds and `[::1]` for an IPv6-loopback bind. A gateway bound to one specific interface omits the variable entirely: backend callbacks carry no `Origin` header, which the gateway's CSRF barrier trusts only from a loopback peer, so a specific-interface origin would have every mutating callback refused. It is never your app's `PORT`, an inherited `KIROCREW_PORT`, a config value, a default, or a request-derived value, so a child can never be pointed at a sibling gateway. Without loopback bound-address evidence the variable is omitted entirely (see below). |

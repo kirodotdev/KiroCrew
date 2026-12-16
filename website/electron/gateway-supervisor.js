@@ -38,6 +38,7 @@ const {
 const {
   askGatewayIdle,
   classifyPortOwner,
+  postShutdown,
   probePortBinding,
 } = require("./gateway-stop");
 const {
@@ -543,6 +544,9 @@ function createGatewaySupervisor({
     windowsStopPid: IS_WIN
       ? (pid, isTrustedCommand) => windowsTaskkill(pid, { execFileFn: execFile, isTrustedCommand })
       : null,
+    requestGatewayShutdown: () => postShutdown({
+      backendUrl: BACKEND_URL, kirocrewHome: KIROCREW_HOME, httpMod: http, fsMod: fs, pathMod: path,
+    }),
   });
   const {
     stopGatewayGracefully,

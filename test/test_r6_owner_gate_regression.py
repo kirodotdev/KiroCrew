@@ -349,12 +349,17 @@ async def test_reads_in_the_same_modules_stay_open(gate_recorder) -> None:
     # inside ``_guard``, which the stand-in does not replace, so those surface by
     # status rather than through the recorder. The script and agent hooks, the
     # webhook registry, the denied-command and tool-grant lists, the posture view,
-    # the governance ceiling and the custom MCP server editor are the owner's own
+    # the governance ceiling, the MCP server list with its three read-only
+    # companions and the custom MCP server editor are the owner's own
     # configuration, read gated one route at a time
     # (``test_owner_or_teammate_route_gates``), never by a module guard.
     owner_reads = {
         "/api/hooks",
         "/api/kiro-hooks",
+        "/api/mcp",
+        "/api/mcp/active",
+        "/api/mcp/measure",
+        "/api/mcp/probe",
         "/api/mcp/custom/{name}",
         "/api/webhooks",
         "/api/security/denied-commands",
@@ -373,14 +378,14 @@ async def test_the_probe_seal_is_load_bearing(no_operator_config_and_no_spawn) -
 
     ``GET /api/mcp`` and ``GET /api/mcp/probe`` arm a background re-probe whenever
     the probe cache is stale, and a fresh process is always stale, so driving them
-    reaches the one seam that creates that task. A non-empty record proves the
+    as the owner reaches the one seam that creates that task. A non-empty record proves the
     hazard this module seals is real and live: without the seal these same drives
     would spawn the operator's own MCP servers.
     """
     app = _build_app()
     async with TestClient(TestServer(app)) as client:
         for path in ("/api/mcp", "/api/mcp/probe"):
-            await _drive(client, "GET", path, user=_NON_OWNER)
+            await _drive(client, "GET", path, user=_OWNER)
 
     assert no_operator_config_and_no_spawn, (
         "the re-probe seam was never reached, so the seal proves nothing -- check "

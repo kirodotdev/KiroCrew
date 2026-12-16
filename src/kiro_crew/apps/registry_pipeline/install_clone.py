@@ -83,8 +83,8 @@ def _downgrade_refusal(app_name: str, incoming_version: str) -> str | None:
         return None
     return (
         f"{app_name} v{incoming_version} is older than the installed "
-        f"v{installed_version}. An update never replaces an app with an older "
-        "version, so the installed version is kept"
+        f"v{installed_version}. Keep using v{installed_version} until the store "
+        "lists a newer version."
     )
 
 

@@ -509,6 +509,19 @@ class TestNodeDispatch:
         assert seen["kwargs"]["env"]["NODE_ENV"] == "production"
         assert runs == [["/usr/bin/npm", "install", "--production", "--no-audit", "--no-fund"]]
 
+    def test_a_node_backend_is_told_to_bind_loopback(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Node's ``listen(PORT)`` with no host binds the wildcard address, so the
+        child gets ``HOST=127.0.0.1`` next to ``PORT`` for frameworks that read it."""
+        (spawn_root / "server.js").write_text("// noop\n")
+        monkeypatch.setenv("HOST", "0.0.0.0")
+        monkeypatch.setattr(bmod, "_find_node_binary", lambda: "/usr/bin/node")
+        seen = _capture_popen(monkeypatch)
+        with pytest.raises(_StopSpawn):
+            bmod._start_app_backend_body("nodehost", _manifest("server.js"))
+        assert seen["kwargs"]["env"]["HOST"] == "127.0.0.1"
+
     def test_an_off_path_npm_reaches_the_backends_node(
         self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:

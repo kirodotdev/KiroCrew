@@ -170,9 +170,12 @@ async def _settle_live_session(
     require_binding()
     # The conductor context cap, before the claim for the same reason as the two
     # above and after the binding check, so it reads the binding the turn runs on: a
-    # goal conductor's KAS chat over its marks is trimmed, and the turn starts a new
-    # session seeded from the transcript instead of re-sending it all.
-    await _cap_conductor_context(state, slot, session_key, cfg, is_slash=is_slash)
+    # goal conductor's or a Bot's KAS chat over its marks is trimmed, and the turn
+    # starts a new session seeded from the transcript instead of re-sending it all.
+    # *kiro_agent* names a Bot's chat whose session expired or a restart lost.
+    await _cap_conductor_context(
+        state, slot, session_key, cfg, is_slash=is_slash, kiro_agent=kiro_agent
+    )
     # A live KAS session whose registered agent batch auto-approves a capability a
     # PreToolUse hook now covers is reset: that batch withheld auto-approval only
     # for the hooks of its day, so a hook added since would never see such a call.

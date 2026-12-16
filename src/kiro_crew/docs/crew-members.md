@@ -342,7 +342,10 @@ itself with the `update_self` tool, under the same rules. The same tool lets it
 change its description and its ghost face when you ask it to ("wear a cap",
 "describe yourself as the build watcher"): the change is applied at once and the
 chat shows one line saying what changed, with an **Undo** that puts the old
-value back. The undo is yours alone; the Bot has no tool for it, and it
+value back. A name or description keeps an emoji newer than Kiro Crew's
+Unicode version, as a conversation starter does, and the tool's answer names
+each control character, joiner or bidi control taken out, by its code point.
+The undo is yours alone; the Bot has no tool for it, and it
 lasts as long as the gateway runs. A Bot wearing an uploaded picture or an
 appearance pack keeps that face; only the crew editor changes those. It cannot
 change another Bot, and nothing but a message you send in the dashboard
@@ -441,7 +444,8 @@ check-ins and Heartbeat are on its Schedules tab ([Proactive](#proactive)).
   works them out, links each to its goals, and proposes them on one card
   (`set_key_results`); after you confirm, it records readings itself
   (`key_result_progress`). A reading is a number or a short note of up to 120
-  characters. A goal that cannot be measured has none. You can edit or remove
+  characters, and the tool's answer names each control character, joiner or
+  bidi control taken out of it. A goal that cannot be measured has none. You can edit or remove
   any of them; a removal can be undone right after, readings included.
 - **Reports.** The newest weekly reports and monthly reviews, each linking its
   artifact. With none yet, a link to **Schedules** shows where to turn them on;

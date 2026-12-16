@@ -615,6 +615,11 @@ def _secondary_listener_given_up(
     not the one-explicit-sign-in degradation this terminal action exists for, so
     it escalates to the primary's action -- ending the process, which is what
     makes the readable value stop authenticating anywhere.
+
+    Serving on, the address is one this host has and this gateway cannot get
+    back, so it is treated as held by another process, exactly as a refused
+    first bind is: the gateway records the literal it still holds and every
+    login link names it instead of ``localhost`` (``run_marker.write_login_host``).
     """
     if not _withdraw_listener_sidecar(state, "secondary"):
         logger.critical(
@@ -629,12 +634,15 @@ def _secondary_listener_given_up(
         )
         _request_listener_lost_exit(state, reason)
         return
+    held = "127.0.0.1" if secondary.address == "::1" else "::1"
+    run_marker.write_login_host(port, held)
     logger.warning(
         "The second loopback listener on [%s]:%d is not coming back (%s). The gateway "
         "keeps serving its primary listener; clients dialling a name that resolves to "
-        "[%s] will sign in explicitly.",
+        "[%s] will sign in explicitly, and login links name %s instead of localhost.",
         secondary.address,
         port,
         reason,
         secondary.address,
+        held,
     )

@@ -628,6 +628,13 @@ When `kiro_crew.edition.is_lts()` is true, neither channel above applies:
 - The central policy is required. `on_unavailable` is `fail_closed` whatever any
   document says, so a cold cache and a fetch that cannot complete abort boot. A
   last-known-good cache from the same source within its staleness bound is still served.
+- The first load of a signed-in process fetches even when a fresh cache exists
+  (`_lts_boot_fetches_first`), and serves the cache only when that fetch fails. The
+  cache is in the account-writable data home and nothing authenticates it, so on LTS it
+  is the outage fallback, not the boot answer (#52298). That fetch sends no cached
+  validators, so an "unchanged" answer cannot install the cached bytes, and a copy
+  another process writes during it is discarded rather than adopted. Later loads keep
+  the fresh-cache shortcut.
 - A cache-only child refuses a cache recorded against any other source.
 - `KIROCREW_POLICY_HEADERS` is still read but not sent: the LTS transport
   carries the sign-in's own credential.
@@ -1645,6 +1652,14 @@ an authored allow, so every ref of the sub-agent tool is asked about and one ref
 the rule. Its sibling `availableAgents` travels as a `deny` with the listed names in
 `exclude`, which only narrows and so travels whatever the ceiling says.
 
+The per-spawn check at the gate runs for a request with a stated target and for one whose
+engine or adapter names it its backend's own sub-agent tool, with or without a target
+(`hooks.names_subagent_tool`: kiro-cli's `subagent`, KAS's sub-agent `toolId`s, a harness
+table's `use_subagent` row). A request with no target cannot be checked against an
+`agents` scope, so a scope on the policy or the profile that refuses some agent (a deny list
+with entries, or an allow list without `*`) refuses it. With spawning on and no such scope,
+`allow: ["*"]` included, it is permitted as before.
+
 The projection is built per session, so the translated merge asks
 `may_skip_gate_for_session(session_key, app)` instead of `may_skip_gate_now`, and so does
 the spec's own sub-agent allow (`use_subagent` in `allowedTools`, a `subagent` allow in its
@@ -2208,6 +2223,17 @@ resolved the active profile uses it to narrow that by a second agent's own
 profile without re-applying the surface default; its callers are a Bot stub's
 app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
 (`kas_workflows/policy.py`).
+
+`capabilities.messaging` at the gateway's send and edit routes combines the two
+differently. The first ask resolves the caller's app or surface profile as above;
+then each agent the caller's key runs as that has a `task` profile is asked again
+under that profile alone, with no `app`, so an app's own profile does not answer
+for it (`channel_delivery._vet_caller_messaging`). Both must permit, so an
+agent's task profile can turn messaging off for that agent but cannot turn it on
+where the surface or app profile turns it off. The agent comes from the gateway:
+`_spawning_agents` for a `subagent:` or `cron:` key, else the agent of the open tab
+whose turns run on the key (`_displaying_slot`). A key with neither, such as a Slack
+thread's with no tab open, gets no second ask.
 
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
@@ -3218,6 +3244,16 @@ control with the host-surface PROFILE control using the model's own
 `{scope, archetype, governed, source, scope_note, detail}` per scope plus
 `{version, has_policy, profile, surface, other_bound_surfaces, fallback_profiles,
 unknown_profile_scopes, distribution, unavailable}`.
+
+**A policy-only scope reads no profile.** For a scope in
+`edition_locks.POLICY_ONLY_SCOPES` (the scopes `policy_permits` answers from the
+installed ceiling alone, such as `capabilities.computer_use`, `bind_address` and
+`dashboard_origins`) the snapshot skips the host profile's control, so the row
+reports the policy control or `ungoverned`, which is what is enforced. A host
+profile row for such a scope still loads and changes nothing.
+`test_governance_policy_viewer_policy_only.py` fails when a scope passed to
+`policy_permits` in `src/` is missing from the set (`network.egress` is exempt:
+the host gate also resolves it with the profile).
 
 **A row describes ONE surface, and must say which.** The host profile governs
 in-process host actions, so it legitimately pins capabilities the host process

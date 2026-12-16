@@ -78,15 +78,16 @@ SIZE = f"{spawn.SCREEN_WIDTH}x{spawn.SCREEN_HEIGHT}"
 #: Programs the block names at most.
 MAX_MISSING = 6
 
-#: The restart a refusal that can clear waits on, as the block names it: the chat
-#: sessions, for one that started while the sandbox was off, or the gateway, for a
-#: folder removed while it ran. Settings offers that restart beside the reason.
-RESTART_SESSIONS = "sessions"
+#: The restart the block names for a refusal that clears only once the gateway restarts:
+#: an agent process that started while the sandbox was off and still runs, or a folder
+#: removed while the gateway ran. Settings offers that restart beside the reason. A
+#: restart of the chat sessions does not clear the first: the gateway's shared background
+#: runtime (chat suggestions, titles) is one of the processes it counts, and only the
+#: gateway's own restart ends it.
 RESTART_GATEWAY = "gateway"
-_RESTART_FOR = {
-    host.REFUSED_UNCONFINED_SESSION: RESTART_SESSIONS,
-    host.REFUSED_FOLDER_CHANGED: RESTART_GATEWAY,
-}
+_CLEARED_BY_GATEWAY_RESTART = frozenset(
+    {host.REFUSED_UNCONFINED_SESSION, host.REFUSED_FOLDER_CHANGED}
+)
 
 TEXT_START = "Start the private desktop."
 TEXT_START_AGAIN = "Start the private desktop again once the cause is fixed."
@@ -197,6 +198,13 @@ def view(keystone: dict) -> "View | None":
         logger.debug("private desktop block could not be read", exc_info=True)
         return None
     running = on and snapshot.state == pd.STATE_RUNNING
+    # The reason and the restart name one verdict. A host check that refuses now gives
+    # both, so the line beside Restart Kiro Crew is the refusal that restart clears; only
+    # while it does not refuse does the owner's last stop reason show.
+    if found.refusal:
+        reason = found.reason
+    else:
+        reason = (snapshot.reason if on else "") or found.reason
     block = {
         "offered": offered,
         "state": snapshot.state if on else pd.STATE_OFF,
@@ -205,8 +213,8 @@ def view(keystone: dict) -> "View | None":
         "missing": list(found.missing[:MAX_MISSING]),
         "install_hint": found.install_hint,
         "apps": snapshot.apps if running else 0,
-        "reason": (snapshot.reason if on else "") or found.reason,
-        "restart": _RESTART_FOR.get(found.refusal, ""),
+        "reason": reason,
+        "restart": RESTART_GATEWAY if found.refusal in _CLEARED_BY_GATEWAY_RESTART else "",
     }
     return View(on, found.refusal, block)
 
@@ -285,7 +293,11 @@ def outcome(
             detail=TEXT_LATCHED_STOPS,
         )
     if state == pd.STATE_STUCK:
-        return Outcome(_ERROR, reason, failed="verify", problem=PROBLEM_STUCK, detail=reason)
+        # Its own text, as latched has: its view offers the restart that text names,
+        # while the block's reason is a refusal's whenever the host check refuses.
+        return Outcome(
+            _ERROR, pd.TEXT_STUCK, failed="verify", problem=PROBLEM_STUCK, detail=pd.TEXT_STUCK
+        )
     if found.refusal:
         return _refused(found)
     if state in (pd.STATE_FAILED, pd.STATE_UNAVAILABLE):
@@ -365,7 +377,6 @@ __all__ = [
     "Outcome",
     "PROBLEM_CODES",
     "RESTART_GATEWAY",
-    "RESTART_SESSIONS",
     "View",
     "check_problem",
     "ensure_for_check",

@@ -57,6 +57,7 @@ import aiohttp
 from aiohttp import web
 
 from kiro_crew.artifacts import ArtifactNotFoundError, ArtifactValidationError, get_default_store
+from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 from kiro_crew.dashboard.origin import frame_ancestors_value, is_direct_local_request
 from kiro_crew.deploy.handlers import WebAppRootError, resolve_webapp_public_dir
 from kiro_crew.hooks import safe_read_file_bytes_nolink
@@ -196,6 +197,9 @@ def _public_url_for(slug: str) -> str:
 
 async def api_artifact_app_preview(request: web.Request) -> web.Response:
     """Mint a preview base URL for a webapp artifact's local copy (authed)."""
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_app_preview")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     if not _SLUG_RE.match(slug):
         return web.json_response({"error": "invalid slug"}, status=400)

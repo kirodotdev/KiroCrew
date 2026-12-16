@@ -288,8 +288,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     # Gateway auth middleware: 403 without a token (tips.api_tips_exploratory); reads only.
     ("GET", "/api/tips/exploratory"): RouteAccess("tips.exploratory.read", UNSTABLE),
-    # Gateway auth middleware, as the artifact detail route (artifacts_parts/library_reads.py);
-    # builds a Word file from one artifact's shown text, writes nothing.
+    # Gateway auth middleware, then for a dashboard session the owner or a Shared Crew
+    # teammate; an app token or internal caller passes, as on the artifact detail route
+    # (artifacts_parts/library_reads.py). Builds a Word file from one artifact's shown
+    # text, writes nothing.
     ("GET", "/api/artifacts/{slug}/docx"): RouteAccess("artifacts.export_docx", UNSTABLE),
     # Owner dashboard or Shared Crew teammate only: 404 for an app token, 403 for an
     # internal caller (dashboard/handlers/member_held_limits.py).
@@ -393,7 +395,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/artifacts/{slug}/assets"): RouteAccess(
         "artifacts.canvas_asset.upload", UNSTABLE
     ),
-    # Gateway auth middleware: 403 without a token; reads one stored picture of a canvas.
+    # Gateway auth middleware, then for a dashboard session the owner or a Shared Crew
+    # teammate; an app token or internal caller passes (artifacts_parts/canvas_assets.py).
+    # Reads one stored picture of a canvas.
     ("GET", "/api/artifacts/{slug}/assets/{name}"): RouteAccess(
         "artifacts.canvas_asset.read", UNSTABLE
     ),
@@ -564,6 +568,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # gate and then the machine owner alone; no app. Reads only.
     # Contract test: test_crew_api_chat_items.py.
     ("GET", crew_api_chat_names.ITEMS_PATH): RouteAccess("crew_api.chats.items.list", PREVIEW),
+    # The running turn of one of those chats as Responses stream events
+    # (crew_api_chat_stream_route): the machine owner only, never an app credential.
+    # Reads only. Contract test: test_crew_api_chat_stream.py.
+    ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): RouteAccess(
+        "crew_api.chats.stream.read", PREVIEW
+    ),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.

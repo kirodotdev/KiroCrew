@@ -30,9 +30,9 @@ class InterceptDecision(enum.Enum):
 
     Returned by ``SlackEnterpriseGate.intercept_message`` (called at the top of
     ``slack/events.py::_route_message``, and by ``slack/message_gate.py::turn_admitted``
-    for five other entry points that start a turn). The public default is always
-    ``PROCESS`` — the OSS build processes every allowed message inline, so this
-    seam changes nothing until a companion overrides the gate.
+    for the entry points listed on ``SlackEnterpriseGate.intercept_message``). The
+    public default is always ``PROCESS`` — the OSS build processes every allowed
+    message inline, so this seam changes nothing until a companion overrides the gate.
 
     - ``PROCESS`` — handle the message inline as usual (the OSS behavior).
     - ``REDIRECTED`` — the gate has handled the message out-of-band (e.g. posted a
@@ -482,12 +482,16 @@ class SlackEnterpriseGate(Protocol):
         ``slack/message_gate.py::turn_admitted`` by five other entry points that
         hand new text to an agent turn: ``/kirocrew conductor <goal>``, an
         ``action::`` button (on a card or the Home tab), an OPTIONS answer, a
-        review-mode revision and the Forward to Agent shortcut. Those ask after
-        their own sender and channel checks and before their first side effect,
-        with ``clean_text=""`` and ``msg_ts=""`` (nothing to replay as a prompt)
-        and the thread the turn runs in (``None`` for a new one), so a refused
-        action leaves nothing behind and can be repeated. Control actions (Stop,
-        a tool approval, resume, the other slash subcommands) never ask. The
+        review-mode revision and the Forward to Agent shortcut; and, in a code
+        channel, by its ``/summarize``, ``/wrap-up`` and ``/create-pr`` commands
+        (the context bar's Create PR button runs ``/create-pr``) and by each
+        commenter's new plan-canvas comments. Those ask after their own sender
+        and channel checks and before their first side effect, with
+        ``clean_text=""`` and ``msg_ts=""`` (nothing to replay as a prompt) and
+        the thread the turn runs in (``None`` for a new one), so a refused action
+        leaves nothing behind and can be repeated; a refused canvas comment is
+        marked read, so a poll does not ask again. Control actions (Stop, a tool
+        approval, resume, the other slash subcommands) never ask. The
         public default returns ``InterceptDecision.PROCESS`` for every call, so
         the OSS build is byte-identical — every allowed message is handled inline
         as today.
@@ -840,6 +844,21 @@ class McpToolingProvider(Protocol):
         Message body fields section lists it with the defaults. Name only a field
         that is the body of a message or document the server sends or stores.
         The public Default returns ``()``.
+        """
+        ...
+
+    def per_chat_mcp_servers(self) -> FrozenSet[str]:
+        """MCP server names the edition keeps in each chat, never shared.
+
+        WIRED: ``mcp_gateway.folder_use.edition_per_chat`` reads it, so the
+        gateway start never shares a listed server and keeps it per chat even
+        where ``stub_overrides`` already says ``true``, and MCP Management
+        reports it as not shareable. List servers that sign in with something
+        only a chat's own copy can reach, such as the chat's ssh-agent. A name
+        in ``ssh_auth_sock_consent.json``'s ``mcp_gateway_backends`` is shared
+        as before, since its shared backend gets the gateway's socket, and so
+        is one declared with a ``secret://`` reference, which only the gateway
+        resolves. The public Default returns an empty set.
         """
         ...
 

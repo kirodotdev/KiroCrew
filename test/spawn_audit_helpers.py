@@ -1323,6 +1323,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # interpreter + stdin-only data + killed on timeout ⇒ benign, not routed.
         "validation_parts/json_schema_args.py::_bounded_pattern_search",
         "voice_reply.py::stitch_mp3s",
+        # Asking a Windows PowerShell for its language mode, before the voice engine
+        # is reported or the headless desktop update arms a night: the binary is the
+        # one ``trusted_system_bin`` resolved, every argument is a module constant,
+        # nothing is written to stdin, and the one output line is compared, never
+        # run. Fixed argv + read-only output => benign, not routed.
+        "powershell_language_mode.py::full_language",
     }
 )
 

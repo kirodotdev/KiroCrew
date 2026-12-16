@@ -37,6 +37,7 @@ from e2e.test_gateway_boot_matrix import _await_assistant_reply, _booted
 from kiro_crew.dashboard import crew_api_chat_rows
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.testing.fake_acp_backend import TOOL_TRIGGER
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 pytestmark = pytest.mark.skipif(
@@ -53,8 +54,14 @@ def seeded() -> Iterator[tuple[Gateway, dict[str, str]]]:
     """One gateway and the keys of the chats this module made, by what each is."""
     with _booted("minimal") as (handle, client):
         talked = str(client.post("/api/chat/slots", {})["key"])
-        client.post("/api/chat?ws=1", {"message": "hello", "slot": talked})
+        # The turn makes a tool call (D1); a chat's items answer 409 while a turn holds it.
+        client.post("/api/chat?ws=1", {"message": f"hello {TOOL_TRIGGER}", "slot": talked})
         _await_assistant_reply(client, talked)
+        wait_until(
+            lambda: not client.get(f"/api/chat/slots/{talked}")["running"],
+            timeout=FALLBACK_TIMEOUT_SECS,
+            interval=0.5,
+        )
         chats = {
             "talked": talked,
             "empty": str(client.post("/api/chat/slots", {})["key"]),
@@ -191,10 +198,10 @@ def test_each_public_row_says_what_its_dashboard_row_says(
     assert talked["last_turn_at"] is not None
 
 
-def _live_frames(gateway: Gateway, chat_id: str) -> None:
-    # The dashboard follows a chat over /api/ws; no Crew API stream carries its frames.
-    reply = gateway.owner_call("GET", f"/v1/crew/events?conversation={chat_id}")
-    assert reply.status == 200, reply.status
+def _tool_calls(gateway: Gateway, chat_id: str) -> None:
+    # ``seeded``'s turn made a tool call, which the dashboard draws from its /api/* reads.
+    items = _rows(gateway.owner_call("GET", f"{PUBLIC_LIST}/{chat_id}/items"))
+    assert any(item["type"] != "message" for item in items)
 
 
 def _writes(gateway: Gateway, _chat_id: str) -> None:
@@ -204,10 +211,10 @@ def _writes(gateway: Gateway, _chat_id: str) -> None:
 #: What the dashboard reads that the Crew API does not serve, with the reason. Strict
 #: xfail. The ids are final-A's D1 and D4.
 KNOWN_DIFFERENCES: dict[str, tuple[str, Callable[[Gateway, str], None]]] = {
-    "D1 live state stays on /api/ws": (
-        "No Public live read for dashboard chats exists; a conversation stream takes a "
-        "conv_ id, and a chat id is not one.",
-        _live_frames,
+    "D1 a turn's tool calls stay on /api/*": (
+        "A chat's stream names a tool call by its id alone, and the chat's items list its "
+        "messages; a tool call's name, input and output are not listed yet.",
+        _tool_calls,
     ),
     "D4 every write stays on /api/*": (
         "The chat list is a read; creating, sending and changing a chat stay on "
