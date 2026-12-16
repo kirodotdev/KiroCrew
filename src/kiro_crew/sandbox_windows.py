@@ -41,6 +41,7 @@ from kiro_crew.sandbox_argv import (
 )
 from kiro_crew.sandbox_probe import _inside_kirocrew_sandbox
 from kiro_crew.sandbox_seals import (
+    _default_kiro_hooks_dirs,
     _resolved_kiro_hooks_targets,
     _resolved_kiro_mcp_registry_targets,
 )
@@ -156,20 +157,24 @@ def _resolved(paths: Iterable[str]) -> list[str]:
 def _kiro_cli_folders() -> list[str]:
     """The folders kiro-cli loads hooks, agents and settings from, resolved.
 
-    Read from the resolvers the Linux and macOS plan seals these folders with
-    (``sandbox_argv``'s ``kiro_cli_targets``), so a folder one of them adds reaches
-    the mask too. The user MCP
-    registry is a file; its folder stands for it, because labelling that folder Low
-    would make the file writable. The launcher refuses a folder the harness writes
-    that holds, or sits in, one of these.
+    The agents and hooks folders come from the resolvers the Linux and macOS plan
+    seals them with (``sandbox_argv``'s ``kiro_cli_targets``), so a folder one of them
+    adds reaches the mask too. The settings folder is the one beside each default
+    hooks folder, in the same kiro-cli home. The launcher refuses a folder the harness
+    writes that is, holds, or sits in one of these.
     """
-    return _resolved(
-        [
-            *_resolved_kiro_agents_targets(),
-            *_resolved_kiro_hooks_targets(),
-            *(os.path.dirname(path) for path in _resolved_kiro_mcp_registry_targets()),
-        ]
-    )
+    settings = (os.path.join(os.path.dirname(d), "settings") for d in _default_kiro_hooks_dirs())
+    return _resolved([*_resolved_kiro_agents_targets(), *_resolved_kiro_hooks_targets(), *settings])
+
+
+def _kiro_cli_files() -> list[str]:
+    """The user MCP registry files kiro-cli loads, resolved.
+
+    A file, not a folder: a link at ``settings/mcp.json`` can lead anywhere, even into
+    the user folder, so only a folder that holds the file is refused, never every
+    folder beside it.
+    """
+    return _resolved(_resolved_kiro_mcp_registry_targets())
 
 
 def mask_argv(
@@ -195,7 +200,8 @@ def mask_argv(
     folder or the data home. The plan also names the folders this gateway's own
     program runs from (its package, its interpreter's environment) and the folders
     kiro-cli loads hooks, agents and settings from (:func:`_kiro_cli_folders`): a
-    folder the harness writes must neither hold one nor sit in one.
+    folder the harness writes must neither hold one nor sit in one. It must not hold
+    a user MCP registry file either (:func:`_kiro_cli_files`).
 
     Blocking: resolves every path and writes the plan. Raises ``OSError`` when the
     plan cannot be written; nothing starts without it.
@@ -216,6 +222,7 @@ def mask_argv(
             (_gateway_package_dir(), sys.prefix, sys.base_prefix, os.path.dirname(sys.executable))
         ),
         "kiro_cli": _kiro_cli_folders(),
+        "kiro_cli_files": _kiro_cli_files(),
         "set_env": {
             _IN_SANDBOX_MARKER: "1",
             _IN_SANDBOX_LEVEL_VAR: _mode_to_level(effective_sandbox_mode(mode)),

@@ -3839,9 +3839,13 @@ installed from, and a project with the gateway's Python environment inside it,
 are refused; a worktree of that checkout is another folder and works. The same
 rule refuses a folder that is, holds, or sits in a folder kiro-cli loads hooks,
 agents or settings from (`sandbox_windows._kiro_cli_folders`, the plan's
-`kiro_cli` list): the agents tree, the hooks folders and the folder of the user
-MCP registry, read from the resolvers the Linux and macOS plan seals those
-folders with, so a folder one of them adds reaches the mask. kiro-cli runs what it loads there outside
+`kiro_cli` list): the agents tree and the hooks folders, read from the resolvers
+the Linux and macOS plan seals them with, so a folder one of them adds reaches
+the mask, and the `settings` folder beside each default hooks folder. A folder
+that holds the user MCP registry file (`_kiro_cli_files`, the plan's
+`kiro_cli_files` list, links resolved) is refused too; a folder beside that file
+is not, so a registry linked into the user folder does not refuse every project
+there. kiro-cli runs what it loads there outside
 the mask, so a Low label on one would let the harness plant a hook, a spec or an
 MCP server. The check runs in the launcher on every start, so it holds whether
 the project came from the folder picker or `set_project`. What else
