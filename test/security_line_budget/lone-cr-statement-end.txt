@@ -1,6 +1,6 @@
-+60
++61
 The Windows reading of a lone carriage return as a PowerShell statement end
-(#52034): a 32-line module holding the split and its reason, plus 28 net lines
+(#52034): a 32-line module holding the split and its reason, plus 29 net lines
 in deny_gate: the block in is_denied that judges each statement alone, and the
 statement context that keeps the deny and push-allow emitters quiet meanwhile
 and records a granted exception against the command as submitted.

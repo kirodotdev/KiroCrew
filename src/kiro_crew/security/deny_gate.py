@@ -910,6 +910,7 @@ def is_denied(
                     reason_notes=reason_notes,
                     waived=waived,
                     rm_floor=rm_floor,
+                    posix_shell=posix_shell,
                 )
                 if refused is not None:
                     break
