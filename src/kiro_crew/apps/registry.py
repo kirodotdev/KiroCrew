@@ -763,6 +763,7 @@ if _typing.TYPE_CHECKING:
         _git_fetch_commit,
         _git_fetch_ref,
         _is_checkout,
+        _kill_group_members,
         _local_checkout,
         _mkdtemp_settled,
         _names_a_missing_ref,

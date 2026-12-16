@@ -172,6 +172,7 @@ DECLARED_SITES = frozenset(
         ("crewmate_worktree_disposable.py", "_own_git_folder"),
         ("cron_inflight.py", "_read_own_file"),
         ("cron_inflight.py", "_readable_running_dir"),
+        ("dashboard/appearances.py", "_pack_left_behind"),
         ("dashboard/chat_tag_grants.py", "_quarantine_store"),
         ("dashboard/chat_tag_grants.py", "_store_dir"),
         ("dashboard/crewmate_worktree_scope.py", "_crash_orphans"),

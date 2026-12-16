@@ -971,8 +971,9 @@ def _verify_strands_gate(
     # The canaries take the session's own route, the one-time key file, so the
     # marker proves that route: loaded, gone from every launch environment, and
     # withheld from the gate's shells.
-    for name in (*child_scrub_names, *STRANDS_HOST_PROVIDER_NAMES):
-        env.pop(name, None)
+    dropped = (*child_scrub_names, *STRANDS_HOST_PROVIDER_NAMES)
+    for key in [k for k in env if platform_compat.env_key_allowed(k, dropped)]:
+        del env[key]
     flags = key_flags or {}
     if child_scrub_names or flags:
         try:
@@ -1359,8 +1360,9 @@ class StrandsLaunch(ProcessAdapter):
         except ValueError as exc:
             _refuse(str(exc))
         withheld = sorted({*vault_env, *STRANDS_CREDENTIAL_NAMES, *STRANDS_HOST_PROVIDER_NAMES})
-        for name in withheld:
-            env.pop(name, None)
+        # Exact on POSIX, case-folded on Windows, where any spelling reaches the child.
+        for key in [k for k in env if platform_compat.env_key_allowed(k, tuple(withheld))]:
+            del env[key]
         env[_ENV_WITHHELD] = ":".join(withheld)
         try:
             scratch = getattr(self._session, "_scratch_dir", None)

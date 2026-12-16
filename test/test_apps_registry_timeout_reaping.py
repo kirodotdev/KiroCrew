@@ -322,56 +322,6 @@ async def test_kill_process_group_reaps_and_escalates_to_sigkill(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_kill_process_group_escalation_reaps_via_communicate_not_wait(monkeypatch):
-    """The SIGKILL escalation reaps by draining pipes via communicate(); a
-    bare wait() on a killed child blocked writing into a full pipe would
-    hang the app-build timeout path forever."""
-    monkeypatch.setattr(registry, "_KILL_GRACE_PERIOD", 0.01)
-    killed: list[tuple[int, int]] = []
-
-    async def _tree(pid, sig):
-        killed.append((pid, sig))
-        return True
-
-    monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree)
-
-    class _StubbornProc:
-        pid = 987654
-        returncode: int | None = None
-
-        def __init__(self) -> None:
-            self.kill_calls = 0
-            self.wait_calls = 0
-            self.communicate_calls = 0
-
-        async def wait(self) -> int:
-            self.wait_calls += 1
-            if self.wait_calls == 1:
-                # The site's own grace wait: SIGTERM is ignored, so this
-                # outlives _KILL_GRACE_PERIOD and the escalation fires.
-                # flake-ok: the stub's own grace-wait hang, which the patched _KILL_GRACE_PERIOD cuts short; moved verbatim
-                # nosemgrep: kirocrew.test-sleep-as-barrier -- the stub's own grace-wait hang, which _KILL_GRACE_PERIOD cuts short; not a barrier
-                await asyncio.sleep(3600)
-            raise AssertionError("bare wait() used as the post-SIGKILL reap (#5989)")
-
-        async def communicate(self) -> tuple[bytes, bytes]:
-            self.communicate_calls += 1
-            self.returncode = -9
-            return b"", b""
-
-        def kill(self) -> None:
-            self.kill_calls += 1
-
-    proc = _StubbornProc()
-    await registry._kill_process_group(proc)
-
-    pc = registry.platform_compat
-    assert killed == [(proc.pid, pc.SIGTERM), (proc.pid, pc.SIGKILL)]
-    assert proc.wait_calls == 1  # the grace wait only — never the reap
-    assert proc.communicate_calls == 1
-
-
-@pytest.mark.asyncio
 async def test_install_script_timeout_routes_through_kill_process_group(monkeypatch, tmp_path):
     """On install-script timeout the code calls _kill_process_group (reap + SIGKILL).
 

@@ -951,6 +951,14 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   // opens capture on the keydown itself, so there is no warm-up step to
   // schedule. Only the host that owns the binding (`pushToTalk`) is armed: N
   // composers each listening would open N captures on one keystroke.
+  //
+  // A press made while an earlier dictation is still being transcribed opens no
+  // capture of its own: `startVoice` refuses it. Discarded before it is confirmed
+  // as dictation (a shortcut such as ⌥←, a hold-only tap, focus loss), it has
+  // nothing of its own to cancel, and `cancelVoice` would end that earlier
+  // transcription instead. A press `confirm`ed as a hold or a latching tap keeps
+  // its cancel.
+  const pttPressRefusedRef = useRef(false)
   const { config: pttConfig } = usePushToTalk(
     {
       recording: voice.recording,
@@ -958,10 +966,17 @@ export function useComposerVoice(host: ComposerVoiceHost) {
       // keystroke must never raise the voice-setup modal on its own. Nor may a
       // press that turns out to be a shortcut (⌥← jumps a word) report its
       // capture failing: the failure is held until `confirm` says it was dictation.
-      start: () => startVoice({ silent: true, holdReports: true }),
+      start: () => {
+        const started = startVoice({ silent: true, holdReports: true })
+        pttPressRefusedRef.current = started === undefined && voice.transcribing
+        return started
+      },
       stop: stopVoice,
-      cancel: cancelVoice,
-      confirm: voice.releaseReports,
+      cancel: () => {
+        if (pttPressRefusedRef.current) { pttPressRefusedRef.current = false; return }
+        cancelVoice()
+      },
+      confirm: () => { pttPressRefusedRef.current = false; voice.releaseReports() },
     },
     { disabled: !voiceInputSupported || !host.pushToTalk, shiftDraftStop: submitOnRelease },
   )

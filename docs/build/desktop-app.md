@@ -702,7 +702,7 @@ The script honors these environment flags:
 | `BUNDLE_KIRO_CLI=1` | Stage a pinned kiro-cli into the app (default `0`: the app detects the user's own install; see [Bundled kiro-cli](#bundled-kiro-cli--an-opt-in-off-by-default)) |
 | `KIRO_CLI_VERSION=<version>` / `latest` | With `BUNDLE_KIRO_CLI=1`: override the `packaging/kiro-cli-version` pin; `latest` resolves the upstream manifest instead (still sha256-verified) |
 | `KIROCREW_MANAGED_INSTALL_MARKER=<file>` | Bake that JSON file into the app as the externally-managed marker; a missing or malformed file fails the build (see [Baking the marker into the app](#baking-the-marker-into-the-app-editions)) |
-| `KIROCREW_AUTH_SERVER_ALLOWLIST=<list>` | Bake a comma-separated host list (`*.example.com,intranet.example.org`) into the app so its web contents, the Browser panel included, answer Kerberos/Negotiate challenges from those hosts; Electron gets it as its integrated-auth server switch before app ready. The switch is process-wide, so a page the agent drives in the Browser panel also signs in to those hosts as the user; list only hosts the agent may read as the user. Credential delegation is never enabled. A malformed list fails the build; unset, the app enables integrated auth for no host |
+| `KIROCREW_AUTH_SERVER_ALLOWLIST=<list>` | Bake a comma-separated host list (`*.example.com,intranet.example.org`) into the app so its web contents, the Browser panel included, answer Kerberos/Negotiate challenges from those hosts; Electron gets it as its integrated-auth server switch before app ready. The switch is process-wide, so a page the agent drives in the Browser panel also signs in to those hosts as the user; list only hosts the agent may read as the user. Credential delegation is never enabled. A malformed list fails the build. Unset, the app appends no switch: on macOS and Linux it answers integrated auth for no host, and on Windows Chromium follows the Windows security-zone policy, answering NTLM and Negotiate for hosts in the Intranet zone or set to automatic logon. A baked list replaces that zone check on Windows |
 
 ### The shell's version
 
@@ -1060,9 +1060,11 @@ proven holder gets a dialog naming its pid, executable path and version, with
 **Stop it and restart**, **Use it** (only when the ordinary adopt decision
 would reuse it, so not for the other release family) and **Quit**. The stop
 re-proves the holder right before acting and requires the same pid and command
-line, then ends that process tree with `taskkill /T /F` behind the same
-command-line check, waits for the port to clear and starts this app's own
-gateway. **Use it** re-proves the holder the same way, then adopts it as a
+line. It then asks that gateway to shut down through its authenticated
+`/api/shutdown`, as `kirocrew stop` does, and waits for the port to clear and the
+process to exit. Only a gateway that refuses, or is still running after the
+wait, has its process tree ended with `taskkill /T /F`, behind the same
+command-line check. Then the app starts its own gateway. **Use it** re-proves the holder the same way, then adopts it as a
 plain local gateway. Any holder that
 is not proven keeps the `foreign-holder` refusal and is never stopped.
 
