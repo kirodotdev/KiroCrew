@@ -6289,7 +6289,13 @@ Decision + lifecycle:
   `_get_parent_runtime()` (falling back to `SessionManager.get_subagent_runtime()`
   — a companion runtime), calls `runtime.create_session()`, and wraps the handle
   in `AcpSessionProvider`. `SubagentInfo._session_sharing` / `_shared_provider`
-  record the shared path.
+  record the shared path. That provider is outside the session registry, and
+  the run's turn goes on after its parent's has ended, so when no registered
+  turn is in flight the prevent-sleep poll's turn signal
+  (`SessionManager.any_active_turn`) reads the running shared runs' providers
+  (`running_shared_providers`), up to the first with a turn in flight: with
+  `dashboard.prevent_sleep` on, it keeps the host awake as a dedicated run's
+  turn does. Pinned by `test_prevent_sleep_shared_subagent_turn.py`.
 - `runtime.create_session()` runs under the ACP `SessionStartGate`
   (`agent.session_start_concurrency`, see acp-client.md). `_create_shared_session`
   passes `on_gate_acquired` = `_gate_exit_reset(info)`, which at gate EXIT adds
