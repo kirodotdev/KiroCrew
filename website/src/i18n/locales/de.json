@@ -297,7 +297,7 @@
     "resource_posture_tooltip_tight": "Auf diesem Computer ist der Arbeitsspeicher knapp ({{gb}} GB frei). Aufwendige Arbeit kann langsamer laufen.",
     "resource_tight": "Wenig Speicher",
     "sidebar_compact_while_folded": "Menü bleibt schmal, damit es neben das Scharnier passt",
-    "sidebar_locked_frees_hint": "Der Falz hält das Menü schmal. Blende die Sitzungsliste aus, um es zu verbreitern.",
+    "sidebar_locked_frees_hint": "Der Falz hält das Menü schmal.",
     "sidebar_hide_list_to_widen": "Sitzungsliste ausblenden, um das Menü zu verbreitern",
     "subagent_cap": "Limit: {{cap}}",
     "notifications": "Benachrichtigungen",

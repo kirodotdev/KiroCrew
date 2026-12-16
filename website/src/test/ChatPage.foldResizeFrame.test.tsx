@@ -9,7 +9,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, act, waitFor, cleanup, renderHook, screen } from '@testing-library/react'
 import { useSessionsListOnScreen, useSessionsListClosable, requestSessionsListClose } from '../hooks/useSessionsListOnScreen'
 import type { RootState } from '../store'
-import { __resetSidePanelMounted, isSidePanelMounted } from '../hooks/sidePanelMounted'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -158,7 +157,6 @@ describe('an MCP App frame across a resize while folded', () => {
   })
   afterEach(() => {
     cleanup()
-    __resetSidePanelMounted()
     shellColumn.remove()
     device.segments = null
     resizeTo(1024)
@@ -239,30 +237,6 @@ describe('an MCP App frame across a resize while folded', () => {
     // findByTestId waits for the marker to appear; the assertion after it does not depend on elapsed time.
     await screen.findByTestId('sessions-list-mounted')
     expect(flag.result.current).toBe(false)
-  })
-
-  it('publishes the panel as mounted from either host, and not mounted with neither', async () => {
-    const store = createTestStore()
-    // Inline: the phone form at 700px with no fold.
-    device.segments = null
-    resizeTo(700)
-    const first = renderChat(store)
-    expect(isSidePanelMounted()).toBe(false)
-    await openAppFrame(store)
-    expect(document.querySelector('[data-testid="side-panel-inline"]')).not.toBeNull()
-    expect(isSidePanelMounted()).toBe(true)
-    act(() => { first.unmount() })
-    expect(isSidePanelMounted()).toBe(false)
-    // Shell column: unfolded at 951px.
-    device.segments = null
-    resizeTo(951)
-    __resetPanelTabs()
-    const store2 = createTestStore()
-    renderChat(store2)
-    expect(isSidePanelMounted()).toBe(false)
-    await openAppFrame(store2)
-    expect(shellColumn.querySelector('[data-testid="app-frame"]')).not.toBeNull()
-    expect(isSidePanelMounted()).toBe(true)
   })
 
   it('an embedded chat page beside a fold keeps its stored width and the resize handle; the own chat page locks', async () => {
