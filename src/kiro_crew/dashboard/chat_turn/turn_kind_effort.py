@@ -54,7 +54,8 @@ async def apply_turn_kind_effort(turn: _ChatTurn) -> None:
         return
     level = "" if turn._directive_user_origin else _background_effort()
     try:
-        await apply(level)
+        if await apply(level) and level:
+            turn._applied_turn_effort = level
     except Exception:
         logger.warning(
             "turn effort: could not apply %r on %s",

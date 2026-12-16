@@ -157,6 +157,7 @@ class _ChatTurn:
     # arm (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
     _agent_spawn_context_sent: "bool"
     _answer_text: "str"
+    _applied_turn_effort: "str"
     _auth_required: "bool"
     _batch_cascade_steered: "bool"
     _builtin_identity_trusted: "bool"
@@ -552,6 +553,7 @@ class _ChatTurn:
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False
+        self._applied_turn_effort = ""
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
         self._admission_slot = None

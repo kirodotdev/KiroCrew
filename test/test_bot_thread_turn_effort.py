@@ -535,3 +535,103 @@ class TestTurnEffortAfterAModelSwitch:
         assert await provider.apply_turn_effort("") is True
         assert provider._turn_effort_client is None
         assert provider._turn_effort_restore == ""
+
+
+class TestTurnEffortUsage:
+    @pytest.mark.asyncio
+    async def test_only_a_successful_background_push_overrides_the_allocation(
+        self, role_efforts
+    ) -> None:
+        role_efforts({"background": BACKGROUND_LEVEL})
+        slot = _member_slot()
+        slot.reasoning_effort = BOT_LEVEL
+        provider = SimpleNamespace(apply_turn_effort=AsyncMock())
+        levels: list[str] = []
+
+        for person, accepted in ((False, True), (True, True), (False, False)):
+            provider.apply_turn_effort.return_value = accepted
+            turn = _turn(
+                slot,
+                provider,
+                person=person,
+                _allocation_kwargs={"reasoning_effort_override": BOT_LEVEL},
+            )
+            await getattr(chat_runner, "apply_turn_kind_effort")(turn)
+            levels.append(getattr(chat_runner, "_turn_effort")(turn))
+            assert turn._allocation_kwargs == {"reasoning_effort_override": BOT_LEVEL}
+
+        assert [call.args for call in provider.apply_turn_effort.await_args_list] == [
+            (BACKGROUND_LEVEL,),
+            ("",),
+            (BACKGROUND_LEVEL,),
+        ]
+        assert slot.reasoning_effort == BOT_LEVEL
+        assert levels == [BACKGROUND_LEVEL, BOT_LEVEL, BOT_LEVEL]
+
+    @pytest.mark.asyncio
+    async def test_real_turn_usage_records_the_push_without_changing_the_next_persons_effort(
+        self, tmp_path, monkeypatch, role_efforts
+    ) -> None:
+        import json
+
+        import turn_harness
+        from turn_harness import SlotSpec
+
+        from kiro_crew.acp.types import EVENT_TEXT_CHUNK, TurnUsage
+        from kiro_crew.config.loader import KiroCrewAgentConfig
+        from kiro_crew.dashboard.handlers import usage
+
+        role_efforts({"background": BACKGROUND_LEVEL})
+        KiroCrewConfig.load().agents["designer"] = KiroCrewAgentConfig(kiro_agent="kirocrew")
+        monkeypatch.setattr(usage, "_TOKEN_USAGE_DIR", tmp_path)
+        monkeypatch.setitem(turn_harness._SESSION_ANSWERS, "note_reinjection_landed", None)
+        slot_for = turn_harness._slot_for
+
+        def _member_slot_for(state, spec):
+            state.get_or_create_slot(spec.key, mode=DM_SLOT_MODE, agent="designer")
+            return slot_for(state, spec)
+
+        monkeypatch.setattr(turn_harness, "_slot_for", _member_slot_for)
+
+        class _Provider(ScriptedProvider):
+            async def apply_turn_effort(self, level: str) -> bool:
+                self.record("apply_turn_effort", level)
+                return True
+
+        def _setup(ctx) -> None:
+            ctx.slot.reasoning_effort = BOT_LEVEL
+
+        events = [
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text="answer"),
+            AcpEvent(
+                kind=EVENT_COMPLETE,
+                stop_reason=STOP_REASON_END_TURN,
+                usage=TurnUsage(credits=1.0),
+            ),
+        ]
+        record = await run_turn(
+            TurnScript(
+                events=events,
+                provider=_Provider,
+                setup=_setup,
+                user_row=False,
+                run_kwargs={"_directive_user_origin": False},
+                then=TurnScript(events=events, provider=_Provider),
+            ),
+            slot=SlotSpec(key="member-designer"),
+        )
+
+        assert record.stop_reason == STOP_REASON_END_TURN
+        assert record.allocations[0].kwargs["reasoning_effort_override"] == BOT_LEVEL
+        assert [call.args for call in record.calls("apply_turn_effort")] == [(BACKGROUND_LEVEL,)]
+        assert record.then is not None
+        assert record.then.stop_reason == STOP_REASON_END_TURN
+        assert record.then.allocations[0].kwargs["reasoning_effort_override"] == BOT_LEVEL
+        assert [call.args for call in record.then.calls("apply_turn_effort")] == [("",)]
+        rows = [
+            json.loads(line)
+            for path in sorted(tmp_path.glob("*.jsonl"))
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert [row.get("reasoning_effort") for row in rows] == [BACKGROUND_LEVEL, BOT_LEVEL]
