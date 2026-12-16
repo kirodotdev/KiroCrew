@@ -785,6 +785,8 @@ class _Fold:
     def expr(self, node: ast.expr, test: bool = False) -> ast.expr:
         if self.is_off(node):
             return ast.Constant(False)
+        if (none := self._proxy_is_none(node)) is not None:
+            return ast.Constant(none)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             inner = self.expr(node.operand, test=True)
             if isinstance(inner, ast.Constant):
@@ -805,6 +807,19 @@ class _Fold:
             elif isinstance(value, ast.AST):
                 setattr(node, field, self.generic(value))
         return node
+
+    def _proxy_is_none(self, node: ast.expr) -> bool | None:
+        """``proxy() is None`` / ``(x := proxy()) is not None`` for a ``SWITCH_PROXIES``
+        name that returns None off (``edition_locks.runtime_fabric_gate``): its off truth."""
+        if not (isinstance(node, ast.Compare) and len(node.ops) == 1):
+            return None
+        left, (op,), (right,) = node.left, node.ops, node.comparators
+        call = left.value if isinstance(left, ast.NamedExpr) else left
+        if not (isinstance(right, ast.Constant) and right.value is None):
+            return None
+        if not (isinstance(op, (ast.Is, ast.IsNot)) and self.names.is_switch_call(call)):
+            return None
+        return isinstance(op, ast.Is)
 
     def _any(self, value: object) -> object:
         if isinstance(value, ast.expr):

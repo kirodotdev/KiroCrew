@@ -172,6 +172,8 @@ def _switch_returners(
                 and _is_switch_call(rest[0].value, {})
             ):
                 exact[node.name] = module
+            elif top and _returns_none_off(rest):
+                exact[node.name] = module  # ``runtime_fabric_gate``: None off, else a module
             elif any(
                 isinstance(r, ast.Return)
                 and r.value is not None
@@ -183,6 +185,27 @@ def _switch_returners(
 
     walk(tree.body, "", True)
     return exact, valued
+
+
+def _returns_none_off(rest: list[ast.stmt]) -> bool:
+    """``if runtime_fabric_on(): from x import m; return m`` then ``return None``: the
+    module on, None off (``edition_locks.runtime_fabric_gate``), nothing else."""
+    if len(rest) != 2 or not isinstance(rest[0], ast.If) or rest[0].orelse:
+        return False
+    on, last = rest[0], rest[1]
+    if len(on.body) != 2 or not isinstance(on.body[0], ast.ImportFrom):
+        return False
+    bound = {a.asname or a.name for a in on.body[0].names}
+    ret = on.body[1]
+    return (
+        _is_switch_call(on.test, {})
+        and isinstance(ret, ast.Return)
+        and isinstance(ret.value, ast.Name)
+        and ret.value.id in bound
+        and isinstance(last, ast.Return)
+        and isinstance(last.value, ast.Constant)
+        and last.value.value is None
+    )
 
 
 def _callers_by_name(name: str, is_fabric: Callable[[str], bool]) -> set[tuple[str, str]]:
