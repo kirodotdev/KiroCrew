@@ -233,9 +233,7 @@ class TestCommandlessWriteSnapshot:
         assert _content_block_path("file:///d%3a/proj/a.txt") == url2pathname("/d:/proj/a.txt")
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows drive spelling")
-    def test_a_windows_block_with_an_encoded_lowercase_drive_is_recorded(
-        self, short_tmp_dir: Path
-    ):
+    def test_a_windows_block_with_an_encoded_lowercase_drive_is_recorded(self, short_tmp_dir: Path):
         # The block shape a live kiro-cli v3 session on Windows sends:
         # file:///d%3A/... for a call whose path says D:\...
         f = short_tmp_dir / "a.txt"
