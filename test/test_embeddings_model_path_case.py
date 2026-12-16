@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import embeddings_model
+from kiro_crew import embeddings
 
 
 def _fold_case(path):
@@ -38,16 +38,14 @@ def test_a_hard_linked_model_spelled_in_another_case_is_refused(linked_model, mo
     # Simulate a case-insensitive platform on any host: the models folder is reported
     # in upper case, the file keeps the spelling that exists on disk.
     monkeypatch.setattr(os.path, "normcase", _fold_case)
-    monkeypatch.setattr(
-        embeddings_model, "models_dir", lambda: Path(str(linked_model.parent).upper())
-    )
+    monkeypatch.setattr(embeddings, "models_dir", lambda: Path(str(linked_model.parent).upper()))
 
-    assert embeddings_model._model_file_stamp_unaliased(linked_model) is None
+    assert embeddings._model_file_stamp_unaliased(linked_model) is None
 
 
 def test_a_model_outside_the_models_folder_keeps_the_plain_stamp(tmp_path, monkeypatch):
     monkeypatch.setattr(os.path, "normcase", _fold_case)
-    monkeypatch.setattr(embeddings_model, "models_dir", lambda: tmp_path / "models")
+    monkeypatch.setattr(embeddings, "models_dir", lambda: tmp_path / "models")
     outside = tmp_path / "elsewhere.gguf"
     outside.write_bytes(b"GGUF" + b"\0" * 1024)
     try:
@@ -55,6 +53,6 @@ def test_a_model_outside_the_models_folder_keeps_the_plain_stamp(tmp_path, monke
     except OSError:
         pytest.skip("hard links are not available here")
 
-    assert embeddings_model._model_file_stamp_unaliased(outside) == (
-        embeddings_model._model_file_stamp(outside)
+    assert embeddings._model_file_stamp_unaliased(outside) == (
+        embeddings._model_file_stamp(outside)
     )
