@@ -1849,6 +1849,10 @@ descriptors into a private directory, where SQLite backs the pair up into one fi
 copies the pair again when the log restarted, or the database behind an empty log
 changed, in between; after three tries the export fails instead of carrying a library
 the import would refuse.
+The settings files and the crew teams document take their ZIP header date from
+`_zip_date_time`, as the tree and chat members do, so a file dated before 1980 local time
+(a home seeded from an image built at the epoch) or after 2107 is exported with the nearest
+date ZIP holds instead of failing the download. The import reads no member's header date.
 
 **HTTP refusals** of `/api/portability/*` (`dashboard/handlers/portability.py`)
 each carry a machine-readable `code`: `file_field_required` (400),
@@ -2090,12 +2094,13 @@ keys`. Five exclusions from that warning are named in code:
 - `CONFIG_RESERVED_TOP_KEYS` in `resolution.py` (`meta`, retired keys) — stamped
   by `save()` itself or written by an older build; never parsed, never
   captured, dropped on the next save, never warned about.
-- `validation._APP_OWNED_TOP_KEYS` — a section a shipped builtin app reads
-  from the file directly, declared in that app's own host grants
+- `validation._APP_OWNED_TOP_KEYS` — a section a built-in app reads
+  from the file directly, declared in that app's own host grants, or in the
+  frozen ones its pin row carries once its wheel copy is deleted
   (`config_top_keys`, read once at import through `apps.builtin_host_grants`;
-  today Dev Fleet's `dev_fleet`, whose `dev_fleet.repo_path` the "no checkout
-  found" banner prescribes). The core spells no member, so the set is empty when
-  no builtin declares one. Captured and round-tripped like any unknown section,
+  today Dev Fleet's `dev_fleet`, from its pin row, whose `dev_fleet.repo_path` the
+  "no checkout found" banner prescribes). The core spells no member, so the set is
+  empty when no builtin or pin row declares one. Captured and round-tripped like any unknown section,
   and NOT reported as unrecognized: the product told the operator to write it.
   Private to the warning that is its only consumer.
 - `validation._CORE_OWNED_TOP_KEYS` (`voice_reply`, `connections`, `sel`) — a section this core
@@ -4350,6 +4355,8 @@ class ComputerUseConfig:          # config/sections_computer_use.py
     screenshot_jpeg_quality: int = 55   # JPEG quality (NOT browse's 70); 1280/q55 measured at ~8.3K tokens vs 41K for a raw PNG
     cursor_motion: bool = False         # macOS and Windows cosmetic overlay; draws a fake cursor and grants no capability
     refresh_diff: bool = False          # an action's refresh may list only the changed rows (macOS, Windows)
+    live: ComputerUseLiveConfig         # the owner's live view: enabled=False, max_fps=5
+    desktop_agent: ComputerUseDesktopAgentConfig  # the desktop agent panel: speak_replies=False
 
 @dataclass
 class AwsConfig:
@@ -4816,6 +4823,15 @@ choices and an unknown key with `400 invalid_field_type`, and writes nothing.
 An agent shell that can write `config.json` can turn it on, so "off by default" does
 not mean "nobody gets it without choosing". What it can then cause is bounded by the
 stream's own start conditions, not by this setting.
+
+#### `computer_use.desktop_agent`: the desktop agent panel's preferences
+
+`ComputerUseDesktopAgentConfig` (`config/sections_computer_use.py`) nests on
+`ComputerUseConfig` as `desktop_agent`, with one field, `speak_replies` (default
+**off**; only a real `true` turns it on). It is a preference the panel shows: it
+grants nothing and applies live, and the desktop agent's switch that does decide what
+the agent sees, screenshots, is the keystone's `desktop_agent_screenshots`, not a
+field here ([computer-use.md](computer-use.md#the-desktop-agent-macos)).
 
 ### Session Environments: configuration only
 

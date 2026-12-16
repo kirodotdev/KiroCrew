@@ -324,6 +324,9 @@ export interface MemberGoals {
   removed_goal: { id: string; text: string; at: number } | null
   /** The goal a write added or changed (write answers only). */
   goal_id?: string
+  /** Each control character, joiner or bidi control a goal or milestone save took out
+   *  of the text as typed, by code point (`U+200D`; write answers only, absent when none). */
+  dropped_characters?: string[]
   /** The credits the Bot's work used (GET only; a write answer omits it). `null`
    *  when the gateway could not read it, `pending` while it is read the first time. */
   spend?: GoalSpend | null

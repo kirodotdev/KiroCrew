@@ -46,11 +46,19 @@ function preloadChannels() {
 
 // Channels the main process registers outside the registrar, read from source:
 // `ipcMain.on("x")` / `webContents.ipc.on("x")` literals in every other
-// electron module (gateway-owned `boot-complete`, `navigate-ready`, ...).
+// electron module and every runtime owner (gateway-owned `boot-complete`,
+// `navigate-ready`, the desktop agent's `desktop-agent:*`, ...).
 function channelsRegisteredOutsideRegistrar() {
   const owned = new Set();
-  for (const name of fs.readdirSync(ROOT)) {
-    if (!name.endsWith(".js") || name === "ipc-registrar.js" || PRELOAD_FILES.includes(name)) continue;
+  const files = fs.readdirSync(ROOT)
+    .filter((name) => name.endsWith(".js") && name !== "ipc-registrar.js" && !PRELOAD_FILES.includes(name));
+  const runtimeDir = path.join(ROOT, "runtime");
+  for (const area of fs.readdirSync(runtimeDir)) {
+    for (const name of fs.readdirSync(path.join(runtimeDir, area))) {
+      if (name.endsWith(".js")) files.push(path.join("runtime", area, name));
+    }
+  }
+  for (const name of files) {
     const text = readSource(path.join(ROOT, name), "utf8");
     for (const [, channel] of text.matchAll(/\b(?:ipcMain|\.ipc)\.(?:on|once|handle)\(\s*"([^"]+)"/g)) {
       owned.add(channel);

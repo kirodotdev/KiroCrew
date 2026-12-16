@@ -506,6 +506,7 @@ class TestInvoke:
                     "session_key": "dashboard:slot1",
                     "agent": "kirocrew",
                 },
+                headers={"X-Session-Key": "dashboard:slot1"},
             )
             body = await resp.json()
         assert resp.status == 200
@@ -566,6 +567,7 @@ class TestInvoke:
             resp = await client.post(
                 "/api/computer-use/invoke",
                 json={"tool": "computer_click", "session_key": "dashboard:slot1"},
+                headers={"X-Session-Key": "dashboard:slot1"},
             )
             body = await resp.json()
         assert resp.status == 200
@@ -596,6 +598,7 @@ class TestInvoke:
                     "session_key": "dashboard:slot1",
                     "approval_recorded": True,
                 },
+                headers={"X-Session-Key": "dashboard:slot1"},
             )
         assert seen["approval_recorded"] is False
 
@@ -743,7 +746,10 @@ class TestInvokeSecretEnforcement:
             resp = await client.post(
                 "/api/computer-use/invoke",
                 json={"tool": "computer_list_apps", "session_key": "dashboard:slot1"},
-                headers={"X-Internal-Secret": "the-real-secret"},
+                headers={
+                    "X-Internal-Secret": "the-real-secret",
+                    "X-Session-Key": "dashboard:slot1",
+                },
             )
             body = await resp.json()
         assert resp.status == 200
@@ -813,7 +819,9 @@ class TestConfigSection:
         # why it is allowed to live here rather than on the keystone. ``refresh_diff``
         # only shapes the reply: the same actions are allowed with it on or off.
         # ``live`` is the owner's live view, a display preference that grants no
-        # capability.
+        # capability. ``desktop_agent`` holds the desktop agent panel's mode and
+        # spoken replies, preferences that grant nothing; its screenshot switch is a
+        # keystone leaf.
         assert names == {
             "max_tree_nodes",
             "max_tree_depth",
@@ -824,6 +832,7 @@ class TestConfigSection:
             "cursor_motion",
             "refresh_diff",
             "live",
+            "desktop_agent",
         }
 
     def test_section_is_known_and_round_trips(self, home):
@@ -892,8 +901,9 @@ class TestErrorCodes:
     def test_the_ratchet_can_actually_fail(self) -> None:
         """Self-check: a scan matching nothing would pass the assertion above vacuously."""
         coded = [f for f in self._findings() if f.bucket == "compliant"]
-        # 21: the twenty-first is the PUT's refusal of a malformed ``live`` object.
-        assert len(coded) == 21, f"scanner reached {len(coded)} coded sites, expected 21"
+        # 22: the twenty-second is the invoke leg's refusal of a body session key the
+        # X-Session-Key header does not name.
+        assert len(coded) == 22, f"scanner reached {len(coded)} coded sites, expected 22"
         # The PUT's keystone-field refusal answers with the code ``keystone_patch``
         # raised (``KeystoneFieldRefused.code``), and its pending-file refusal with
         # ``PendingEditBlocksSave.code``, so those two sites have no literal.

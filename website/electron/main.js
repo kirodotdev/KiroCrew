@@ -123,7 +123,10 @@ const { createWindowLifecycle } = require("./window-lifecycle");
 const { createIpcRegistrar } = require("./ipc-registrar");
 const { createPetContentProtection } = require("./pet-content-protection");
 const { registerSignInAgain } = require("./sign-in-again");
-const { registerComputerUseGrant } = require("./computer-use-grant");
+const { registerComputerUseGrant, watchRealInput } = require("./computer-use-grant");
+const { init: initDesktopAgent } = require("./runtime/desktop-agent/index");
+const { parseRecordedHotkey } = require("./global-hotkey");
+const { shellShortcutReservations } = require("./shell-shortcut-reservations");
 const { createDownloadExpectations } = require("./download-expectations");
 const { installEarlyBootGuard } = require("./early-boot-guard");
 
@@ -187,6 +190,8 @@ const store = new Store({
     // Written by gpu-crash-fallback.js when the GPU process dies at startup;
     // read before Chromium initializes on the next launch.
     gpuSoftwareFallback: null,
+    // Off, with no shortcut, until setup turns it on (runtime/desktop-agent/).
+    desktopAgent: { enabled: false, hotkey: "" },
   },
 });
 tightenStoreFileMode(store.path, { log: (message) => glog("store mode: " + message) });
@@ -341,6 +346,8 @@ let osSessionEnding = false;
 watchRelaunch(app);
 let desktopMetricsRecorder = null;
 let windows = null;
+// The desktop agent's shortcut, panel and tray items (runtime/desktop-agent/).
+let desktopAgent = null;
 // The kirocrew:// deep-link handler (armed by the single-instance winner below).
 let deepLinks = null;
 // The window a start-time update apply shows while its command runs.
@@ -625,7 +632,11 @@ const gateway = createGatewaySupervisor({
   onStaleBundleRespawn: () => shellBundleWatch.checkNow(),
   // The tray's quit label depends on a gateway this app started: re-read it on
   // every spawn, exit, stop or switch to a remote gateway.
-  onOwnedGatewayChange: () => windows?.refreshTrayMenu(),
+  onOwnedGatewayChange: () => { windows?.refreshTrayMenu(); void desktopAgent?.refresh(); },
+  // The desktop agent is offered only while this app's child holds the port,
+  // which a spawn does not yet when it is announced: re-check once it serves,
+  // at boot and after every respawn.
+  onOwnGatewayServing: () => { void desktopAgent?.refresh(); },
   currentThemeSplash: () => themeSplashUrl(app.getPath("userData")),
   readInternalSecret,
   onConnectedComputersState: (state) => {
@@ -695,6 +706,10 @@ windows = createWindowLifecycle({
   onConnectionEdited: syncConnectedComputers,
   downloadExpectations,
   desktopSharing,
+  trayExtraItems: () => desktopAgent?.trayItems() || [],
+  // The panel starts listening on a global shortcut, not a click on its page,
+  // so it never raises the mic prompt; its setup step asks instead.
+  mayAskForMic: (wc) => desktopAgent?.isPanelContents(wc) !== true,
 });
 
 // Read before any pet overlay opens, so the first ones already follow the setting.
@@ -953,7 +968,9 @@ app.whenReady().then(async () => {
     mintLocalToken: (url) => gateway.mintLocalToken(url),
   });
   // Behind the same gate, and before the first dashboard window so its first
-  // click is seen; see computer-use-grant.js.
+  // click is seen; see computer-use-grant.js. One real-input watch serves both
+  // asks that need a setup click.
+  const realInput = watchRealInput({ app });
   registerComputerUseGrant({
     ipcMain: electron.ipcMain,
     app,
@@ -962,6 +979,30 @@ app.whenReady().then(async () => {
     ownsLocalListener: () => gateway.ownsLocalListener(),
     systemPreferences: electron.systemPreferences,
     platform: process.platform,
+    log: glog,
+    inputWatch: realInput,
+  });
+  // Registers nothing until setup turns it on, and only for a gateway this app
+  // spawned (the same ownership test). Re-checked on every spawn, exit or
+  // switch the supervisor announces, and each time the main window connects to
+  // that gateway (onOwnGatewayServing above).
+  desktopAgent = initDesktopAgent({
+    electron,
+    store,
+    platform: process.platform,
+    backendUrl: BACKEND_URL,
+    preloadPath: path.join(__dirname, "preload.js"),
+    mintLocalToken: (url) => gateway.mintLocalToken(url),
+    assertLocalDashboard: ipcRegistrar.assertLocalDashboard,
+    admitLocalSurface: ipcRegistrar.admitLocalSurface,
+    isLocalSurface: (win) => windows.security.isGatewayLocalForWindow(win),
+    getGatewayOwnership: () => gateway.getGatewayOwnership(),
+    ownsLocalListener: () => gateway.ownsLocalListener(),
+    inputWatch: realInput,
+    parseRecordedHotkey,
+    reservations: shellShortcutReservations,
+    refreshTrayMenu: () => windows.refreshTrayMenu(),
+    openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
     log: glog,
   });
   windows.syncTray();
@@ -1184,10 +1225,11 @@ app.on("before-quit", () => {
   });
 });
 
-// Release only the shell summon accelerator. Mochi owns and removes its own
-// shortcuts on the before-quit path above.
+// Release only the shell's own accelerators: the summon hotkey and the desktop
+// agent's. Mochi owns and removes its own shortcuts on the before-quit path above.
 app.on("will-quit", () => {
   ipcRegistrar.unregisterGlobalHotkey();
+  desktopAgent?.dispose();
 });
 
 app.on("window-all-closed", () => {

@@ -6217,6 +6217,9 @@
         "live": {
           "enabled": false,
           "max_fps": 5
+        },
+        "desktop_agent": {
+          "speak_replies": false
         }
       }
     },
@@ -6380,6 +6383,36 @@
         5
       ],
       "defaultValue": 5
+    },
+    {
+      "path": "computer_use.desktop_agent",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Desktop agent",
+      "help": "The desktop agent panel's preferences.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "speak_replies": false
+      }
+    },
+    {
+      "path": "computer_use.desktop_agent.speak_replies",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Speak replies",
+      "help": "Read the desktop agent's replies aloud.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "aws",

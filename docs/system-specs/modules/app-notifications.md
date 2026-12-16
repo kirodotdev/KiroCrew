@@ -483,7 +483,9 @@ four sites:
   `shouldChimeOnPermissionRow` requests it unless the row carries `resolved`
   or the socket is in reconnect catch-up. A row arrives `resolved` when the
   runner already knows nobody will answer it: the batch-rejection re-append,
-  and a turn with no budget left to wait, which the runner decides before the
+  a turn with no budget left to wait, and a desktop agent request whose run is
+  not running or paused (`computer_use.desktop_agent.approval_declined`), which
+  the runner decides before the
   append (no I/O is needed) because the in-place mark that closes a prompt
   later reaches the client only as an `approval_resolved` frame, which
   retires the card but cannot un-play a sound. A row pre-declined that way is

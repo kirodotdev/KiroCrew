@@ -25,8 +25,8 @@ from conftest_floor_guards import floor_guard
 #: Service managers whose *mutating* subcommands reconfigure, start, or stop a
 #: real service. Matched on BASENAME against every token of the argv, not just
 #: ``argv[0]``, because in this codebase the interesting name is usually not
-#: first: ``dev_fleet._run_cmd`` rewrites ``argv[0]`` to a trusted absolute path
-#: and then routes the spawn through ``sandboxed_spawn_argv``, and
+#: first: ``gateway_cutover.host_tools.run_tool`` rewrites ``argv[0]`` to a trusted
+#: absolute path and then routes the spawn through the sandbox, and
 #: ``SystemdBackend.restart_detached`` invokes through ``systemd-run``, so the
 #: real program ends up in the middle of the final argv behind a wrapper.
 #:
@@ -109,7 +109,7 @@ _ALWAYS_REFUSED = frozenset({"apparmor_parser"})
 #: today already stubs them — ``test_service.py`` and its sibling suites patch
 #: ``service.linux.subprocess.run`` / ``service.macos.subprocess.run``,
 #: ``test_pod_launchd.py`` and the ``pod_helpers.py`` importers stub at the module boundary, and
-#: the ``dev_fleet`` make-live tests stub ``_run_cmd``. So this guard breaks no
+#: the make-live cutover tests stub ``host_tools.run_tool``. So this guard breaks no
 #: existing test, and an addition here means a test is about to restart a real
 #: service on whoever runs the suite. Same shape as ``_ALLOWED`` in
 #: ``test/test_spawn_preexec_guard.py``: an entry needs a comment saying why the
@@ -228,7 +228,7 @@ def _refuse(reason: str, argv: object) -> None:
         f"(see issue #1722).\n"
         f"  argv: {argv!r}\n"
         f"This spawn must be stubbed. Depending on the code under test:\n"
-        f"  - dev_fleet make-live: stub BOTH `_run_cmd` and `_dropin_path`\n"
+        f"  - make-live cutover: stub BOTH `host_tools.run_tool` and `_dropin_path`\n"
         f"  - kiro_crew.service.*: patch `service.<platform>.subprocess.run`\n"
         f"  - pod runtime: stub the runtime's `systemctl` / `launchctl` helper\n"
         f"Read-only queries (`systemctl show`, `cat`, `is-active`) are allowed and "
