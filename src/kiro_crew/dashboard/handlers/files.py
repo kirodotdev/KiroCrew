@@ -388,6 +388,7 @@ from kiro_crew.doc_parser import extract_slides, extract_text, join_slides  # no
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,
     config_hook_disable_args_sandboxed,
+    run_sandboxed_git,
 )
 from kiro_crew.git_dubious_ownership import (  # noqa: F401 - owner: git_panel
     GIT_DUBIOUS_OWNERSHIP_CODE,
@@ -431,8 +432,9 @@ from kiro_crew.platform.context import (  # noqa: F401
     redact_log_via_context,
     redact_owner_view_via_context,
 )
-from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
+from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor, git_panel
     git_command_env,
+    nested_repo_config_keys,
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
@@ -1319,8 +1321,9 @@ _BRANCH_DIFF_MAX_BLOB_BYTES = 4 * 1024 * 1024
 # refuses under its own ``"unreadable"`` cause rather than borrowing this one.
 # Refusing both is correct, since neither can be proven safe, but telling the
 # reader a program ran is not, and neither is handing them both causes at once.
+# The name may be empty: git binds an empty ``filter=`` attribute to ``[filter ""]``.
 _GIT_FILTER_KEY_RE = re.compile(
-    r"^filter\..+\.(process|smudge|clean)$", re.IGNORECASE
+    r"^filter\..*\.(process|smudge|clean)$", re.IGNORECASE
 )
 
 

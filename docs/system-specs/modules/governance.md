@@ -4891,6 +4891,14 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   `run=` the backend SDK's `nested_repo_driver_reason` sets so every probe git runs
   sandboxed, and which the backend SDK's `nested_repo_driver_reason_unsandboxed` calls with
   no `run=`, for a git the caller runs in its own process ([app-kit-platform](app-kit-platform.md)).
+  `nested_repo_config_keys` is the same walk answering the nested repositories' own config
+  keys instead of a refusal; the dashboard Git panel runs it sandboxed and matches the keys
+  against its filter-driver rule ([learn-cron-dashboard](learn-cron-dashboard.md)). Its `env=`
+  is the caller's own git environment: the probe pins follow that env's `GIT_CONFIG_*`
+  entries instead of replacing them, so a `safe.directory` given there still trusts the
+  same repositories. It opens each nested repository the way `status`'s child git does
+  (`GIT_DIR=.git` from its folder), so a submodule that `safe.directory` does not name is
+  read as that child reads it.
 - `platform/update_fetch.py` — `fetch_and_pin_upstream`, the isolated fetch the update
   check and the unattended apply share. It fetches into a throwaway git dir so no hook in
   the checkout's config fires, and every read it makes goes through
