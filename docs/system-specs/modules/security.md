@@ -4650,14 +4650,18 @@ happens only when the alias map changes.
 **App-sources checkouts** (`app-sources/`) — the registry checkout of each app
 (`apps.registry.app_source_dir` → `<data-home>/app-sources/{name}`) that an install or update
 clones, builds and copies from, and the tree its install script (`setup.onInstall`) runs in.
-The gateway does not run an app from it. A gateway-managed app runs from the copy the install
-made under `apps/{name}/` (`manager.app_dir`): `apps/backend.py` starts a file backend from
+A gateway-managed app runs from the copy the install made under `apps/{name}/`
+(`manager.app_dir`), not from the checkout: `apps/backend.py` starts a file backend from
 that tree, the in-process hooks and route handlers load from it (`apps/module_loader.py`,
 `apps/hook_reconcile.py`), and a former built-in's seams load from it
-(`apps/adopted_seams.py`). A self-managed registry entry (`resources: "app"`) is not copied,
-and the gateway spawns nothing for it. The entry is a whole DIRECTORY rather than a leaf, which
-`_path_in_home_dirs` already supports: it matches the entry and its `entry + os.sep` prefix, so
-every file under every checkout is covered without enumerating them.
+(`apps/adopted_seams.py`). A self-managed registry entry (`resources: "app"`) is not copied.
+When the owner opens the app on macOS, or on a Linux host with a desktop session, the gateway
+runs its manifest's `openCommand` (`routes_enable.handle_open_app`, wrapped in the `standard`
+sandbox), and that command may start code from this checkout; native Windows refuses it, and
+any other host gets the command back to run itself. The entry is a whole DIRECTORY
+rather than a leaf, which `_path_in_home_dirs` already supports: it matches the entry
+and its `entry + os.sep` prefix, so every file under every checkout is covered without
+enumerating them.
 
 The protected tree is code that runs rather than an input to a decision about it. Every
 registry install or update moves an existing checkout aside and clones a fresh one, builds in it

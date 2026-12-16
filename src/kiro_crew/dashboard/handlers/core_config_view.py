@@ -27,6 +27,7 @@ from kiro_crew.config.loader import (
 from kiro_crew.dashboard.handlers._shared import (
     body_not_object_error,
     require_owner_dashboard_request,
+    require_owner_for_dashboard_caller,
 )
 from kiro_crew.dashboard.handlers.core_security import _sel
 from kiro_crew.external_text import redact_external_text as _redact_external
@@ -544,6 +545,9 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
         await _hot_apply_after_write()
         return web.json_response({"ok": True, "restart_required": restart_required})
 
+    denied = await require_owner_for_dashboard_caller(request, "config.read")
+    if denied is not None:
+        return denied
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     return web.json_response(_config_body(cfg, await _kas_in_use(cfg)))
 

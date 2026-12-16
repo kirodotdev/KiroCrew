@@ -494,9 +494,15 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
   otherwise silent to the client, so the transport announces it with a single
   `preparing` frame (zero byte counts, empty `code`) before starting the load. The
   pre-check (`pending_load()`) is advisory: a model resident when it ran can be
-  evicted before the load, so while `prepare()` runs without a transfer the
-  transport asks again and, when a load is now pending, sends that single
-  `preparing` frame late rather than leaving the wait on the short budget. A
+  evicted before the load, so while `prepare()` runs without a transfer of its own
+  model the transport asks again and, when a load is now pending, sends that single
+  `preparing` frame late rather than leaving the wait on the short budget. The
+  store's shown status follows whichever transfer runs, so another model's (a picker
+  fetch through `POST /api/stt/prepare`) is never relayed as this session's bytes:
+  the session is loading its own model or queued behind that transfer, so each poll
+  sends a `preparing` frame in their place, at the same 2 s cadence. The load that
+  follows the session's own transfer is announced again, so the line leaves the last
+  byte count. A
   session with nothing to report -- neither a download nor a load, because the model
   is already resident -- emits no status frame at all and goes straight to `ready`.
 - `{"type":"partial","text":"..."}`: an in-progress hypothesis that replaces the
@@ -1554,7 +1560,11 @@ transcription surfaces are deliberately open to an app token):
   recent load episode split into
   `hash_ms` / `load_ms` / `first_decode_ms` plus recent per-decode costs. `timings`
   holds durations, counts and the model name only: never audio, never a transcript,
-  no paths and no host identity, so it is safe to quote in a bug report. Splitting
+  no paths and no host identity, so it is safe to quote in a bug report. A decode
+  names no model, so its figures belong to the model `last_load` names: a load of
+  another model drops them, and while `last_load` names a model other than the
+  payload's `model` (a Settings switch nothing has loaded yet) `last_final`,
+  `last_decode` and `decodes` are empty and the partial counts zero. Splitting
   the load episode is what makes a cold start legible -- a 1.6 GB model spends
   seconds in its digest verification before the recognizer is asked to do anything,
   and one total cannot tell that apart from a slow model.

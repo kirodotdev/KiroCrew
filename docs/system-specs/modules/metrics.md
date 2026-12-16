@@ -1107,9 +1107,10 @@ through a catch-all `View(instrument_type=Histogram)` has a ceiling sized for
 session startup, so a `kirocrew.turn.duration` sample (227589ms — an agent turn is a whole agent loop including tool
 round-trips and any wait on an interactive approval) lands in the `+Inf`
 overflow bucket. Since `_pct_from_buckets` can only report an overflow bucket's
-LOWER bound, the aggregator returns `p50 == p90 == 60000` — a ceiling artifact
+LOWER bound, the aggregator returns `p50 == p90`: both `60000`, or both the
+group's smallest sample once clipped into its exact `min`/`max` — an artifact
 presented as a real latency, while `mean`/`max` (exact, from `sum`/`max`) stay
-correct beside it. `p50 == p90` is the signature of this failure. Instruments in
+correct beside it. `p50 == p90` at or past the last bound is its signature. Instruments in
 this system span six orders of magnitude (sub-ms pooled acquires to multi-minute
 agent turns), so one array must sacrifice either fast-end resolution or slow-end
 truth.
@@ -1268,10 +1269,21 @@ coercion helper; gauges emit `kind: "gauge"` with `latest` (the newest sample,
 never a sum). Gauge samples are keyed per exporting shard PID so
 concurrent processes (gateway + MCP daemons) never collapse into one series: a
 single-PID window keeps the plain shape, a multi-PID window reports the newest
-process's reading as `latest` and a `pid=`-keyed `by_attr` breakdown. Malformed
+process's reading as `latest` and a `pid=`-keyed `by_attr` breakdown. Every gauge
+is observable, so each export cycle carries all of a process's current readings:
+`by_attr` lists only the sets each process reported in its newest cycle of that gauge
+(`telemetry_gauge_cycle.newest_cycle`), so a set with no current reading (a
+dictation provider switched away from, an MCP gateway class with no backend left
+or none it could measure) is not listed beside its replacement, while `latest`
+keeps the rule above. Malformed
 shard records degrade per-point (a garbage value skips that point, a garbage
 timestamp sorts oldest) rather than failing the endpoint. Percentiles are interpolated from bucket counts (made
-meaningful by the DELTA temporality + explicit-bucket View). Security: the
+meaningful by the DELTA temporality + explicit-bucket View), then clipped into the
+reported group's exact `min` and `max` when every data point in it carried an
+ordered pair and its buckets hold a count (`telemetry_percentile_range.clipped`):
+ten turns of 125-140 s in the (120 s, 180 s] bucket read inside the range their
+row prints, not a p50 of 150 s, and an estimate already inside that range is
+unchanged. The startup `daily` rows read the same `_Hist.stats()` figures. Security: the
 user-configurable `telemetry.local_dir` and each shard pass `validate_file_path`
 (sensitive-path check) before any read. Cross-process: metrics are emitted by
 the ACP/gateway processes, so reading the durable shards is the only correct

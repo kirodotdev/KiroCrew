@@ -832,117 +832,87 @@ class TestStaleCheckoutSweep:
 # Process-group kill
 
 
+_KILL_GRACE_FIXTURE = 0.25
+_EXPLICIT_GRACE = 1.5
+
+
 class TestKillProcessGroup:
+    """The helper hands the stop to ``terminate_and_reap``; real processes cover the kill."""
+
+    @pytest.fixture
+    def stops(self, monkeypatch):
+        events: list[tuple] = []
+
+        async def _stop(proc, *, grace, reap_timeout=None):
+            events.append(("stop", grace))
+
+        def _group_kill(pgid, sig):
+            events.append(("group_kill", pgid, sig))
+
+        monkeypatch.setattr(registry.platform_compat, "terminate_and_reap", _stop)
+        monkeypatch.setattr(registry.platform_compat, "kill_process_group", _group_kill)
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: False)
+        return events
+
     @pytest.mark.asyncio
-    async def test_sigterm_then_reap_is_enough_for_a_cooperative_child(self, monkeypatch):
-        signals: list[object] = []
+    async def test_a_live_child_is_stopped_with_the_kill_grace(self, monkeypatch, stops):
+        monkeypatch.setattr(
+            registry, "_KILL_GRACE_PERIOD", _KILL_GRACE_FIXTURE
+        )  # flake-ok: input under test
+        proc = _FakeProc(returncode=None)
+        await registry._kill_process_group(proc)
+        assert stops == [("stop", _KILL_GRACE_FIXTURE)]
 
-        async def _tree_kill(pid, sig):
-            signals.append(sig)
-            return True
+    @pytest.mark.asyncio
+    async def test_an_explicit_grace_overrides_the_default(self, stops):
+        proc = _FakeProc(returncode=None)
+        await registry._kill_process_group(
+            proc, grace=_EXPLICIT_GRACE
+        )  # flake-ok: input under test
+        assert stops == [("stop", _EXPLICIT_GRACE)]
 
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
+    @pytest.mark.asyncio
+    async def test_a_reaped_leader_with_a_surviving_member_gets_its_group_killed_first(
+        self, monkeypatch, stops
+    ):
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: True)
         proc = _FakeProc(returncode=0)
         await registry._kill_process_group(proc)
-        assert signals == [registry.platform_compat.SIGTERM]
-        assert proc.wait_calls == 1
-        assert proc.kill_calls == 0
+        pc = registry.platform_compat
+        kill = ("group_kill", proc.pid, pc.SIGKILL)
+        assert stops == [kill, ("stop", registry._KILL_GRACE_PERIOD), kill]
 
     @pytest.mark.asyncio
-    async def test_sigterm_os_error_still_reaps_the_child(self, monkeypatch):
-        """A child that already exited makes killpg raise; the reap must still run."""
-
-        async def _tree_kill(pid, sig):
-            raise OSError("no such process")
-
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
+    async def test_a_reaped_leader_with_an_empty_group_is_not_signalled(self, monkeypatch, stops):
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: False)
         proc = _FakeProc(returncode=0)
         await registry._kill_process_group(proc)
-        assert proc.wait_calls == 1
-        assert proc.kill_calls == 0
+        assert stops == [("stop", registry._KILL_GRACE_PERIOD)]
 
     @pytest.mark.asyncio
-    async def test_failed_sigkill_falls_back_to_a_pid_scoped_kill(self, monkeypatch):
-        """If the group SIGKILL cannot be delivered the child is never left unreaped."""
-        sent: list[object] = []
+    async def test_a_refused_group_kill_still_stops_the_child(self, monkeypatch, stops):
+        def _refuse(pgid, sig):
+            raise ProcessLookupError
 
-        async def _tree_kill(pid, sig):
-            sent.append(sig)
-            if sig == registry.platform_compat.SIGKILL:
-                raise OSError("not a group leader")
-            return True
-
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
-        monkeypatch.setattr(registry, "_KILL_GRACE_PERIOD", 0.01)
-
-        stubborn_release = asyncio.Event()
-
-        class _Stubborn(_FakeProc):
-            def __init__(self) -> None:
-                super().__init__(returncode=0)
-                # A child that ignores SIGTERM has NOT exited yet, so asyncio
-                # has recorded no exit code; it is set only once ``wait()``
-                # finally returns.
-                self.returncode = None
-                self._reaped = False
-
-            async def wait(self) -> int:
-                self.wait_calls += 1
-                if not self._reaped:
-                    self._reaped = True
-                    # Never set here: the kill path's grace wait_for cancels this first wait, then reaps the child.
-                    await stubborn_release.wait()
-                self.returncode = 0
-                return 0
-
-        proc = _Stubborn()
-        try:
-            await registry._kill_process_group(proc)
-        finally:
-            stubborn_release.set()
-        assert sent == [
-            registry.platform_compat.SIGTERM,
-            registry.platform_compat.SIGKILL,
-        ]
-        assert proc.kill_calls == 1
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: True)
+        monkeypatch.setattr(registry.platform_compat, "kill_process_group", _refuse)
+        await registry._kill_process_group(_FakeProc(returncode=0))
+        assert stops == [("stop", registry._KILL_GRACE_PERIOD)]
 
     @pytest.mark.asyncio
-    async def test_an_unresponsive_child_is_escalated_to_sigkill(self, monkeypatch):
-        signals: list[object] = []
+    async def test_a_leader_that_exits_during_the_stop_still_gets_its_group_killed(
+        self, monkeypatch, stops
+    ):
+        async def _stop_and_exit(proc, *, grace, reap_timeout=None):
+            stops.append(("stop", grace))
+            proc.returncode = 0
 
-        async def _tree_kill(pid, sig):
-            signals.append(sig)
-            return True
-
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
-        monkeypatch.setattr(registry, "_KILL_GRACE_PERIOD", 0.01)
-
-        stubborn_release = asyncio.Event()
-
-        class _Stubborn(_FakeProc):
-            def __init__(self) -> None:
-                super().__init__(returncode=0)
-                # A child that ignores SIGTERM has NOT exited yet, so asyncio
-                # has recorded no exit code; it is set only once ``wait()``
-                # finally returns.
-                self.returncode = None
-                self._reaped = False
-
-            async def wait(self) -> int:
-                self.wait_calls += 1
-                if not self._reaped:
-                    self._reaped = True
-                    # Never set here: the kill path's grace wait_for cancels this first wait, then reaps the child.
-                    await stubborn_release.wait()
-                self.returncode = 0
-                return 0
-
-        proc = _Stubborn()
-        try:
-            await registry._kill_process_group(proc)
-        finally:
-            stubborn_release.set()
-        assert signals == [
-            registry.platform_compat.SIGTERM,
-            registry.platform_compat.SIGKILL,
+        monkeypatch.setattr(registry.platform_compat, "terminate_and_reap", _stop_and_exit)
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: True)
+        proc = _FakeProc(returncode=None)
+        await registry._kill_process_group(proc)
+        pc = registry.platform_compat
+        assert stops == [
+            ("stop", registry._KILL_GRACE_PERIOD),
+            ("group_kill", proc.pid, pc.SIGKILL),
         ]

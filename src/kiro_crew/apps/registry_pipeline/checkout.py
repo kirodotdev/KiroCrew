@@ -735,23 +735,22 @@ async def _clone_origin_matches(dest: Path, git_url: str) -> bool:
 _KILL_GRACE_PERIOD = 5  # seconds to wait after SIGTERM before SIGKILL
 
 
-async def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
-    """Send SIGTERM to the process group, escalate to SIGKILL if needed.
+def _kill_group_members(pid: int) -> None:
+    if platform_compat.pgroup_exists(pid):
+        with contextlib.suppress(OSError, ValueError, OverflowError):
+            platform_compat.kill_process_group(pid, platform_compat.SIGKILL)
 
-    Routed through platform_compat (killpg on POSIX, taskkill /T on Windows) so
-    the app-build timeout path doesn't AttributeError on win32.
-    """
-    # Async variants offload Windows taskkill to subprocess_executor so this
-    # The build timeout path never blocks the event loop on taskkill.exe.
-    # POSIX branch stays inline (os.killpg is non-blocking).
-    try:
-        await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGTERM)
-    except OSError:
-        pass
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=_KILL_GRACE_PERIOD)
-    except asyncio.TimeoutError:
-        await platform_compat.kill_and_reap(proc)
+
+async def _kill_process_group(
+    proc: asyncio.subprocess.Process, *, grace: float | None = None
+) -> None:
+    """SIGTERM, then after *grace* SIGKILL, *proc*'s group; a reaped leader's members skip SIGTERM."""
+    if proc.returncode is not None:
+        _kill_group_members(proc.pid)
+    await platform_compat.terminate_and_reap(
+        proc, grace=_KILL_GRACE_PERIOD if grace is None else grace
+    )
+    _kill_group_members(proc.pid)
 
 
 async def _git_fetch_ref(
