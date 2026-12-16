@@ -103,6 +103,58 @@ class TestSlackStepLabel:
         assert slack_step_label(f"cat {cwd}/src/app.py", cwd) == "cat src/app.py"
         assert slack_step_label(f"cat {cwd}\\src\\app.py", cwd) == "cat src\\app.py"
 
+    def test_windows_cwd_and_home_in_another_letter_case_are_relative(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        # Windows paths are case-insensitive, so the session's own folders
+        # match whatever case the command wrote them in. Placeholder paths.
+        monkeypatch.setenv("HOME", "C:\\Home\\user")
+        cwd = "C:\\Home\\user\\proj"
+        assert slack_step_label("type c:\\home\\USER\\proj\\a.txt", cwd) == "type a.txt"
+        assert slack_step_label("type c:\\home\\USER\\notes\\a.txt", cwd) == "type ~/notes\\a.txt"
+        assert slack_step_label("cd C:\\HOME\\USER\\PROJ && dir", cwd) == "cd . && dir"
+
+    def test_a_posix_cwd_in_another_letter_case_is_not_matched(self):
+        # POSIX paths are case-sensitive: ``/SRV/ME/PROJ`` is another folder.
+        assert slack_step_label("cat /SRV/ME/PROJ/a.py", "/srv/me/proj") == "cat /SRV/ME/PROJ/a.py"
+
+    def test_windows_drive_and_unc_paths_keep_only_their_last_parts(self):
+        for raw, want in (
+            ("Get-Content D:\\clients\\acme\\deep\\file.txt", "Get-Content …\\deep\\file.txt"),
+            ("type C:\\ProgramData\\Acme\\secret\\cfg.ini", "type …\\secret\\cfg.ini"),
+            ("type C:/ProgramData/Acme/secret/cfg.ini", "type …\\secret\\cfg.ini"),
+            ("copy \\\\fileserver\\hr\\salaries\\q3.xlsx .", "copy …\\salaries\\q3.xlsx ."),
+            ("net use \\\\fileserver\\hr", "net use …"),
+            ("type \\\\?\\C:\\Users\\jane\\secret\\x.txt", "type …\\secret\\x.txt"),
+            ("run --out=D:\\a\\b\\c.txt", "run --out=…\\b\\c.txt"),
+        ):
+            assert slack_step_label(raw, "") == want, raw
+
+    def test_a_one_part_drive_path_and_non_paths_stay(self):
+        for text in (
+            "dir C:\\Windows",
+            "grep -E 'x:\\d' f.txt",
+            "curl https://example.com/a/b",
+            "printf 'a\\\\b'",
+        ):
+            assert slack_step_label(text, "") == text, text
+
+    def test_powershell_and_cmd_environment_assignments_are_dropped(self):
+        for raw, want in (
+            ("$env:API_KEY='dummy'; python run.py", "python run.py"),
+            ('$Env:API_KEY = "dummy"; python run.py', "python run.py"),
+            ("cd src; $env:A='1'; $env:B=2; make", "cd src; make"),
+            ("set API_KEY=dummy && python run.py", "python run.py"),
+            ("SET API_KEY=dummy && python run.py", "python run.py"),
+            ('set "API_KEY=dummy value" && python run.py', "python run.py"),
+            ("set NOTE=internal project name && python run.py", "python run.py"),
+        ):
+            assert slack_step_label(raw, "") == want, raw
+
+    def test_set_without_an_assignment_stays(self):
+        assert slack_step_label("set -euo pipefail; make", "") == "set -euo pipefail; make"
+        assert slack_step_label("echo $env:PATH", "") == "echo $env:PATH"
+
     def test_a_doubled_leading_slash_is_still_shortened(self):
         # POSIX keeps a leading ``//`` as a root of its own; it is still a
         # filesystem location and is shortened like ``/``.
