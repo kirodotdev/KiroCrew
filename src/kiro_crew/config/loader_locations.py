@@ -192,7 +192,10 @@ def pending_saved_workspace_root() -> Path | None:
     try:
         _resolve_workspace_root(root)
     except OSError:
-        pass
+        # Created but refused (the Windows owner-only lock): it is there, so
+        # waiting cannot help; ``workspace_root`` falls back on its own.
+        if os.path.isdir(root):
+            return None
     else:
         return None
     # The blocker exists by name, so one that does not exist when followed is a

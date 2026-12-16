@@ -649,7 +649,8 @@ relocated scratch root's three steps: `scratch_root_owner_refusal`, then
 `restrict_dir_to_owner` (an inheritable owner-only DACL, so the session folders and
 `outbox` created under it carry no foreign grant), then `scratch_root_writer_refusal`
 over the root and its ancestors. A refusal raises `PermissionError` naming the root:
-a saved root then falls back to the default as above, and a `KIROCREW_WORKSPACE`
+a saved root then falls back to the default as above (a refused root the check
+just created exists, so the boot does not wait for it), and a `KIROCREW_WORKSPACE`
 root stops the gateway. A folder deliberately shared with another account is
 therefore refused. The default under the profile and every POSIX root are left as
 they are. A session folder that already carries an explicit foreign grant keeps it;

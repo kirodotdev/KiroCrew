@@ -120,3 +120,14 @@ def test_a_refused_saved_root_falls_back_to_the_default(
     root = loader.workspace_root()
 
     assert root == Path(str(default_base / paths._WORKSPACE_DIR_NAME)).resolve()
+
+
+def test_a_refused_new_saved_root_is_not_waited_for(
+    calls, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(paths, "scratch_root_owner_refusal", lambda r: "not owned by current user")
+    saved = tmp_path / "theirs"
+    monkeypatch.delenv("KIROCREW_WORKSPACE", raising=False)
+    monkeypatch.setattr(loader_locations, "_read_saved_workspace_dir", lambda f: str(saved))
+
+    assert loader_locations.pending_saved_workspace_root() is None
