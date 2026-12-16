@@ -903,45 +903,17 @@ async def _shutdown_and_exit(
             logger.warning("the skill-usage ledger did not fully flush before exit")
     except Exception:  # noqa: BLE001 - shutdown must not raise
         logger.debug("the skill-usage ledger flush failed during shutdown", exc_info=True)
-    # The session's log's buffered appends, for EVERY gateway mode. The
-    # dashboard registers its own cleanup hook, but a mode that builds no
-    # dashboard app -- slack-only is the plain case -- never runs one, and
-    # os._exit below skips atexit, so without this the buffer dies with the
-    # process. What it drops is the last thing each session did, which is
-    # exactly what a reader looks for after a restart. Bounded inside the
-    # emitter and off-loop, like the log-queue drain that follows; calling it
-    # twice is a no-op, so the dashboard hook stays as it is.
-    try:
-        # Imported HERE, not at module scope: AUTOSDE's
-        # no-new-work-on-gateway-boot-path rule asks for an optional subsystem's
-        # import to be gated, and a shutdown drain is the only use in this module.
-        from kiro_crew.crew_log import emit as crew_log_emit
+    # The writes still queued in memory -- the session's log, trace spans and the
+    # member event log -- for EVERY gateway mode. The dashboard registers its own
+    # cleanup hook for the session's log, but a mode that builds no dashboard app --
+    # slack-only is the plain case -- never runs one, and os._exit below skips
+    # atexit, so without this each queue dies with the process. What they hold is
+    # the last thing each session did and the newest transitions -- a patrol stop,
+    # a slot close -- exactly what a reader looks for after a restart. The in-place
+    # restart drains the same queues through the same helper before its exec.
+    from kiro_crew.pre_exec_stops import drain_queued_writes
 
-        if not await asyncio.to_thread(crew_log_emit.drain_for_shutdown):
-            logger.warning("the session's log did not fully drain before exit")
-    except Exception:  # noqa: BLE001 - shutdown must not raise
-        logger.debug("the session's log drain failed during shutdown", exc_info=True)
-    # Queued trace spans, for the same reason: the batch processor's own atexit
-    # flush never runs past os._exit, and the turns cancelled by the shutdown
-    # above have just ended theirs. Bounded and off-loop inside the module; a
-    # no-op when tracing was never on.
-    from kiro_crew.tracing import provider as tracing_provider
-
-    await tracing_provider.flush_for_exit()
-    # The member event log's queued appends, for the same reason and on the same
-    # terms. Its appends are ORDERED on one executor, so the tail sitting there
-    # at exit is the newest transitions -- a patrol stop, a slot close -- and
-    # they are exactly what a reader looks for after a restart. It registers an
-    # atexit hook of its own, which os._exit skips, so this is the only drain
-    # that runs on this path. Bounded inside the module and off-loop, like the
-    # drain above; calling it twice is a no-op.
-    try:
-        from kiro_crew import eventlog_hooks
-
-        if not await asyncio.to_thread(eventlog_hooks.drain_for_shutdown):
-            logger.warning("the member event log did not fully drain before exit")
-    except Exception:  # noqa: BLE001 - shutdown must not raise
-        logger.debug("the member event log drain failed during shutdown", exc_info=True)
+    await drain_queued_writes(occasion="exit")
     # This is a hard exit too: os._exit skips atexit, so the log queue's
     # drain hook never runs here either. Without this the whole shutdown
     # tail is lost -- including the "Graceful shutdown timed out" warning

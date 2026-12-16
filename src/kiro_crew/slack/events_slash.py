@@ -804,6 +804,13 @@ async def _handle_restart(
         from kiro_crew.dashboard.chat_persistence import wait_for_unwinding_turns
 
         await wait_for_unwinding_turns(orch.dashboard_state)
+        # os._exit() below skips the dashboard cleanup hook and atexit, so the writes
+        # still queued in memory (the session's log, trace spans, the member event
+        # log) would die with the process: drained here, bounded, before the SEL and
+        # gateway.log tails, as the exit path orders them.
+        from kiro_crew.pre_exec_stops import drain_queued_writes
+
+        await drain_queued_writes()
         # The skill-usage ledgers hold up to one debounce window (60 s) of hits in
         # memory, and os._exit() below would drop them. Bounded and off-loop, for
         # the same reason as the SEL flush that follows.

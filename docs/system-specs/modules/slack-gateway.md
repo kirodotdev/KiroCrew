@@ -1365,6 +1365,14 @@ that times out or raises keeps its WARNING instead. Both lines show only at an
 `agent.log_level` that low (INFO for the inventory, DEBUG for the per-stop
 line); the default WARNING drops them.
 
+After the stops, the in-place restart awaits `pre_exec_stops.drain_queued_writes()`,
+the drain the exit path runs before its `os._exit` and the owner's `/kirocrew
+restart` before its `hard_exit`: the session's log, queued trace spans and the
+member event log, each bounded and off the loop, which the exec would otherwise
+drop with the `atexit` handlers it skips. The exec does not drain the `gateway.log`
+tail: that drain stops the log listener, which a failed exec's CRITICAL line still
+needs.
+
 ### Stopping an in-flight update installer
 
 An apply that replaces the install in place cannot be killed outright. `cli.sh`
