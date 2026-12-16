@@ -20358,6 +20358,7 @@
         "edit_custom_deny": "Özel engellemeyi düzenle",
         "edition_rule_badge": "sürüm",
         "edition_rule_tooltip": "Yerleşik katalog tarafından değil, bu kurulumun sürümü tarafından eklendi. Varsayılan olarak açıktır ve kapatabilirsiniz.",
+        "custom_rule_capped": "Yalnızca bir komutun ilk 2.000 karakteri içinde eşleşir.",
         "effective_security_ceiling": "Geçerli güvenlik tavanı",
         "enabled": "Etkin",
         "enabled_2": "Etkin · {{detail}}",

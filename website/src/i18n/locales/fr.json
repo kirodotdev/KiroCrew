@@ -18799,6 +18799,7 @@
         "pinned_by_policy": "Imposé par la politique de sécurité de ton organisation",
         "edition_rule_badge": "édition",
         "edition_rule_tooltip": "Ajoutée par l'édition de cette installation, pas par le catalogue intégré. Activée par défaut, et tu peux la désactiver.",
+        "custom_rule_capped": "Ne correspond que dans les 2 000 premiers caractères d’une commande.",
         "pinned_for_the_host_surface": "Défini par le profil de la surface hôte. C'est le plafond des actions hôte en cours de processus uniquement — les autres surfaces ont leurs propres profils et peuvent l'autoriser.",
         "policy": "politique",
         "policy_profile": "politique ∩ profil",

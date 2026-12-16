@@ -166,9 +166,10 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
     /** Preview a skill's description, full SKILL.md, and bundle manifest before installing */
     previewDiscoveredSkill: (provider: string, id: string) =>
       get(`/api/skills/-/discover/preview?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}`).then(j) as Promise<import('../../types').DiscoverSkillPreview>,
-    /** Install a skill from a provider by ID. Throws ApiError(409) when already installed and overwrite is not set. */
-    installDiscoveredSkill: (provider: string, skillId: string, opts?: { name?: string; overwrite?: boolean }) =>
-      post('/api/skills/-/discover/install', { provider, skill_id: skillId, name: opts?.name, overwrite: opts?.overwrite }).then(j) as Promise<import('../../types').DiscoverInstallResult>,
+    /** Install a skill from a provider by ID. Throws ApiError(409) `exists` when already installed and
+     *  overwrite is not set, and 409 `bundle_changed` when `bundleSha256` (the preview's) no longer matches. */
+    installDiscoveredSkill: (provider: string, skillId: string, opts?: { name?: string; overwrite?: boolean; bundleSha256?: string }) =>
+      post('/api/skills/-/discover/install', { provider, skill_id: skillId, name: opts?.name, overwrite: opts?.overwrite, bundle_sha256: opts?.bundleSha256 }).then(j) as Promise<import('../../types').DiscoverInstallResult>,
   }
 
   return { library, curation }

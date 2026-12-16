@@ -9282,6 +9282,17 @@ name is hex can shadow a 7-character prefix), the bundle is read from
 that record back, so upstream cannot change an imported skill; re-importing is the
 update path and goes through the same human-only gate.
 
+**A skills.sh install writes the files its preview fetched.** A skills.sh row names
+no commit (a `github` row pins one), so a skills.sh preview returns `bundle_sha256`, a
+sha256 over the `(path, contents)` pairs in the order it fetched them (a lone SKILL.md
+when the bundle came back empty). The Add Skill modal sends back the digest of the
+preview its pane last showed for that skill: a read that lands while the pane is closed
+or shows another skill, or a read that fails, leaves it as it was. An install whose own
+download hashes differently answers 409 `bundle_changed` and writes nothing; the modal
+opens that skill, when it is still in the results, and reads its preview again. A
+request without the field installs as before, and the install's success audit event
+carries the digest of the files it fetched.
+
 **A bundle is complete or it is refused**, which is one rule covering every way a
 file could be left out: a failed fetch, a body that is not UTF-8, a per-file or
 running-total size ceiling, a file count over the ceiling, two names that collide
@@ -10052,6 +10063,15 @@ findings rather than foresight:
 
 The invariant to preserve when touching this code: editing a modelled field leaves
 every unmodelled field byte-identical.
+
+A value the splice writes keep-chomped (`|+`, the form a description typed with two
+or more trailing line breaks gets) has no blank line below it. Under keep chomping
+every blank line below a block scalar is part of its value, so one the author left
+under the field, or one that a field dropped below it exposes, would be saved into
+the typed text. The splice drops those lines down to the break that ends the value.
+When only the gap before the closing fence follows, the line break before the fence
+ends the value and the gap goes too, so nothing is left between the value and the
+fence, unless a field appended below takes the gap over.
 
 The auto-skill (`auto/*`) write paths rebuild frontmatter from the generator's
 template rather than editing it, so each lifecycle key they must not lose is
@@ -11878,7 +11898,7 @@ importable from `kiro_crew.context`:
 | `store_admission.py` | which store answers each memory and lesson section, the first message's early embed (`embed_startup_query`), the early memory reads (`prefetch_session_memory`), the per-message lessons block, the shown-lesson record |
 | `turn.py` | follow-up turn additions (post-compaction re-injection, Slack thread context, per-turn rails, guidance) and the user's own turn text. The rails include the own `[DASHBOARD]` block of a root session running the conductor template with an adopted page, which `chat_runner` builds from the slot (`dashboard_agentic.root_session_dashboard_block`) and hands over as `session_dashboard`. It also owns the `[APPROVAL MODE]` note (`approval_mode_part`): on a turn a person sent in the dashboard chat (not a reply from a linked channel thread) on an interactive, full-context, non-sub-agent session whose own grant answers its tool approvals (`auto_approves`, which the dashboard reads through `decisions_hooks._session_auto_approves`, the helpers the tool gate decides by), it tells the model not to ask for confirmation in prose. `build_message` mints it after the prefix scrub, and `markers` scrubs a forged copy |
 | `output_contract.py` | the output contract a session starts with: the critical-rules block per runtime (`_critical_rules_for`) and the `[UI LANGUAGE]` steer (`ui_language_tag` stays on the facade) |
-| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, none needed on a direct-listing harness, nothing for an unknown label); on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors; the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
+| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, none needed on a direct-listing harness, nothing for an unknown label); on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
 | `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, the bounded per-session record of what it was last told, and the call that builds the block again when the prompt is written |
 | `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (what works for AWS there), the one line a sub-agent's first message carries, and the bounded per-session record that counts a session as told only when its turn landed |

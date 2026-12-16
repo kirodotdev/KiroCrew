@@ -222,19 +222,20 @@ def _sdk_bundles_native_binary(resolved: object) -> bool:
     spawn that runs first. The SDK ships that binary as an optional dependency,
     ``@anthropic-ai/claude-agent-sdk-<platform>-<arch>[-musl]``, and Node resolves
     it by walking up from the adapter's entry script, so this walks the same way
-    and looks for the ``claude`` file inside. An npm Windows shim is a text file,
-    not a link to that script, so the walk starts from the script it launches
+    and looks for the ``claude`` file inside. Any ``<arch>`` counts: npm installs
+    the one for Node's own arch, which need not be the one ``platform.machine()``
+    reports (Windows on ARM runs x64 and arm64 programs side by side). An npm
+    Windows shim is a text file, not a link to that script, so the walk starts
+    from the script it launches
     (:func:`~kiro_crew.acp.launch._npm_windows_shim_target`). Blocking: it stats
     files.
     """
-    import platform
     import sys
 
     argv = resolved[0] if isinstance(resolved, tuple) and resolved else None
-    arch = _SDK_NATIVE_ARCH.get(platform.machine().lower())
-    if not isinstance(argv, list) or not arch:
+    if not isinstance(argv, list):
         return False
-    pattern = f"claude-agent-sdk-{sys.platform}-{arch}*"
+    pattern = f"claude-agent-sdk-{sys.platform}-*"
     for part in argv:
         entry = Path(str(part))
         if not entry.is_file():

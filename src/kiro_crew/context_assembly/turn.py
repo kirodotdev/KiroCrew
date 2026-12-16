@@ -171,7 +171,7 @@ def post_compaction_parts(
             blocks.charge_held(_rules)
     # The tool-name rule went with the session start too, and the contract just
     # restored names the tools bare again. Minimal turns carried it as well.
-    _tool_names_part = _tool_names.tool_names_block(provider_type)
+    _tool_names_part = _tool_names.tool_names_block(provider_type, agent)
     if _tool_names_part:
         blocks.append_required(_tool_names_part)
     from kiro_crew.config import load_memo

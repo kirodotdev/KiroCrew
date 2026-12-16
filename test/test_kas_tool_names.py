@@ -27,6 +27,7 @@ from kiro_crew.agent_sdk.kas_tool_names import (
     kas_mcp_display_name,
     kas_mcp_tool_id,
 )
+from kiro_crew.agent_sdk.tool_search import CUSTOM_AGENT_JOB_TOOLS, JOB_TOOLS
 from kiro_crew.context import ContextBuilder
 from kiro_crew.context_assembly import tool_names
 from kiro_crew.learn import LessonStore
@@ -282,3 +283,94 @@ class TestKasNamingRule:
     def test_the_unavailable_answer_names_the_called_tool(self):
         match = KAS_TOOL_UNAVAILABLE_RE.search('Tool "work_report" is not available.')
         assert match is not None and match.group("name") == "work_report"
+
+
+RECALL = (CORE, "memory_recall")
+CUSTOM_AGENT = "my-own-agent"
+
+
+def _keeps_recall_direct(agent: str | None) -> bool:
+    """Whether KAS lists ``memory_recall`` direct for *agent*: its job-tool row says."""
+    row = JOB_TOOLS.get(agent or "kirocrew", CUSTOM_AGENT_JOB_TOOLS)
+    return "::".join(RECALL) in row
+
+
+def _assert_recall_guidance(context: str, agent: str | None) -> None:
+    """``memory_recall`` is a direct-call example only where it is direct; elsewhere
+    the block says when it is direct, when to load it first and when it is absent."""
+    direct, deferred = _assert_active_tool_guidance(context)
+    example = f"`{RECALL[1]}` on `{CORE}` is `{kas_mcp_tool_id(*RECALL)}`"
+    if _keeps_recall_direct(agent):
+        assert example in direct
+        assert f"`{RECALL[1]}`" not in deferred
+        return
+    for name in (kas_mcp_tool_id(*RECALL), kas_mcp_display_name(*RECALL)):
+        assert name not in direct + deferred
+    (line,) = [line for line in deferred.splitlines() if f"`{RECALL[1]}`" in line]
+    assert "only when your active tool definitions list it" in line
+    assert "when the current catalogue lists it, load it" in line
+    assert "before its first call" in line
+    assert "when neither lists it, it is not available" in line
+
+
+class TestMemoryRecallFollowsTheJobToolRow:
+    """Every session's ``[Memory tools]`` pointer sends it to ``memory_recall``. On KAS
+    an agent's job-tool row decides whether that tool is direct, and only the default
+    agent's row holds it: any other agent that calls it directly is refused as
+    deferred, so its block tells it to load the tool first."""
+
+    @pytest.mark.parametrize("agent", [None, *sorted(JOB_TOOLS), CUSTOM_AGENT])
+    def test_a_session_start_matches_what_the_row_keeps_direct(self, tmp_path, agent):
+        context = _builder(tmp_path).build_session_context(
+            session_key="dashboard:chat-kas-recall", agent=agent, provider_type=PROVIDER_LABEL_KAS
+        )
+        assert "call memory_recall" in context
+        _assert_recall_guidance(context, agent)
+
+    @pytest.mark.parametrize("agent", [None, "kirocrew"])
+    def test_the_default_agent_gets_the_block_session_head_mints(self, tmp_path, agent):
+        context = _builder(tmp_path).build_session_context(
+            session_key="dashboard:chat-kas-head", agent=agent, provider_type=PROVIDER_LABEL_KAS
+        )
+        assert tool_names.tool_names_block(PROVIDER_LABEL_KAS) in context
+
+    @pytest.mark.parametrize(
+        "start", [{"minimal_context": True}, {"blocks_reads": True}], ids=["minimal", "temporary"]
+    )
+    def test_a_start_without_the_memory_pointer_follows_the_row_too(self, tmp_path, start):
+        context = _builder(tmp_path).build_session_context(
+            session_key="dashboard:chat-kas-nomem",
+            agent="kirocrew-worker",
+            provider_type=PROVIDER_LABEL_KAS,
+            **start,
+        )
+        assert "[Memory tools]" not in context
+        _assert_recall_guidance(context, "kirocrew-worker")
+
+    def test_the_post_compaction_reinjection_follows_the_row(self, tmp_path):
+        from kiro_crew.context_assembly import turn as _turn
+
+        parts = _turn.post_compaction_parts(
+            _builder(tmp_path),
+            session_key="dashboard:chat-kas-recall-compact",
+            agent="kirocrew-worker",
+            project=None,
+            mode="",
+            is_cc=False,
+            private_owner=False,
+            blocks_reads=False,
+            minimal_context=False,
+            context_groups=None,
+            workspace=None,
+            memory_store=None,
+            model_window=None,
+            runtime_source=None,
+            steering_dirs=(),
+            essentials="",
+            provider_type=PROVIDER_LABEL_KAS,
+            context_provider=None,
+            native_launch_sources=(),
+        )
+        context = "".join(parts)
+        assert "Call memory_recall" in context
+        _assert_recall_guidance(context, "kirocrew-worker")
