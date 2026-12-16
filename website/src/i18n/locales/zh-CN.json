@@ -2244,7 +2244,11 @@
       "usage_window_weekly": "每周限额",
       "usage_window_monthly": "每月限额",
       "usage_window_pack": "附加包",
-      "usage_window_used": "已用 {{percent}}"
+      "usage_window_used": "已用 {{percent}}",
+      "user_id": "用户 ID",
+      "copy_user_id": "复制用户 ID",
+      "user_id_copied": "已复制",
+      "user_id_copy_failed": "复制失败"
     },
     "agentDropdownList": {
       "active_in_this_session": "在此会话中使用",

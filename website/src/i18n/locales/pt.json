@@ -2336,7 +2336,11 @@
       "usage_window_weekly": "Limite semanal",
       "usage_window_monthly": "Limite mensal",
       "usage_window_pack": "Pacote adicional",
-      "usage_window_used": "{{percent}} usado"
+      "usage_window_used": "{{percent}} usado",
+      "user_id": "ID de usuário",
+      "copy_user_id": "Copiar ID de usuário",
+      "user_id_copied": "Copiado",
+      "user_id_copy_failed": "Falha ao copiar"
     },
     "agentDropdownList": {
       "active_in_this_session": "Ativo nesta sessão",

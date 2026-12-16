@@ -514,7 +514,12 @@ class TestCredentialSelectionIsAnchored:
                 "fetch_usage_limits",
                 # The billed e-mail (want_email) matches the whoami e-mail.
                 return_value=_api_result(
-                    {"credits_used": 3.0, "credits_plan": 50.0, "email": "solo@b.com"}
+                    {
+                        "credits_used": 3.0,
+                        "credits_plan": 50.0,
+                        "email": "solo@b.com",
+                        "user_id": "u-solo",
+                    }
                 ),
             ),
         ):
@@ -523,6 +528,8 @@ class TestCredentialSelectionIsAnchored:
         # The billed e-mail proves the name, so the panel can label the account.
         assert sessions_mod._usage_cache["email"] == "solo@b.com"
         assert sessions_mod._usage_cache["account_type"] == "BuilderId"
+        # The billed user id rides with the proven name.
+        assert sessions_mod._usage_cache["user_id"] == "u-solo"
         # The private coupling key never rides along, and no start_url leaks.
         assert "_profile_arn" not in sessions_mod._usage_cache
         assert "start_url" not in sessions_mod._usage_cache
@@ -548,7 +555,12 @@ class TestCredentialSelectionIsAnchored:
                 "fetch_usage_limits",
                 # The numbers were billed to account A (its token answered).
                 return_value=_api_result(
-                    {"credits_used": 999.0, "credits_plan": 50.0, "email": "accountA@a.com"}
+                    {
+                        "credits_used": 999.0,
+                        "credits_plan": 50.0,
+                        "email": "accountA@a.com",
+                        "user_id": "u-accountA",
+                    }
                 ),
             ),
             patch("asyncio.create_subprocess_exec", AsyncMock()),
@@ -558,6 +570,7 @@ class TestCredentialSelectionIsAnchored:
         assert sessions_mod._usage_cache["credits_plan"] == 50.0
         assert "email" not in sessions_mod._usage_cache
         assert "account_type" not in sessions_mod._usage_cache
+        assert "user_id" not in sessions_mod._usage_cache
 
     @pytest.mark.asyncio
     async def test_a_builder_id_with_no_billed_email_attaches_nothing(self):

@@ -2772,7 +2772,11 @@
       "usage_window_weekly": "주간 한도",
       "usage_window_monthly": "월간 한도",
       "usage_window_pack": "추가 팩",
-      "usage_window_used": "{{percent}} 사용"
+      "usage_window_used": "{{percent}} 사용",
+      "user_id": "사용자 ID",
+      "copy_user_id": "사용자 ID 복사",
+      "user_id_copied": "복사됨",
+      "user_id_copy_failed": "복사 실패"
     },
     "artifactChatPanel": {
       "agent_chat": "에이전트 채팅",

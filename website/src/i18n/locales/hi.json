@@ -2290,7 +2290,11 @@
       "usage_window_weekly": "साप्ताहिक सीमा",
       "usage_window_monthly": "मासिक सीमा",
       "usage_window_pack": "अतिरिक्त पैक",
-      "usage_window_used": "{{percent}} उपयोग हुआ"
+      "usage_window_used": "{{percent}} उपयोग हुआ",
+      "user_id": "यूज़र ID",
+      "copy_user_id": "यूज़र ID कॉपी करो",
+      "user_id_copied": "कॉपी हो गया",
+      "user_id_copy_failed": "कॉपी नहीं हो सका"
     },
     "agentDropdownList": {
       "active_in_this_session": "इस सत्र में सक्रिय",
