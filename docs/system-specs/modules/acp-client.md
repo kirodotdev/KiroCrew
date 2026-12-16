@@ -4503,7 +4503,13 @@ logged at error with the holder's pid (`_holders`) and recorded as
 names in the start notice; `marks_pointers` stays false. On Windows a bind
 refused with no live holder (closed connections still pinning the exclusive
 port) is retried by `_rebind` every `_REBIND_EVERY_SECS` within the dashboard's
-`_TIME_WAIT_BUDGET_SECS`. `_attest` caches one
+`_TIME_WAIT_BUDGET_SECS`. Once bound on Windows, the site's listener has a
+`ListenerGuard` (`_guard`), because the proactor loop closes it for good after one
+failed accept: `set_listening` is cleared while the guard rebinds through `_bind`
+and set again once it binds; a guard that gives up logs it, leaves the flag cleared
+and the gateway running. Its probe always answers, so only the failed accept and a
+closed socket count as a loss, and `stop` stops it before it closes the listener.
+`_attest` caches one
 peer lookup per transport (`_ATTESTED`, re-checked against `recorded_engines()`
 on every request), runs at most `_ATTEST_CONCURRENCY` lookups at once (a
 connection past the cap waits for a slot) and gives the slot wait and the lookup
