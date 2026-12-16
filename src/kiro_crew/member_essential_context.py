@@ -726,6 +726,7 @@ def _matches(
     confined: bool = False,
     outside: list[Path] | None = None,
     over_cap: list[Path] | None = None,
+    follow_inside: bool = False,
 ) -> list[Path]:
     """Expand a declared glob with bounded directory work and no link traversal.
 
@@ -749,6 +750,10 @@ def _matches(
     target that is managed memory state still refuses, and so does a link the
     screen refuses or that stays inside *root* under a glob that does not leave it
     out.
+
+    With *follow_inside* (a non-steering declared glob), a link that would refuse
+    is followed when its target stays inside *root*, as kiro-cli follows AIM's
+    ``~/.aim/packages/<Pkg>/current``; matches carry the resolved spelling.
 
     A glob-free *pattern* naming a path that does not exist is appended to
     *missing*, when given, and matches nothing -- kiro-cli skips an absent
@@ -797,6 +802,18 @@ def _matches(
         outside.append(link)
         return True
 
+    def _followed(link: Path) -> Path | None:
+        """*link*'s real target if *follow_inside* and it stays in *root*; managed raises."""
+        if not follow_inside:
+            return None
+        target = validate_file_path(str(link))
+        if target is None or not Path(target).is_relative_to(admitted_root):
+            return None
+        if Path(target).suffix.lower() != link.suffix.lower() and not Path(target).is_dir():
+            return None  # A suffix filter on the match would drop it silently.
+        _refuse_managed_source(Path(target))
+        return Path(target)
+
     if not any(c in pattern for c in "*?["):
         path = admitted_root / pattern
         if missing is not None and _is_absent(path, admitted_root):
@@ -832,9 +849,12 @@ def _matches(
                     continue
                 if _left_out_outside(path):
                     continue
-                raise MemberEssentialContextError(
-                    f"Essential source {path}: linked document or directory"
-                )
+                followed = _followed(path)
+                if followed is None:
+                    raise MemberEssentialContextError(
+                        f"Essential source {path}: linked document or directory"
+                    )
+                path = followed
             if offset + 1 < len(pieces):
                 pending.append((path, offset + 1))
             elif path.is_file():
@@ -900,10 +920,16 @@ def _matches(
                             continue
                         if _left_out_outside(path):
                             continue
-                        raise MemberEssentialContextError(
-                            f"Essential source {path}: linked document or directory"
-                        )
-                    if entry.is_dir(follow_symlinks=False):
+                        followed = _followed(path)
+                        if followed is None:
+                            raise MemberEssentialContextError(
+                                f"Essential source {path}: linked document or directory"
+                            )
+                        # Resolved, so probing the target follows no link.
+                        path, entry_is_dir = followed, followed.is_dir()
+                    else:
+                        entry_is_dir = entry.is_dir(follow_symlinks=False)
+                    if entry_is_dir:
                         if component == "**" or offset + 1 < len(pieces):
                             pending.append((path, offset if component == "**" else offset + 1))
                     elif offset == len(pieces) - 1:
@@ -1657,8 +1683,9 @@ def _resource_paths(
     link that stays inside its root out and name it there, as the implicit steering
     scan does. A relative steering glob names a link that leaves its root there too,
     unless the screen refuses its target or the target is managed state (see
-    *outside* in :func:`_matches`). A link under any other relative glob still
-    refuses, as it does for a caller that passes none.
+    *outside* in :func:`_matches`). Any other glob follows a link whose target
+    stays inside its root (*follow_inside* in :func:`_matches`); a relative one
+    still refuses a link that leaves it.
 
     A caller that passes *outside* has an ABSOLUTE declaration leave out a link
     whose target resolves outside its root and name it there (see
@@ -1692,6 +1719,7 @@ def _resource_paths(
             confined=True,
             outside=escaping,
             over_cap=over_cap if steering_glob else None,
+            follow_inside=not steering_glob,
         ):
             wanted = not markdown_only or match.suffix.lower() == ".md"
             if wanted and (match, root) not in paths:
