@@ -35,7 +35,7 @@ export function useExternalPrefillReviewDialog(activeSlot: string | null): React
   const [held, setHeld] = useState<{ slot: string; run: () => unknown; text: string } | null>(null)
   const open = marked && held !== null && held.slot === activeSlot
   const heldRef = useRef(held); heldRef.current = held
-  // When the dialog opened or the window last regained focus. Submit is ignored
+  // When the dialog last showed or the window last regained focus. Submit is ignored
   // for CONFIRM_DEAD_TIME_MS after it, so the click that opened the dialog cannot
   // be followed by a click on Submit before anyone read the prompt.
   const armedAt = useRef(0)
@@ -50,6 +50,8 @@ export function useExternalPrefillReviewDialog(activeSlot: string | null): React
 
   useEffect(() => {
     if (!open) return
+    // The dialog is showing again, e.g. back from another session with the send still held.
+    armedAt.current = Date.now()
     const rearm = () => { armedAt.current = Date.now() }
     window.addEventListener('focus', rearm)
     return () => window.removeEventListener('focus', rearm)

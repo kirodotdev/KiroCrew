@@ -5,7 +5,7 @@
  * sends on the first press, as before.
  */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { render, act, waitFor, screen, fireEvent, within, cleanup } from '@testing-library/react'
 import type { RootState } from '../store'
 import { Provider } from 'react-redux'
@@ -463,6 +463,30 @@ describe('useExternalPrefillReviewDialog', () => {
     await act(async () => { fireEvent.click(footerButton('Submit')) })
     await waitFor(() => expect(run).toHaveBeenCalledTimes(1))
     expect(isExternalPrefill('slot-1')).toBe(false)
+  })
+
+  it('restarts the arm delay when a held dialog comes back after a session switch', async () => {
+    markExternalPrefill('slot-1')
+    const run = vi.fn(() => true)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    function Harness() {
+      const [slot, setSlot] = useState('slot-1')
+      const reviewDialog = useExternalPrefillReviewDialog(slot)
+      const press = () => { if (passExternalPrefillReview(['slot-1'], run)) run() }
+      return <><button onClick={press}>press send</button><button onClick={() => setSlot(s => (s === 'slot-1' ? 'slot-2' : 'slot-1'))}>switch</button>{reviewDialog}</>
+    }
+    render(<Harness />)
+    await act(async () => { fireEvent.click(screen.getByText('press send')) })
+    await act(async () => { fireEvent.click(screen.getByText('switch')) })
+    await waitFor(() => expect(dialog()).toBeNull())
+    // Long after the first open, the person returns; the dialog shows again.
+    clock.mockReturnValue(1_000 + 10 * CONFIRM_DEAD_TIME_MS)
+    await act(async () => { fireEvent.click(screen.getByText('switch')) })
+    await act(async () => { fireEvent.click(footerButton('Submit')) })
+    expect(run).not.toHaveBeenCalled()
+    clock.mockReturnValue(1_000 + 11 * CONFIRM_DEAD_TIME_MS)
+    await act(async () => { fireEvent.click(footerButton('Submit')) })
+    await waitFor(() => expect(run).toHaveBeenCalledTimes(1))
   })
 
   it('refuses a marked send when no dialog is mounted to ask', () => {
