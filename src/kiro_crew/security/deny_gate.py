@@ -891,20 +891,29 @@ def is_denied(
         _emit_deny_event(tool_name, _DEPTH_REFUSAL, lower)
         return _reason(_DEPTH_REFUSAL, _DEPTH_NOTE)
     # On Windows PowerShell ends a statement at a lone carriage return; each statement
-    # is judged alone too, which can only add a refusal. A POSIX shell joins them.
+    # is judged alone too, which can only add a refusal. A POSIX shell joins them. The
+    # statements are judged unaudited, so the audit names only the command as submitted.
     if "\r" in tool_name and not posix_shell:
-        for statement in _submodule("shell_normalizer_line_ends")._powershell_statements(tool_name):
-            refused = is_denied(
-                statement,
-                extra_patterns,
-                denied_regexes=denied_regexes,
-                reason_notes=reason_notes,
-                waived=waived,
-                rm_floor=rm_floor,
-                posix_shell=posix_shell,
-            )
-            if refused is not None:
-                return refused
+        refused, muted = None, _AUDIT_MUTED.set(True)
+        try:
+            for statement in _submodule("shell_normalizer_line_ends")._powershell_statements(
+                tool_name
+            ):
+                refused = is_denied(
+                    statement,
+                    extra_patterns,
+                    denied_regexes=denied_regexes,
+                    reason_notes=reason_notes,
+                    waived=waived,
+                    rm_floor=rm_floor,
+                )
+                if refused is not None:
+                    break
+        finally:
+            _AUDIT_MUTED.reset(muted)
+        if refused is not None:
+            _emit_deny_event(tool_name, refused.splitlines()[0], lower)
+            return refused
     if denied_regexes is None:
         denied_regexes = _rules.catalog_effective_denied()
     # Which entries are shipped-only, as the resolver recorded it. A list that

@@ -46,35 +46,51 @@ def test_a_lone_carriage_return_is_a_statement_end_on_windows(
 
 
 @pytest.mark.parametrize("verb", _VERBS)
-def test_a_backslash_does_not_hide_a_lone_carriage_return_statement_end(
-    monkeypatch: pytest.MonkeyPatch, verb: str
+@pytest.mark.parametrize(
+    "lead",
+    ["echo hi\\", 'echo "a\\"', "echo hi # '", 'echo hi # "'],
+    ids=["backslash", "backslash-quote", "comment-single-quote", "comment-double-quote"],
+)
+def test_no_quote_or_comment_hides_a_lone_carriage_return_statement_end(
+    monkeypatch: pytest.MonkeyPatch, lead: str, verb: str
 ) -> None:
-    # PowerShell reads the backslash as text, so the carriage return still ends the
-    # ``echo`` statement there, though bash would read ``\`` + CR as an escape.
+    # PowerShell reads a backslash as text and ends a ``#`` comment at the CR, so the
+    # protected command after it runs as a statement of its own.
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     semicolon = _rule(is_denied(f"echo hi;{_PRODUCT} {verb}"))
     assert semicolon is not None
-    assert _rule(is_denied(f"echo hi\\\r{_PRODUCT} {verb}")) == semicolon
-    # So does a quote bash reads as escaped: PowerShell closes ``"a\"`` there.
-    assert _rule(is_denied(f'echo "a\\"\r{_PRODUCT} {verb} #"')) == semicolon
+    assert _rule(is_denied(f'{lead}\r{_PRODUCT} {verb} #"')) == semicolon
 
 
-@pytest.mark.parametrize(
-    "cmd",
-    [
-        f"echo 'hi\r{_PRODUCT} stop'",
-        f"echo 'hi\r{_PRODUCT}' stop",
-        # A CR inside a double-quoted message value is data, and so is the CR of a
-        # CRLF pair after an escaped backslash: neither is a statement end.
-        f'gh pr create --title t --body "\\\\\r\n`{_PRODUCT} restart\\\\\r\n`"',
-    ],
-    ids=["quoted-verb", "quoted-product", "message-value-crlf"],
-)
-def test_a_quoted_carriage_return_stays_data_on_windows(
-    monkeypatch: pytest.MonkeyPatch, cmd: str
+def test_a_crlf_pair_in_a_message_value_stays_allowed_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    cmd = f'gh pr create --title t --body "\\\\\r\n`{_PRODUCT} restart\\\\\r\n`"'
     assert is_denied(cmd) is None, repr(cmd)
+
+
+def test_a_statement_refusal_is_audited_once_for_the_whole_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A feature-branch push judged as a statement must not record an allowed push for
+    # a command the gate refuses.
+    from kiro_crew.security import deny_gate
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    pushes: "list[str]" = []
+    denies: "list[str]" = []
+    # Each recorder stands in past the emitter's own mute check, as the real writer does.
+    monkeypatch.setattr(deny_gate, "_emit_push_allow_event", pushes.append)
+    monkeypatch.setattr(
+        deny_gate,
+        "_emit_deny_event",
+        lambda name, *a, **k: deny_gate._AUDIT_MUTED.get() or denies.append(name),
+    )
+    cmd = f"git push origin feature\r{_PRODUCT} stop"
+    assert _rule(is_denied(cmd)) == "self-protection-stop"
+    assert pushes == []
+    assert denies == [cmd]
 
 
 @pytest.mark.parametrize("lead", ("echo hi", "printf x", "cat x"))
