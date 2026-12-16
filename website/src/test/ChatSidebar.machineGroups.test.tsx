@@ -21,6 +21,7 @@ import { PREVIEW_INSTANCE_SESSIONS, PREVIEW_REMOTE_CREW_CHAT } from '../utils/pr
 import en from '../i18n/locales/en.json'
 import enManual from '../i18n/locales/en.manual.json'
 import { ApiError } from '../api/apiError'
+import { attachReport, consumeChatHandoff, installSoftNavigate } from '../utils/errorReport'
 
 const { instanceChatSlotsMock, listInstancesMock, chatFoldersMock, crewPeerFoldersMock } = vi.hoisted(() => ({
   instanceChatSlotsMock: vi.fn(),
@@ -453,10 +454,14 @@ describe('ChatSidebar – spaces inside a crew group', () => {
   it('lists the chats flat when the crew\'s folder read fails', async () => {
     // The error `crewPeerFolders` throws for a crew whose host went down while
     // the hub still calls it connected (#45230): thrown, not journaled, and
-    // said here in the crew's own group.
-    crewPeerFoldersMock.mockReset().mockRejectedValue(new ApiError(
+    // said here in the crew's own group, with its report pinned to it.
+    crewPeerFoldersMock.mockReset().mockRejectedValue(attachReport(new ApiError(
       503, 'peer down', JSON.stringify({ error: 'peer down', code: 'proxy_peer_not_connected' }),
-    ))
+    ), {
+      id: 'folders-refusal', at: 0, route: '/', source: 'api', message: 'peer down', status: 503,
+      code: 'proxy_peer_not_connected', endpoint: '/api/instances/inst-a/proxy/api/chat/folders',
+    }))
+    installSoftNavigate(() => {})
     renderSidebar()
     const group = await screen.findByTestId('crew-group-inst-a', {}, CHAIN_WAIT)
     await waitFor(() => expect(rowIn(group, 'SUB chat')).not.toBeNull(), CHAIN_WAIT)
@@ -466,6 +471,11 @@ describe('ChatSidebar – spaces inside a crew group', () => {
     const notice = within(group).getByTestId('crew-group-spaces-error-inst-a')
     expect(notice).toHaveTextContent('peer down')
     expect(notice).toHaveTextContent(S.crew_spaces_unavailable.replace('{{name}}', 'astro'))
+    // Its hand-off carries the folder read's own request and code.
+    fireEvent.click(within(notice).getByRole('button', { name: /ask the agent/i }))
+    const prompt = consumeChatHandoff()
+    expect(prompt).toContain('- Request: /api/instances/inst-a/proxy/api/chat/folders -> HTTP 503')
+    expect(prompt).toContain('- Code: proxy_peer_not_connected')
   })
 })
 
