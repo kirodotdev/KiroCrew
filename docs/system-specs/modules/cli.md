@@ -3808,7 +3808,9 @@ pins the contract.
     it asks for sudo itself; for the per-user unit, add it under `[Service]` in
     the reported `FragmentPath` and `systemctl --user daemon-reload`, never
     sudo). An answer with no such
-    property line makes no claim. It is read-only: nothing is rewritten and no
+    property line makes no claim, and neither does the placeholder
+    `RestartPreventExitStatus=[unprintable]`, which systemd v237 to v241 print
+    for this list whatever the unit sets. It is read-only: nothing is rewritten and no
     daemon-reload runs. Rewriting the unit in place is not done. A second read
     asks for the LOADED start-rate cap (`StartLimitBurst` plus
     `StartLimitIntervalUSec`, or 219's `StartLimitInterval` in raw

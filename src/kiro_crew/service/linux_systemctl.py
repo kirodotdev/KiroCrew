@@ -409,6 +409,12 @@ def _loaded_property(name: str, *, user: bool) -> str | None:
     ``--all`` so an unset property still prints as ``<name>=`` (empty) rather
     than being omitted, which keeps "not set" apart from "this systemctl did not
     answer".
+
+    ``[unprintable]`` is not a value either, and answers ``None`` like a missing
+    line: it is what ``--all`` prints for a property whose type this
+    ``systemctl`` cannot print. systemd v237 to v241 print it for the
+    ``(aiai)`` exit-status lists such as ``RestartPreventExitStatus``, whatever
+    the unit sets.
     """
     res = _systemctl(
         "show",
@@ -422,7 +428,8 @@ def _loaded_property(name: str, *, user: bool) -> str | None:
     for line in (res.stdout or "").splitlines():
         key, sep, value = line.partition("=")
         if sep and key.strip() == name:
-            return value.strip()
+            value = value.strip()
+            return None if value == "[unprintable]" else value
     return None
 
 
