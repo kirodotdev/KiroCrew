@@ -173,7 +173,9 @@ def load_distributed_policy(
 
     Order within the tier is cache-first-when-fresh, and that is a boot-latency
     decision as much as an availability one: a warm host must not make startup wait
-    on a network round trip it is about to make again in the background anyway.
+    on a network round trip it is about to make again in the background anyway. An
+    LTS build is the exception (:func:`_lts_boot_fetches_first`): its first load in a
+    signed-in process fetches, and the cache is only the outage fallback there.
 
     **This function is not called only at boot**, which is what the fetch window
     below exists for. ``load_security_policy`` is also re-run per app callback by
@@ -215,6 +217,7 @@ def load_distributed_policy(
     boot_only = dist.effective_refresh_interval() == 0 and central_ceiling_installed()
     fresh_enough = (
         cached is not None
+        and not _lts_boot_fetches_first()
         and (boot_only or cached.age_secs() < window)
         # Both declarations, tightest-wins: a bound set only in the published document
         # would otherwise be dropped at every restart, which is the case it exists for.
@@ -267,6 +270,22 @@ def load_distributed_policy(
         return outcome.ceiling
     _unavailable(dist, outcome.reason)  # raises under the fail-closed default
     return None
+
+
+def _lts_boot_fetches_first() -> bool:
+    """Must this load skip the cache shortcut and go to the control plane first?
+
+    True for the first load of a signed-in LTS process. On LTS the central policy is the
+    organisation's ceiling, but the cache sits in the account-writable data home and
+    nothing authenticates it, so a fresh copy there is not proof the control plane sent
+    it. The cache stays the fallback when the fetch fails, which keeps outage boots.
+    Later loads keep the shortcut, so the per-app-call re-read stays bounded.
+    """
+    if not _is_lts() or central_ceiling_installed():
+        return False
+    from kiro_crew.platform.enterprise_policy_fetch import pinned_scope
+
+    return bool(pinned_scope())
 
 
 def _load_cache_only(dist: PolicyDistribution) -> GovernanceCeiling:

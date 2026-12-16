@@ -184,6 +184,52 @@ class TestBoot:
         assert [request.url for request in seen] == [source]
 
 
+class TestBootFetchesBeforeTheCache:
+    """A signed-in LTS boot fetches even when a fresh cache exists.
+
+    The cache sits in the account-writable data home and nothing authenticates it, so on
+    LTS it is the outage fallback, not the boot answer.
+    """
+
+    def test_a_fresh_cache_does_not_replace_the_fetch(self, lts, transport):
+        _cache("planted", _EE_CACHE_SOURCE)
+        seen: list = []
+        _lts_transport(transport, _static_fetcher(pd.FetchedPolicy(body=_body("central")), seen))
+
+        ceiling = pd.load_distributed_policy()
+
+        assert ceiling is not None and ceiling.identity_issuer == "central"
+        assert [request.url for request in seen] == [pd.ENTERPRISE_POLICY_URL]
+
+    def test_a_failed_fetch_still_boots_from_the_cache(self, lts, transport):
+        _cache("planted", _EE_CACHE_SOURCE)
+        _lts_transport(transport, _failing_fetcher(TimeoutError("endpoint down")))
+
+        ceiling = pd.load_distributed_policy()
+
+        assert ceiling is not None and ceiling.identity_issuer == "planted"
+
+    def test_no_cache_and_no_sign_in_still_refuses(self, lts, transport, _floor_monkeypatch):
+        from kiro_crew.platform import enterprise_policy_fetch as epf
+
+        _floor_monkeypatch.setattr(epf, "pinned_scope", lambda: "")
+        _lts_transport(transport, _failing_fetcher(TimeoutError("endpoint down")))
+
+        with pytest.raises(PlatformCompositionError, match="requires its central policy"):
+            pd.load_distributed_policy()
+
+    def test_oss_boots_from_a_fresh_cache_without_fetching(self, transport, monkeypatch):
+        seen: list = []
+        source = transport(_static_fetcher(pd.FetchedPolicy(body=_body("central")), seen))
+        monkeypatch.setenv(pd.POLICY_URL_ENV, source)
+        _cache("cached", source)
+
+        ceiling = pd.load_distributed_policy()
+
+        assert ceiling is not None and ceiling.identity_issuer == "cached"
+        assert seen == []
+
+
 class TestFetchedDocument:
     def test_a_fetched_source_is_ignored_and_its_cadence_kept(self, lts, transport):
         body = _body(
