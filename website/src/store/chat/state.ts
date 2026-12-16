@@ -270,6 +270,11 @@ export interface ChatState {
    *  sets it. Read by `useAckCronNotesInView`: opening a cron run's chat is
    *  what marks its bell note read (#23564). */
   userOpen?: { key: string; seq: number; landed: boolean }
+  /** The last open that asked for its own session tab (`opensTab` on a switch
+   *  or a resume) and that request's id, set when the open takes the view. The
+   *  chat page honours it only while "Open Sessions in Their Own Tab" is on
+   *  (`useSessionTabs`). */
+  lastOwnTabOpen?: { slot: string; requestId: string } | null
   /** Bumped when a slot switch asks the chat page to leave Split View. */
   leaveSplitSeq?: number
   /** Forks started in this window that will open their child when they
