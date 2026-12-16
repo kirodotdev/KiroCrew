@@ -102,12 +102,40 @@ def diskpart_line_destroys(text: str) -> bool:
     shortcut: a ``/s`` script's file is not read, so ``diskpart /s wipe.txt`` is not
     refused; reading the file would need the gate to open files the agent names.
     """
-    # Only the pipeline diskpart is in: ``(echo a & echo clean) | diskpart`` keeps its ``&``.
-    for pipeline in re.split(r"&&|\|\||;|\n", text.lower()):
-        words = set(re.findall(r"[a-z]+", pipeline))
-        if "diskpart" in words and not _DISKPART_DESTRUCTIVE.isdisjoint(words):
-            return True
+    for chain in _split_command_chain(text.lower()):
+        stages = chain.split("|")
+        for at, stage in enumerate(stages):
+            if "diskpart" in _line_words(stage):
+                # Only what feeds diskpart's standard input, before it in the pipeline.
+                fed = _line_words(" ".join(stages[:at]))
+                if "help" not in fed and not _DISKPART_DESTRUCTIVE.isdisjoint(fed):
+                    return True
     return False
+
+
+def _line_words(text: str) -> "set[str]":
+    """The words of *text*; a hyphenated name (``format-list``) is one word."""
+    return set(re.findall(r"[a-z][a-z-]*", text))
+
+
+def _split_command_chain(text: str) -> "list[str]":
+    """*text* cut at ``&&``, ``||``, ``;``, a newline and a ``&`` outside parentheses.
+
+    ``(echo a & echo clean) | diskpart`` keeps the ``&`` its group runs.
+    """
+    pieces, depth, start, i = [], 0, 0, 0
+    while i < len(text):
+        ch = text[i]
+        depth += (ch == "(") - (ch == ")")
+        two = text[i : i + 2]
+        if two in ("&&", "||") or ch in ";\n" or (ch == "&" and depth <= 0):
+            pieces.append(text[start:i])
+            i += 2 if two in ("&&", "||") else 1
+            start = i
+            continue
+        i += 1
+    pieces.append(text[start:])
+    return pieces
 
 
 def _switch_words(args: "list[str]") -> "list[str]":
@@ -124,8 +152,8 @@ def _formats_a_drive(_program: str, args: "list[str]") -> bool:
     return any(_DRIVE.fullmatch(w) for w in _switch_words(args))
 
 
-def _any_call(_program: str, args: "list[str]") -> bool:
-    return "/?" not in _switch_words(args)
+def _any_call(_program: str, _args: "list[str]") -> bool:
+    return True
 
 
 def _wipes_free_space(_program: str, args: "list[str]") -> bool:
@@ -161,16 +189,27 @@ WINDOWS_LINE_TESTS: dict[str, Callable[[str], bool]] = {
     "local-destructive-win-diskpart": diskpart_line_destroys,
 }
 
+_ArgvTest = Callable[[str, "list[str]"], bool]
+
+
+def _unless_help(test: _ArgvTest) -> _ArgvTest:
+    """*test*, except that a call asking for help (``/?`` or ``-?``) only prints usage."""
+    return lambda program, args: "/?" not in _switch_words(args) and test(program, args)
+
+
 #: rule id -> (the program it is about, the test on that program's arguments).
-WINDOWS_PREDICATES: dict[str, tuple[str, Callable[[str, list[str]], bool]]] = {
-    "local-destructive-win-format": ("format", _formats_a_drive),
-    "local-destructive-win-diskpart": ("diskpart", _any_call),
-    "local-destructive-win-clear-disk": ("clear-disk", _any_call),
-    "local-destructive-win-format-volume": ("format-volume", _any_call),
-    "local-destructive-win-cipher-wipe": ("cipher", _wipes_free_space),
-    "local-destructive-win-vssadmin-delete": ("vssadmin", _deletes_shadows),
-    "local-destructive-win-wmic-shadowcopy-delete": ("wmic", _wmic_deletes_shadows),
-    "local-destructive-win-bcdedit-change": ("bcdedit", _changes_boot_store),
-    "local-destructive-win-icacls-system": ("icacls", _icacls_changes_system),
-    "local-destructive-win-takeown-system": ("takeown", _takeown_takes_system),
+WINDOWS_PREDICATES: dict[str, tuple[str, _ArgvTest]] = {
+    rule_id: (program, _unless_help(test))
+    for rule_id, program, test in (
+        ("local-destructive-win-format", "format", _formats_a_drive),
+        ("local-destructive-win-diskpart", "diskpart", _any_call),
+        ("local-destructive-win-clear-disk", "clear-disk", _any_call),
+        ("local-destructive-win-format-volume", "format-volume", _any_call),
+        ("local-destructive-win-cipher-wipe", "cipher", _wipes_free_space),
+        ("local-destructive-win-vssadmin-delete", "vssadmin", _deletes_shadows),
+        ("local-destructive-win-wmic-shadowcopy-delete", "wmic", _wmic_deletes_shadows),
+        ("local-destructive-win-bcdedit-change", "bcdedit", _changes_boot_store),
+        ("local-destructive-win-icacls-system", "icacls", _icacls_changes_system),
+        ("local-destructive-win-takeown-system", "takeown", _takeown_takes_system),
+    )
 }

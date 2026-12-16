@@ -717,7 +717,7 @@
     "id": "local-destructive-win-diskpart",
     "pattern": "diskpart <fed clean, format, delete or convert>",
     "category": "local-destructive",
-    "description": "Blocks diskpart when its command line names clean, format, delete or convert, which erase disks and partitions. A /s script file is not read."
+    "description": "Blocks diskpart when the text piped into it names clean, format, delete or convert, which erase disks and partitions. A /s script file is not read."
   },
   {
     "id": "local-destructive-win-clear-disk",

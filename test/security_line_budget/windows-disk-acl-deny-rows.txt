@@ -1,11 +1,12 @@
-+282
++321
 Ten built-in deny rows for the Windows tools with the effect of mkfs, dd and a
 system-folder chmod: format on a drive letter, diskpart fed a clean, format,
 delete or convert, Clear-Disk, Format-Volume, cipher /w, vssadmin delete, wmic
 shadowcopy delete, a bcdedit boot-store change, and icacls or takeown on C:\, a
 Program Files folder itself or the Windows folder. Seventy-seven lines are the
 rows in ``denied_rules_catalog``. The argv tests are in a new module,
-``argv_rules_windows`` (176 lines), and 29 net lines in ``argv_rules`` wire them
-in, read ``format.com`` as ``format``, read the line after ``cmd /c`` as a
-command, match these rows on a reading where a path's backslashes are
-separators, and run the diskpart row's test on the whole line.
+``argv_rules_windows`` (215 lines, including the reader of what a pipeline feeds
+diskpart), and 29 net lines in ``argv_rules`` wire them in, read ``format.com``
+as ``format``, read the line after ``cmd /c`` as a command, match these rows on
+a reading where a path's backslashes are separators, and run the diskpart row's
+test on the whole line.

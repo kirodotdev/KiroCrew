@@ -98,6 +98,13 @@ def test_destructive_windows_call_is_refused(cmd: str, rule: str) -> None:
         f"{_DP} /s list-volumes.txt",
         f"{_DP} /s wipe.txt",
         f"{_DP} /s list.txt && git branch --delete old",
+        f"echo list volume | {_DP} & git branch --delete old-feature",
+        f'"list volume" | {_DP} | Format-List',
+        f'cmd /c "echo list disk | {_DP} > disk-{_FMT}.txt"',
+        f"echo help clean | {_DP}",
+        # Help forms only print usage.
+        "bcdedit /? /createstore",
+        f"{_VSS} delete shadows /?",
         f"{_FMT} report.txt",
         # The name as data.
         f"echo {_FMT} C:",

@@ -1373,8 +1373,8 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         pattern="diskpart <fed clean, format, delete or convert>",
         category="local-destructive",
         description=(
-            "Blocks diskpart when its command line names clean, format, delete or convert, "
-            "which erase disks and partitions. A /s script file is not read."
+            "Blocks diskpart when the text piped into it names clean, format, delete or "
+            "convert, which erase disks and partitions. A /s script file is not read."
         ),
     ),
     DeniedCommandRule(
