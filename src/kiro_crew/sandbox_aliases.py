@@ -1198,7 +1198,7 @@ def credential_directory_member(info: os.stat_result, path: str) -> bool:
                 try:
                     member = os.lstat(os.path.join(dirpath, name))
                 except FileNotFoundError:
-                    continue  # removed since the listing: no longer a name in the directory
+                    continue  # removed since the listing, so not a name in the directory
                 except (OSError, ValueError):
                     return True
                 if (member.st_dev, member.st_ino) == wanted:
