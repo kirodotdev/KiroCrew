@@ -1,4 +1,4 @@
-"""A kept channel attachment carries the Windows internet-zone mark (#52052).
+"""A kept channel attachment carries the Windows internet-zone mark.
 
 Off Windows, ``open("<path>:Zone.Identifier")`` names a sibling file, so the
 same read proves the write on every host: an alternate stream on NTFS, a plain
