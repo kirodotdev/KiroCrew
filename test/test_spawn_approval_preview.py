@@ -24,6 +24,7 @@ from kiro_crew.subagent_manager.admission.spawn_preview import (
     TASK_HIDDEN,
     spawn_approval_reason,
 )
+from kiro_crew.testing.wait import await_until
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory")
 
@@ -109,7 +110,7 @@ async def test_the_gate_hands_the_marked_reason_to_the_approval_callback():
     mgr = _manager(_deny)
     info = mgr.spawn(LONG_TASK, parent_session_key="dashboard:chat-7")
     assert info is not None
-    await asyncio.wait_for(entered.wait(), timeout=10)
+    await await_until(entered, what="the approval callback")
     assert seen == [spawn_approval_reason(LONG_TASK)]
     assert " … [+" in seen[0]
     assert info.task == LONG_TASK, "the sub-agent's task is unchanged"
