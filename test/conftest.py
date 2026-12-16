@@ -507,6 +507,9 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_spawn_guard_locks,
     _fresh_telegram_approval_nonces,
 )
+from conftest_resets_diag import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_diag_ondemand_baseline,
+)
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
