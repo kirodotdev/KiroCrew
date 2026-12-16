@@ -219,6 +219,13 @@ class TestBootFetchesBeforeTheCache:
         assert ceiling is not None and ceiling.identity_issuer == "central"
         assert [(request.etag, request.last_modified) for request in seen] == [("", "")]
 
+    def test_unchanged_to_an_unconditional_fetch_does_not_install_the_cache(self, lts, transport):
+        _cache("planted", _EE_CACHE_SOURCE, etag="real-etag")
+        _lts_transport(transport, _static_fetcher(pd.FetchedPolicy(body=b"", not_modified=True)))
+
+        with pytest.raises(PlatformCompositionError, match="requires its central policy"):
+            pd.load_distributed_policy()
+
     def test_a_copy_written_during_the_boot_fetch_is_not_adopted(self, lts, transport):
         """The lost-swap handoff must not hand the boot to bytes the control plane never sent."""
         _cache("stale", _EE_CACHE_SOURCE)
