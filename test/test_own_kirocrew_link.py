@@ -610,13 +610,41 @@ class TestTheWindowsExeEntry:
         assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd"]
 
     def test_a_launcher_that_cannot_start_leaves_the_cmd(self, forwarder_dir) -> None:
-        """Its ``--version`` run fails to start (blocked, say), so the ``.cmd`` stays alone."""
+        """Its ``--version`` run fails to start (blocked, say), so the ``.cmd`` stays the entry."""
         forwarder_dir.mkdir(parents=True)
         (forwarder_dir / "kirocrew.cmd").write_bytes(b"@echo today\r\n")
 
         own_mod.replace_windows_exe(forwarder_dir / "kirocrew.exe", b"not a launcher")
 
-        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd"]
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd", "kirocrew.exe.refused"]
+
+    def test_a_refused_launcher_is_not_started_again_until_it_or_the_version_changes(
+        self, forwarder_dir, monkeypatch, inline_jobs
+    ) -> None:
+        """Windows refuses the same bytes again, and each refused start is one more block notice."""
+        target = r"C:\install\Scripts\kirocrew.cmd"
+        starts: list[Path] = []
+
+        def _refused(launcher: Path) -> bool:
+            starts.append(launcher)
+            raise PermissionError(1, "blocked by an application control policy")
+
+        monkeypatch.setattr(own_mod, "_prints_this_version", _refused)
+        monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: b"STUB")
+        for _ in range(3):
+            agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+
+        assert len(starts) == 1
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd", "kirocrew.exe.refused"]
+
+        monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: b"OTHER")
+        agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+        monkeypatch.setattr("kiro_crew.version_line", lambda: "kirocrew 99.0.0")
+        agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+        agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+
+        assert len(starts) == 3
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd", "kirocrew.exe.refused"]
 
     def test_the_stub_is_read_from_this_prefix_never_from_sys_path(
         self, tmp_path, monkeypatch, real_exe_stub

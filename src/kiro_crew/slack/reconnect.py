@@ -132,9 +132,14 @@ async def _team_of(client: Any) -> str:
 
 async def probe_workspace(bot_token: str) -> str:
     """The ``team_id`` *bot_token* authenticates to. Raises on any failure."""
-    from kiro_crew.slack.web_api import async_web_client
+    from kiro_crew.slack.web_api import async_web_client, system_proxy_off_loop
 
-    return await _team_of(async_web_client(bot_token, timeout=int(_WORKSPACE_PROBE_TIMEOUT_SECS)))
+    client = async_web_client(
+        bot_token,
+        timeout=int(_WORKSPACE_PROBE_TIMEOUT_SECS),
+        proxy=await system_proxy_off_loop(),
+    )
+    return await _team_of(client)
 
 
 #: Slack errors that say a bot token never authenticated to any workspace. A
@@ -594,7 +599,9 @@ async def _bring_up(
     # The Web API client stays unpublished (orch.slack is None since the
     # close) until the workspace gate and the transport policy both admit
     # it, so no sender can reach a workspace the gate has not checked.
-    client = RealSlackClient(orch._bot_token)
+    from kiro_crew.slack.web_api import system_proxy_off_loop
+
+    client = RealSlackClient(orch._bot_token, proxy=await system_proxy_off_loop())
     # circular import: dashboard.handlers imports the gateway at module load
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
 

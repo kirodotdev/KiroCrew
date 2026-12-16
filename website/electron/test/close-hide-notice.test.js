@@ -320,7 +320,12 @@ test("the wiring builds the tray menu from its handlers and the gateway state", 
 
 test("main.js rebuilds the tray menu on every change the supervisor announces", () => {
   const main = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
-  assert.match(main, /onOwnedGatewayChange: \(\) => windows\?\.refreshTrayMenu\(\),/);
+  // The desktop agent re-checks the same change: its tray items and its
+  // shortcut follow whether this app runs the gateway.
+  assert.match(
+    main,
+    /onOwnedGatewayChange: \(\) => \{ windows\?\.refreshTrayMenu\(\); void desktopAgent\?\.refresh\(\); \},/,
+  );
   // The notice click waits for the main dashboard's navigate-ready ack.
   // One navigate-ready handler feeds both the deep links and the notice click.
   assert.equal(main.split("installNavigateReady({").length - 1, 1, "a single navigate-ready registration");

@@ -225,6 +225,7 @@
   "windows_acl",
   "windows_documents_dir",
   "windows_powershell_profile_paths",
+  "windows_process_image_path",
   "windows_tree_cleanup_pending"
  ],
  "note": "Public names of src/kiro_crew/platform_compat.py before it is split into its platform_compat_* owners; each still resolves through kiro_crew.platform_compat.",

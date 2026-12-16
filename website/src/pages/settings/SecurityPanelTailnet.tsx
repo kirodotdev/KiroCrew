@@ -14,6 +14,7 @@ import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
 import { fmtTimeNumeric, joinSentences } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
+import TruncatedText from '../../components/TruncatedText'
 import { copyToClipboard } from '../../utils/clipboard'
 import { CODE_BASE, StatusChip } from './SecurityPanelPosture'
 
@@ -186,8 +187,8 @@ export function TailnetOriginCard() {
             {i18nT('pages.settings.securityPanel.tailnet_origin_label')}
           </div>
           <div className="flex items-center gap-2 mt-1 flex-wrap">
-            <code className="flex-1 min-w-0 truncate text-[13px] font-mono text-text-strong select-all" title={data.origin}>
-              {data.origin}
+            <code className="flex min-w-0 flex-1">
+              <TruncatedText full={data.origin} className="min-w-0 text-[13px] font-mono text-text-strong select-all" />
             </code>
             <Btn
               // Acknowledge only on RESOLUTION. Setting "Copied" synchronously

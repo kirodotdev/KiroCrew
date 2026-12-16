@@ -27,6 +27,7 @@ import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
 import { NOTIFICATION_DND_KEY } from '../useNotificationDnd'
+import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
 import { emitArtifactDeleted } from './browserEvents'
 import type { FrameData } from './frames'
@@ -152,6 +153,10 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   // A failed chat Connect card's status row follows the agent backend and the
   // MCP sign-in by Kiro Crew preview; every refresh frame re-reads it (`ConnectionNoSignInNotice`).
   { queryKey: ['connections-status', 'crew-sign-in-row'] },
+  // A turn can register a hook through an agent tool, and the Bot editor's webhook
+  // pane and count read the payload's contexts with an infinite stale time. Prefix
+  // match on purpose: the page, the settings summary and the editor share it.
+  { queryKey: ['webhooks'] },
   ...ARTIFACT_TARGETS,
   MCP_SERVERS_TARGET,
 ]
@@ -428,6 +433,8 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['security-posture'] })
   queryClient.invalidateQueries({ queryKey: ['mcp-tool-grants'] })
   queryClient.invalidateQueries({ queryKey: TITLE_PROMPT_QUERY_KEY })
+  // A turn that ended while it was down may have registered a hook the webhook panes list.
+  queryClient.invalidateQueries({ queryKey: ['webhooks'] })
   // And an `mcp_servers` frame from a probe that finished while the socket was
   // down, such as the one a gateway restart runs.
   queryClient.invalidateQueries(MCP_SERVERS_TARGET)
@@ -466,6 +473,10 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['chat-threads'] })
   // A guide frame missed while the socket was down is recovered by re-reading.
   queryClient.invalidateQueries({ queryKey: GUIDE_PENDING_QUERY_KEY })
+  // The desktop agent's State is read once and then moved only by
+  // `desktop_agent_state` frames, so a run that ended or paused while the
+  // socket was down would leave the panel showing it live.
+  queryClient.invalidateQueries({ queryKey: DESKTOP_AGENT_STATE_QUERY_KEY })
   // Same for a change-card frame: every slot's cards are re-read.
   queryClient.invalidateQueries({ queryKey: CHANGE_CARDS_QUERY_PREFIX })
   // An open Dashboard tab is moved by `dashboard_fields`, `member_projection` and

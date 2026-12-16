@@ -76,6 +76,31 @@ export class CrewApiError extends Error {
 }
 
 /**
+ * A chat stream that closed before its turn's terminal event (response.completed,
+ * response.failed or response.incomplete): the reply it carried is cut off. The
+ * server closes a stream that way when the chat leaves the list or the credential
+ * fails its check. Resume with `responseId` and `startingAfter: sequenceNumber`.
+ */
+export class StreamClosedError extends Error {
+  /** The Response id of this run, when the stream named it or the caller passed it. */
+  readonly responseId: string | undefined;
+  /** The sequence_number of the last event read, when any was. */
+  readonly sequenceNumber: number | undefined;
+
+  constructor(responseId: string | undefined, sequenceNumber: number | undefined) {
+    super(
+      'the chat stream closed before the turn ended' +
+        (responseId ? ` (response ${responseId}, after event ${sequenceNumber ?? 'none'})` : ''),
+    );
+    this.name = 'StreamClosedError';
+    this.responseId = responseId;
+    this.sequenceNumber = sequenceNumber;
+  }
+}
+
+const TERMINAL_EVENTS = new Set(['response.completed', 'response.failed', 'response.incomplete']);
+
+/**
  * The data of a generated call, or a thrown CrewApiError.
  *
  * Generated functions return `{ data, error, response }` and never throw on a
@@ -109,6 +134,8 @@ export interface Crew {
   resumeResponse(responseId: string, options?: StreamOptions & { startingAfter?: number }): AsyncGenerator<ResponseStreamEvent>;
   /** GET /v1/crew/events as an event stream. Pass the last `seq` you handled as `since` to resume. */
   streamEvents(options?: StreamOptions & { conversation?: string; bot?: string[]; since?: number }): AsyncGenerator<CrewEvent>;
+  /** Follow a chat's running turn (owner only); resume with responseId and startingAfter. */
+  streamChat(chatId: string, options?: StreamOptions & { responseId?: string; startingAfter?: number }): AsyncGenerator<ResponseStreamEvent>;
 }
 
 export function createCrew(options: CrewOptions = {}): Crew {
@@ -212,6 +239,25 @@ export function createCrew(options: CrewOptions = {}): Crew {
         undefined,
         stream,
       ),
+    streamChat: async function* (chatId, stream) {
+      let responseId = stream?.responseId;
+      let sequenceNumber = stream?.startingAfter;
+      let ended = false;
+      for await (const event of sse<ResponseStreamEvent>(
+        'GET',
+        `/v1/crew/chats/${encodeURIComponent(chatId)}/stream`,
+        { response_id: stream?.responseId, starting_after: stream?.startingAfter },
+        undefined,
+        stream,
+      )) {
+        responseId = event.response?.id ?? responseId;
+        sequenceNumber = event.sequence_number ?? sequenceNumber;
+        ended ||= TERMINAL_EVENTS.has(event.type);
+        yield event;
+        if (ended) return;
+      }
+      if (!ended) throw new StreamClosedError(responseId, sequenceNumber);
+    },
     streamEvents: (stream) =>
       sse(
         'GET',

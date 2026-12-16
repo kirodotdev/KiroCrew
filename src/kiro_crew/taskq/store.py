@@ -58,6 +58,7 @@ from . import migrate
 from . import store_events as _store_events
 from . import store_reads as _store_reads
 from . import store_waits as _store_waits
+from . import store_wal as _store_wal
 from . import store_work as _store_work
 from .model import ADOPTED_RESUME_EVENT  # noqa: F401
 from .model import RUNNING  # noqa: F401
@@ -92,6 +93,7 @@ from .store_vocab import (
     _typed_read,
 )
 from .store_waits import _SQL_WAITING  # noqa: F401
+from .store_wal import reopen_where_wal_was_deleted  # noqa: F401
 from .store_work import WorkRow  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -108,6 +110,7 @@ _STORE_OWNERS = (
     "kiro_crew.taskq.store_waits",
     "kiro_crew.taskq.store_reads",
     "kiro_crew.taskq.store_work",
+    "kiro_crew.taskq.store_wal",
 )
 
 #: Default bound on the in-memory dispatch window (``agent.task_dispatch_window``).
@@ -374,6 +377,9 @@ class TaskStore:
         self._incarnation = uuid.uuid4().hex
         self._previous_incarnation: str | None = None
         self._journal_mode = "wal"
+        #: The path SQLite opened and (st_dev, st_ino) of the -wal and -shm beside it, or
+        #: None when the file is not in WAL or the store is closed (``store_wal``).
+        self._wal_files: tuple[str, tuple[tuple[int, int] | None, ...]] | None = None
         #: A diagnostic reader (``kirocrew doctor``) never records itself as the
         #: store's incarnation, so the gateway's own reconcile bookkeeping is
         #: untouched by someone merely looking.
@@ -509,6 +515,7 @@ class TaskStore:
                     raise TaskStoreUnavailable(
                         f"task store {self._path} is corrupt after quarantine: {again}"
                     ) from again
+            self._note_wal_files(self._conn)
             self._load_unstarted_ids(self._conn)
             return self
 
@@ -710,6 +717,7 @@ class TaskStore:
 
     def close(self) -> None:
         with self._lock:
+            self._wal_files = None
             if self._conn is not None:
                 try:
                     self._conn.close()
@@ -1587,6 +1595,11 @@ class TaskStore:
     children_of: Callable[..., Any] = _store_waits.children_of
     waiting_rows: Callable[..., Any] = _store_waits.waiting_rows
     orphaned_children: Callable[..., Any] = _store_waits.orphaned_children
+
+    # The -wal and -shm check: ``kiro_crew.taskq.store_wal``.
+    _note_wal_files = _store_wal._note_wal_files
+    _drop_connection = _store_wal._drop_connection
+    _reopen_on_disk = _store_wal._reopen_on_disk
 
     # Accepted-work admission rows: ``kiro_crew.taskq.store_work``.
     work_insert_or_get = _store_work.work_insert_or_get

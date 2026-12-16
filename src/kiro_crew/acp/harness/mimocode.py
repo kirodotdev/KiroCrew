@@ -137,8 +137,9 @@ def _apply_mimocode_env(env: dict[str, str], *, disable_project_config: bool = T
     SETS the flag when disabling and never pops it; the flag is deliberately NOT in
     :data:`_MIMOCODE_PINNED_ENV`, so the pin loop cannot overwrite the operator's value.)
     """
-    for name in _MIMOCODE_STRIPPED_ENV:
-        env.pop(name, None)
+    # Exact on POSIX, case-folded on Windows, where any spelling reaches the child.
+    for key in [k for k in env if platform_compat.env_key_allowed(k, _MIMOCODE_STRIPPED_ENV)]:
+        del env[key]
     for name, value in _MIMOCODE_PINNED_ENV:
         env[name] = value
     if disable_project_config:

@@ -11,7 +11,6 @@ import { useAppDispatch, useAppSelector, type RootState } from '../../store'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent } from '../../components/ui/dropdown-menu'
 import { ContextMenuStableTrigger, ContextMenuContent } from '../../components/ui/context-menu'
 import { offlineProps } from '../../utils/offline'
-import { useGatewayConnecting } from '../../hooks/useConnected'
 import { sessionRefBlockReason } from '../../utils/sessionRefs'
 import { OfflineReasonRow } from '../../components/OfflineMenuReason'
 import { crewOf } from '../../hooks/useInstanceSessions'
@@ -301,7 +300,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       : i18nT('pages.chatSidebar.release_locally_hint_generic'))
     : conductor && conductor.childCount > 0 ? i18nT('pages.chatSidebar.close_keeps_children_hint') : undefined
   const {
-    connected, mode, isMobile, compactSessionCards, colorMode, defaultAgent, installedAgents, memoryRows, tagById, paletteColors, boost, boostFor,
+    connected, gatewayConnecting, mode, isMobile, compactSessionCards, colorMode, defaultAgent, installedAgents, memoryRows, tagById, paletteColors, boost, boostFor,
     recentTintCount, dragInFlight, activeDraggedKey, activeDraggedPinnedIndex, activeDraggedDrawnIndex, manualSort,
     guideOnRowControl, showUnreadDot, expandLinkedItems, manualReorderOff,
   } = view.shell
@@ -355,10 +354,9 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
   // peer row never reads slot-scoped LOCAL state under its raw key (the gateways do
   // not share a key namespace, and deterministic keys can be byte-identical).
   const localSlotKey = view.localKey
-  // memo() skips the provider repaint, so the row follows catalog loads, the keyboard layout and the first socket itself.
+  // memo() skips the provider repaint, so the row follows catalog loads and the keyboard layout itself.
   const langGen = useLanguageGeneration()
   useKeyboardLayout()
-  const gatewayConnecting = useGatewayConnecting()
   const dispatch = useAppDispatch()
   const ime = useImeGuard()
   const simplifiedToolNames = useSimplifiedToolNames()
@@ -1875,7 +1873,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   onRename handler) so users can edit or drop it when they rename.
                   A separate ↳ glyph also double-stacked into "↳↳ Fork of …". */}
               {renamingHere ? (
-                <textarea ref={renameInputRef} rows={1} className={`w-full bg-bg-elevated border border-accent rounded px-1 py-0 ${ROW_TITLE_CLS} text-text-strong outline-hidden select-text resize-none block overflow-hidden focus-ring`} value={renameValue} onChange={e => onRenameChange(e.target.value)} {...ime.bindEnter<HTMLTextAreaElement>({ onEnter: () => { slotRenameEnterRef.current = true; (document.activeElement as HTMLTextAreaElement)?.blur() }, onEscape: onRenameCancel, onBlur: () => onRenameCommit(s.key, renameValue) })} onMouseDown={e => e.stopPropagation()} />
+                <textarea dir="auto" style={{ unicodeBidi: 'plaintext' }} ref={renameInputRef} rows={1} className={`w-full bg-bg-elevated border border-accent rounded px-1 py-0 ${ROW_TITLE_CLS} text-text-strong outline-hidden select-text resize-none block overflow-hidden focus-ring`} value={renameValue} onChange={e => onRenameChange(e.target.value)} {...ime.bindEnter<HTMLTextAreaElement>({ onEnter: () => { slotRenameEnterRef.current = true; (document.activeElement as HTMLTextAreaElement)?.blur() }, onEscape: onRenameCancel, onBlur: () => onRenameCommit(s.key, renameValue) })} onMouseDown={e => e.stopPropagation()} />
               ) : (
                 <>
                   {/* The live dot leads the name, where the eye lands when
@@ -1893,7 +1891,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   {titleGenerating && (
                     <Loader size={ROW_ICON_PX} className="lucide-inline mr-1 shrink-0 text-accent animate-spin" role="img" aria-label={i18nT('pages.chatPage.regenerating_title')} data-testid="row-title-generating" />
                   )}
-                  {shownTitle}
+                  <bdi dir="auto">{shownTitle}</bdi>
                 </>
               )}
             </div>

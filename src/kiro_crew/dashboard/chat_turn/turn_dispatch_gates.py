@@ -1156,8 +1156,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # The Crew API's ``chat.turn.started``, for the turn ``chat.turn.completed``
     # will end: queued in order, written off the loop, no suspension point. Imported
     # here: this function runs on ``chat_runner``'s globals.
-    from kiro_crew.dashboard import crew_api_chat_list_events
+    from kiro_crew.dashboard import crew_api_chat_list_events, crew_api_chat_stream
 
+    # The live turn stream's record first, so a reader told of the start finds it.
+    crew_api_chat_stream.open_turn(turn.state, slot, _crew_log_turn_no)
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
     # And the chat's own stream's ``turn.started``, when a caller opened it.
     from kiro_crew.dashboard import crew_api_chat_events

@@ -846,7 +846,8 @@ def config_dir() -> Path:
     if p is not None:
         # 0o700 at creation: the home is owner-only from the moment it exists,
         # not only after ``ensure_data_home`` tightens it. Applies to the leaf
-        # only -- missing parents are not the data home and keep their default.
+        # only -- an override's missing parents are the operator's layout and
+        # keep their default.
         p.mkdir(parents=True, exist_ok=True, mode=_HOME_CREATE_MODE)
         _config_dir_memo = (override_raw, _resolved_home, p)
         return p
@@ -856,7 +857,13 @@ def config_dir() -> Path:
             os.environ.get("KIROCREW_HOME"),
         )
     d = _resolve_default_home()
-    d.mkdir(parents=True, exist_ok=True, mode=_HOME_CREATE_MODE)  # as above
+    # Unlike an override, the missing parent here is ``~/.kiro``, which then
+    # holds the agent specs and ``mcp.json`` kiro-cli runs commands from, so it
+    # is born owner-only too. An existing ``~/.kiro`` keeps its mode. Imported
+    # here: this module imports no ``kiro_crew`` package at load.
+    from kiro_crew.owner_only_files import mkdirs_owner_only
+
+    mkdirs_owner_only(d)
     # Drop the recovery-pointer breadcrumb outside ~/.kiro/ (default path only).
     # Best-effort + idempotent; guarded so a breadcrumb failure never blocks the
     # data-home resolution the whole app depends on.
@@ -935,6 +942,20 @@ def peek_data_home() -> Path:
     if override is not None:
         return override
     return _resolved_home if _resolved_home is not None else _default_home()
+
+
+def data_home_display(*parts: str) -> str:
+    """A path under the data home, as an operator would type it (``~`` for home).
+
+    Read through :func:`peek_data_home`, so it follows ``KIROCREW_HOME`` and creates
+    nothing: a message that tells an operator which file to edit or read must name the
+    one that is used. With the default home this is ``~/.kiro/crew/<parts>``.
+    """
+    path = peek_data_home().joinpath(*parts)
+    try:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    except (ValueError, RuntimeError):
+        return str(path)
 
 
 def ensure_data_home() -> Path:

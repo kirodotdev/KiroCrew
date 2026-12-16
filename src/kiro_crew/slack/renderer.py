@@ -47,6 +47,7 @@ from kiro_crew.dashboard.turn_dispatch import tool_approval_timeout_secs
 from kiro_crew.messaging.approval import adoptable_reservation
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE, is_after_text_notice
+from kiro_crew.messaging.markup import strip_thinking_tags
 from kiro_crew.messaging.outbound_files import (
     OutboundFile,
     Rejection,
@@ -90,7 +91,6 @@ from kiro_crew.slack.format import (
     TRUNCATION_NOTICE,
     extract_options,
     is_wait_identity,
-    strip_thinking_tags,
 )
 from kiro_crew.slack.handler import (
     _APPROVAL_TIMEOUT,

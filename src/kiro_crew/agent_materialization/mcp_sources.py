@@ -443,7 +443,8 @@ def _merge_source_owned(
     source-owned modifier keys. Its command unit (``command``, ``args``, ``env``) is
     the edition's (seeded with the entry, ``command``/``args`` refreshed by
     ``_refresh_dynamic_fields``), so a global entry can neither replace its tool
-    surface nor switch its program, and the name never enters *replaced*.
+    surface nor switch its program, and the name never enters *replaced*. Every name is
+    passed so while the crew store cannot be read: it may declare one, so the launch waits.
 
     A name the config lacks is copied in, stamped :data:`COPIED_KEY` when *copied*. A stamped
     copy takes a remote launch whole (:func:`adopt_copied_launch`) unless *store_launches*.
@@ -839,7 +840,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 spec,
                 stale=_stale,
                 replaced=_replaced,
-                edition_owned=name in edition_names,
+                edition_owned=name in edition_names or not store_answered,
                 copied=True,
                 store_launches=_declares_server(kirocrew_mcp.get(name)),
             )
@@ -862,15 +863,14 @@ def merge_mcp_sources(config: dict) -> McpSources:
             if name not in managed_names:
                 if _declares_server(spec):
                     _unclaimed.discard(name)
-                # Copy (see note above) so the source dict stays pristine for
-                # the fallback-candidate lookup.
+                # Copy (see note above): the source dict stays pristine for the fallback lookup.
                 _merge_source_owned(
                     config.setdefault("mcpServers", {}),
                     name,
                     spec,
                     stale=_stale,
                     replaced=_replaced,
-                    edition_owned=name in edition_names,
+                    edition_owned=name in edition_names or not store_answered,
                     store_launches=_declares_server(kirocrew_mcp.get(name)),
                 )
                 if name in edition_names and mcp_entry_names_launch(spec):
@@ -928,9 +928,9 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 if answered and _declares_server(spec) and name in _unclaimed - edition_names:
                     for key in {"command", *_COMMAND_UNIT_KEYS, "url", "headers"}.difference(spec):
                         mcps[name].pop(key, None)
-                # mcps[name] is a private copy (globals were copied in above),
-                # so update() does not mutate any source dict.
-                mcps[name].update(own)
+                if name not in edition_names:  # no global url beside a store command, or back
+                    adopt_copied_launch(mcps[name], spec)
+                mcps[name].update(own)  # a private copy (globals were copied in above)
                 # An edition-supplied name keeps the env keys the edition ships:
                 # the store's own env keys win, but a same-named store entry
                 # must not drop the keys the server needs to run as shipped.

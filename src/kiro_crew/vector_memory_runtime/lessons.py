@@ -708,12 +708,10 @@ def has_any_lesson(store: VectorMemoryStore) -> bool:
     renders. The shared predicate keeps this check aligned with rendering.
 
     Selects only ``key`` and ``value_json``, never the embedding blobs. The key proves
-    whether a legacy in-band separator marks a clause.
+    whether a legacy in-band separator marks a clause. Read through the key index,
+    as recall's lesson rows are (:func:`_lesson_rows_sql`).
     """
-    rows = store._fetch_all_locked(
-        "SELECT key, value_json FROM semantic_memory "
-        "WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
-    )
+    rows = store._fetch_all_locked(_lesson_rows_sql(store, "key, value_json"))
     for row in rows:
         try:
             decoded = json.loads(row["value_json"])

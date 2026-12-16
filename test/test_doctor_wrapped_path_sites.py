@@ -61,6 +61,9 @@ _KEPT_WHOLE = {
     ("doctor_checks/confinement.py", "_doctor_masked_credential_aliases", "remedy"): (
         "the masked leaf and the data home its find command searches"
     ),
+    ("doctor_checks/confinement.py", "_doctor_sandbox_backend", "config_file"): (
+        "the data home's config.json"
+    ),
     ("doctor_checks/mcp.py", "_doctor_fork_edition_refs", "directory"): "the agents directory",
     ("doctor_checks/mcp.py", "_doctor_fork_edition_refs", "body"): "a request body to paste",
     ("doctor_checks/mcp.py", "_doctor_mcp_share_refused", "store"): "the launch approvals file",

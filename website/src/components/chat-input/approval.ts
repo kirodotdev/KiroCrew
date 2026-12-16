@@ -31,6 +31,7 @@ import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { COMMAND_WRAP } from './commandWrap'
 import { CommandFamily } from './commandFamily'
+import { attachUserScrollIntent } from '../../utils/searchScroll'
 
 /* The slot's approval chrome as state: the pending tool approval (its
    decision submit, the approval-mode discovery hint and nudge, the ghost
@@ -136,6 +137,24 @@ export const approvalRequestKey = (id: string | null | undefined, mid: string | 
  *  colour at the same half opacity as the held Trust beside it, so it reads as
  *  held too: a dimmed accent fill still read as live. */
 export const approvalPrimaryBtnClass = 'inline-flex items-center justify-center gap-1 px-3 py-1 rounded-md bg-accent border border-transparent text-accent-fg text-[12px] font-medium cursor-pointer font-body hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-transparent disabled:border-border disabled:text-text disabled:font-normal'
+
+/** The transcript scroller of the pane `el` sits in: the first `.chat-container`
+ *  under the nearest ancestor that holds one (the composer dock is its sibling). */
+function paneTranscript(el: HTMLElement | null): HTMLElement | null {
+  for (let n = el?.parentElement ?? null; n && n !== document.body; n = n.parentElement) {
+    const scroller = n.querySelector<HTMLElement>('.chat-container')
+    if (scroller) return scroller
+  }
+  return null
+}
+
+/** Whether folding the composer can move `scroller`'s rows: giving back the
+ *  dock's room only drops them while the transcript sits within that room (its
+ *  bottom padding) of its bottom. Scrolled further up, nothing moves. */
+function foldMovesRows(scroller: HTMLElement): boolean {
+  const room = parseFloat(getComputedStyle(scroller).paddingBottom) || 0
+  return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= room
+}
 
 export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch }: {
   slotId: string | null
@@ -424,10 +443,20 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     return () => clearTimeout(t)
   }, [approvalToolCallId])
 
+  // The ghost folds the composer away, and at the bottom of the transcript the
+  // rows drop by the room that frees, which can bring the tool row into view on
+  // its own. Hiding the ghost then would give the room back and lift the row out
+  // of view again, every frame. So a ghost that shows while the fold can move the
+  // rows is held (below, once the card's row is known) until the reader scrolls
+  // this pane's transcript or presses "Show in chat"; from then on the row coming
+  // into view hides it.
+  const ghostWanted = !pillVisible && ghostSettled
+  const [ghostHeld, setGhostHeld] = useState(false)
+
   // A first-use AWS card's text is the server's own (the account and role the
   // request resolved to), which no tool row shows: it is never folded away, so
   // the choices are not offered without it.
-  const showGhost = !!pendingApproval && (approvalMeta?.aws_first_use === '1' || (!pillVisible && ghostSettled))
+  const showGhost = !!pendingApproval && (approvalMeta?.aws_first_use === '1' || ((ghostWanted || ghostHeld) && ghostSettled))
 
   // Auto-dismiss the failure notice. Bounded lifetime keeps a transient
   // backend hiccup from leaving a permanent banner over the composer.
@@ -449,7 +478,9 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     setApprovalNotice(message)
   }, [])
   const showInChat = useCallback(() => {
-    if (approvalToolCallId) dispatch(openActivityToTool(approvalToolCallId))
+    if (!approvalToolCallId) return
+    setGhostHeld(false)
+    dispatch(openActivityToTool(approvalToolCallId))
   }, [approvalToolCallId, dispatch])
 
   // `withReceipt` false: the decision's standing effect was recorded elsewhere
@@ -618,6 +649,32 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalActionsRow.addEventListener(REJECT_APPROVAL_EVENT, rejectOnce)
     return () => approvalActionsRow.removeEventListener(REJECT_APPROVAL_EVENT, rejectOnce)
   }, [approvalActionsRow, handleApprovalAction])
+
+  useLayoutEffect(() => {
+    if (!ghostWanted) return
+    const scroller = paneTranscript(approvalActionsRow)
+    if (scroller && foldMovesRows(scroller)) setGhostHeld(true)
+  }, [ghostWanted, approvalActionsRow])
+  // Declared after the hold, so a new approval's commit clears it last.
+  useLayoutEffect(() => {
+    setGhostHeld(false)
+  }, [approvalToolCallId])
+
+  // The held ghost goes when the reader scrolls this pane's transcript: a wheel,
+  // a finger, a scrolling key or a grab on its scrollbar. Input anywhere else
+  // (the card's own command box, another pane, a plain press) moves nothing
+  // here, and neither does a downward input at the bottom, so those keep it:
+  // each release there would fold and unfold the composer once more.
+  useEffect(() => {
+    if (!ghostHeld) return
+    const scroller = paneTranscript(approvalActionsRow)
+    if (!scroller) return
+    return attachUserScrollIntent(scroller, (dir) => {
+      if (!dir) return
+      if (dir === 'down' && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1) return
+      setGhostHeld(false)
+    })
+  }, [ghostHeld, approvalActionsRow])
 
   return {
     pendingApproval, hasApproval, approvalId, approvalSubmitting, approvalPickerSignal, setApprovalPickerSignal,

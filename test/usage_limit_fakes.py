@@ -52,6 +52,8 @@ REQUEST_ID = "dev-fake-request"
 #: What the fake ``kiro-cli whoami --format json`` prints: an account with an e-mail,
 #: which the credit refresh needs before it publishes a reading.
 FAKE_WHOAMI = {"accountType": "BuilderId", "email": "dev-fake@example.com"}
+#: The user id the fake usage body names, the one the account panel offers to copy.
+FAKE_USER_ID = "d-0000000000.00000000-0000-0000-0000-dev0fake0000"
 
 
 def wire_reason(window: UsageWindow) -> str:
@@ -100,6 +102,8 @@ def usage_today(used: float = 120.5, plan: float = 1000.0) -> dict[str, Any]:
             }
         ],
         "subscriptionInfo": {"subscriptionTitle": "KIRO PRO"},
+        # The signed-in account, which the ARN-less read asks for (isEmailRequired).
+        "userInfo": {"email": FAKE_WHOAMI["email"], "userId": FAKE_USER_ID},
     }
 
 

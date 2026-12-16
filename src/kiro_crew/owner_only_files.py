@@ -212,11 +212,17 @@ def mkdirs_owner_only(path: str | os.PathLike[str]) -> None:
     of ``EEXIST`` for a directory that exists and is usable. On Windows no mode
     is passed: CPython maps a ``0o700`` ``mkdir`` there to a protected DACL that
     would cut the directory off from the data home's inheritable owner grant.
+    A ``link/..`` component is resolved by the kernel, as ``Path.mkdir`` does,
+    so the directory made is the one a later open of the same path reaches.
     """
     if not platform_compat.IS_POSIX:
         Path(path).mkdir(parents=True, exist_ok=True)
         return
-    target = os.path.abspath(os.fspath(path))
+    # Absolute WITHOUT normalising, as prepare_owner_only_sqlite does: ``abspath``
+    # folds ``link/..`` away lexically, so it would create a directory the
+    # caller's later open, resolved through the link, never reaches.
+    name = os.fspath(path)
+    target = name if os.path.isabs(name) else os.path.join(os.getcwd(), name)
     try:
         os.mkdir(target, OWNER_ONLY_DIR_MODE)
     except FileNotFoundError:

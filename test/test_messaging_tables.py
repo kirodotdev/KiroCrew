@@ -612,6 +612,31 @@ class TestStreamingContract:
                 if open_run(text[:start]) and tables.trailing_run_stays_open(text[:end], start):
                     assert open_run(text[:end]), (text[:start], text[start:end])
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            _PROVIDER_TABLE + "\n\nDone.\nA second line.\n\nA third.",
+            _PROVIDER_TABLE + "\nprose right below\nmore\n| a | b |\n|---|---|\n| 1 | 2 |\nend",
+            _PROVIDER_TABLE + "\n  \n\t\nafter blank-looking lines\nnext",
+            _PROVIDER_TABLE + "\r\n\r\nafter\r\nmore",
+            _PROVIDER_TABLE + "\n\n```\n| a | b |\n|---|---|\n```\nprose | with a pipe\nend",
+            _PROVIDER_TABLE + "\n\n<div>\n| a | b |\n|---|---|\n</div>\n\nend",
+            "Name | State\n--- | ---\nRow 1 | ok\nRow \nmore",
+            "prose\n> Note | caveat\n[OPTIONS: retry | cancel]\nlast",
+        ],
+    )
+    def test_a_growth_that_touches_no_run_is_appended_as_written(self, text: str) -> None:
+        # A streaming caller holding the rendering of a prefix keeps it, with the
+        # growth appended, for as long as the helper says the growth touches no run.
+        for start in range(1, len(text)):
+            for end in range(start + 1, min(start + 41, len(text) + 1)):
+                if not tables.growth_touches_no_run(text[:end], start):
+                    continue
+                for policy in (TABLE_POLICY_AUTO, TABLE_POLICY_CARDS):
+                    grown = render_tables(text[:end], policy=policy, final=False)
+                    held = render_tables(text[:start], policy=policy, final=False)
+                    assert grown == held + text[start:end], (text[:start], text[start:end])
+
 
 class TestContainerAndStreamingBoundaries:
     def test_an_unterminated_outer_pipe_less_row_keeps_the_table_pending(self) -> None:

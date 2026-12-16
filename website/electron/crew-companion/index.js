@@ -48,6 +48,7 @@ const {
   closePetWindow,
   petWindowCount,
   rearmBlankedCompanionWindows,
+  setOverlayContentProtection,
   setOverlayLogger,
   setOverlayTarget,
   registerOverlayIpc,
@@ -535,6 +536,8 @@ module.exports = {
   shutdownCrewCompanion,
   suspendCrewCompanion,
   resumeCrewCompanion,
+  // The desktop app's pet content-protection setting (pet-content-protection.js).
+  setCrewCompanionContentProtection: setOverlayContentProtection,
   // Exported for tests: they drive the tick directly rather than waiting 5s.
   reconcileOnce,
   probeEnabled,

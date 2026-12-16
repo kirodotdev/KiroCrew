@@ -40,7 +40,8 @@ _DESCRIPTION = (
     "tool and never as a lesson. action list: the stored roles and lines. action "
     "propose: a role, or a line, for one person or for everyone; pass the person as "
     "the owner wrote them. For a line, call first without replaces to read the saved "
-    "lines, compare, then call again."
+    "lines, compare, then call again. action move: old permission lessons, one item "
+    "per lesson and person."
 )
 
 
@@ -54,7 +55,7 @@ def schemas() -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "propose"]},
+                    "action": {"type": "string", "enum": ["list", "propose", "move"]},
                     "person": {
                         "type": "string",
                         "maxLength": 120,
@@ -83,6 +84,29 @@ def schemas() -> list[dict[str, Any]]:
                     "covered_by": {
                         **numbers,
                         "description": "Numbers of saved lines that already cover the new line.",
+                    },
+                    "items": {
+                        "type": "array",
+                        "maxItems": 20,
+                        "description": "For move: one per lesson and person.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "lesson": {
+                                    "type": "string",
+                                    "maxLength": 2000,
+                                    "description": "The lesson's id, or its whole text.",
+                                },
+                                "person": {
+                                    "type": "string",
+                                    "maxLength": 120,
+                                    "description": "The person as the lesson writes them.",
+                                },
+                                "role": {"type": "string", "maxLength": 16},
+                                "line": {"type": "string", "maxLength": 200},
+                            },
+                            "required": ["lesson", "person"],
+                        },
                     },
                 },
                 "required": ["action"],

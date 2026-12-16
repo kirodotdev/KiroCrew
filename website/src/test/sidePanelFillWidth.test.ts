@@ -7,7 +7,8 @@
  * which is the whole point of the rule.
  */
 import { describe, it, expect } from 'vitest'
-import { SIDE_PANEL_MIN_W, CHAT_PANE_MIN_W, sidePanelFillWidth, sidePanelEffectiveWidth } from '../pages/chat/SidePanel'
+import { SIDE_PANEL_MIN_W, CHAT_PANE_MIN_W, sidePanelDefaultWidth, sidePanelFillWidth, sidePanelEffectiveWidth } from '../pages/chat/SidePanel'
+import { CHAT_PANE_DEFAULT_MIN_W, SIDE_PANEL_DEFAULT_MAX_W } from '../pages/chat/useSidePanelSize'
 
 const THRESHOLD = SIDE_PANEL_MIN_W + CHAT_PANE_MIN_W // 640
 const RAIL_EXPANDED = 236
@@ -98,5 +99,31 @@ describe('sidePanelEffectiveWidth', () => {
   it('takes the maximum in preview-expand mode', () => {
     expect(sidePanelEffectiveWidth({ ...base, expanded: true, maxW: 800 })).toBe(800)
     expect(sidePanelEffectiveWidth({ ...base, expanded: true, maxW: 100 })).toBe(SIDE_PANEL_MIN_W)
+  })
+})
+
+/**
+ * The resting width before any drag: a share of the row, capped, and yielding
+ * before the chat does, so a laptop-sized window keeps the chat readable.
+ */
+describe('sidePanelDefaultWidth', () => {
+  it('keeps the cap on a wide row', () => {
+    // 1920 - 236 - 260 = 1424; 40% = 570 -> capped
+    expect(sidePanelDefaultWidth(1424)).toBe(SIDE_PANEL_DEFAULT_MAX_W)
+  })
+
+  it('takes a share of the row on a laptop-sized window', () => {
+    // 1440 - 236 - 260 = 944; 40% = 378, leaving the chat 566
+    expect(sidePanelDefaultWidth(944)).toBe(378)
+    expect(944 - sidePanelDefaultWidth(944)).toBeGreaterThanOrEqual(CHAT_PANE_DEFAULT_MIN_W)
+  })
+
+  it('gives way before the chat drops under its resting minimum', () => {
+    // 40% of 920 = 368, but the chat keeps 560 -> 360
+    expect(sidePanelDefaultWidth(920)).toBe(920 - CHAT_PANE_DEFAULT_MIN_W)
+  })
+
+  it('never goes under the panel minimum', () => {
+    expect(sidePanelDefaultWidth(700)).toBe(SIDE_PANEL_MIN_W)
   })
 })

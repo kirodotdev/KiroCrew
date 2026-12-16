@@ -86,6 +86,7 @@ import { emitAppReload, emitChannelEvent, emitComputerUseFrame, emitCronHistory,
 import { createReconnectSnapshotWait, runFirstConnect, runReconnectCatchUp, type ReconnectSnapshotWait } from './websocket/reconnectCatchUp'
 import { browserLiveStore } from './useBrowserLive'
 import { computerUseLiveStore } from './useComputerUseLive'
+import { DESKTOP_AGENT_STATE_FRAME, handleDesktopAgentStateFrame } from './websocket/desktopAgentState'
 import { applySharedCrewFrame, onSharedCrewSocketOpen, setSharedCrewSender } from './sharedCrew/sharedCrewSocket'
 import { batchedUnlessOpen } from '../lib/streamBatch'
 import { ackRead } from '../lib/readOutbox'
@@ -1259,6 +1260,10 @@ export function useWebSocket() {
           case 'computer_use_live':
             // The desktop view's live stream state (owner sockets only).
             computerUseLiveStore.applyEvent(data)
+            break
+          case DESKTOP_AGENT_STATE_FRAME:
+            // The desktop agent's run and slot (owner sockets only).
+            handleDesktopAgentStateFrame(queryClient, data)
             break
           case 'browser_live':
             // The live-browser card's state (owner sockets only). The store

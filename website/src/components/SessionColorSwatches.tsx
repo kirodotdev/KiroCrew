@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { store, useAppDispatch, useAppStore } from '../store'
-import { useConnected } from '../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { sseSlotColor } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { useSessionPalette } from '../hooks/useSessionPalette'
@@ -91,6 +91,7 @@ export default function SessionColorSwatches({ slotKey, colorIndex, colorHex, on
   if (HEX_RE.test(draft)) lastValidRef.current = draft
 
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const boundStore = useAppStore()
 
   const readSlot = () => store.getState().dashboard.slots.find(s => s.key === slotKey)
@@ -197,10 +198,10 @@ export default function SessionColorSwatches({ slotKey, colorIndex, colorHex, on
     // Every affordance inside is a real <button> or <input>.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- stopPropagation barrier, not an activatable control; there is no behaviour for a keyboard to be given
     <div onKeyDown={e => e.stopPropagation()}>
-      <div className={`flex items-center gap-1.5 px-3 py-1.5 ${connected ? '' : 'opacity-40'}`} {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'))}>
-        <button type="button" aria-label={i18nT('components.sessionColorSwatches.no_color')} className={`w-4 h-4 rounded-full border-[1.5px] cursor-pointer transition-transform hover:brightness-125 swatch-cue aria-disabled:cursor-not-allowed aria-disabled:hover:scale-100 ${colorIndex == null && !colorHex ? 'border-text-strong scale-110' : 'border-transparent'}`} style={{ background: 'var(--bg-accent)', backgroundImage: 'linear-gradient(135deg, transparent 45%, var(--danger) 45%, var(--danger) 55%, transparent 55%)' }} onClick={() => pick(null)} title={i18nT('components.sessionColorSwatches.no_color')} {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), i18nT('components.sessionColorSwatches.no_color'))} />
+      <div className={`flex items-center gap-1.5 px-3 py-1.5 ${connected ? '' : 'opacity-40'}`} {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), undefined, connecting)}>
+        <button type="button" aria-label={i18nT('components.sessionColorSwatches.no_color')} className={`w-4 h-4 rounded-full border-[1.5px] cursor-pointer transition-transform hover:brightness-125 swatch-cue aria-disabled:cursor-not-allowed aria-disabled:hover:scale-100 ${colorIndex == null && !colorHex ? 'border-text-strong scale-110' : 'border-transparent'}`} style={{ background: 'var(--bg-accent)', backgroundImage: 'linear-gradient(135deg, transparent 45%, var(--danger) 45%, var(--danger) 55%, transparent 55%)' }} onClick={() => pick(null)} title={i18nT('components.sessionColorSwatches.no_color')} {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), i18nT('components.sessionColorSwatches.no_color'), connecting)} />
         {paletteColors.map((c, i) => (
-          <button type="button" key={i} aria-label={colorName(c)} className={`w-4 h-4 rounded-full border-[1.5px] cursor-pointer transition-transform hover:brightness-125 swatch-cue aria-disabled:cursor-not-allowed aria-disabled:hover:scale-100 ${selected === i ? 'border-text-strong scale-110' : 'border-transparent'}`} style={{ background: c }} onClick={() => pick(i)} title={colorName(c)} {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), colorName(c))} />
+          <button type="button" key={i} aria-label={colorName(c)} className={`w-4 h-4 rounded-full border-[1.5px] cursor-pointer transition-transform hover:brightness-125 swatch-cue aria-disabled:cursor-not-allowed aria-disabled:hover:scale-100 ${selected === i ? 'border-text-strong scale-110' : 'border-transparent'}`} style={{ background: c }} onClick={() => pick(i)} title={colorName(c)} {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), colorName(c), connecting)} />
         ))}
         <button
           type="button"
@@ -213,14 +214,14 @@ export default function SessionColorSwatches({ slotKey, colorIndex, colorHex, on
           // color; the actual hex shows in the tooltip and on the row itself.
           style={{ background: 'conic-gradient(from 0deg, #f66 0deg, #fc6 60deg, #6d6 120deg, #6cc 180deg, #66f 240deg, #c6f 300deg, #f66 360deg)' }}
           onClick={() => setCustomOpen(o => !o)}
-          {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), i18nT('components.sessionColorSwatches.custom_color'))}
+          {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), i18nT('components.sessionColorSwatches.custom_color'), connecting)}
         />
       </div>
       {recent.length > 0 && (
-        <div className={`flex items-center gap-1.5 px-3 pb-1.5 ${connected ? '' : 'opacity-40'}`} {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'))}>
+        <div className={`flex items-center gap-1.5 px-3 pb-1.5 ${connected ? '' : 'opacity-40'}`} {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), undefined, connecting)}>
           {recent.map(c => {
             const label = `${colorName(c)} (${c})`
-            return <button type="button" key={c} aria-label={label} className={`w-4 h-4 rounded-full border-[1.5px] cursor-pointer transition-transform hover:brightness-125 swatch-cue aria-disabled:cursor-not-allowed aria-disabled:hover:scale-100 ${colorHex === c ? 'border-text-strong scale-110' : 'border-transparent'}`} style={{ background: c }} onClick={() => pickHex(c)} title={label} {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), label)} />
+            return <button type="button" key={c} aria-label={label} className={`w-4 h-4 rounded-full border-[1.5px] cursor-pointer transition-transform hover:brightness-125 swatch-cue aria-disabled:cursor-not-allowed aria-disabled:hover:scale-100 ${colorHex === c ? 'border-text-strong scale-110' : 'border-transparent'}`} style={{ background: c }} onClick={() => pickHex(c)} title={label} {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), label, connecting)} />
           })}
         </div>
       )}
@@ -232,7 +233,7 @@ export default function SessionColorSwatches({ slotKey, colorIndex, colorHex, on
             onChange={e => { if (connected) onWheelChange(e.target.value) }}
             onClick={e => { if (!connected) e.preventDefault() }}
             aria-label={i18nT('components.sessionColorSwatches.custom_color')}
-            {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), i18nT('components.sessionColorSwatches.custom_color'))}
+            {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), i18nT('components.sessionColorSwatches.custom_color'), connecting)}
             className="w-6 h-6 rounded cursor-pointer border border-border bg-transparent p-0 aria-disabled:cursor-not-allowed"
           />
           <input
@@ -252,7 +253,7 @@ export default function SessionColorSwatches({ slotKey, colorIndex, colorHex, on
             {...ime.bindComposition({ onBlur: () => { if (dirtyRef.current) commitHex(draft) } })}
             aria-label={i18nT('components.sessionColorSwatches.hex_color_code')}
             readOnly={!connected}
-            {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), i18nT('components.sessionColorSwatches.hex_color_code'))}
+            {...offlineProps(connected, i18nT('utils.offline.recolor_sessions'), i18nT('components.sessionColorSwatches.hex_color_code'), connecting)}
             placeholder="#4f8ef7"
             className="w-[76px] bg-bg-accent border border-border rounded px-1.5 py-0.5 text-[11px] font-mono text-text outline-hidden focus-visible:border-accent"
           />

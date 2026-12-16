@@ -182,8 +182,11 @@ _BASE_OWNERS: dict[str, tuple[str, ...]] = {
         StatusReactionController phase_emojis refresh_phase_emojis
         """.split()),
     "stream": tuple("""
+        _safe_final_update _safe_update
+        """.split()),
+    "stream_holds": tuple("""
         _at_tag_line_start _comment_hold_is_protocol _filter_options_brackets
-        _resolve_comment_hold _safe_final_update _safe_update
+        _resolve_comment_hold
         """.split()),
     "turn": tuple("""
 

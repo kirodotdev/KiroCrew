@@ -211,7 +211,8 @@ export interface SteeringFile {
   name: string
   /** Path relative to the steering root, posix-style. */
   rel: string
-  /** ``user`` → ~/.kiro/steering (global), ``workspace`` → <project>/.kiro/steering. */
+  /** ``user`` → ~/.kiro/steering (global), ``workspace`` → <project>/.kiro/steering,
+   *  ``kiro-org`` / ``kiro-cloud`` → documents Kiro cloud syncs (list-only, read-only). */
   source: string
   /** Display path with the home prefix collapsed to ``~``. */
   path: string
@@ -254,6 +255,8 @@ export interface SteeringFile {
 /** Response shape of ``GET /api/steering``. */
 export interface SteeringList {
   files: SteeringFile[]
+  /** The cloud document list reached its row or walk limit before it finished. */
+  cloud_truncated?: boolean
   roots: Array<{ source: string; path: string; exists: boolean }>
   /** Active project directory (display path), empty when none is set. */
   project: string
@@ -315,6 +318,8 @@ export interface DiscoverSkillPreview {
   /** Bundle file manifest (capped at 200 entries). */
   files?: string[]
   file_count?: number
+  /** Digest of a previewed skills.sh bundle; install sends it back so it writes these files. */
+  bundle_sha256?: string
   /** Why the provider could not fetch the skill, when it said (scrubbed server-side). */
   error?: string
 }

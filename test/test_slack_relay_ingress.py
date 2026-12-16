@@ -394,7 +394,9 @@ async def test_relay_start_up_installs_shared_access_like_the_socket(
         return True
 
     monkeypatch.setattr(events, "prepare_slack", prepared)
-    monkeypatch.setattr("kiro_crew.slack.web_api.async_web_client", lambda token: ("client", token))
+    monkeypatch.setattr(
+        "kiro_crew.slack.web_api.async_web_client", lambda token, proxy=None: ("client", token)
+    )
     monkeypatch.setattr(events, "_wire_slack_code_capability_probe", lambda o, c: probed.append(c))
     monkeypatch.setattr("kiro_crew.slack.shared_access.install", installed.append)
     monkeypatch.setattr("kiro_crew.messaging.queue_drain.register_drain", lambda *_a: None)

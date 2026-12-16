@@ -6,7 +6,7 @@ created: 2026-12-14
 last-audited: 2026-12-14
 audited-at: 72ed34965c
 doc-pr: 52937
-implementation-prs: [52974, 52984]
+implementation-prs: [52974, 52984, 53262]
 tracking-issues: [1693]
 supersedes: []
 superseded-by: []
@@ -151,7 +151,7 @@ The owner ruled on these before this RFC. They are inputs, not open questions.
 | Field | Type | Example | Rules |
 |---|---|---|---|
 | `id` | slug | `kimi` | unique; not a built-in prefix (`openai`, `anthropic`, `bedrock`, …); shown as `kimi/<model>` |
-| `preset` | string | `moonshot` | UI only; spawn ignores it |
+| `preset` | string | `moonshot` | spawn uses it only to look up the preset's flags in a Crew-side table (`acp/harness/strands_presets.py`); unknown → none |
 | `wire` | enum | `openai-chat` | `openai-responses`, `openai-chat`, `anthropic`, `bedrock`, `bedrock-mantle`, `google` |
 | `base_url` | string | `https://api.moonshot.cn/v1` | plain text; checked ([Base URL rules](#base-url-rules)); refused for `bedrock`, `bedrock-mantle`, `google` |
 | `key` | `secret://<name>` or empty | `secret://STRANDS_P_kimi_KEY` | a plain-text key is refused at load and save; empty only with a loopback base URL |
@@ -176,7 +176,11 @@ refused at its next start with a remedy that names the entry.
 `agent.strands_providers` joins `_CODE_EXEC_SETTINGS` (`change_card_catalog_kinds.py`) beside
 `agent.strands_env`. `config.json` is outside the agent's write reach, but an agent can propose a
 change card; a card that rewrites `base_url` would send the vault key to a host the agent chose once
-a person clicks yes. So the card shows the base URL's **host before and after**. The plaintext-key
+a person clicks yes. So no card may carry it: a proposal for `agent.strands_providers` is refused
+with "set in Settings > Agent Harness > Strands > Your providers", as the keyed `agent.strands_env`
+already is, and only a person adds or edits an entry. (Amended in the PR that built the list; the
+first draft had the card show the base URL's host before and after, which a keyed change cannot
+carry.) The plaintext-key
 refusal in `config/loader_document.py` and the secrets-usage scan both extend to
 `strands_providers[].key`.
 
