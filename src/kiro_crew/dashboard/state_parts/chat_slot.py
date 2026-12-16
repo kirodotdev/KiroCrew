@@ -254,6 +254,9 @@ class _ChatSlot:
         "pinned",
         "mutes_opened",
         "muted",
+        "snoozed_until",
+        "snooze_woke_at",
+        "_snooze_key",
         "tags",
         "_hidden_tag_ids",
         "tags_revision",
@@ -518,6 +521,9 @@ class _ChatSlot:
     pinned: bool
     mutes_opened: bool
     muted: bool
+    snoozed_until: float | None
+    snooze_woke_at: float | None
+    _snooze_key: str | None
     tags: list[str]
     _hidden_tag_ids: list[str]
     tags_revision: str

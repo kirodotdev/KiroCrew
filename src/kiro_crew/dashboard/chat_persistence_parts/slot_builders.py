@@ -1077,6 +1077,7 @@ def _prefetch_recent_session(
         | None
     ) = None,
     reads: RestoreReads | None = None,
+    snooze_room: bool = True,
 ) -> tuple[
     dict | None, list[dict] | None, tuple[str, str] | None, str | None, bool, list[dict] | None
 ]:
@@ -1090,7 +1091,8 @@ def _prefetch_recent_session(
     log, the key, the metadata, the slot name and the member identity, it returns the bounded tail
     rows to stand in for the window (the transcript is then not read, and the
     messages value is ``None``), or ``None`` to read the window as usual. The
-    sixth value is that tail.
+    sixth value is that tail. A snoozed session counts as pinned while
+    *snooze_room* (``channel_slots.snooze_room``).
 
     *reads* is filled here with what the build of this session takes from it, the config
     and the agent→model map, so the build reads no file.
@@ -1111,7 +1113,9 @@ def _prefetch_recent_session(
     except Exception as error:  # noqa: BLE001 -- one more way a line cannot be read
         meta, readable, failed = {}, False, error
     if not readable:
-        if not recent_session_wanted(session, session, folders_only=folders_only, cutoff=cutoff):
+        if not recent_session_wanted(
+            session, session, folders_only=folders_only, cutoff=cutoff, snooze_room=snooze_room
+        ):
             return None, None, None, None, False, None
         from kiro_crew import history_patience
 
@@ -1130,7 +1134,10 @@ def _prefetch_recent_session(
         # metadata for exactly this reason ("don't create a phantom slot"); this
         # makes the recent-sessions path agree with it.
         return None, None, None, None, False, None
-    if not recent_session_wanted(meta, session, folders_only=folders_only, cutoff=cutoff):
+    # A snoozed session is kept as a pinned one is, so its wake can fire.
+    if not recent_session_wanted(
+        meta, session, folders_only=folders_only, cutoff=cutoff, snooze_room=snooze_room
+    ):
         return None, None, None, None, False, None
     (reads if reads is not None else RestoreReads()).session_tree(meta)
     if reads is not None:

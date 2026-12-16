@@ -386,7 +386,11 @@ async def test_a_worker_owed_a_turn_is_restored_past_the_tab_budget(
     monkeypatch.setattr(restore_drivers, "_read_open_slot_focus", lambda: (None, []), raising=False)
     log = MagicMock()
     log.session_mtime.return_value = 0.0
-    _keys, always = restore_drivers._open_slot_restore_plan(log, ["chat-1", "chat-2"])
+    log.get_metadata_status.return_value = ({}, True)
+    # A budget room of one: the two keys are past the tab budget.
+    _keys, always = restore_drivers._open_slot_restore_plan(
+        log, ["chat-1", "chat-2"], budget_room=1
+    )
     assert "chat-1" in always and "chat-2" not in always
 
 

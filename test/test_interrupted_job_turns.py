@@ -812,10 +812,14 @@ async def test_a_chat_the_stop_left_a_turn_to_is_restored_past_the_tab_budget(
     assert ijt.pending_wake_names() == frozenset({"chat-1"})
     conv_log = MagicMock()
     conv_log.session_mtime.return_value = 0.0
+    conv_log.get_metadata_status.return_value = ({}, True)
     monkeypatch.setattr(restore_drivers, "_loop_slot_keys", lambda: set())
     # Composed from ``chat_persistence``: shadowed here for this module's lookups.
     monkeypatch.setattr(restore_drivers, "_read_open_slot_focus", lambda: (None, []), raising=False)
-    _keys, always = restore_drivers._open_slot_restore_plan(conv_log, ["chat-1", "chat-9"])
+    # A budget room of one: the two keys are past the tab budget.
+    _keys, always = restore_drivers._open_slot_restore_plan(
+        conv_log, ["chat-1", "chat-9"], budget_room=1
+    )
     assert "chat-1" in always and "chat-9" not in always
     # A plain stop's record, read by a start of the same build, wakes no chat.
     _sign({**_record(), "restart": False})

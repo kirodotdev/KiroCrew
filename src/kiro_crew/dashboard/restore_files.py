@@ -142,6 +142,12 @@ class RestoreFiles:
         if turn is not None:
             turn.over.set()
 
+    def holds_up_the_next(self) -> bool:
+        """Whether the build this is called in still keeps the next chat waiting: it began in
+        :meth:`in_turn`, and the next chat has not had its turn yet."""
+        turn = self._turn_of(asyncio.current_task())
+        return turn is not None and not turn.over.is_set()
+
     async def one_ends(self) -> None:
         """Return once a build that goes on beside has ended. Raises what it raised."""
         await asyncio.wait(self._turns, return_when=asyncio.FIRST_COMPLETED)

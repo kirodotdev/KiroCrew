@@ -7,8 +7,8 @@ Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_artifact``, ``_channel_folder_filed``, ``_folder_changed``,
 ``_folder_suggested``, ``color_hex``, ``color_index``, ``color_theme``, ``folder_id``,
-``muted``, ``mutes_opened``, ``pinned``, ``tags``, ``tags_revision``, ``theme_consent``,
-``theme_consent_sha``.
+``muted``, ``mutes_opened``, ``pinned``, ``_snooze_key``, ``snooze_woke_at``, ``snoozed_until``,
+``tags``, ``tags_revision``, ``theme_consent``, ``theme_consent_sha``.
 
 A function whose first parameter is ``self`` is a ``_ChatSlot`` method: the
 class binds it under the same name (``state_parts/chat_slot.py``), so it reads
@@ -192,6 +192,18 @@ def init_sidebar_fields(self: _ChatSlot) -> None:
     # on the client. Tool-approval prompts stay exempt. Durable like ``pinned``; never toggled by an
     # agent. A cron job may ask for it once, on a tab it mints (``muted`` on slot create).
     self.muted = False
+    # Epoch seconds the user set this session aside until (``session_snooze``);
+    # ``None`` when it is not snoozed. Durable like ``muted``; never set by an agent.
+    self.snoozed_until = None
+    # Epoch seconds the gateway last ended a snooze at its due time. The client
+    # marks the session unread when it moves forward.
+    self.snooze_woke_at = None
+    # The transcript whose line the pair above was last read from or written to
+    # under ``_slot_meta_txn_lock`` (``snooze_siblings.hydrate_snooze``, the snooze
+    # route, the wake). ``None`` for a pair a seed or a restore set: it is shown in
+    # the sidebar but a wake or the route trusts it only while this equals
+    # ``slot_history_key(slot)``.
+    self._snooze_key = None
     self.tags = []  # assigned tag ids (see DashboardState._tags)
     # Persisted ids the vocabulary does not list: hidden, written back on save
     # (`tag_vocabulary_read.split_tag_ids`).

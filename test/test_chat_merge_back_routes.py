@@ -35,7 +35,13 @@ from chat_merge_back_helpers import (  # noqa: F401
 )
 from chat_test_helpers import _make_state, drain_background_tasks
 
-from kiro_crew.dashboard import chat_handlers, chat_merge_back, chat_persistence, workflow_inject
+from kiro_crew.dashboard import (
+    chat_handlers,
+    chat_merge_back,
+    chat_persistence,
+    slot_retention,
+    workflow_inject,
+)
 from kiro_crew.dashboard.chat_api.slot_lifecycle import close_slot
 from kiro_crew.dashboard.chat_merge_back import (
     MERGE_NOTE_SOURCE,
@@ -723,6 +729,8 @@ class TestCarrierClosedAfterTheCard:
                 "select_idle_slot_keys",
                 lambda *_args, **_kwargs: (["workflow-wf-1"], False),
             )
+            # The stub selects a tab with fresh rows, and Clean up reads activity again at the pop.
+            monkeypatch.setattr(slot_retention, "slot_last_activity", lambda _slot: 1.0)
 
             sweep = await client.post(
                 "/api/chat/slots/cleanup", json={"max_inactive_days": 1, "active_slot": "parent"}
@@ -920,6 +928,8 @@ class TestCarrierClosedAfterTheCard:
                 "select_idle_slot_keys",
                 lambda *_args, **_kwargs: (["workflow-wf-first"], False),
             )
+            # The stub selects a tab with fresh rows, and Clean up reads activity again at the pop.
+            monkeypatch.setattr(slot_retention, "slot_last_activity", lambda _slot: 1.0)
             read_started, read_may_finish = _block_identity_reads(state, monkeypatch)
 
             sweeping = asyncio.create_task(

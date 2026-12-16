@@ -139,6 +139,7 @@ def register(app: web.Application) -> None:
     app.router.add_patch(
         "/api/chat/slots/{slot}/source-links-off", chat.api_chat_slot_source_links_off
     )
+    app.router.add_patch("/api/chat/slots/{slot}/snooze", chat.api_chat_slot_snooze)
     app.router.add_patch("/api/chat/slots/{slot}/todo", chat.api_chat_slot_todo)
     # The whole pinned-session order in one atomic write (sidebar drag and the
     # dashboard MCP's chat_session_pin_move).

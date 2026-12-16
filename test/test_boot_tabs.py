@@ -283,6 +283,167 @@ def test_an_unreadable_loop_store_keeps_every_tab(tmp_path, monkeypatch):
     assert tabs.kept == tabs.keys == tuple(NAMES)
 
 
+# ── A snoozed tab past the budget ──
+
+#: A due time far ahead, for a tab that stays snoozed through the test.
+_DUE = 4_000_000_000.0
+
+
+def _snooze(state, name: str, fields: dict) -> None:
+    """Put *fields* on *name*'s line and give its file back the mtime :func:`_home` set."""
+    log = state.conversation_log
+    key = slot_transcript_key(name)
+    mtime = log.session_mtime(key)
+    log.update_metadata(key, fields)
+    os.utime(log._path(key), (mtime, mtime))
+
+
+def test_a_woken_tab_ranks_from_its_wake_time_only_when_the_budget_cuts(tmp_path, monkeypatch):
+    state = _home(tmp_path, monkeypatch)
+    # Later than every file time, and in the past.
+    _snooze(state, "chat-3-c", {"snooze_woke_at": 2_000_010.0})
+    _set_budget(monkeypatch, len(NAMES))
+    assert _read(state).keys == tuple(NAMES)
+
+    _set_budget(monkeypatch, 1)
+    assert _read(state).keys == ("chat-3-c", "chat-1-a", "chat-2-b", "chat-4-d")
+
+
+def test_past_the_budget_a_snoozed_tab_is_kept_only_while_there_is_room(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+
+    state = _home(tmp_path, monkeypatch)
+    _snooze(state, "chat-3-c", {"snoozed_until": _DUE})
+    _set_budget(monkeypatch, 1)
+    tabs = _read(state)
+    assert (tabs.kept, tabs.past_budget) == (("chat-1-a", "chat-3-c"), {"chat-3-c"})
+
+    monkeypatch.setattr(state, "live_slot_count", lambda: MAX_LIVE_SLOTS)
+    tabs = _read(state)
+    assert (tabs.kept, tabs.past_budget) == (("chat-1-a",), frozenset())
+
+
+def test_a_snoozed_tab_someone_asks_for_is_built_after_the_room_goes(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+
+    state = _home(tmp_path, monkeypatch)
+    _snooze(state, "chat-3-c", {"snoozed_until": _DUE})
+    _set_budget(monkeypatch, 1)
+    snoozed = slot_transcript_key("chat-3-c")
+    real = chat_persistence._prefetch_open_slot_inputs
+
+    def _read_then_fill(log, history_key, **kwargs):
+        out = real(log, history_key, **kwargs)
+        if history_key == snoozed:
+            # A chat made during the read takes the last place.
+            state.live_slot_count = lambda: MAX_LIVE_SLOTS
+        return out
+
+    monkeypatch.setattr(chat_persistence, "_prefetch_open_slot_inputs", _read_then_fill)
+
+    async def _start() -> None:
+        boot_tabs.kick(state)
+        await boot_tabs.saved_screen(state)
+        owed_tabs.ask(state, "chat-3-c")
+        await chat_persistence.restore_open_slots_async(state)
+
+    asyncio.run(_start())
+    assert set(state._slots) == {"chat-1-a", "chat-3-c"}
+
+
+def test_a_snoozed_tab_the_room_skipped_is_built_when_asked_for_later_in_the_restore(
+    tmp_path, monkeypatch
+):
+    from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+
+    state = _home(tmp_path, monkeypatch)
+    _snooze(state, "chat-3-c", {"snoozed_until": _DUE})
+    _set_budget(monkeypatch, 1)
+    snoozed = slot_transcript_key("chat-3-c")
+    real_read = chat_persistence._prefetch_open_slot_inputs
+    real_room = chat_persistence.snooze_room
+    loops: list[asyncio.AbstractEventLoop] = []
+    skipped: list[str] = []
+
+    def _read_then_fill(log, history_key, **kwargs):
+        out = real_read(log, history_key, **kwargs)
+        if history_key == snoozed:
+            state.live_slot_count = lambda: MAX_LIVE_SLOTS
+        return out
+
+    def _room_then_ask(state_):
+        room = real_room(state_)
+        if not room and not skipped:
+            # The click lands once the restore has passed the tab over.
+            skipped.append("chat-3-c")
+            loops[0].call_soon_threadsafe(owed_tabs.ask, state_, "chat-3-c")
+        return room
+
+    monkeypatch.setattr(chat_persistence, "_prefetch_open_slot_inputs", _read_then_fill)
+    monkeypatch.setattr(chat_persistence, "snooze_room", _room_then_ask)
+
+    async def _start() -> None:
+        loops.append(asyncio.get_running_loop())
+        boot_tabs.kick(state)
+        await boot_tabs.saved_screen(state)
+        await chat_persistence.restore_open_slots_async(state)
+
+    asyncio.run(_start())
+    assert skipped == ["chat-3-c"]
+    assert set(state._slots) == {"chat-1-a", "chat-3-c"}
+
+
+def test_a_snoozed_tab_the_room_skips_beside_the_others_is_answered_at_once(tmp_path, monkeypatch):
+    import functools
+
+    from kiro_crew.dashboard.restore_files import RestoreFiles
+    from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+
+    state = _home(tmp_path, monkeypatch)
+    for name in ("chat-3-c", "chat-4-d"):
+        _snooze(state, name, {"snoozed_until": _DUE})
+    _set_budget(monkeypatch, 1)
+    beside, held = slot_transcript_key("chat-3-c"), slot_transcript_key("chat-4-d")
+    skipped = threading.Event()
+    real_read = chat_persistence._prefetch_open_slot_inputs
+    real_room = chat_persistence.snooze_room
+    answered_at_skip: list[bool] = []
+
+    def _read(log, history_key, **kwargs):
+        if history_key == held:
+            # The queue waits on this tab until the room has skipped the one beside it.
+            assert skipped.wait(30), "the tab beside the others was never skipped"
+        out = real_read(log, history_key, **kwargs)
+        if history_key == beside:
+            state.live_slot_count = lambda: MAX_LIVE_SLOTS
+        return out
+
+    def _room(state_):
+        room = real_room(state_)
+        if not room and not skipped.is_set():
+            skipped.set()
+            asyncio.get_running_loop().call_soon(
+                lambda: answered_at_skip.append(not owed_tabs.owes(state_, "chat-3-c"))
+            )
+        return room
+
+    monkeypatch.setattr(chat_persistence, "_prefetch_open_slot_inputs", _read)
+    monkeypatch.setattr(chat_persistence, "snooze_room", _room)
+    # chat-3-c's files kept the others waiting before: its build goes on beside them.
+    monkeypatch.setattr(
+        chat_persistence, "RestoreFiles", functools.partial(RestoreFiles, slow={"chat-3-c"})
+    )
+
+    async def _start() -> None:
+        boot_tabs.kick(state)
+        await boot_tabs.saved_screen(state)
+        await chat_persistence.restore_open_slots_async(state)
+
+    asyncio.run(_start())
+    assert answered_at_skip == [True]
+    assert set(state._slots) == {"chat-1-a"}
+
+
 # ── One read, shared ──
 
 
