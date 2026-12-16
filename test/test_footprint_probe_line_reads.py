@@ -88,3 +88,49 @@ def test_only_a_json_object_is_a_frame(line, frame) -> None:
 def test_no_true_on_path_means_no_probe_argv(monkeypatch) -> None:
     monkeypatch.setattr(footprint_probe.shutil, "which", lambda name: None)
     assert footprint_probe._probe_argv("/run/kc-test/gatewayd.sock") is None
+
+
+@_PIPE_WAIT_LINUX_ONLY
+def test_a_closed_pipe_is_read_once_not_polled_until_the_deadline(
+    fabric, pipe, monkeypatch
+) -> None:
+    """EOF ends the read at once. Without that, the loop would read b"" over and over
+    until the deadline, which a bounded read count shows without waiting for it."""
+    r, w = pipe
+    os.close(w)
+    reads: list[int] = []
+    real_read = os.read
+
+    def counting_read(fd, n):
+        reads.append(fd)
+        assert len(reads) <= 2, "the read loop kept reading a closed pipe"
+        return real_read(fd, n)
+
+    monkeypatch.setattr(footprint_probe.os, "read", counting_read)
+    assert footprint_probe._read_line(r, _far(), bytearray()) is None
+    assert reads == [r]
+
+
+@_PIPE_WAIT_LINUX_ONLY
+def test_the_wait_is_select_off_and_wait_readable_on(fabric, pipe, monkeypatch) -> None:
+    from kiro_crew import platform_compat_fdwait
+
+    r, w = pipe
+    os.write(w, b"x\n")
+    waited: list[str] = []
+    real_wait, real_select = platform_compat_fdwait.wait_readable, footprint_probe.select.select
+
+    def spy_wait(fds, timeout):
+        waited.append("wait_readable")
+        return real_wait(fds, timeout)
+
+    def spy_select(rl, wl, xl, timeout):
+        waited.append("select")
+        return real_select(rl, wl, xl, timeout)
+
+    monkeypatch.setattr(platform_compat_fdwait, "wait_readable", spy_wait)
+    monkeypatch.setattr(footprint_probe.select, "select", spy_select)
+    assert footprint_probe._read_line(r, _far(), bytearray()) == b"x"
+    # On, ``wait_readable`` is first (below 1024 it hands on to ``select`` itself).
+    assert waited[0] == ("wait_readable" if fabric == "on" else "select")
+    assert ("wait_readable" in waited) == (fabric == "on")

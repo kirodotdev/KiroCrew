@@ -83,3 +83,12 @@ def test_a_closed_root_is_named_by_its_history_key() -> None:
         got = chat_share_readers._share_tree_placement(state, f"dashboard:{WORKER}")
         assert got == slot_directory._share_tree_placement(state, f"dashboard:{WORKER}")
     assert got[0] == f"dashboard:{LEAD}"
+
+
+def test_a_channel_linked_root_asked_for_itself_answers_with_the_key_it_was_asked() -> None:
+    # Its own root is answered as asked; only a DIFFERENT root is mapped back to the
+    # session key its turns run on (here the channel's), never the asked one.
+    state = SimpleNamespace(_slots={LEAD: _slot(LEAD, linked="slack:1700000000.000100")})
+    asked = f"dashboard:{LEAD}"
+    assert chat_share_readers._share_tree_placement(state, asked)[0] == asked
+    assert slot_directory._share_tree_placement(state, asked)[0] == asked
