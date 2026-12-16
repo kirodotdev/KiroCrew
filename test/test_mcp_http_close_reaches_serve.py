@@ -186,9 +186,14 @@ async def test_each_queued_server_request_is_answered_exactly_once(seed: int) ->
 
 def test_a_close_with_no_running_loop_raises_nothing() -> None:
     session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    written: list[bytes] = []
+    session.writer = SimpleNamespace(write=written.append, close=lambda: None)  # type: ignore[assignment]
+    session.events.put_nowait(_REQ)
     session.close()
     session.close()
     assert session.closed
+    # With no loop the refusal is written at once, before the writer closes.
+    assert [json.loads(w)["id"] for w in written] == ["srv-1"]
 
 
 @pytest.mark.asyncio
