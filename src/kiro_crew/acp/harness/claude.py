@@ -208,6 +208,7 @@ def _resolve_claude_acp_bin() -> tuple[list[str] | None, str]:
         bin_name=CLAUDE_ACP_BIN,
         override_env="CLAUDE_AGENT_ACP_BIN",
         vendored_entry=_resolve_vendored_claude_acp,
+        package_entry=_CLAUDE_ACP_PKG_ENTRY,
     )
 
 

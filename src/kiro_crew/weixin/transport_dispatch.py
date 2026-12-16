@@ -406,6 +406,7 @@ class WeixinDispatcher:
         )
         session_key = self._session_key(user_id)
         conversation_id = f"weixin:{user_id}"
+        gen = self._conv.current_gen(user_id)
         agent = self._resolve_agent(user_id)
         # A sender admitted only by dm_policy="open" may CHAT, not act: the guest
         # posture the shared dispatcher gives an untrusted sender (Audience.GUEST).
@@ -496,7 +497,7 @@ class WeixinDispatcher:
                     session_key, user_text, reply, is_new, agent, images
                 ),
                 after_persist=self._surface_own_session,
-                notice=lambda sk, provider: self._maybe_notice(user_id, sk, provider),
+                notice=lambda sk, provider: self._maybe_notice(user_id, sk, provider, gen=gen),
                 audit_caller=f"weixin:{user_id}",
             ),
             sessions=self.sessions,
@@ -846,19 +847,28 @@ class WeixinDispatcher:
 
         await surface_dispatcher_session(self)
 
-    async def _maybe_notice(self, user_id: str, session_key: str, provider: Any) -> None:
+    async def _maybe_notice(
+        self, user_id: str, session_key: str, provider: Any, *, gen: int
+    ) -> None:
         """Context-length handling, surfaced as a separate message post-turn.
 
         Soft threshold nudges the user to /compact or /new; hard threshold forces
         a compaction so the window never overflows. The backend autocompactor is
         an additional safety net.
+
+        *gen* is the chat's generation when the turn began. Once ``/new`` has moved
+        the chat on, the notices and the chat's once-per-conversation flag belong
+        to the fresh conversation, so the old turn neither speaks nor touches it.
         """
+        current = self._conv.current_gen(user_id) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft, hard = self._thresholds()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, user_id, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, user_id, session_key, pct
+            ):
                 await self._say(user_id, context_recycle_warning_zh())
             return
         if pct >= soft:
@@ -870,7 +880,8 @@ class WeixinDispatcher:
                 logger.debug("weixin: context notice skipped — %s compacts itself", unsupported)
                 return
         if pct >= hard:
-            self._conv.clear_awaiting(user_id)
+            if current:
+                self._conv.clear_awaiting(user_id)
             try:
                 await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
@@ -879,12 +890,14 @@ class WeixinDispatcher:
                     timeout=self.sessions.compact_wait_budget_secs()
                 )
                 if cr["type"] == "completed":
-                    await self._say(user_id, _AUTO_COMPACTED)
+                    # ``/new`` may have moved the chat on while the compaction ran.
+                    if self._conv.current_gen(user_id) == gen:
+                        await self._say(user_id, _AUTO_COMPACTED)
                 else:
                     logger.warning("weixin hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("weixin hard-threshold compaction failed", exc_info=True)
-        elif pct >= soft and not self._conv.is_awaiting(user_id):
+        elif pct >= soft and current and not self._conv.is_awaiting(user_id):
             self._conv.set_awaiting(user_id)
             await self._say(user_id, _SOFT_THRESHOLD)
 

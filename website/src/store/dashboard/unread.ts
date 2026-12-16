@@ -209,6 +209,48 @@ export const persistManualSentinels = (unreadSince: Record<string, string>): voi
   const manual = Object.fromEntries(Object.entries(unreadSince).filter(([, v]) => v === MANUAL_UNREAD))
   safeSetSessionItem('mc-unread-since', JSON.stringify(manual))
 }
+/** The reply a manual mark points at (`DashboardState.unreadFrom`). */
+export interface UnreadFrom {
+  /** The reply's transcript `ts`. */
+  ts: string
+  /** The reply's `meta.mid`, which tells apart two messages of one tick. */
+  mid?: string
+}
+/** This window's marked replies, per-tab (sessionStorage) beside the manual
+ *  sentinels they belong to, and for the same reason. */
+export const persistUnreadFrom = (unreadFrom: Record<string, UnreadFrom>): void => {
+  safeSetSessionItem('mc-unread-from', JSON.stringify(unreadFrom))
+}
+/** Boot restore for unreadFrom (exported for tests). An entry comes back only
+ *  with its manual sentinel in `since`: a marked reply without the sentinel
+ *  would name a reply in a chat that shows no unread dot. Anything that is
+ *  not `{ ts, mid? }` with a non-empty `ts` is dropped. */
+export const restoreUnreadFrom = (since: Record<string, string>): Record<string, UnreadFrom> => {
+  try {
+    const stored: unknown = JSON.parse(sessionStorage.getItem('mc-unread-from') ?? '{}')
+    if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return {}
+    const kept: [string, UnreadFrom][] = []
+    for (const [slot, value] of Object.entries(stored as Record<string, unknown>)) {
+      if (since[slot] !== MANUAL_UNREAD || typeof value !== 'object' || value === null) continue
+      const { ts, mid } = value as { ts?: unknown; mid?: unknown }
+      if (typeof ts !== 'string' || !ts) continue
+      kept.push([slot, typeof mid === 'string' && mid ? { ts, mid } : { ts }])
+    }
+    return Object.fromEntries(kept)
+  } catch { return {} }
+}
+/** Forget the marked reply of each of *slots*. Called wherever a slot's manual
+ *  sentinel is deleted, so the two never part. */
+export const dropUnreadFrom = (state: DashboardState, slots: Iterable<string>): void => {
+  if (!state.unreadFrom) return  // partial preloaded state
+  let dropped = false
+  for (const slot of slots) {
+    if (state.unreadFrom[slot] === undefined) continue
+    delete state.unreadFrom[slot]
+    dropped = true
+  }
+  if (dropped) persistUnreadFrom(state.unreadFrom)
+}
 /** Boot restore for unreadSince (exported for tests): message watermarks
  *  from the ONE shared record, joined with this window's per-tab manual
  *  sentinels. A ''-entry is a badge no watermark guards — it restores the
@@ -291,6 +333,7 @@ export const drainUnreadKeys = (state: DashboardState, keys: Set<string>): void 
     }
     if (droppedManual) persistManualSentinels(state.unreadSince)
   }
+  dropUnreadFrom(state, dropped)
   state.unreadSlots = unread.filter(key => !keys.has(key))
   persistSharedUnread({}, dropped)
   _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))

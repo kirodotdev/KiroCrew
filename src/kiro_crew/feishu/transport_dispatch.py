@@ -302,6 +302,7 @@ class FeishuDispatcher:
         )
         if session_key is None:
             return  # folded into the running turn
+        gen = self._conv.current_gen(route)
 
         conversation_id = f"feishu:{route[1]}"
         agent = self._resolve_agent(route)
@@ -415,7 +416,7 @@ class FeishuDispatcher:
                     persist=lambda user_text, reply, is_new: self._persist_turn(
                         session_key, user_text, reply, is_new, agent, images
                     ),
-                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
+                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider, gen=gen),
                     audit_caller=f"feishu:{open_id}",
                     after_persist=_surface_new_session,
                 ),
@@ -733,7 +734,9 @@ class FeishuDispatcher:
             title = title or "Feishu"
             self.conv_log.set_title(session_key, title)
 
-    async def _maybe_notice(self, inbound: "LarkInbound", session_key: str, provider: Any) -> None:
+    async def _maybe_notice(
+        self, inbound: "LarkInbound", session_key: str, provider: Any, *, gen: int
+    ) -> None:
         """Send a context-threshold notice as a separate reply post-turn.
 
         The soft notice is latched per route: it fires once while usage sits
@@ -741,15 +744,22 @@ class FeishuDispatcher:
         turn. Compaction clears the latch so a later climb back past the soft
         threshold notifies again. Latching per route keeps a group's notice
         independent of the sender's DM.
+
+        *gen* is the chat's generation when the turn began. Once ``/new`` has moved
+        the chat on, the notices and the chat's once-per-conversation flag belong
+        to the fresh conversation, so the old turn neither speaks nor touches it.
         """
         assert self.client is not None
         route = self._route(inbound)
+        current = self._conv.current_gen(route) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft, hard = self._thresholds()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, route, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, route, session_key, pct
+            ):
                 await self.client.send_reply(inbound.message_id, context_recycle_warning_zh())
             return
         if pct >= soft:
@@ -761,7 +771,8 @@ class FeishuDispatcher:
                 logger.debug("Feishu: context notice skipped — %s compacts itself", unsupported)
                 return
         if pct >= hard:
-            self._conv.clear_awaiting(route)
+            if current:
+                self._conv.clear_awaiting(route)
             self._compacting.add(session_key)
             try:
                 await start_compaction(provider)
@@ -771,16 +782,18 @@ class FeishuDispatcher:
                     timeout=self.sessions.compact_wait_budget_secs()
                 )
                 if cr["type"] == "completed":
-                    await self.client.send_reply(
-                        inbound.message_id, "🗜️ 上下文接近上限，已自动压缩。"
-                    )
+                    # ``/new`` may have moved the chat on while the compaction ran.
+                    if self._conv.current_gen(route) == gen:
+                        await self.client.send_reply(
+                            inbound.message_id, "🗜️ 上下文接近上限，已自动压缩。"
+                        )
                 else:
                     logger.warning("Feishu hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("Feishu hard-threshold compaction failed", exc_info=True)
             finally:
                 self._compacting.discard(session_key)
-        elif pct >= soft and not self._conv.is_awaiting(route):
+        elif pct >= soft and current and not self._conv.is_awaiting(route):
             # Latch before awaiting the send so a turn arriving while this
             # reply is in flight does not emit a duplicate notice.
             self._conv.set_awaiting(route)
