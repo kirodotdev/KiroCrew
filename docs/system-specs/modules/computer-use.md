@@ -8655,7 +8655,7 @@ with the line "Not confirmed yet", then reads the chat's echo, its turn, the Sta
 `GET /api/chat/slots`: a turn that started keeps the run and the words leave the field
 again; no turn releases a held run through the one Stop and says the send failed;
 nothing readable leaves the words, the line and Stop. Nothing is ever sent again on
-its own. The field's words are held in a ref its one writer sets, never from a render,
+its own; words a send or steer did not deliver come back into a focused field. The field's words are held in a ref its one writer sets, never from a render,
 so a render that skipped a pending update cannot hand back words the field already
 let go of. A send while the panel has no State yet (its first read still out or
 failed, and no frame since) keeps the chat `ask` readied and the run it set going in

@@ -858,6 +858,7 @@ class SessionManager:
     _send_abort_for_session = _teardown._send_abort_for_session
     _eager_respawn = _teardown._eager_respawn
     drain_all_providers = _teardown.drain_all_providers
+    reset_after_turns = _teardown.reset_after_turns
     # -- The cleanup loop and its watchdog hooks (session_parts.sweeps).
     runtime_reconciler = _sweeps.runtime_reconciler
     _cleanup_deps = _sweeps._cleanup_deps

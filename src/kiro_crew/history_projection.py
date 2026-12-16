@@ -27,6 +27,9 @@ from typing import IO, TYPE_CHECKING, AbstractSet, Any, Literal, overload
 
 import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import owner_only_files, platform_compat
+
+# ``replace_with_retry`` is facade surface with no reader here: its inventory,
+# test/campaign_facade_inventories/kiro_crew.history_projection.json, pins it.
 from kiro_crew.atomic_write import (  # noqa: F401
     TRANSCRIPT_REPLACE_BUDGET_SECONDS,
     atomic_write,
@@ -37,9 +40,7 @@ from kiro_crew.chat_attachments import (
     restore_staged_attachments,
     stage_attachments_removal,
 )
-
-# ``replace_with_retry`` is facade surface with no reader here: its inventory,
-# test/campaign_facade_inventories/kiro_crew.history_projection.json, pins it.
+from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history_cache import (
@@ -809,6 +810,7 @@ _BOUND_FOR_IMPORTERS = (
     dataclass,
     datetime,
     hashlib,
+    is_steered_wake,
     is_warm_task_brief_message,
     logging,
     message_row,
