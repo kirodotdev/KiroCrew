@@ -1397,6 +1397,50 @@ class TestTheArchiveIsLockedDownBeforeItIsPublished:
         if os.name == "posix":
             assert tarball.stat().st_mode & 0o777 == 0o600, oct(tarball.stat().st_mode)
 
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
+    def test_the_temp_and_a_new_folder_are_owner_only_while_the_archive_is_written(
+        self, tmp_path, monkeypatch
+    ):
+        """The bundle carries credentials, so no byte of it may sit at the umask mode.
+
+        The modes are read on entry to the lockdown, after the whole archive is written:
+        a mode that is right only after ``restrict_to_owner`` would show here as 0644.
+        """
+        from kiro_crew import platform_compat
+
+        src = tmp_path / "src"
+        out = tmp_path / "shared" / "out"
+        _setup_fake_kirocrew(src)
+        monkeypatch.setenv("KIROCREW_HOME", str(src))
+
+        real = platform_compat.restrict_to_owner
+        seen: list[tuple[int, int, int]] = []
+
+        def _recording(path):
+            p = Path(path)
+            if p.parent == out:
+                seen.append(
+                    (
+                        p.stat().st_mode & 0o777,
+                        p.stat().st_size,
+                        out.stat().st_mode & 0o777,
+                    )
+                )
+            return real(path)
+
+        monkeypatch.setattr("kiro_crew.platform_compat.restrict_to_owner", _recording)
+        old_umask = os.umask(0o022)
+        try:
+            snapshot_main([str(out)] + unpinnable_argv())
+        finally:
+            os.umask(old_umask)
+
+        assert seen, "the snapshot archive was never locked down"
+        temp_mode, temp_size, folder_mode = seen[0]
+        assert temp_size > 0, "the lockdown ran before the archive was written"
+        assert temp_mode == 0o600, f"the temp archive was written at {oct(temp_mode)}"
+        assert folder_mode == 0o700, f"the new output folder was made {oct(folder_mode)}"
+
 
 class TestAHeldTempArchiveIsWaitedOut:
     """On Windows a scanner holding the new ``.tar.gz.tmp`` refuses its rename for a moment.

@@ -163,10 +163,10 @@ def test_a_custom_sign_in_runs_end_to_end_on_the_owners_port_and_refreshes(vendo
     asked: list[tuple[int, str]] = []
     real_bind = crew_oauth.SignIn._bind
 
-    async def _bind(self, wanted, path):
+    async def _bind(self, wanted, path, *, localhost=False):
         # The owner's registered port is asserted; the socket takes any free one.
         asked.append((wanted, path))
-        await real_bind(self, 0, path)
+        await real_bind(self, 0, path, localhost=localhost)
 
     monkeypatch.setattr(crew_oauth.SignIn, "_bind", _bind)
     name = "acme"

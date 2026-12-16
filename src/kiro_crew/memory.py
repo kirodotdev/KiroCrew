@@ -74,6 +74,20 @@ _DEFAULT_PREFERENCES = "# User Preferences\n\n<!-- Learned from conversations --
 _DEFAULT_PROJECTS = "# Active Projects\n\n<!-- Current work context -->\n"
 
 
+def _entry_starts(content: str) -> list[int]:
+    """Offsets of the ``#### HH:MM %Z`` stamp lines ``append_history`` wrote.
+
+    A ``#### Findings`` line inside an entry is body text, not a boundary.
+    """
+    starts: list[int] = []
+    pos = 0
+    for line in content.splitlines(keepends=True):
+        if is_history_stamp(line.rstrip("\r\n")):
+            starts.append(pos)
+        pos += len(line)
+    return starts
+
+
 # Explicit history readers can stat and read many daily files. The assembled
 # string changes only when a day's history file is written
 # (append_history) or pruned, so a short TTL keeps it off the hot path while
@@ -827,18 +841,20 @@ class MemoryStore:
             elif i < 61:
                 parts.append(self._summarize_day(content))
             else:
-                n = content.count("####")
+                n = len(_entry_starts(content))
                 parts.append(f"# {day.strftime('%Y-%m-%d')}\n_{n} conversation(s)_")
         return "\n\n".join(parts)
 
     @staticmethod
     def _summarize_day(content: str) -> str:
         """Extract header + first entry from a daily history file."""
-        sections = content.split("####")
-        header = sections[0].strip()
-        first = sections[1].strip() if len(sections) > 1 else ""
+        starts = _entry_starts(content)
+        if not starts:
+            return content.strip()
+        header = content[: starts[0]].strip()
+        first = content[starts[0] + len("####") : starts[1] if len(starts) > 1 else None].strip()
         result = header + ("\n#### " + first if first else "")
-        n_more = len(sections) - 2
+        n_more = len(starts) - 1
         if n_more > 0:
             result += f"\n_…{n_more} more entries_"
         return result
