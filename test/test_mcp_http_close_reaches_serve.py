@@ -1,0 +1,211 @@
+"""A front session's refusals at close reach the daemon task that serves its socket.
+
+``http_front._VirtualSession.open`` starts the daemon's ``serve`` on the other end of
+a socketpair and keeps that task in ``session.tasks``. A server request still queued
+at :meth:`close` is answered with a JSON-RPC error written to that socket, so the
+task must still be reading when it is written: it forwards the refusal, reads EOF
+and ends by itself. These tests wire ``serve`` through the real ``open`` with a
+stand-in that reads the way ``daemon/connection.py`` does (``readuntil`` in the
+task, ``CancelledError`` not caught, teardown in ``finally``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from kiro_crew.mcp_gateway import http_front
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+_REQ = {"jsonrpc": "2.0", "id": "srv-1", "method": "elicitation/create", "params": {}}
+
+
+def _note(i: int) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "method": "notifications/message", "params": {"n": i}}
+
+
+class _Daemon:
+    """The daemon's side: answers the register handshake, then records what it reads."""
+
+    def __init__(self, ignore_eof: bool = False) -> None:
+        self.forwarded: list[dict[str, Any]] = []
+        self.torn_down = False
+        self.writer: Any = None
+        self.ignore_eof = ignore_eof
+
+    async def serve(self, reader: asyncio.StreamReader, writer: Any, identity: Any) -> None:
+        self.writer = writer
+        try:
+            await reader.readuntil(b"\n")
+            writer.write(b'{"type":"registered"}\n')
+            await reader.readuntil(b"\n")
+            writer.write(b'{"type":"ready"}\n')
+            while True:
+                try:
+                    line = await reader.readuntil(b"\n")
+                except asyncio.IncompleteReadError:
+                    if self.ignore_eof:
+                        await asyncio.Event().wait()  # a forward that never returns
+                    return
+                self.forwarded.append(json.loads(line))
+        finally:
+            self.torn_down = True
+            writer.close()
+
+
+class _Recording(asyncio.Queue):  # type: ignore[type-arg]
+    def __init__(self, maxsize: int) -> None:
+        super().__init__(maxsize=maxsize)
+        self.ids: list[Any] = []
+
+    def put_nowait(self, item: Any) -> None:
+        if "method" in item and "id" in item:
+            self.ids.append(item["id"])
+        super().put_nowait(item)
+
+
+async def _opened(daemon: _Daemon) -> http_front._VirtualSession:
+    grant = SimpleNamespace(
+        caller=None,
+        pid=UNALLOCATABLE_PID,
+        stub_session_token="t",
+        pid_start_id=None,
+        registers={"srv": {"type": "register"}},
+        sessions={},
+    )
+    session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
+    session.events = _Recording(http_front._MAX_QUEUED_EVENTS)
+    await session.open(daemon.serve)
+    return session
+
+
+async def _settled(session: http_front._VirtualSession) -> None:
+    """Every task the session started has ended, within the close's own bound."""
+    await asyncio.wait(session.tasks, timeout=getattr(http_front, "_SERVE_END_SECS", 0) + 5)
+    assert all(t.done() for t in session.tasks)
+    assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+def _answers(daemon: _Daemon) -> list[Any]:
+    return [f["id"] for f in daemon.forwarded if "error" in f]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_at_close_reaches_the_serve_task_which_ends_on_eof() -> None:
+    daemon = _Daemon()
+    session = await _opened(daemon)
+    serve = session.tasks[0]
+    session.events.put_nowait(_REQ)
+    session.events.put_nowait(_note(1))
+    session.close()
+    await _settled(session)
+    assert _answers(daemon) == ["srv-1"]
+    assert daemon.forwarded[0]["error"]["code"] == -32603
+    assert not serve.cancelled() and daemon.torn_down
+    assert session.serve_timer is not None and session.serve_timer.cancelled()
+    assert session.writer is not None and session.writer.is_closing()
+
+
+@pytest.mark.asyncio
+async def test_a_serve_task_that_does_not_end_is_cancelled_at_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(http_front, "_SERVE_END_SECS", 0.01, raising=False)
+    daemon = _Daemon(ignore_eof=True)
+    session = await _opened(daemon)
+    serve = session.tasks[0]
+    session.events.put_nowait(_REQ)
+    session.close()
+    await _settled(session)
+    assert _answers(daemon) == ["srv-1"]
+    assert serve.cancelled() and daemon.torn_down
+    assert session.serve_timer is not None
+
+
+@pytest.mark.asyncio
+async def test_a_second_close_is_a_no_op() -> None:
+    daemon = _Daemon()
+    session = await _opened(daemon)
+    session.events.put_nowait(_REQ)
+    session.close()
+    session.close()
+    await _settled(session)
+    assert _answers(daemon) == ["srv-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", range(24))
+async def test_each_queued_server_request_is_answered_exactly_once(seed: int) -> None:
+    rng = random.Random(seed)
+    daemon = _Daemon()
+    session = await _opened(daemon)
+    cap = http_front._MAX_QUEUED_EVENTS
+    frames = [
+        dict(_REQ, id=f"srv-{i}") if rng.random() < 0.5 else _note(i)
+        for i in range(cap + rng.randrange(0, 8))
+    ]
+    daemon.writer.write(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
+    taken: list[Any] = []
+    for _ in range(rng.randrange(0, 40)):
+        await asyncio.sleep(0)  # a yield, not a wait: picks where the close lands
+        if rng.random() < 0.1 and not session.events.empty():
+            frame = session.events.get_nowait()  # a GET stream took it
+            if "method" in frame and "id" in frame:
+                taken.append(frame["id"])
+    session.close()
+    if rng.random() < 0.5:
+        session.close()
+    await _settled(session)
+    queued = session.events.ids  # type: ignore[attr-defined]
+    answers = _answers(daemon)
+    assert len(answers) == len(set(answers))
+    assert sorted(answers) == sorted(i for i in queued if i not in taken)
+
+
+def test_a_close_with_no_running_loop_raises_nothing() -> None:
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    session.close()
+    session.close()
+    assert session.closed
+
+
+@pytest.mark.asyncio
+async def test_a_queue_full_refusal_then_the_pumps_close_reaches_serve() -> None:
+    """The pump refuses, then closes in the same turn at EOF: serve still reads it."""
+    daemon = _Daemon()
+    session = await _opened(daemon)
+    frames = [_REQ] + [_note(i) for i in range(http_front._MAX_QUEUED_EVENTS)]
+    daemon.writer.write(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
+    daemon.writer.write_eof()  # the pump ends at EOF and closes the session
+    await _settled(session)
+    assert _answers(daemon) == ["srv-1"]
+    assert "queue was full" in daemon.forwarded[0]["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_per_chat_refusal_then_the_copys_close_reaches_serve(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal is written, then the copy closes its virtual before serve read it."""
+    from kiro_crew.mcp_gateway import http_per_chat, per_chat_record
+
+    monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    daemon = _Daemon()
+    virtual = await _opened(daemon)
+    copy = http_per_chat.copy_for("k-serve", "browser", "rk", lambda: (virtual, None))
+    copy.virtual = virtual
+    chat = http_per_chat.PerChatSession(copy, lambda sid: None)
+    copy._owner_of[json.dumps("srv-1")] = chat
+    chat.push(_REQ)
+    chat.close()
+    await asyncio.sleep(0)  # a yield: the close refuses one loop turn later
+    await asyncio.gather(*chat._refusals)
+    copy.close()
+    await _settled(virtual)
+    assert _answers(daemon) == ["srv-1"]
+    assert copy._owner_of == {}

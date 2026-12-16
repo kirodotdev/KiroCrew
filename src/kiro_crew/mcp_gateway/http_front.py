@@ -92,6 +92,8 @@ LOOPBACK = "127.0.0.1"
 _MAX_BODY_BYTES = 64 * 1024 * 1024
 #: How many server-initiated messages wait for a GET stream; the oldest go first.
 _MAX_QUEUED_EVENTS = 256
+#: How long a closed session waits for the daemon's serve task to end on its own.
+_SERVE_END_SECS = 5.0
 #: How long a registered virtual connection may take to get its backend.
 _ENSURE_BUDGET_SECS = 600
 #: How often a grant's runtime is checked for still being the same process.
@@ -790,6 +792,10 @@ class _VirtualSession:
         self.waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.writer: Optional[asyncio.StreamWriter] = None
         self.tasks: list[asyncio.Task[Any]] = []
+        #: The daemon's ``serve`` of this session's socket (:meth:`open`).
+        self.serve_task: Optional[asyncio.Task[Any]] = None
+        #: Cancels :attr:`serve_task` if it has not ended by itself after a close.
+        self.serve_timer: Optional[asyncio.TimerHandle] = None
         self.closed = False
         #: Set by :meth:`close`: wakes this session's GET streams (:func:`_next_event`).
         self.ended = asyncio.Event()
@@ -822,12 +828,10 @@ class _VirtualSession:
             self.grant.pid_start_id,
             self.request_callers,
         )
-        self.tasks.append(
-            asyncio.create_task(
-                serve(daemon_reader, daemon_writer, identity),
-                name=f"mcp-http-{self.server}",
-            )
+        self.serve_task = asyncio.create_task(
+            serve(daemon_reader, daemon_writer, identity), name=f"mcp-http-{self.server}"
         )
+        self.tasks.append(self.serve_task)
         register = dict(self.grant.registers[self.server])
         register["stub_uuid"] = str(uuid.uuid4())
         await self._write(register)
@@ -927,14 +931,22 @@ class _VirtualSession:
             return
         self.closed = True
         self.ended.set()
+        loop = None
         if self.writer is not None:
             writer = self.writer
             try:
-                asyncio.get_running_loop().call_soon(self._end_writer, writer)
+                loop = asyncio.get_running_loop()
+                loop.call_soon(self._end_writer, writer)
             except RuntimeError:
                 self._end_writer(writer)
         for task in self.tasks:
-            if task is not asyncio.current_task():
+            if task is asyncio.current_task():
+                continue
+            if task is self.serve_task and loop is not None:
+                # serve reads the refusals _end_writer writes, then ends at their EOF.
+                timer = self.serve_timer = loop.call_later(_SERVE_END_SECS, task.cancel)
+                task.add_done_callback(lambda _: timer.cancel())
+            else:
                 task.cancel()
         for waiter in self.waiters.values():
             if not waiter.done():
@@ -950,11 +962,14 @@ class _VirtualSession:
         while not self.events.empty():
             refusal = self._refusal(self.events.get_nowait(), "the MCP session closed")
             if refusal is not None:
-                line = json.dumps(refusal, separators=(",", ":")).encode("utf-8") + b"\n"
-                with contextlib.suppress(Exception):
-                    writer.write(line)
+                _write_line(writer, refusal)
         with contextlib.suppress(Exception):
             writer.close()
+
+
+def _write_line(writer: asyncio.StreamWriter, frame: dict[str, Any]) -> None:
+    with contextlib.suppress(Exception):
+        writer.write(json.dumps(frame, separators=(",", ":")).encode("utf-8") + b"\n")
 
 
 def _per_chat_session(grant: _Grant, server: str, session_id: Optional[str] = None) -> Any:
