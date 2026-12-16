@@ -219,6 +219,9 @@ class Launch:
         self.ssh_known_hosts = plan["ssh_known_hosts"]
         self.hide_ssh = bool(plan["hide_ssh"])
         self.sandbox_level = plan["sandbox_level"]
+        #: The ``config.json`` a refusal tells the operator to edit. The plan carries it
+        #: only for a data home other than the default one.
+        self.config_file_display = plan.get("config_file_display", "~/.kiro/crew/config.json")
         self.unreadable_masks = plan["unreadable_masks"]
         self.strict_host_key_opt = plan["strict_host_key_opt"]
         self.stand_in_roots = plan["stand_in_roots"]
