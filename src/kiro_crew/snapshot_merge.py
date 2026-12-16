@@ -22,6 +22,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.jsonl_util import RECORD_CAP, UndecodableRecord, UnreadableRecord
 from kiro_crew.member_memory_merge import _space
@@ -183,6 +184,83 @@ def _validate_identifier(name: str) -> str:
     return name
 
 
+def _missing_record_ids(conn: Any, table: str, where: str) -> list[str]:
+    """Record ids of the live source rows of *table* that the destination does not hold.
+
+    Read before the insert; only these rows are added, so only they take the source life.
+    """
+    # (kind, key column) of the tables whose rows carry a record id in the record metadata.
+    keys = {"semantic_memory": ("fact", "key"), "episodic_memories": ("episode", "id")}
+    if table not in keys:
+        return []
+    kind, pk = keys[table]
+    held = {row[0] for row in conn.execute(f"SELECT {pk} FROM main.{table}")}
+    return [
+        record_meta.record_id_for(kind, row[0])
+        for row in conn.execute(f"SELECT {pk} FROM src.{table} {where}")
+        if isinstance(row[0], str) and row[0] and row[0] not in held
+    ]
+
+
+def _copy_record_life(conn: Any, record_ids: list[str]) -> None:
+    """Copy the record metadata and current life id of rows the merge just added.
+
+    A pin holds the life id of the memory it was made on; without both rows the next open
+    mints a new id and the pin reads as deleted. A source or destination without the
+    tables keeps today's behaviour (the next open mints).
+    """
+    if not record_ids:
+        return
+    cols = [
+        c
+        for c in _table_columns(conn, "main", "memory_record_meta")
+        if c in _table_columns(conn, "src", "memory_record_meta")
+    ]
+    if "record_id" in cols:
+        for col in cols:
+            _validate_identifier(col)
+        for start in range(0, len(record_ids), 500):
+            chunk = record_ids[start : start + 500]
+            conn.execute(
+                f"INSERT OR IGNORE INTO main.memory_record_meta ({','.join(cols)}) "
+                f"SELECT {','.join(cols)} FROM src.memory_record_meta "
+                f"WHERE record_id IN ({','.join('?' for _ in chunk)})",
+                chunk,
+            )
+    if not _table_columns(conn, "main", "memory_record_incarnation"):
+        return
+    for rid in record_ids:
+        token = _source_life(conn, rid)
+        if token:
+            conn.execute(
+                "INSERT OR REPLACE INTO main.memory_record_incarnation (record_id, token) "
+                "VALUES (?, ?)",
+                (rid, token),
+            )
+
+
+def _source_life(conn: Any, record_id: str) -> str:
+    """The current life id of a source record: its newest life note, else its incarnation
+    row, as `memory_record_metadata.incarnation_of` reads a store. A life note is what a
+    build that does not write life ids leaves when it revives a record."""
+    for sql in (
+        "SELECT COALESCE((SELECT token FROM src.memory_record_life_note WHERE record_id = :id "
+        "ORDER BY rowid DESC LIMIT 1), (SELECT token FROM src.memory_record_incarnation "
+        "WHERE record_id = :id))",
+        "SELECT token FROM src.memory_record_incarnation WHERE record_id = :id",
+    ):
+        try:
+            row = conn.execute(sql, {"id": record_id}).fetchone()
+        except Exception:  # the source lacks a table; try the narrower read
+            continue
+        return (row[0] or "") if row else ""
+    return ""
+
+
+def _table_columns(conn: Any, schema: str, table: str) -> list[str]:
+    return [row[1] for row in conn.execute(f"PRAGMA {schema}.table_info({table})")]
+
+
 def _merge_memory(src_db: Path, dst_db: Path) -> bool:
     """Row-merge src_db into dst_db; False when the source is refused and nothing is imported."""
     # The integrity check runs on the attached database, so the staged name is resolved
@@ -242,10 +320,12 @@ def _merge_memory(src_db: Path, dst_db: Path) -> bool:
             )
             try:
                 before = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                added = _missing_record_ids(conn, table, where)
                 conn.execute(
                     f"INSERT OR IGNORE INTO {table} ({cols}) "
                     f"SELECT {picked} FROM src.{table} {where}"
                 )
+                _copy_record_life(conn, added)
                 after = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                 label = table.replace("_", " ").title()
                 print(f"  {label} imported: {after - before}")
