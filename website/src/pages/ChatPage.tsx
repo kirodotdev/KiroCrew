@@ -666,7 +666,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // The same hosts whose transcript hides Fork: a fork would move the global
   // active session away from the session the host panel is bound to.
   const forkUnavailable = !!embedded && !popout
-  useClearExternalPrefillWhenEmpty(activeSlot, inputNonBlank)
+  useClearExternalPrefillWhenEmpty(activeSlot, composerDraft)
   const {
     send, restoreSentTurn, composerSend,
   } = useComposerSend({

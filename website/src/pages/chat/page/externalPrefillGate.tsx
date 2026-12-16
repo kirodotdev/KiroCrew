@@ -2,15 +2,20 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import Modal from '../../../components/Modal'
 import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
+import { useComposerDraftSelector, type ComposerDraftStore } from '../../../chat-core/composer/draftStore'
 import { CONFIRM_DEAD_TIME_MS } from '../../../components/useOverLimitSendConfirm'
 import { clearExternalPrefill, runConfirmedExternalPrefill, setExternalPrefillReviewer, useExternalPrefill } from '../../../utils/externalPrefill'
+
+const isNonBlank = (text: string) => text.trim() !== ''
 
 /**
  * Ends the mark on a session once its composer was emptied. Only a change from
  * text to empty counts: the mark lands in the same commit that seeds the text,
- * and the page still reads the composer as empty for that one render.
+ * and the page still reads the composer as empty for that one render. The
+ * blank fact is selected here, so the page re-renders only when it flips.
  */
-export function useClearExternalPrefillWhenEmpty(activeSlot: string | null, inputNonBlank: boolean): void {
+export function useClearExternalPrefillWhenEmpty(activeSlot: string | null, composerDraft: ComposerDraftStore): void {
+  const inputNonBlank = useComposerDraftSelector(composerDraft, isNonBlank)
   const prev = useRef<{ slot: string | null; nonBlank: boolean }>({ slot: activeSlot, nonBlank: inputNonBlank })
   useEffect(() => {
     const before = prev.current
