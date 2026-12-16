@@ -319,6 +319,7 @@ async def reset(
         )
         owner._advance_session_generation(key)
         owner._compact_cooldown_until.pop(key, None)
+        owner._compact_timeout_backoff.pop(key, None)
         # ``clear_conversation`` means the conversation is being THROWN AWAY,
         # and the successor's replay is the one thing that can put it back.
         # Arming suppression here is what stops the reset that critical
@@ -649,6 +650,7 @@ async def remove(
         teardown_children = self._snapshot_parent_children(key)
         owner._advance_session_generation(key)
         owner._compact_cooldown_until.pop(key, None)
+        owner._compact_timeout_backoff.pop(key, None)
         self._suppress_replay.discard(key)
         owner._compact_pending_verdict.pop(key, None)
         self._origin_links.pop(key, None)
@@ -782,6 +784,7 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
                 teardown_children = self._snapshot_parent_children(key)
             owner._advance_session_generation(key)
             owner._compact_cooldown_until.pop(key, None)
+            owner._compact_timeout_backoff.pop(key, None)
             self._suppress_replay.discard(key)
             owner._compact_pending_verdict.pop(key, None)
             self._origin_links.pop(key, None)
@@ -868,6 +871,7 @@ async def destroy(
             owner.clear_queue(key, only=parked)
         owner._advance_session_generation(key)
         owner._compact_cooldown_until.pop(key, None)
+        owner._compact_timeout_backoff.pop(key, None)
         self._suppress_replay.discard(key)
         owner._compact_pending_verdict.pop(key, None)
         self.state.stop_requests.pop(key, None)
@@ -1082,6 +1086,7 @@ async def discard_conversation(
         teardown_children = self._snapshot_parent_children(key)
         owner._advance_session_generation(key)
         owner._compact_cooldown_until.pop(key, None)
+        owner._compact_timeout_backoff.pop(key, None)
         owner._compact_pending_verdict.pop(key, None)
         self._release_turn_ceiling(key, requested_key)
         # Store replay suppression atomically with the pop. Origin-link
@@ -1224,6 +1229,7 @@ async def swap_conversation(self: SessionLifecycleService, key: str) -> str:
             if still_live:
                 owner._advance_session_generation(key)
                 owner._compact_cooldown_until.pop(key, None)
+                owner._compact_timeout_backoff.pop(key, None)
                 owner._compact_pending_verdict.pop(key, None)
                 self._release_turn_ceiling(key, requested_key)
                 self._suppress_replay.discard(key)

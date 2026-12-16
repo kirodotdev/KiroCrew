@@ -521,6 +521,7 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
             owner._advance_session_generation(session_key)
         owner._sessions.clear()
         owner._compact_cooldown_until.clear()
+        owner._compact_timeout_backoff.clear()
         self._suppress_replay.clear()
         owner._compact_pending_verdict.clear()
         # Same lock hold as the clear: the whole drained set is accounted for

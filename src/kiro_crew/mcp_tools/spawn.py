@@ -616,10 +616,13 @@ def _spawn_run_receipt(
         # fails silently — say it
         # loudly so the agent/user can fall back to spawn_list +
         # result.txt polling instead of waiting forever.
+        from kiro_crew.config.paths import data_home_display
+
+        result_file = data_home_display("subagents", "<id>", "result.txt")
         spawn_lines.append(
             "Warning: parent_session UNRESOLVED — these subagents are orphaned: "
             "completion events will NOT arrive in this conversation. "
-            "Poll spawn_list and read ~/.kiro/crew/subagents/<id>/result.txt "
+            f"Poll spawn_list and read {result_file} "
             "instead. (Identity plumbing issue — check KIROCREW_HOST_PID / "
             "session_pid / claim-push.)"
         )

@@ -211,6 +211,14 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # the spool write and the notice pass happen in the GATEWAY process, which
     # opens the paths directly.
     "inbound-spool",
+    # The private desktop of a Linux gateway with no screen
+    # (``computer_use.private_desktop``): each start's X server cookie copy, its session
+    # bus and accessibility bus sockets, and the home and temp directories its apps run
+    # with, all outside the sandbox. Masked in every mode so a sandboxed process can
+    # neither open the display or a bus nor plant a file an app reads. Only the
+    # gateway creates and reads it. A TOP-LEVEL leaf, never removed or renamed while
+    # the gateway runs, so the mask a running sandbox holds stays on it.
+    "computer-use-desktop",
     # Resource-subscription records carry server-defined URIs, which may be
     # credentials, and choose which session/server holder the unsandboxed gateway
     # restores. Nothing in-sandbox reads them, so the directory is HIDDEN rather
@@ -989,10 +997,15 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # absent until the first spawn prepares a view, and a link at the name would seal
     # the referent and leave the name replaceable.
     "skill-projection",
-    # The checkouts every installed app EXECUTES from (``apps.registry.app_source_dir``).
-    # A sandboxed shell that could write one would change the code an app runs, with
-    # that app's privileges, on its next launch; the file-edit tool gate already refuses
-    # the same write. Read-only, not hidden: apps and the file viewer read the source.
+    # The registry checkouts (``apps.registry.app_source_dir``) that an install or
+    # update clones, builds and copies from, and that the install script runs in. The
+    # gateway runs an app from its installed copy under ``apps/<name>/``, which is not
+    # sealed apart from its ``app.json``, the fences its manifest declares and the app
+    # data leaves listed above (security.md, "App-sources checkouts"). Each install or
+    # update clones a fresh checkout; a sandboxed shell that could write it while the
+    # install builds there would change what the build runs and what the install
+    # copies. The file-edit tool gate already refuses the same write. Read-only, not
+    # hidden: apps and the file viewer read the source.
     # The registry installer (git clone, checkout, install script) is the one
     # sandboxed writer, and it names the ONE checkout it is installing as an
     # ``extra_writable_dirs`` carve-out (``sandbox_plan.writable_carveouts``), so

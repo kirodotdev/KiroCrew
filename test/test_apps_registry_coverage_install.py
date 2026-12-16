@@ -16,6 +16,12 @@ from apps_registry_coverage_helpers import bundled_interpreter_fixture  # noqa: 
 from apps_registry_coverage_helpers import _DATA_IS_A_FILE, _asgi_backend, _fake_sandbox, _FakeProc
 
 from kiro_crew.apps import registry
+from kiro_crew.apps.registry_pipeline.checkout import _HOOKS_NEUTRALIZER_ARGV
+from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
+
+_CLONE_URL = "https://example.com/demo.git"
+#: What every rollback git command carries right after ``git``.
+_ROLLBACK_GIT = ["git", *_HOOKS_NEUTRALIZER_ARGV, *_lfs_endpoint_pin_argv(_CLONE_URL)]
 
 
 class TestRefusalLineVerb:
@@ -72,6 +78,7 @@ class TestRefusalLineVerb:
             "https://example.com/demo.git",
             clone,
             log,
+            git_url=_CLONE_URL,
             created_this_run=True,
             verb=verb,
         )
@@ -93,7 +100,7 @@ class TestUnpoisonRejectedCheckout:
         (pkg / "app.json").write_text("{}", encoding="utf-8")
         log: list[str] = []
         await registry._unpoison_rejected_checkout(
-            "demo", pkg, log, checkout_preexisted=False, pre_pull_commit=""
+            "demo", pkg, log, git_url=_CLONE_URL, checkout_preexisted=False, pre_pull_commit=""
         )
         assert not pkg.exists()
 
@@ -109,6 +116,7 @@ class TestUnpoisonRejectedCheckout:
             "demo",
             pkg,
             log,
+            git_url=_CLONE_URL,
             checkout_preexisted=False,
             pre_pull_commit="",
             restore_from=stale,
@@ -132,6 +140,7 @@ class TestUnpoisonRejectedCheckout:
             "demo",
             pkg,
             log,
+            git_url=_CLONE_URL,
             checkout_preexisted=False,
             pre_pull_commit="",
             restore_from=stale,
@@ -147,10 +156,10 @@ class TestUnpoisonRejectedCheckout:
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0), _FakeProc(returncode=0)])
         log: list[str] = []
         await registry._unpoison_rejected_checkout(
-            "demo", pkg, log, checkout_preexisted=True, pre_pull_commit="b" * 40
+            "demo", pkg, log, git_url=_CLONE_URL, checkout_preexisted=True, pre_pull_commit="b" * 40
         )
-        assert spawned[0] == ["git", "reset", "--keep", "b" * 40]
-        assert spawned[1] == ["git", "--literal-pathspecs", "checkout", "--", "app.json"]
+        assert spawned[0] == [*_ROLLBACK_GIT, "reset", "--keep", "b" * 40]
+        assert spawned[1] == [*_ROLLBACK_GIT, "--literal-pathspecs", "checkout", "--", "app.json"]
         assert pkg.is_dir()  # the workspace is preserved
         assert any("Rolled checkout back to pre-update commit" in line for line in log)
 
@@ -161,7 +170,7 @@ class TestUnpoisonRejectedCheckout:
         _fake_sandbox(monkeypatch, [_FakeProc(returncode=1), _FakeProc(returncode=1)])
         log: list[str] = []
         await registry._unpoison_rejected_checkout(
-            "demo", pkg, log, checkout_preexisted=True, pre_pull_commit="c" * 40
+            "demo", pkg, log, git_url=_CLONE_URL, checkout_preexisted=True, pre_pull_commit="c" * 40
         )
         assert any("could not roll the checkout back" in line for line in log)
         assert any("could not restore app.json" in line for line in log)
@@ -177,6 +186,7 @@ class TestUnpoisonRejectedCheckout:
             "demo",
             pkg,
             log,
+            git_url=_CLONE_URL,
             checkout_preexisted=True,
             pre_pull_commit="",
             manifest_snapshot=b'{"name": "demo"}',
@@ -198,13 +208,13 @@ class TestUnpoisonRejectedCheckout:
         monkeypatch.setattr(registry, "wrap_argv", _boom)
         log: list[str] = []
         await registry._unpoison_rejected_checkout(
-            "demo", pkg, log, checkout_preexisted=True, pre_pull_commit="d" * 40
+            "demo", pkg, log, git_url=_CLONE_URL, checkout_preexisted=True, pre_pull_commit="d" * 40
         )
         # The failed reset does not skip the manifest restore: both git steps were
         # attempted, neither claimed success, and the workspace is left in place.
         assert wrapped == [
-            ["git", "reset", "--keep", "d" * 40],
-            ["git", "--literal-pathspecs", "checkout", "--", "app.json"],
+            [*_ROLLBACK_GIT, "reset", "--keep", "d" * 40],
+            [*_ROLLBACK_GIT, "--literal-pathspecs", "checkout", "--", "app.json"],
         ]
         assert log == []
         assert pkg.is_dir()
@@ -218,6 +228,7 @@ class TestUnpoisonRejectedCheckout:
             "demo",
             pkg,
             [],
+            git_url=_CLONE_URL,
             checkout_preexisted=True,
             pre_pull_commit="",
             manifest_relpath="sub/app.json",

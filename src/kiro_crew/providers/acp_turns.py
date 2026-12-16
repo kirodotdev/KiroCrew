@@ -291,6 +291,9 @@ async def stream(
                 send,
                 lambda: self.context_incarnation,
                 cancel_keeps_history=lambda: self.capabilities.keeps_history_on_cancel,
+                unanswered_failure_keeps_history=lambda: (
+                    self.capabilities.keeps_history_on_unanswered_failure
+                ),
             )
         ) as events:
             async for e in events:

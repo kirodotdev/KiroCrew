@@ -9,7 +9,8 @@ builds. ``_git_fetch_ref`` already does this for its own spawns; this module pin
 same invariant across the five sibling spawn sites that browse anonymously:
 ``_fetch_app_manifest`` (manifests), ``_fetch_git_blob`` (blob proxy), the index
 clone in ``_fetch_external_registry_index`` (indexes), and the ``git pull`` /
-``git clone`` paths of ``_git_clone_or_pull`` (checkout).
+``git clone`` paths of ``_git_clone_or_pull`` (checkout). The rollback of a refused
+update (``_unpoison_rejected_checkout``) is held to it too.
 
 The check is positional: the neutralizer must sit among the leading ``-c`` option
 pairs, BEFORE the subcommand token — a ``-c`` after the subcommand is not honored by
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from apps_registry_helpers import refused_update_git_argvs
 from git_maintenance_helpers import GIT_MAINTENANCE_OFF_CONFIG, git_maintenance_off_entries
 
 from kiro_crew import platform_compat
@@ -240,6 +242,9 @@ async def test_every_registry_git_spawn_carries_the_hooks_neutralizer(monkeypatc
         "_git_clone_or_pull(pull)": await _capture_clone_or_pull_pull(monkeypatch, tmp_path),
         "_fetch_app_manifest": await _capture_manifest(monkeypatch),
         "_fetch_git_blob": await _capture_blob(monkeypatch, tmp_path),
+        "_unpoison_rejected_checkout": await refused_update_git_argvs(
+            monkeypatch, tmp_path / "rollback" / "demoapp", "https://github.com/acme/demo-app.git"
+        ),
     }
     for site, argvs in captures.items():
         git_argvs = [a for a in argvs if a and os.path.basename(a[0]).lower() in ("git", "git.exe")]

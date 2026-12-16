@@ -17710,6 +17710,22 @@
         "live_view": "Vista live della finestra dell'agente",
         "live_view_summary": "I colleghi non la vedono mai."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Desktop privato",
+        "offer_title": "Avvia un desktop privato",
+        "offer_what": "Uno schermo nascosto su questo computer in cui l’agente apre le app.",
+        "offer_risk": "Solo questo account del computer può raggiungerlo. Le app che l'agente vi apre possono usare i file e la rete di questo account finché non disattivi Desktop privato in Impostazioni › Uso del computer.",
+        "start_action": "Avvia desktop privato",
+        "missing_title": "Installa i programmi mancanti",
+        "unavailable_title": "Il desktop privato non può funzionare qui",
+        "failed_title": "Il desktop privato non è in esecuzione",
+        "stuck_title": "Riavvia {{productName}}",
+        "status_running": "In esecuzione.",
+        "row_idle": "Si avvia alla prossima azione di Computer Use dell’agente.",
+        "row_computer_use_off": "Si avvia quando Computer Use è attivo.",
+        "row_starting": "Avvio in corso.",
+        "status_not_running": "Attivo, ma non in esecuzione."
+      },
       "computerUseSetup": {
         "dialog_title": "Configura Computer Use",
         "loading": "Lettura dello stato della configurazione…",
@@ -18615,6 +18631,7 @@
           "hint_deny_all_off": "Disattiva tutte le regole integrate che bloccano i comandi.",
           "hint_deny_rules": "Cambia quali regole di blocco dei comandi si applicano.",
           "hint_computer_use_on": "Permette agli agenti di controllare schermo, tastiera e mouse di questo computer.",
+          "hint_private_desktop_on": "Permette agli agenti di eseguire app su un desktop privato, fuori dalla loro sandbox.",
           "hint_section": "Questa parte del file contiene impostazioni di sicurezza.",
           "no_key_changes": "Nessuna impostazione è cambiata. È diversa solo la formattazione del file.",
           "truncated": "Sono cambiate più chiavi di quelle elencate qui.",

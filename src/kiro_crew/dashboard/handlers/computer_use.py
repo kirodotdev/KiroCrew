@@ -82,6 +82,7 @@ from kiro_crew.computer_use.types import (
     STATE_KEY_ENABLED,
     STATE_KEY_EXTRA_DENIED_APPS,
     STATE_KEY_KEEP_SCREEN_AWAKE,
+    STATE_KEY_VIRTUAL_DESKTOP,
     PolicyConfig,
     PolicyStateError,
 )
@@ -504,6 +505,13 @@ def _coerce_app_patterns(raw: object) -> "list[str] | None":
     return out
 
 
+#: Why the PUT and a reviewed hand edit refuse the private desktop's switch.
+ERR_VIRTUAL_DESKTOP_READ_ONLY = (
+    "virtual_desktop is set only by Start and Stop for the private desktop "
+    "in Settings > Computer Use"
+)
+
+
 class KeystoneFieldRefused(Exception):
     """A keystone field the PUT would refuse: ``(resource, error, code, status)``."""
 
@@ -520,7 +528,16 @@ def keystone_patch(body: dict) -> dict[str, Any]:
     the PUT runs it on its body, and the Settings review of a hand-edited
     ``computer_use.json`` (Settings > Security) runs it on the edited keys, so an
     edit cannot store what the PUT refuses. Raises :class:`KeystoneFieldRefused`.
+
+    ``virtual_desktop`` is refused in any value: the private desktop's Start and Stop
+    setup actions are its only writers, and the read-modify-write keeps it.
     """
+    if STATE_KEY_VIRTUAL_DESKTOP in body:
+        raise KeystoneFieldRefused(
+            f"{STATE_KEY_VIRTUAL_DESKTOP}=read_only",
+            ERR_VIRTUAL_DESKTOP_READ_ONLY,
+            "virtual_desktop_read_only",
+        )
     patch: dict[str, Any] = {}
     if "enabled" in body:
         if not isinstance(body["enabled"], bool):
@@ -728,7 +745,8 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     screenshot_max_px, screenshot_jpeg_quality, cursor_motion}`` plus the nested
     ``live`` object ``{enabled, max_fps}`` (``config.json``). Returns the
     refreshed GET payload so the panel re-renders from server truth rather than
-    from its own optimistic guess.
+    from its own optimistic guess. A body naming ``virtual_desktop`` is refused with
+    400 (:func:`keystone_patch`).
 
     **Dashboard-browser callers only.** An App-Kit-scoped token is refused with 403
     before the body is even read: ``request["user"]`` is truthy for an app token too,

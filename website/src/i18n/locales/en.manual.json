@@ -9275,6 +9275,22 @@
         "your_chat_sessions_were_restarted": "Your chat sessions were restarted. Your messages are still there.",
         "keeps_the_display_on_while_the_agent_drives_your": "Keeps the display on while the agent drives your desktop, and for up to five minutes after its last action."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Private desktop",
+        "offer_title": "Start a private desktop",
+        "offer_what": "A hidden screen on this computer where the agent opens apps.",
+        "offer_risk": "Only this computer account can reach it. Apps the agent opens there can use this account's files and network until you turn off Private desktop in Settings › Computer Use.",
+        "start_action": "Start private desktop",
+        "missing_title": "Install the missing programs",
+        "unavailable_title": "Private desktop cannot run here",
+        "failed_title": "Private desktop is not running",
+        "stuck_title": "Restart {{productName}}",
+        "status_running": "Running.",
+        "row_idle": "Starts on the agent's next Computer Use action.",
+        "row_computer_use_off": "Starts once Computer Use is on.",
+        "row_starting": "Starting.",
+        "status_not_running": "On, but not running."
+      },
       "postureDisclosure": {
         "filter": "Filter {{label}}",
         "no_matches_for_query": "No matches for “{{query}}”.",
@@ -10149,6 +10165,7 @@
           "hint_deny_all_off": "Turns off every built-in command deny rule.",
           "hint_deny_rules": "Changes which command deny rules apply.",
           "hint_computer_use_on": "Lets agents control this computer's screen, keyboard and mouse.",
+          "hint_private_desktop_on": "Lets agents run apps on a private desktop, outside their sandbox.",
           "hint_section": "This part of the file holds security settings.",
           "no_key_changes": "No setting changed. Only the file's layout is different.",
           "truncated": "More keys changed than are listed here.",

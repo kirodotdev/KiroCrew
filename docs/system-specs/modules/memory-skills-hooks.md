@@ -12131,7 +12131,7 @@ it is not the public turn's slim-resume path.
 | Memory, skills, agent prompt | No full reinjection; re-sent after a compaction |
 | Owner preferences, lessons, steering resources, folder steering | Not re-sent where the provider reports compaction; re-sent after a compaction, and on every resume where it does not |
 | Date, runtime, UI language | Refreshed minimal header |
-| Member essentials/rules | Existing lifecycle delivery retained |
+| Member essentials/rules | Not re-sent where the provider reports compaction and the restored history holds them: the resume adopts the receipts its native session earned under the provider idle expiry ended (`EssentialDelivery.adopt_retained`, [providers](providers.md)); a changed snapshot, a compaction since, an unread mark or a gateway restart sends it |
 | Critical rules | Re-sent after the marker (same variant and opt-out as the session start); a re-injecting resume sends them with the post-compaction parts unless the session head holds them |
 | Cross-tab history | Not injected |
 

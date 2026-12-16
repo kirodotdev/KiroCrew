@@ -11,9 +11,11 @@ no-elevation, disposable gateway supervised by the OS. ``sc.exe create`` needs
 ``SeCreateServiceNamePrivilege`` — an administrator right — and installs a
 machine-wide LocalSystem service, so it is the wrong fit twice over: a developer
 would have to elevate to test a worktree, and the pod would stop running as the
-user whose ``~/.kiro`` it is isolating from. ``schtasks.exe`` creates a task in
-the calling user's own namespace with no elevation, which is exactly the systemd
-``--user`` / launchd ``gui/<uid>`` shape.
+user whose ``~/.kiro`` it is isolating from. ``schtasks.exe`` creates a task as
+the calling user with no elevation. Task Scheduler keeps one folder tree per
+machine, so the task goes in a folder named by the user's SID
+(:func:`task_folder`), which gives the systemd ``--user`` / launchd ``gui/<uid>``
+shape.
 
 Five things differ from the other two backends, and each one is load-bearing:
 
@@ -93,6 +95,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.instances import run_marker
 from kiro_crew.platform_compat import (
     CREATE_NEW_PROCESS_GROUP,
@@ -121,10 +124,10 @@ from kiro_crew.sandbox import apply_windows_resource_ceiling
 
 logger = logging.getLogger(__name__)
 
-# Task Scheduler folder every pod task lives in. One folder per pod plane, so a
-# hermetic test plane (KIROCREW_POD_UNIT_PREFIX) cannot collide with a
-# developer's real pods — the same property cfg.unit_prefix buys on the other two
-# backends.
+# Task Scheduler folder every pod task lives under, one subfolder per user
+# (task_folder). Under that, one folder per pod plane, so a hermetic test plane
+# (KIROCREW_POD_UNIT_PREFIX) cannot collide with a developer's real pods — the
+# same property cfg.unit_prefix buys on the other two backends.
 TASK_FOLDER_ROOT = r"\KiroCrew\pods"
 
 # Shared bound for publisher retirement and contained-Job draining.
@@ -239,7 +242,7 @@ def require_backend() -> None:
        principal with no ``TASK_CREATE`` right, and none of those is visible
        from the client side. Without the probe every one of them surfaces as a
        failed ``pod up`` blaming the worktree build. The throwaway task is
-       created in the pod plane's own folder and deleted immediately.
+       created in this user's own folder and deleted immediately.
     """
     global _PROBE_OK
     if not IS_WINDOWS:
@@ -254,7 +257,7 @@ def require_backend() -> None:
         )
     if _PROBE_OK:
         return
-    probe = rf"{TASK_FOLDER_ROOT}\_probe_{uuid.uuid4().hex}"
+    probe = rf"{task_folder()}\_probe_{uuid.uuid4().hex}"
     created = _schtasks_raw(
         exe,
         "/Create",
@@ -289,13 +292,37 @@ def require_backend() -> None:
 
 
 # Naming and paths
+def task_folder() -> str:
+    """This user's own Task Scheduler folder: :data:`TASK_FOLDER_ROOT` plus its SID.
+
+    Task Scheduler folders are one tree per machine, so without the SID two
+    accounts that use one pod name would address one task. On Windows an unread
+    SID refuses, as the pod's Job does. Off Windows, where the backend refuses to
+    run, no SID can be read and the path has no user part.
+    """
+    sid = platform_compat.current_user_sid()
+    if sid:
+        return rf"{TASK_FOLDER_ROOT}\{sid}"
+    if IS_WINDOWS:
+        raise WindowsTaskError("this account's SID is unreadable, so its task folder is unknown")
+    return TASK_FOLDER_ROOT
+
+
 def task_name(cfg: PodConfig, name: str) -> str:
-    """Full Task Scheduler path for pod *name*.
+    """Full Task Scheduler path for pod *name*, inside :func:`task_folder`.
 
     Replaces systemd's ``<prefix>@<name>.service`` and launchd's
     ``dev.kirocrew.pod.<prefix>.<name>``. The name has already been through
     ``runtime.validate_name`` (one safe segment, no ``\\``, no ``..``), which is
     what makes it legal to splice into a task path.
+    """
+    return rf"{task_folder()}\{cfg.unit_prefix}\{name}"
+
+
+def legacy_task_name(cfg: PodConfig, name: str) -> str:
+    """Where builds before :func:`task_folder` put pod *name*'s task: no user part.
+
+    A pod one of them started keeps that task until ``pod down`` removes it.
     """
     return rf"{TASK_FOLDER_ROOT}\{cfg.unit_prefix}\{name}"
 
@@ -595,7 +622,7 @@ def task_exists(cfg: PodConfig, name: str) -> bool:
 def scheduler_answers() -> bool:
     """Whether Task Scheduler answers a query at all.
 
-    Asks for the pod plane's own folder, never the whole tree: a bare
+    Asks for this user's own folder, never the whole tree: a bare
     ``/Query`` lists every task on the host and took 120 s on a busy 4-CPU
     host, past ``_schtasks_raw``'s 30 s budget, while this folder query stayed
     near a single ``/Query /TN``. The trailing ``\\`` makes it a folder
@@ -605,7 +632,7 @@ def scheduler_answers() -> bool:
     last task is deleted. A folder deleted since then reads as "no answer",
     the fail-closed side.
     """
-    return schtasks("/Query", "/TN", TASK_FOLDER_ROOT + "\\").returncode == 0
+    return schtasks("/Query", "/TN", task_folder() + "\\").returncode == 0
 
 
 def task_absent(cfg: PodConfig, name: str) -> bool:
@@ -994,6 +1021,19 @@ def stop(
         deleted = schtasks("/Delete", "/TN", task_name(cfg, name), "/F")
         if deleted.returncode != 0 and not task_absent(cfg, name):
             raise OSError("the drained pod's scheduled task could not be deleted")
+        # With this user's own path proven empty, a run an older build reserved
+        # (no "user_folder" mark) has its task removed at the legacy path. A run
+        # this build reserved, or no run at all, leaves that shared path alone.
+        legacy = legacy_task_name(cfg, name)
+        if (
+            record is not None
+            and "user_folder" not in record
+            and deleted.returncode != 0
+            and legacy != task_name(cfg, name)
+            and schtasks("/Query", "/TN", legacy).returncode == 0
+            and schtasks("/Delete", "/TN", legacy, "/F").returncode != 0
+        ):
+            raise OSError(f"the task an older build left at {legacy} could not be deleted")
         _unlink_waiting_out_sharing(task_script_path(cfg, name))
         # Supervisor cleanup is best-effort; authoritative teardown must surface
         # errors so its durable receipt remains available for a later retry.

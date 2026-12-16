@@ -645,6 +645,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_start_cron_after_memory_ready", "async method", "(self) -> 'None'"),
     ),
     "cron_exec": (
+        ("_cron_runs_in_flight", "method", "(self, job: 'CronJob') -> 'str'"),
         ("_cron_run_command", "async method", "(self, job: 'CronJob') -> 'str | None'"),
         (
             "_deliver_script_result",

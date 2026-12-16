@@ -153,6 +153,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The Browser tab's managed-browser and existing-browser sections, mounted by
   // BrowserPanel. Mapped with it so a control either one gains stays indexed.
   'ComputerUsePanel.tsx': 'computer-use',
+  // The setup card ComputerUsePanel mounts. Its Private desktop switch is drawn only on
+  // a Linux gateway with no desktop session; a search for it opens the Computer Use tab.
+  'ComputerUseSetupStatus.tsx': 'computer-use',
   'InstancesPanel.tsx': 'instances',
   'SecurityPanel.tsx': 'security',
   // SecurityPanel.tsx's section owners, mapped with it to the Security tab.
