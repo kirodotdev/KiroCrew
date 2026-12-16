@@ -1160,55 +1160,6 @@ SHIPPED_PINS = [
 # Each row's `disclosure`, as `adoption_pin.py compute` printed it: what the store's
 # trust card shows when a catalog row takes that pin.
 SHIPPED_DISCLOSURES = {
-    "auto-improvement": {
-        "permissions": {
-            "members": True,
-            "unattended": True,
-            "api": [
-                "/api/apps/auto-improvement",
-                "/api/apps/auto-improvement/*",
-                "/api/chat",
-                "/api/chat/slots/*",
-                "/api/chat/folders",
-                "/api/source/pull-request",
-            ],
-        }
-    },
-    "aws-control": {
-        "permissions": {
-            "awsCli": [
-                "ce get-cost-and-usage",
-                "resourcegroupstaggingapi get-resources",
-                "s3 presign",
-                "s3api copy-object",
-                "s3api create-bucket",
-                "s3api delete-object",
-                "s3api delete-objects",
-                "s3api get-bucket-policy",
-                "s3api get-object",
-                "s3api head-bucket",
-                "s3api head-object",
-                "s3api list-object-versions",
-                "s3api list-objects-v2",
-                "s3api put-bucket-policy",
-                "s3api put-bucket-versioning",
-                "s3api put-object",
-                "sts get-caller-identity",
-                "configure get",
-                "--version",
-            ],
-            "hostData": [
-                "awsProfiles.read",
-                "awsProfiles.edit",
-                "artifacts.read",
-                "export.snapshot",
-                "export.sessions",
-                "export.sessions.attachments",
-                "export.conversations",
-            ],
-            "api": ["/api/apps/aws-control", "/api/apps/aws-control/*", "=/api/aws/consent"],
-        }
-    },
     "dev-fleet": {
         "permissions": {
             "pods": True,
