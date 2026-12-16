@@ -1,0 +1,2 @@
++20
+fences the desktop app's Electron cookie jar (<userData>/Network) for each channel and platform layout (#52161)
