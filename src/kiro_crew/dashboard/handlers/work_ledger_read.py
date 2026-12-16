@@ -245,7 +245,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.handlers import fabric_work_ledger_read as fabric
 
         page = fabric.summary_page(state, key, record, items, shown, rows, event_tails, options)
-        return web.json_response({"conductor": conductor, **page})
+        return web.json_response({"conductor": conductor, **page, **budget})
     payload: dict[str, Any] = {"conductor": conductor, "items": rows, **budget}
     if compact:
         payload["compact"] = True

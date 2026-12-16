@@ -401,10 +401,15 @@ def read_for_eval(args: dict[str, Any], caller_key: str, from_ledger: bool) -> d
 
 
 def accept_eval_on(
-    args: dict[str, Any], resp: dict[str, Any], from_ledger: bool, caller_key: str
+    args: dict[str, Any],
+    resp: dict[str, Any],
+    from_ledger: bool,
+    caller_key: str,
+    budget: int | None = None,
 ) -> "str | DeferredTool":
     """``accept_eval`` with the fabric on: a document is evaluated inline (no settle); a
-    ledger-fed call is a :class:`LedgerEval` stepped on the step pool."""
+    ledger-fed call is a :class:`LedgerEval` stepped on the step pool. *budget* is the
+    read's ``read_budget`` (main's ``_READ_BUDGET_CHARS`` when it names none)."""
     from kiro_crew import mcp_work
 
     if not from_ledger:
@@ -414,10 +419,12 @@ def accept_eval_on(
                 "items out to settle [invalid_value, field=settle]"
             )
         return mcp_work._accept_eval(args, None)
-    return ledger_eval(args, resp, caller_key)
+    return ledger_eval(args, resp, caller_key, budget)
 
 
-def ledger_eval(args: dict[str, Any], board: dict[str, Any], caller_key: str) -> DeferredTool:
+def ledger_eval(
+    args: dict[str, Any], board: dict[str, Any], caller_key: str, budget: int | None = None
+) -> DeferredTool:
     """``accept_eval`` over the caller's own *board*, as a call the stdio loop steps.
 
     The same selection, path screen, evaluator and reply as ``mcp_work._accept_eval``, a
@@ -429,11 +436,13 @@ def ledger_eval(args: dict[str, Any], board: dict[str, Any], caller_key: str) ->
 
     from kiro_crew import mcp_work
 
+    limit = mcp_work._READ_BUDGET_CHARS if budget is None else budget
+
     def _finish(document: dict[str, Any], whole: dict[str, Any]) -> str:
         facts = work_verify.row_facts(whole)
         for answer in (*document["results"], *document.get("skipped", [])):
             answer.update(facts.get(str(answer.get("id")), {}))
-        return mcp_work._fit_answers(document)
+        return mcp_work._fit_answers(document, limit)
 
     def _reported_since_fail(item_id: str) -> bool:
         one = mcp_work._get(
@@ -467,6 +476,6 @@ def ledger_eval(args: dict[str, Any], board: dict[str, Any], caller_key: str) ->
         record=lambda body: mcp_work._post(
             mcp_work._RECORD_PATH, body, session_key=caller_key, timeout=ROUTE_TIMEOUT_SECS
         ),
-        render=lambda document: fit_settle(document, mcp_work._render, mcp_work._READ_BUDGET_CHARS),
+        render=lambda document: fit_settle(document, mcp_work._render, limit),
         reported_since_fail=_reported_since_fail,
     )
