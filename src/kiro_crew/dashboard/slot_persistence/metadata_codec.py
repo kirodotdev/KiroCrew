@@ -52,7 +52,7 @@ import re
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard import slot_queue_repository as sqr
 from kiro_crew.dashboard.chat_utils import (
@@ -65,6 +65,18 @@ from kiro_crew.dashboard.slot_buffers import (
     sanitize_restored_deferred_notes,
     turn_prompt_for_line,
 )
+from kiro_crew.dashboard.slot_metadata_purposes import (  # noqa: F401 (import path)
+    _STARTUP,
+    PURPOSES,
+    RECENT,
+    RESTORE,
+    RESUME,
+    Purpose,
+    Recent,
+    Restore,
+    Resume,
+)
+from kiro_crew.dashboard.snooze_values import snooze_epoch
 from kiro_crew.history import transcript_stem, transcript_stems
 from kiro_crew.memory_stores import named_store_or_empty
 from kiro_crew.messaging.link import is_channel_session_key
@@ -82,86 +94,6 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_persistence")
 # metadata line is attacker-writable and this string reaches every client's inline
 # style.
 COLOR_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-
-
-RESTORE = "restore"
-RECENT = "recent"
-RESUME = "resume"
-PURPOSES: frozenset[str] = frozenset({RESTORE, RECENT, RESUME})
-_STARTUP = frozenset({RESTORE, RECENT})
-
-
-# ── Purposes ──────────────────────────────────────────────────────────────────
-
-
-@dataclass(frozen=True)
-class Restore:
-    """A read for the open-tab restore or a targeted rehydrate.
-
-    *name* is the slot name the reader restores under. *member* is the dm.json
-    identity ``(member, mode)`` for a member key, or ``None``; a member binding
-    pins the agent and the mode, so the line's are not read. *agent* is the
-    committed agent choice (``_restored_agent_name``) an async reader prefetched
-    off the loop; ``None`` reads it inline at the agent's row. *cfg*, *model_map*
-    and *effort_marker* feed the model restore: the restore config, the agent-to-model map
-    for a legacy line with no ``model``, and the off-loop validated-effort marker read.
-    *first_row_at*, prefetched as *agent* is, is a line with no ``created_at``'s first row time.
-    """
-
-    purpose: ClassVar[str] = RESTORE
-
-    name: str
-    member: tuple[str, str] | None = None
-    agent: str | None = None
-    cfg: Any = None
-    model_map: Mapping[str, str] = field(default_factory=dict)
-    effort_marker: bool = False
-    first_row_at: str | None = None
-
-
-@dataclass(frozen=True)
-class Recent(Restore):
-    """A read for the boot restore of recent sessions.
-
-    Everything :class:`Restore` takes, plus the session-list row it restores:
-    *listing* supplies the title this restore shows (``list_sessions`` derives
-    one for an untitled session), and *history_key* is that row's key.
-    """
-
-    purpose: ClassVar[str] = RECENT
-
-    listing: Mapping[str, object] = field(default_factory=dict)
-    history_key: str = ""
-
-
-@dataclass(frozen=True)
-class Resume:
-    """A read for a History resume or a transfer import.
-
-    *member* is the dm.json identity the resume verified, or ``None``.
-    *request_title* names a session the line leaves untitled. *folder_unhidden*
-    and *folder_checked_id* are the folder un-hide's verdict and the folder it is
-    about. *disk_meta_observed* is whether the line was read off disk (an import
-    synthesises it). *app* and *history_key* are construction inputs: the
-    requesting app and the transcript being adopted; *first_row_at* is as on :class:`Restore`.
-    """
-
-    purpose: ClassVar[str] = RESUME
-
-    member: tuple[str, str] | None = None
-    request_title: str = ""
-    folder_unhidden: bool = True
-    folder_checked_id: str = ""
-    disk_meta_observed: bool = True
-    app: str = ""
-    history_key: str = ""
-    #: Whether a non-plain mode the line carries is kept, decided off the loop by the
-    #: caller (``apps.hidden_sessions.resume_keeps_mode``); otherwise it resumes plain.
-    keeps_mode: bool = True
-    first_row_at: str | None = None
-
-
-Purpose = Restore | Resume
 
 
 # ── The table ─────────────────────────────────────────────────────────────────
@@ -225,6 +157,10 @@ class SaveFolds:
     turn_timeout_secs: tuple[int | None] | None = None
     # Staged ``autocompact_pct`` for the threshold endpoint, the same shape.
     autocompact_pct: tuple[float | None] | None = None
+    # Staged ``(snoozed_until, snooze_woke_at)`` pair for the snooze endpoint and
+    # the wake, with the ``mutes_opened`` contract. ``None`` reads the live slot;
+    # a pair is written as given, and a ``None`` member clears its key.
+    snooze: tuple[float | None, float | None] | None = None
 
 
 @dataclass
@@ -705,6 +641,21 @@ def _read_muted(r: _Read) -> None:
 def _read_source_links_off(r: _Read) -> None:
     if r.meta.get("source_links_off"):
         r.slot.source_links_off = True
+
+
+def _read_snoozed_until(r: _Read) -> None:
+    r.slot.snoozed_until = snooze_epoch(r.meta.get("snoozed_until"))
+
+
+def _read_snooze_woke_at(r: _Read) -> None:
+    r.slot.snooze_woke_at = snooze_epoch(r.meta.get("snooze_woke_at"))
+
+
+def _staged_snooze(slot: Any, folds: SaveFolds) -> tuple[float | None, float | None]:
+    """The snooze pair a save writes: the staged pair, else the live slot's."""
+    if folds.snooze is not None:
+        return folds.snooze
+    return slot.snoozed_until, slot.snooze_woke_at
 
 
 def _read_color_index(r: _Read) -> None:
@@ -1355,6 +1306,28 @@ FIELDS: tuple[Field, ...] = (
         read=_read_source_links_off,
     ),
     Field(
+        "snoozed_until",
+        _ALL,
+        attr="snoozed_until",
+        line=lambda s, f: OMIT if (v := _staged_snooze(s, f)[0]) is None else v,
+        merge=lambda s, f: _staged_snooze(s, f)[0],
+        read=_read_snoozed_until,
+        why=(
+            "the full save omits the key while the session is not snoozed; the merge "
+            "writes null so an unsnooze reaches a line already on disk. Both forms "
+            "prefer the staged pair"
+        ),
+    ),
+    Field(
+        "snooze_woke_at",
+        _ALL,
+        attr="snooze_woke_at",
+        line=lambda s, f: OMIT if (v := _staged_snooze(s, f)[1]) is None else v,
+        merge=lambda s, f: _staged_snooze(s, f)[1],
+        read=_read_snooze_woke_at,
+        why="the same forms as snoozed_until",
+    ),
+    Field(
         "color_index",
         _ALL,
         attr="color_index",
@@ -1672,6 +1645,8 @@ LINE_ORDER: tuple[str, ...] = (
     "mutes_opened",
     "muted",
     "source_links_off",
+    "snoozed_until",
+    "snooze_woke_at",
     "color_index",
     "color_hex",
     "color_theme",
@@ -1704,6 +1679,8 @@ MERGE_ORDER: tuple[str, ...] = (
     "mutes_opened",
     "muted",
     "source_links_off",
+    "snoozed_until",
+    "snooze_woke_at",
     "mode",
     "artifact",
     "reasoning_effort",

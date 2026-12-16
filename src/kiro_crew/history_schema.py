@@ -111,6 +111,11 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         "muted",
         # Same reason: turning a session's chips back on writes no key.
         "source_links_off",
+        # Same reason: an unsnooze or a wake writes no ``snoozed_until`` key, so a
+        # carried-forward copy would snooze the session again on the next save.
+        "snoozed_until",
+        # Owned with it, so a line always holds the pair one slot wrote.
+        "snooze_woke_at",
         "color_index",
         "color_hex",
         "color_theme",

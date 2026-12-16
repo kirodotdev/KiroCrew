@@ -251,6 +251,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PATCH", "/api/chat/slots/{slot}/source-links-off"): RouteAccess(
         "chat.source_links_off.change", UNSTABLE
     ),
+    # Dashboard user only (chat_folders.api_chat_slot_snooze): 403 for an app token
+    # and an internal caller.
+    ("PATCH", "/api/chat/slots/{slot}/snooze"): RouteAccess("chat.snooze.change", UNSTABLE),
     # Dashboard user only, past the slot-ownership checkpoint: 403 for an app token
     # and an internal caller (handlers/pinned_memory_panel.py); writes nothing.
     ("GET", "/api/chat/slots/{slot}/pinned-memory"): RouteAccess(

@@ -119,6 +119,15 @@ class DashboardPersistenceCoordinator:
 
             for slot in list(owner._slots.values()):
                 apply_pending_slot_memory_mode(owner, slot)
+            # The snooze wake rides this tick, after its flush. A failed wake is
+            # logged and never stops the flush; the next tick retries it.
+            try:
+                # circular import: session_snooze -> chat_folders -> state
+                from kiro_crew.dashboard.session_snooze import wake_due_sessions
+
+                await wake_due_sessions(owner)
+            except Exception:
+                self._logger_provider().warning("Waking snoozed sessions failed", exc_info=True)
             # After the flush, so a window it just saved can be released now.
             if time.monotonic() - last_release >= slot_window_release.RELEASE_INTERVAL_SECS:
                 last_release = time.monotonic()

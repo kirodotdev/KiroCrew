@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         durable_row_count,
         effective_session_key,
         first_row_time,
+        kept_like_pinned,
         logger,
         redact_display_content,
         remember_unknown_row_fields,
@@ -1003,6 +1004,7 @@ def _prefetch_recent_session(
         Callable[[ConversationLog, str, dict, str, tuple[str, str] | None], list[dict] | None]
         | None
     ) = None,
+    snooze_room: bool = True,
 ) -> tuple[
     dict | None, list[dict] | None, tuple[str, str] | None, str | None, bool, list[dict] | None
 ]:
@@ -1016,7 +1018,8 @@ def _prefetch_recent_session(
     log, the key, the metadata, the slot name and the member identity, it returns the bounded tail
     rows to stand in for the window (the transcript is then not read, and the
     messages value is ``None``), or ``None`` to read the window as usual. The
-    sixth value is that tail.
+    sixth value is that tail. A snoozed session counts as pinned while
+    *snooze_room* (``channel_slots.snooze_room``).
 
     Returns ``(None, None, None, None, False, None)`` for a session this pass must skip (not
     folder'd / pinned under ``folders_only``, closed with ✕, or outside the
@@ -1041,7 +1044,10 @@ def _prefetch_recent_session(
         # makes the recent-sessions path agree with it.
         return None, None, None, None, False, None
     has_folder = bool(meta.get("folder_id"))
-    has_pin = bool(meta.get("pinned"))
+    # A snoozed session is kept as a pinned one is, so its wake can fire.
+    has_pin = kept_like_pinned(
+        meta.get("pinned"), meta.get("snoozed_until"), snooze_room=snooze_room
+    )
     if folders_only and not has_folder and not has_pin:
         return None, None, None, None, False, None
     if meta.get("closed"):

@@ -16,7 +16,10 @@ from kiro_crew.dashboard import ws_chunk_scope as chunk_scope
 from kiro_crew.dashboard import ws_snapshot_hold as snapshot_hold
 from kiro_crew.dashboard.turn_heartbeat import TurnHeartbeat
 from kiro_crew.dashboard.ws_close_log import CLOSE_SIDE_KEY, close_from_server
-from kiro_crew.gateway_shutdown_budget import SHUTDOWN_WS_CLOSE_SECS
+from kiro_crew.gateway_shutdown_budget import (
+    PERSISTENCE_DRAIN_GRACE_SECS,
+    SHUTDOWN_WS_CLOSE_SECS,
+)
 from kiro_crew.write_buffer_level import level_is_progress_signal
 
 #: Capability a dashboard tab declares in the ``caps`` query parameter of
@@ -1432,9 +1435,14 @@ class WebSocketHub:
     async def close_all_ws(self) -> None:
         """Cancel the flush loop and heartbeat tick, close sockets, clear registries."""
         await self.turn_heartbeat.stop()
-        if self._owner._flush_task:
-            self._owner._flush_task.cancel()
+        flush_task = self._owner._flush_task
+        if flush_task:
+            flush_task.cancel()
             self._owner._flush_task = None
+            # A snooze wake whose save is in flight holds the cancelled task until
+            # its note is out (``session_snooze._wake``); bounded by the same grace.
+            if isinstance(flush_task, asyncio.Future):
+                await asyncio.wait({flush_task}, timeout=PERSISTENCE_DRAIN_GRACE_SECS)
         await self.close_ws_for_shutdown()
 
     async def close_ws_for_shutdown(self) -> None:

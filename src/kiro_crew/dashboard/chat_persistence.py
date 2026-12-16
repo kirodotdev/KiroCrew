@@ -67,6 +67,11 @@ from kiro_crew.config.loader import (  # noqa: F401
     config_dir,
 )
 from kiro_crew.dashboard import display_verdicts as _display_verdicts
+from kiro_crew.dashboard.channel_slot_eligibility import (  # noqa: F401 (composed parts)
+    kept_only_by_snooze,
+    recent_enough,
+    snooze_room,
+)
 from kiro_crew.dashboard.channel_slots import slot_closed_since
 from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
     ATTACHMENT_LIST_MAX_ITEMS,
@@ -93,6 +98,7 @@ from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
     serialize_deferred_notes,
     union_deferred_notes,
 )
+from kiro_crew.dashboard.slot_metadata_purposes import Restore  # noqa: F401 (metadata_codec)
 from kiro_crew.dashboard.slot_queue_repository import (  # noqa: F401
     queue_persist_signature,
     sanitize_restored_queue,
@@ -106,6 +112,7 @@ from kiro_crew.dashboard.slot_retention import (
     notify_left_in_history,
     stored_loop_slot_keys,
 )
+from kiro_crew.dashboard.snooze_values import kept_like_pinned  # noqa: F401 (composed parts)
 from kiro_crew.dashboard.state import (  # noqa: F401
     _MAX_DISMISSED_SOURCE_LINKS,
     _TRANSIENT_ROLES,

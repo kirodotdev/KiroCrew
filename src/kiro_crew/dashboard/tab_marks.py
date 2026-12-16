@@ -1,12 +1,12 @@
 """What a new tab of a closed chat takes from that chat's saved line as its own.
 
-The metadata line holds the pin, the tags, the colour, the row mute, "mute sessions
-it opens" and the auto-compact threshold as the tab's own settings, not the
-conversation's: across live tabs on one conversation they stay per tab. A binder
-that mints a tab for a closed chat and reads its line by hand, instead of through
-the codec's restore (the workflow result tab, a re-minted cron tab, a re-surfaced
-channel tab), seeds them here, or the tab's first full save writes the line without
-them.
+The metadata line holds the pin, the snooze, the tags, the colour, the row mute,
+"mute sessions it opens" and the auto-compact threshold as the tab's own settings,
+not the conversation's: across live tabs on one conversation they stay per tab. A
+binder that mints a tab for a closed chat and reads its line by hand, instead of
+through the codec's restore (the workflow result tab, a re-minted cron tab, a
+re-surfaced channel tab), seeds them here, or the tab's first full save writes the
+line without them.
 """
 
 from __future__ import annotations
@@ -20,6 +20,8 @@ from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
 #: The codec readers of the tab's own marks, which validate each value as a restore does.
 _MARK_READERS = (
     codec._read_pinned,
+    codec._read_snoozed_until,
+    codec._read_snooze_woke_at,
     codec._read_tags,
     codec._read_color_index,
     codec._read_color_hex,
@@ -33,6 +35,8 @@ _MARK_READERS = (
 #: the auto-compact threshold, where a live alias's newer value stays.
 CHANNEL_MARK_READERS = (
     codec._read_pinned,
+    codec._read_snoozed_until,
+    codec._read_snooze_woke_at,
     codec._read_color_index,
     codec._read_color_hex,
     codec._read_muted,

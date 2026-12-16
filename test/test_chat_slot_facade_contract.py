@@ -122,6 +122,8 @@ _TO_DICT_KEYS = (
     "pinned",
     "mutes_opened",
     "muted",
+    "snoozed_until",
+    "snooze_woke_at",
     "source_links_off",
     "tags",
     "tags_revision",

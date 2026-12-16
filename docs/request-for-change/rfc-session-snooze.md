@@ -1,10 +1,10 @@
 ---
 title: Snooze a session until a chosen time
-status: accepted
+status: partial
 author: Pearcekieser
 created: 2026-10-24
-last-audited: 2026-12-01
-audited-at: 31c4cc1bcf
+last-audited: 2026-12-16
+audited-at: 590e4bae47
 doc-pr: 23906
 implementation-prs: []
 tracking-issues: [21448]
@@ -14,11 +14,15 @@ superseded-by: []
 
 # RFC: Snooze a Session Until a Chosen Time
 
-> **Status:** `accepted`. bolichen97 accepted it on 2026-11-05, recorded in
-> §11. §11 lists every change after the maintainer's last re-read, at
-> `fdd005dd0a`. Only a maintainer's approval of #23906 in review accepts
-> those changes.
-> Nothing is on main. Verified at `31c4cc1bcf`: a session row's menu
+> **Status:** `partial`. bolichen97 accepted it on 2026-11-05 and approved
+> the later changes §11 lists in a
+> [review of #23906](https://github.com/kirodotdev/KiroCrew/pull/23906#pullrequestreview-6381283988)
+> on 2026-12-16, at `ef31b3651a`; the document merged as `590e4bae479b`.
+> Phase 1, the backend (§6 step 1), lands with the pull request that sets
+> this status: `chat_folders.api_chat_slot_snooze`, the wake in
+> `dashboard/session_snooze.py` on the flush tick, the stored values and the
+> shared keep in `dashboard/snooze_values.py`. Phase 2, the frontend, is not
+> built. Audited at `590e4bae47` before phase 1. Verified at `31c4cc1bcf`: a session row's menu
 > (`website/src/components/SessionActionsMenu.tsx`, shared by the chat header
 > title dropdown, the row's right-click menu and the row's ⋮ menu) offers Pin
 > and Mute but no way to set a session aside until a time, and the only
@@ -163,7 +167,14 @@ first on purpose. If the gateway stops after the save and before the notify,
 that one wake loses its bell entry, but `snooze_woke_at` is saved, so each
 browser still marks the session unread on its next load (§5.4). A notify
 before the save would instead repeat the bell entry after such a stop, and on
-every tick while the save fails. Because the due
+every tick while the save fails. Two live tabs can share one
+transcript, and the snooze is stored once, on its line. Before the save, under
+the same lock the snooze route holds, the wake reads the line. If the line
+holds a different snooze than the slot, another tab extended or ended it, so
+the slot takes the stored pair and nothing is saved or announced. After the
+route or the wake commits, every other live tab on the transcript takes the
+same pair with a slot patch and no note, so one snooze ends once and sends one
+reminder. Because the due
 time lives in the metadata line, a restart loses no due time. The first sweep after
 boot wakes every session that came due while the gateway was down, each once.
 The sweep reads the clock through one injectable function so tests drive it
@@ -185,10 +196,32 @@ four automatic age filters drop idle tabs today. Each gets the exemption that
   the folders-only restore, unless the session is pinned or foldered. Neither
   restore builds a channel session. The channel reconciler is their only
   builder, and on every boot its `eligible_channel_sessions` in
-  `channel_slots.py` applies the same age cutoff. Both filters treat
+  `channel_slot_eligibility.py` (re-exported by `channel_slots.py`) applies
+  the same age cutoff. Both filters treat
   `snoozed_until` as they treat `pinned`, so the recent-sessions restore and
   the channel reconciler build a snoozed tab whatever its age, and its wake
   fires.
+- A snooze can last 366 days, so these three builders keep a snoozed tab only
+  while the live count is under `MAX_LIVE_SLOTS` (500)
+  (`channel_slot_eligibility.snooze_room`). Past it, a snoozed tab that is not
+  pinned stays in History with its due time on its line, like "Closed while
+  snoozed" in §5.5. A pinned tab is kept as before. The two synchronous restores
+  read the count before each tab they build, with no await between the read and
+  the build. The two async restores and the channel reconciler read it again
+  after their last await, right before the build
+  (`channel_slot_eligibility.kept_only_by_snooze` names the tabs this applies
+  to), because a session created during an await can take the last place. A tab
+  that only its snooze keeps is then left in History, or left for a later
+  reconciler pass. A tab that the open-tab restore leaves in
+  History is counted in the startup notification with the other tabs left
+  there. The channel reconciler reads the count once per pass, and each
+  session it would build only because of its snooze takes one place of the
+  room under the cap (`channel_slot_eligibility.snooze_only_beyond_room`), so
+  one pass builds no more of them than the room holds, and a pass at the cap
+  builds none. It builds a session that it left out on a later pass, once the
+  count is under the cap.
+- Every exemption in this list, the idle checks below included, asks one
+  predicate, `snooze_values.kept_like_pinned`.
 - `select_idle_slot_keys` and the re-check `_still_idle_check` in
   `src/kiro_crew/dashboard/slot_retention.py` skip a slot that has
   `snoozed_until` set. The idle sweep (`sweep_idle_slots`) uses both for the
@@ -331,7 +364,7 @@ reopened after, the next sweep wakes it and raises the notification then.
 | Dormant | A snoozed row is never counted as dormant. On wake its activity time is the wake time, so it is fresh. |
 | Closed while snoozed | Keeps its due time and raises no notification while closed. Reopened before the due time, it comes back snoozed; reopened after, the next sweep wakes it and the notification fires at the reopen. See §5.3. |
 | Focused session | Snoozing the open session keeps it open in the chat pane. The row moves to the snoozed zone. |
-| Restore budget, restore window, idle sweep, folder Chat expiry time, Clean up sessions | Kept, as a pinned tab is. A restart builds a snoozed tab past `RESTORE_SLOT_BUDGET`, and the recent-sessions restore and the channel reconciler build it past `restore_window_minutes`. The high-water sweep, a folder's Chat expiry time and "Clean up sessions" do not archive it. A woken tab ages from its wake time. See §5.3. |
+| Restore budget, restore window, idle sweep, folder Chat expiry time, Clean up sessions | Kept, as a pinned tab is. A restart builds a snoozed tab past `RESTORE_SLOT_BUDGET`, and the recent-sessions restore and the channel reconciler build it past `restore_window_minutes`, while the live count is under `MAX_LIVE_SLOTS`. The high-water sweep, a folder's Chat expiry time and "Clean up sessions" do not archive it. A woken tab ages from its wake time. See §5.3. |
 | Closed by a crewmate, its conductor or its app | Closes, as a pinned tab closes. The snooze stays in its metadata line, as in "Closed while snoozed". See §5.3. |
 
 ## 6. Migration plan
@@ -348,7 +381,8 @@ reopened after, the next sweep wakes it and raises the notification then.
    by the first sweep after restore; a woken or unsnoozed slot, saved and
    reloaded, comes back unsnoozed and raises no second notification; a
    snoozed tab past `RESTORE_SLOT_BUDGET` is still built on restore and its
-   wake fires; on an ordinary restart, a snoozed tab older than
+   wake fires, and is left in History once the live count reaches
+   `MAX_LIVE_SLOTS`; on an ordinary restart, a snoozed tab older than
    `restore_window_minutes` that the open-tab restore did not build is built
    by the recent-sessions restore and its wake fires, also in the
    folders-only restore; on an ordinary restart, a snoozed channel session
@@ -478,5 +512,12 @@ These changes came after that re-read:
 - the §6 exit criteria for a muted session's wake and for a snoozed row that
   needs the person, which test rules already in the `fdd005dd0a` text
 
-Only a maintainer's approval of this pull request in review accepts them. An
-approval by an automation account does not.
+bolichen97 (@bolichen97, maintainer) approved these changes in a
+[review](https://github.com/kirodotdev/KiroCrew/pull/23906#pullrequestreview-6381283988)
+on 2026-12-16, at `ef31b3651a`. #23906 merged as `590e4bae479b`.
+
+The backend pull request adds the bound in §5.3 that a snoozed tab is
+built past the restore budget, the restore window and the channel
+reconciler's age cutoff only while the live count is under
+`MAX_LIVE_SLOTS`. The design review of `ecdb3385d0` asked the backend pull
+request to state what happens at that limit, and §5.3 and §5.5 now say it.

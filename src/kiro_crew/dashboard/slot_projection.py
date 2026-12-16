@@ -825,6 +825,8 @@ class SlotProjection:
             "pinned": slot.pinned,
             "mutes_opened": slot.mutes_opened,
             "muted": slot.muted,
+            "snoozed_until": slot.snoozed_until,
+            "snooze_woke_at": slot.snooze_woke_at,
             "source_links_off": slot.source_links_off,
             "tags": list(slot.tags),
             "tags_revision": getattr(slot, "tags_revision", ""),

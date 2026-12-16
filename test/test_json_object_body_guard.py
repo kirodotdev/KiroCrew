@@ -447,6 +447,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # boolean and an optional expected_created stamp -- a fixed set of control
     # fields, so the shared default cap is right.
     "chat_folders.py::_toggle_slot_user_flag": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # The snooze body is one number or null plus the same optional stamp.
+    "chat_folders.py::api_chat_slot_snooze": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # The pinned-session reorder carries a bounded list of slot keys, sized
     # from the key-count and key-length ceilings in pinned_session_order.
     "chat_folders.py::api_chat_pinned_order": (
