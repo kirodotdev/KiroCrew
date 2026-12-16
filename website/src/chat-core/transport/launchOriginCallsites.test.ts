@@ -70,7 +70,6 @@ type Staged = { stage: number; autoSendUrl: number; composeSend: number }
 type StagedRow = Staged & { why: 'seen' | 'no picture' | 'unmarked launch'; reason: string }
 
 const STAGED: Record<string, StagedRow> = {
-  'src/apps/dev-fleet/DevFleetPage.tsx': { stage: 0, autoSendUrl: 1, composeSend: 0, why: 'no picture', reason: 'QA video: fixed wording around a worktree’s directory name, which holds no `/`' },
   'src/components/chat/GrillCard.tsx': { stage: 0, autoSendUrl: 0, composeSend: 1, why: 'seen', reason: 'a discussion card: the person reads and edits its fields, then presses Start or No thanks' },
   'src/components/commandBar/useCommandBarOverlayActivation.ts': { stage: 1, autoSendUrl: 1, composeSend: 0, why: 'seen', reason: 'a command with an argument: the person reads the resolved text under Will send and presses Enter' },
   'src/components/milestones/useMilestones.ts': { stage: 1, autoSendUrl: 1, composeSend: 0, why: 'no picture', reason: 'a direct-send starter: a shipped catalog prompt that names no path' },

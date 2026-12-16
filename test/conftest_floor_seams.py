@@ -39,7 +39,7 @@ def _xdg_config_root(tmp_path_factory):
 def _isolate_xdg_config_home(_xdg_config_root, _floor_monkeypatch):
     """Point ``$XDG_CONFIG_HOME`` at a tmp dir so no test writes a real unit file.
 
-    ``dev_fleet._dropin_path()`` resolves the make-live systemd drop-in as
+    ``gateway_cutover.service._dropin_path()`` resolves the make-live systemd drop-in as
     ``$XDG_CONFIG_HOME/systemd/user/<live unit>.d/make-live.conf``, where the live
     unit is ``kirocrew.service`` or ``kirocrew-gateway.service``, and falls back to
     ``~/.config`` when the variable is unset — which is the
@@ -50,7 +50,7 @@ def _isolate_xdg_config_home(_xdg_config_root, _floor_monkeypatch):
     Redirecting the variable fixes the whole class rather than one call site,
     because the production code already honours it (its docstring notes a literal
     ``~/.config`` would be the wrong directory on a host that sets XDG). It is
-    also not dev-fleet-specific: any module that resolves against the same
+    also not cutover-specific: any module that resolves against the same
     variable stops touching the real config dir in its tests too.
 
     A test that wants its own value still wins — it sets XDG later, and reverts

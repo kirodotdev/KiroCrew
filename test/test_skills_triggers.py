@@ -163,12 +163,6 @@ class TestRepoScope:
 
         pkg = Path(skills_mod.__file__).parent
         expected = {
-            pkg
-            / "apps"
-            / "builtins"
-            / "dev_fleet"
-            / "skills"
-            / "pod-e2e": "ONLY for developing Kiro Crew itself",
             pkg / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr": "Kiro Crew repo only",
             pkg
             / "builtin_skills"

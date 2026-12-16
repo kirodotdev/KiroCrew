@@ -2066,12 +2066,13 @@ keys`. Five exclusions from that warning are named in code:
 - `CONFIG_RESERVED_TOP_KEYS` in `resolution.py` (`meta`, retired keys) — stamped
   by `save()` itself or written by an older build; never parsed, never
   captured, dropped on the next save, never warned about.
-- `validation._APP_OWNED_TOP_KEYS` — a section a shipped builtin app reads
-  from the file directly, declared in that app's own host grants
+- `validation._APP_OWNED_TOP_KEYS` — a section a built-in app reads
+  from the file directly, declared in that app's own host grants, or in the
+  frozen ones its pin row carries once its wheel copy is deleted
   (`config_top_keys`, read once at import through `apps.builtin_host_grants`;
-  today Dev Fleet's `dev_fleet`, whose `dev_fleet.repo_path` the "no checkout
-  found" banner prescribes). The core spells no member, so the set is empty when
-  no builtin declares one. Captured and round-tripped like any unknown section,
+  today Dev Fleet's `dev_fleet`, from its pin row, whose `dev_fleet.repo_path` the
+  "no checkout found" banner prescribes). The core spells no member, so the set is
+  empty when no builtin or pin row declares one. Captured and round-tripped like any unknown section,
   and NOT reported as unrecognized: the product told the operator to write it.
   Private to the warning that is its only consumer.
 - `validation._CORE_OWNED_TOP_KEYS` (`voice_reply`, `connections`, `sel`) — a section this core

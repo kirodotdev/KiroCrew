@@ -290,7 +290,7 @@ def read_env_file(cfg: PodConfig, name: str) -> dict[str, str]:
     unreadable pods dir and a comments-only file all yield the same empty
     mapping, so a caller that must tell "absent" from "exists but cannot be
     positively read" MUST NOT read the pin through here -- see
-    ``dev_fleet._read_pin_strict``, which propagates the failure instead.
+    Dev Fleet's ``_read_pin_strict``, which propagates the failure instead.
 
     Takes the pod NAME, so the path read is one an operator named. A caller that
     instead reads whatever files happen to be in the pods directory is choosing its

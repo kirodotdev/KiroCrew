@@ -437,8 +437,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # or the OID the auto-apply already resolved and is about to reset to,
         # the filenames are fixed, and the git binary is whatever the calling
         # update path already uses for its own pull/reset (the trusted pinned
-        # binary on the unattended path). Same read shape and grounds as
-        # npm_preflight._extract above.
+        # binary on the unattended path).
         "dep_sync.py::_git_blob_text",
         # Browser Mode setup/install path, run only from the dashboard settings
         # save (off the event loop) or the `kirocrew browse setup` CLI. Fixed
@@ -873,8 +872,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # path when Dev Fleet calls build_and_stage (git= is threaded through);
         # the standalone callers fall back to a PATH `git`, the same resolution
         # the sibling frontend.py::_npm_build_and_stage_locked already uses for
-        # npm. Same trust class as npm_preflight.py::_install_already_proven and
-        # git_divergence.py::count_divergence.
+        # npm. Same trust class as git_divergence.py::count_divergence.
         "frontend.py::_write_build_source_fingerprint",
         # The shared ahead/behind divergence count: a read-only ``git rev-list
         # --count --left-right HEAD...<upstream>`` fixed list-argv (no shell)

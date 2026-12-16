@@ -52,7 +52,7 @@ _STEPERR_DRAIN_S = 5.0
 
 #: The Dev Fleet gateway reads this process's merged output with
 #: ``asyncio.StreamReader.readline()``, whose limit is 64 KiB of BYTES
-#: (``dev_fleet/runtime.py``). A line past it raises there, and that handler
+#: (Dev Fleet's ``runtime.py``). A line past it raises there, and that handler
 #: reaps the whole process tree -- so the ceiling forwarded under is not ours to
 #: pick.
 _GATEWAY_LINE_BYTES = 64 * 1024

@@ -100,7 +100,6 @@ BYPASS_SITES: dict[str, int] = {
     "apps/backend_runtime/stale_reap.py": 2,
     "apps/backend_runtime/termination.py": 7,
     "apps/builtins/auto_improvement/spine/agent_runner.py": 2,
-    "apps/builtins/dev_fleet/runtime.py": 2,
     "builtin_skills/ios-simulator-preview/scripts/sim_mirror.py": 1,
     "builtin_skills/security-conductor/scripts/verify_finding.py": 1,
     "cli_server_stop.py": 1,

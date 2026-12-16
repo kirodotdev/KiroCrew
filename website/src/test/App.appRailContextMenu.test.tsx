@@ -439,7 +439,7 @@ describe('sidebar Apps rows: right-click menu', () => {
     expect(await screen.findByRole('status', { name: 'Its backend keeps failing to start' }))
       .toHaveAttribute('data-testid', 'app-rail-attention-mark')
     const menu = openMenuOn(appRow('Flaky Demo'))
-    // The Dev Fleet page's copy for the same status (`restartExhaustedNotice`).
+    // The backend-unavailable banner's copy for the same status (`restartExhaustedNotice`).
     const notice = 'Flaky Demo has failed to restart 5 times in a row and will keep retrying every few minutes. To retry now, disable and re-enable Flaky Demo.'
     expect(within(menu).getByRole('alert')).toHaveTextContent(notice)
     expect(within(menu).getByRole('menuitem', { name: 'Ask the agent' })).toHaveAccessibleDescription(notice)

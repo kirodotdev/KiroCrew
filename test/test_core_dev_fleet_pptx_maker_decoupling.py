@@ -1,8 +1,8 @@
 """GATE: Kiro Crew core imports no code from the Dev Fleet and PPTX Maker apps.
 
-Both apps move out of this repository intact (PPTX Maker already has), so no module under
-``src/kiro_crew`` outside ``apps/builtins/``, and no script under ``scripts/``, may
-import either package: ``import``, ``from ... import`` (relative ones resolved),
+Neither app ships a wheel copy: each runs from its own repository at the commit its
+adoption pin names, so no module under ``src/kiro_crew`` outside ``apps/builtins/``,
+and no script under ``scripts/``, may import either package: ``import``, ``from ... import`` (relative ones resolved),
 ``from kiro_crew.apps.builtins import <app>``, ``importlib.import_module`` and
 ``__import__`` with a literal name are all in scope, and the probes below fail if any
 of those forms stops being caught. The scans are the shared ones in
@@ -47,6 +47,15 @@ def test_no_core_module_or_script_imports_the_app(core_trees, app_package):
     ), f"core imports {app_package}; read it through an app-keyed seam instead:\n" + "\n".join(
         offenders
     )
+
+
+@pytest.mark.parametrize("name", [name for _package, name in APPS])
+def test_the_wheel_ships_no_copy_of_the_app(name):
+    """The package directory is gone, so a builtin lookup cannot resolve it."""
+    import kiro_crew.apps.builtins as builtins_pkg
+
+    assert not (Path(builtins_pkg.__file__).parent / name / "app.json").exists()
+    assert name not in builtins_pkg.BUILTIN_NAMES
 
 
 @pytest.mark.parametrize(

@@ -307,7 +307,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _boot_pacer_reads_an_ample_host,
     _cold_source_link_settings,
     _cold_vault_read_audit,
-    _disable_dev_fleet_background_tasks,
     _disarm_agent_slice_memory_high,
     _drop_live_config_snapshot,
     _ensure_event_loop,
@@ -508,12 +507,6 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_spawn_guard_locks,
     _fresh_telegram_approval_nonces,
 )
-from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest and importers
-    _dev_fleet_backend_lease_client,
-    _dev_fleet_forget_pod_relay,
-    _dev_fleet_gateway_ctx,
-    _fresh_dev_fleet_inflight_begun,
-)
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
@@ -528,8 +521,7 @@ from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and
     _forget_stub_agent_bindings,
 )
 from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for pytest and importers
-    _cutover_spawns_through_dev_fleet_seam,
-    _fresh_dev_fleet_service_reads,
+    _fresh_cutover_service_reads,
 )
 from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_gh_pr_run_workflows,

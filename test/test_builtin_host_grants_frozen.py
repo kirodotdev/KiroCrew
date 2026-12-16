@@ -5,7 +5,7 @@ freezes the copy's ``HOST_GRANTS`` into ``deletedCopy.hostGrants`` (``adoption_p
 freeze``, through ``builtin_adoption_baseline.freeze_deleted_copy``). Once no copy ships,
 ``builtin_host_grants`` reads the row: the relay refusal whatever the record, everything
 else only for a record adopted under pin trust, and nothing from a row it cannot read.
-Only the fixture app is pinned here; Dev Fleet's real copy is read for the freeze alone.
+Only the fixture app is pinned here, and each copy it ships is planted.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from builtin_adoption_helpers import NAME, pin_row
+from builtin_adoption_helpers import NAME, PACKAGE, pin_row, repository_manifest, write_tree
 from pin_table_helpers import install_pins
 
 from kiro_crew.apps import builtin_adoption_gate
@@ -23,8 +23,6 @@ from kiro_crew.apps import builtin_adoption_pins as pins_mod
 from kiro_crew.apps import builtin_host_grants as seam
 from kiro_crew.apps import builtins
 from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
-
-_BUILTINS = Path(builtins.__file__).resolve().parent
 
 #: What the fixture app's deleted copy granted, as the freeze writes it.
 FROZEN = {
@@ -98,14 +96,22 @@ def test_a_table_that_names_no_frozen_grants_is_never_loaded(monkeypatch, tmp_pa
 # The freeze: what the copy granted, read from its source, nothing else
 
 
-def test_the_freeze_carries_a_copys_grants_as_the_seam_reads_them():
-    """Dev Fleet's real copy: the frozen object is its shipped row, field for field."""
-    (shipped,) = [g for g in seam.builtin_host_grants() if g.app == "dev-fleet"]
-    frozen = seam.freeze_copy_host_grants(_BUILTINS / "dev_fleet", "dev-fleet")
-    assert seam.frozen_host_grants_error(frozen, "dev-fleet") == ""
-    assert seam._parse_row(frozen, "dev-fleet", "test", sequences=(list,)) == shipped
+def test_the_freeze_carries_a_copys_grants_as_the_seam_reads_them(tmp_path: Path):
+    """A copy granting what the fixture row froze: the frozen object is its shipped row,
+    field for field."""
+    literal = {k: tuple(v) if isinstance(v, list) else v for k, v in FROZEN.items()}
+    copy = write_tree(
+        tmp_path / PACKAGE,
+        repository_manifest(),
+        {"host_grants.py": f"HOST_GRANTS = {literal!r}\n"},
+    )
+    shipped = seam._parse(PACKAGE, literal)
+    frozen = seam.freeze_copy_host_grants(copy, NAME)
+    assert frozen == FROZEN
+    assert seam.frozen_host_grants_error(frozen, NAME) == ""
+    assert seam._parse_row(frozen, NAME, "test", sequences=(list,)) == shipped
     assert all(isinstance(v, (str, bool, list)) for v in frozen.values())
-    assert freeze_deleted_copy(_BUILTINS / "dev_fleet")[pins_mod.HOST_GRANTS_KEY] == frozen
+    assert freeze_deleted_copy(copy)[pins_mod.HOST_GRANTS_KEY] == frozen
 
 
 def test_a_copy_with_no_grants_module_freezes_none(tmp_path: Path):
@@ -252,22 +258,14 @@ def test_a_frozen_read_that_raises_grants_nothing(monkeypatch, tmp_path: Path):
 
 
 def test_a_frozen_row_beside_a_shipped_copy_is_never_read(monkeypatch, tmp_path: Path):
-    """One source of truth: while Dev Fleet's copy ships, its shipped row answers."""
-    rows = json.loads((_BUILTINS.parent / "adoption-pins.json").read_text(encoding="utf-8"))
-    (row,) = [r for r in rows["pins"] if r["name"] == "dev-fleet"]
-    extra = {"app": "dev-fleet", "relay_credential_paths": ["/apps/dev-fleet/api/elsewhere"]}
-    row = {
-        **row,
-        pins_mod.DELETED_COPY_KEY: {
-            "permissions": {},
-            "grants": {},
-            pins_mod.HOST_GRANTS_KEY: extra,
-        },
-    }
-    install_pins(monkeypatch, tmp_path / "adoption-pins.json", [row])
-    assert "dev-fleet" in pins_mod.load_adoption_pins()
+    """One source of truth: while an app's copy ships, its shipped row answers."""
+    shipped_root = tmp_path / "builtins"
+    write_tree(shipped_root / PACKAGE, repository_manifest())
+    monkeypatch.setattr(builtins, "__file__", str(shipped_root / "__init__.py"))
+    _pin(monkeypatch, tmp_path, FROZEN)
+    assert NAME in pins_mod.load_adoption_pins()
     assert seam.frozen_host_grants() == ()
-    assert "/apps/dev-fleet/api/elsewhere" not in seam.relay_credential_paths()
+    assert f"/apps/{NAME}/api/pod/token" not in seam.relay_credential_paths()
 
 
 def test_a_host_with_no_frozen_grants_never_asks_the_adoption_gate(monkeypatch, tmp_path: Path):

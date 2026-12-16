@@ -238,34 +238,20 @@ def test_devfleet_repo_survives_the_app_backend_env_allowlist(monkeypatch):
     # The generic allowlist does NOT carry it — that is the trap this guards.
     assert "KIROCREW_DEVFLEET_REPO" not in minimal_env()
 
-    # The app's host grants must therefore name it, and apps/backend.py must forward
-    # what they name (the mechanism that also carries the KIROCREW_DEVFLEET_BIN_*
-    # trusted-binary overrides).
-    from kiro_crew.apps import builtin_host_grants
+    # The app's pin row must therefore name it, and apps/backend.py must forward
+    # what it names (the mechanism that also carries the KIROCREW_DEVFLEET_BIN_*
+    # trusted-binary overrides). The row's grants apply to a record adopted under
+    # pin trust.
+    from kiro_crew.apps import builtin_adoption_gate, builtin_host_grants
 
+    monkeypatch.setattr(
+        builtin_adoption_gate, "adopted_under_pin_trust", lambda name: name == "dev-fleet"
+    )
     assert "KIROCREW_DEVFLEET_REPO" in builtin_host_grants.backend_env_names()
     body = Path(bmod.__file__).read_text(encoding="utf-8")
     assert (
         "_host_grants.backend_env_names()" in body
     ), "the KIROCREW_DEVFLEET_REPO override no longer reaches app backends"
-
-
-def test_devfleet_repo_env_wins_repo_discovery(monkeypatch, tmp_path):
-    """dev-fleet honors the forwarded override ahead of every other hint."""
-    from kiro_crew.apps.builtins.dev_fleet import server as dfmod
-
-    proj = tmp_path / "proj"
-    (proj / ".git").mkdir(parents=True)
-    (proj / "src" / "kiro_crew").mkdir(parents=True)
-    (proj / "pyproject.toml").write_text("[project]\nname = 'kiro-crew'\n")
-    monkeypatch.setenv("KIROCREW_DEVFLEET_REPO", "/opt/checkouts/kirocrew")
-    monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(proj))
-    assert dfmod._default_main_repo() == "/opt/checkouts/kirocrew"
-
-    # Without the override the chain falls through to PROJECT_DIR, which is
-    # adopted only because it carries the Kiro Crew checkout markers.
-    monkeypatch.delenv("KIROCREW_DEVFLEET_REPO")
-    assert dfmod._default_main_repo() == str(proj)
 
 
 class TestGatewayOriginInjection:
